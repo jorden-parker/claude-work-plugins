@@ -227,7 +227,7 @@ find_handoff_problems() {
 }
 
 handoffs_root_dir() {
-  printf '%s\n' "${CLAUDE_HANDOFFS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/handoffs}"
+  printf '%s\n' "${CLAUDE_HANDOFFS_DIR:-$HOME/.claude/handoffs}"
 }
 
 earlier_handoffs_root_dir() {

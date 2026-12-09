@@ -221,10 +221,10 @@ test_save_without_a_chosen_folder_files_in_the_claude_config_folder() {
   assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/home/.claude/handoffs/acme-api/" "saved path"
 }
 
-test_save_follows_a_moved_claude_config_folder() {
+test_save_ignores_a_moved_claude_config_folder() {
   run_handoff_with_default_store "$sandbox_dir/claude-config" save < <(valid_handoff_body)
   assert_equals 0 "$handoff_exit_code" "exit code"
-  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/claude-config/handoffs/acme-api/" "saved path"
+  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/home/.claude/handoffs/acme-api/" "saved path"
 }
 
 test_list_points_at_handoffs_left_in_the_earlier_folder() {
