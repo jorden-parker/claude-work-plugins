@@ -1,0 +1,14 @@
+{
+  "name": "claude-work-plugins",
+  "description": "Claude Code plugins and skills for work",
+  "owner": {
+    "name": "Jorden Parker"
+  },
+  "plugins": [
+    {
+      "name": "handoff",
+      "source": "./plugins/handoff",
+      "description": "Hand work off between sessions: /handoff:save writes a handoff in one fixed layout to one fixed place, and /handoff:pickup loads it in a new session"
+    }
+  ]
+}
