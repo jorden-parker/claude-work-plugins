@@ -3,21 +3,23 @@ set -euo pipefail
 
 SECTION_NAMES=(
   "Goal"
+  "Current state"
   "Done"
   "Next steps"
-  "Files and commands"
-  "Decisions and constraints"
-  "Verification"
+  "User instructions and constraints"
+  "Decisions and dead ends"
+  "Files, commands and checks"
   "Open questions"
 )
 SECTION_GUIDANCE=(
-  "<What the work is meant to achieve and why, in one to three sentences.>"
-  "<Bullets: what is finished, and what is only partly done.>"
-  "<Numbered list in the order to do them. Item 1 is the very next action.>"
-  "<Bullets: each file path or command, with a few words on why it matters.>"
-  "<Bullets: choices made and why, approaches ruled out, limits to respect.>"
-  "<Bullets: each check that was run, its exact command, and its latest result.>"
-  "<Bullets: what the user or the next session still has to decide.>"
+  "<The user's request in their own words, why it matters, and what done looks like.>"
+  "<Bullets: whether it builds and the checks pass, what was in flight at the stop, what is uncommitted.>"
+  "<Bullets: each finished item with its evidence, the command and its result, or the words not verified.>"
+  "<Numbered list in order. Item 1 names the file, the command and the result to expect. Add if X, then Y for known risks.>"
+  "<Bullets: the user's corrections, preferences and standing rules, quoted word for word.>"
+  "<Bullets: each choice with its reason and who made it, and each approach dropped with what went wrong.>"
+  "<Bullets: each file touched or read with its role, and each command exactly as run with the result to expect.>"
+  "<Bullets: what is blocked on the user, and each assumption made in place of an answer.>"
 )
 SECTION_COUNT=${#SECTION_NAMES[@]}
 FIRST_SECTION_NAME="${SECTION_NAMES[0]}"
@@ -26,6 +28,8 @@ TITLE_PLACEHOLDER="<Short title naming the work>"
 NOTHING_TO_RECORD="None."
 MAX_TITLE_LENGTH=80
 MAX_SLUG_LENGTH=50
+RECENT_COMMIT_COUNT=10
+MAX_STATE_LIST_LINES=40
 
 TITLE_LINE_PATTERN='^#[[:space:]]+(.*)$'
 SECTION_LINE_PATTERN='^##[[:space:]]*(.*)$'
@@ -42,6 +46,7 @@ print_usage() {
   cat <<'USAGE'
 Usage: handoff.sh <command>
 
+  state       print the repository's branch, worktree, recent commits and uncommitted changes
   save        read a handoff on standard input, check its layout, and save it
   list        list this project's handoffs, newest first
   show [id]   print the newest handoff, or the one whose id contains [id]
@@ -222,7 +227,11 @@ find_handoff_problems() {
 }
 
 handoffs_root_dir() {
-  printf '%s\n' "${CLAUDE_HANDOFFS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/claude-handoffs}"
+  printf '%s\n' "${CLAUDE_HANDOFFS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/handoffs}"
+}
+
+earlier_handoffs_root_dir() {
+  printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/claude-handoffs"
 }
 
 is_inside_git_repository() {
@@ -233,7 +242,7 @@ resolve_project_name() {
   local git_common_dir project_dir
   if is_inside_git_repository; then
     git_common_dir="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
-    if [ "$(basename "$git_common_dir")" = ".git" ]; then
+    if [[ "$(basename "$git_common_dir")" == .* ]]; then
       project_dir="$(dirname "$git_common_dir")"
     else
       project_dir="${git_common_dir%.git}"
@@ -278,6 +287,16 @@ current_branch_name() {
   fi
   branch="$(git branch --show-current 2>/dev/null || true)"
   printf '%s\n' "${branch:-detached}"
+}
+
+current_worktree_name() {
+  local worktree_dir
+  worktree_dir="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -z "$worktree_dir" ]; then
+    printf 'none\n'
+    return 0
+  fi
+  basename "$worktree_dir"
 }
 
 current_commit_id() {
@@ -332,6 +351,7 @@ save_handoff() {
     printf 'title: %s\n' "$(quote_for_yaml "$validated_title")"
     printf 'project: %s\n' "$(resolve_project_name)"
     printf 'branch: %s\n' "$(current_branch_name)"
+    printf 'worktree: %s\n' "$(current_worktree_name)"
     printf 'commit: %s\n' "$(current_commit_id)"
     printf 'uncommitted_changes: %s\n' "$(has_uncommitted_changes)"
     printf 'created: %s\n' "$created_at"
@@ -371,7 +391,12 @@ handoff_id_of() {
 }
 
 print_no_handoffs_message() {
+  local earlier_project_dir
   printf 'No handoffs saved for %s in %s\n' "$(resolve_project_name)" "$(project_handoffs_dir)"
+  earlier_project_dir="$(earlier_handoffs_root_dir)/$(resolve_project_name)"
+  if [ -d "$earlier_project_dir" ] && [ "$earlier_project_dir" != "$(project_handoffs_dir)" ]; then
+    printf 'An earlier version saved handoffs in %s\nMove that folder into %s/ to use them.\n' "$earlier_project_dir" "$(handoffs_root_dir)"
+  fi
 }
 
 list_handoffs() {
@@ -431,8 +456,31 @@ show_handoff() {
   cat "$handoff_path"
 }
 
+print_repository_state() {
+  local uncommitted_files
+  if ! is_inside_git_repository; then
+    printf 'Not a git repository: %s\n' "$(pwd -P)"
+    return 0
+  fi
+  printf 'Project: %s\n' "$(resolve_project_name)"
+  printf 'Branch: %s\n' "$(current_branch_name)"
+  printf 'Worktree: %s\n' "$(current_worktree_name)"
+  printf '\nRecent commits, newest first:\n'
+  git log --oneline -n "$RECENT_COMMIT_COUNT" 2>/dev/null || printf 'none\n'
+  uncommitted_files="$(git status --short 2>/dev/null || true)"
+  if [ -z "$uncommitted_files" ]; then
+    printf '\nUncommitted changes: none\n'
+    return 0
+  fi
+  printf '\nUncommitted changes:\n'
+  printf '%s\n' "$uncommitted_files" | sed -n "1,${MAX_STATE_LIST_LINES}p"
+  printf '\nSize of the uncommitted changes to tracked files:\n'
+  { git diff --stat HEAD 2>/dev/null || true; } | sed -n "1,${MAX_STATE_LIST_LINES}p"
+}
+
 command_name="${1:-}"
 case "$command_name" in
+  state) print_repository_state ;;
   save) save_handoff ;;
   list) list_handoffs ;;
   show) show_handoff "${2:-}" ;;

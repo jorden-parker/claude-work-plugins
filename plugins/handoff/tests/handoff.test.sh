@@ -47,6 +47,13 @@ run_handoff() {
   handoff_exit_code=$?
 }
 
+run_handoff_with_default_store() {
+  local claude_config_dir="$1"
+  shift
+  handoff_output="$(env -u CLAUDE_HANDOFFS_DIR -u XDG_DATA_HOME HOME="$sandbox_dir/home" CLAUDE_CONFIG_DIR="$claude_config_dir" "$HANDOFF_SCRIPT" "$@" 2>&1)"
+  handoff_exit_code=$?
+}
+
 run_git() {
   git -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
 }
@@ -93,11 +100,12 @@ build_handoff_body() {
 valid_handoff_body() {
   build_handoff_body "Fix login redirect loop" \
     "Goal" "Stop the login page redirecting to itself for every user" \
+    "Current state" "- The reproducing test fails and every other test passes." \
     "Done" "- Reproduced the loop with a failing test in \`tests/login.test.ts\`." \
     "Next steps" "1. Make \`redirectAfterLogin\` read the \`next\` parameter."$'\n'"2. Run the full suite." \
-    "Files and commands" "- \`src/auth/redirect.ts\`: holds \`redirectAfterLogin\`." \
-    "Decisions and constraints" "- Keep the session cookie name as it is." \
-    "Verification" "- \`npm test -- login\` fails: expected /dashboard, got /login." \
+    "User instructions and constraints" "- Keep the session cookie name as it is." \
+    "Decisions and dead ends" "- Clearing the cookie did not stop the loop, so that was dropped." \
+    "Files, commands and checks" "- \`npm test -- login\` fails: expected /dashboard, got /login." \
     "Open questions" "None."
 }
 
@@ -137,6 +145,7 @@ test_save_writes_front_matter_from_the_repository_state() {
   assert_contains "$saved_content" 'title: "Fix login redirect loop"' "title field"
   assert_contains "$saved_content" "project: acme-api" "project field"
   assert_contains "$saved_content" "branch: main" "branch field"
+  assert_contains "$saved_content" "worktree: acme-api" "worktree field"
   assert_contains "$saved_content" "commit: $short_commit" "commit field"
   assert_contains "$saved_content" "uncommitted_changes: false" "uncommitted field"
   assert_contains "$saved_content" "cwd: $repository_dir" "cwd field"
@@ -172,6 +181,66 @@ test_save_from_a_worktree_files_under_the_main_repository_name() {
   saved_file="$(saved_handoff_files)"
   assert_contains "$saved_file" "$CLAUDE_HANDOFFS_DIR/acme-api/" "project folder"
   assert_contains "$(cat "$saved_file")" "branch: feature" "branch field"
+  assert_contains "$(cat "$saved_file")" "worktree: feature-tree" "worktree field"
+}
+
+test_save_from_a_worktree_of_a_hidden_bare_repository_files_under_the_folder_holding_it() {
+  run_git clone -q --bare "$repository_dir" "$sandbox_dir/billing/.bare"
+  run_git -C "$sandbox_dir/billing/.bare" worktree add -q "$sandbox_dir/billing/main" main
+  cd "$sandbox_dir/billing/main" || exit 1
+  run_handoff save < <(valid_handoff_body)
+  local saved_file
+  saved_file="$(saved_handoff_files)"
+  assert_contains "$saved_file" "$CLAUDE_HANDOFFS_DIR/billing/" "project folder"
+  assert_contains "$(cat "$saved_file")" "project: billing" "project field"
+  assert_contains "$(cat "$saved_file")" "worktree: main" "worktree field"
+}
+
+test_save_from_the_folder_holding_a_hidden_bare_repository_files_under_that_folder() {
+  run_git clone -q --bare "$repository_dir" "$sandbox_dir/billing/.bare"
+  printf 'gitdir: ./.bare\n' > "$sandbox_dir/billing/.git"
+  cd "$sandbox_dir/billing" || exit 1
+  run_handoff save < <(valid_handoff_body)
+  local saved_file
+  saved_file="$(saved_handoff_files)"
+  assert_contains "$saved_file" "$CLAUDE_HANDOFFS_DIR/billing/" "project folder"
+  assert_contains "$(cat "$saved_file")" "worktree: none" "worktree field"
+}
+
+test_save_from_a_worktree_inside_a_bare_repository_files_under_the_repository_name() {
+  run_git clone -q --bare "$repository_dir" "$sandbox_dir/billing"
+  run_git -C "$sandbox_dir/billing" worktree add -q "$sandbox_dir/billing/main" main
+  cd "$sandbox_dir/billing/main" || exit 1
+  run_handoff save < <(valid_handoff_body)
+  assert_contains "$(saved_handoff_files)" "$CLAUDE_HANDOFFS_DIR/billing/" "project folder"
+}
+
+test_save_without_a_chosen_folder_files_in_the_claude_config_folder() {
+  run_handoff_with_default_store "" save < <(valid_handoff_body)
+  assert_equals 0 "$handoff_exit_code" "exit code"
+  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/home/.claude/handoffs/acme-api/" "saved path"
+}
+
+test_save_follows_a_moved_claude_config_folder() {
+  run_handoff_with_default_store "$sandbox_dir/claude-config" save < <(valid_handoff_body)
+  assert_equals 0 "$handoff_exit_code" "exit code"
+  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/claude-config/handoffs/acme-api/" "saved path"
+}
+
+test_list_points_at_handoffs_left_in_the_earlier_folder() {
+  local earlier_project_dir="$sandbox_dir/home/.local/share/claude-handoffs/acme-api"
+  mkdir -p "$earlier_project_dir"
+  printf 'earlier handoff\n' > "$earlier_project_dir/2026-01-01-090000-older-work.md"
+  run_handoff_with_default_store "" list
+  assert_equals 0 "$handoff_exit_code" "exit code"
+  assert_contains "$handoff_output" "No handoffs saved for acme-api" "message"
+  assert_contains "$handoff_output" "$earlier_project_dir" "earlier folder"
+  assert_contains "$handoff_output" "$sandbox_dir/home/.claude/handoffs/" "folder to move it into"
+}
+
+test_list_stays_quiet_about_the_earlier_folder_when_it_is_absent() {
+  run_handoff_with_default_store "" list
+  assert_not_contains "$handoff_output" "claude-handoffs" "earlier folder"
 }
 
 test_save_outside_a_repository_files_under_the_folder_name() {
@@ -182,6 +251,7 @@ test_save_outside_a_repository_files_under_the_folder_name() {
   saved_file="$(saved_handoff_files)"
   assert_contains "$saved_file" "$CLAUDE_HANDOFFS_DIR/loose-notes/" "project folder"
   assert_contains "$(cat "$saved_file")" "branch: none" "branch field"
+  assert_contains "$(cat "$saved_file")" "worktree: none" "worktree field"
   assert_contains "$(cat "$saved_file")" "commit: none" "commit field"
 }
 
@@ -198,9 +268,9 @@ test_save_twice_with_the_same_title_keeps_both_files() {
 }
 
 test_save_rejects_a_missing_section() {
-  run_handoff save < <(valid_handoff_body | sed '/^## Verification$/,/^## Open questions$/{/^## Open questions$/!d;}')
+  run_handoff save < <(valid_handoff_body | sed '/^## Decisions and dead ends$/,/^## Files, commands and checks$/{/^## Files, commands and checks$/!d;}')
   assert_equals 1 "$handoff_exit_code" "exit code"
-  assert_contains "$handoff_output" "missing section: ## Verification" "problem"
+  assert_contains "$handoff_output" "missing section: ## Decisions and dead ends" "problem"
   assert_equals 0 "$(saved_handoff_count)" "saved file count"
 }
 
@@ -220,12 +290,13 @@ test_save_rejects_a_renamed_section() {
 
 test_save_rejects_sections_out_of_order() {
   run_handoff save < <(build_handoff_body "Fix login redirect loop" \
-    "Done" "- Reproduced the loop." \
+    "Current state" "- One test fails." \
     "Goal" "Stop the redirect loop." \
+    "Done" "- Reproduced the loop." \
     "Next steps" "1. Fix it." \
-    "Files and commands" "- \`src/auth/redirect.ts\`" \
-    "Decisions and constraints" "None." \
-    "Verification" "None." \
+    "User instructions and constraints" "None." \
+    "Decisions and dead ends" "None." \
+    "Files, commands and checks" "- \`src/auth/redirect.ts\`" \
     "Open questions" "None.")
   assert_equals 1 "$handoff_exit_code" "exit code"
   assert_contains "$handoff_output" "sections are out of order" "problem"
@@ -241,7 +312,7 @@ test_save_rejects_a_repeated_section() {
 test_save_rejects_an_empty_section() {
   run_handoff save < <(valid_handoff_body | sed '/^- Keep the session cookie name as it is\.$/d')
   assert_equals 1 "$handoff_exit_code" "exit code"
-  assert_contains "$handoff_output" "empty section: ## Decisions and constraints" "problem"
+  assert_contains "$handoff_output" "empty section: ## User instructions and constraints" "problem"
   assert_contains "$handoff_output" "None." "tells how to mark nothing"
 }
 
@@ -338,7 +409,7 @@ test_save_lists_every_problem_and_the_required_layout() {
 test_template_lists_the_sections_in_the_required_order() {
   local template_headings
   template_headings="$("$HANDOFF_SCRIPT" template | grep '^## ' | tr '\n' '|')"
-  assert_equals "## Goal|## Done|## Next steps|## Files and commands|## Decisions and constraints|## Verification|## Open questions|" "$template_headings" "headings"
+  assert_equals "## Goal|## Current state|## Done|## Next steps|## User instructions and constraints|## Decisions and dead ends|## Files, commands and checks|## Open questions|" "$template_headings" "headings"
 }
 
 test_save_skill_shows_the_same_template_as_the_script() {
@@ -405,6 +476,37 @@ test_show_fails_when_there_are_no_handoffs() {
   run_handoff show
   assert_equals 1 "$handoff_exit_code" "exit code"
   assert_contains "$handoff_output" "No handoffs saved for acme-api" "message"
+}
+
+test_state_reports_the_branch_recent_commits_and_uncommitted_files() {
+  printf 'first\n' > tracked.txt
+  run_git add tracked.txt
+  run_git commit -q -m "feat: add tracked file"
+  printf 'second\n' >> tracked.txt
+  printf 'draft\n' > untracked.txt
+  run_handoff state
+  assert_equals 0 "$handoff_exit_code" "exit code"
+  assert_contains "$handoff_output" "Branch: main" "branch"
+  assert_contains "$handoff_output" "Worktree: acme-api" "worktree"
+  assert_contains "$handoff_output" "$(git rev-parse --short HEAD) feat: add tracked file" "latest commit"
+  assert_contains "$handoff_output" " initial" "earlier commit"
+  assert_contains "$handoff_output" " M tracked.txt" "modified file"
+  assert_contains "$handoff_output" "?? untracked.txt" "untracked file"
+  assert_contains "$handoff_output" "tracked.txt | 1 +" "size of the change"
+}
+
+test_state_says_when_nothing_is_uncommitted() {
+  run_handoff state
+  assert_equals 0 "$handoff_exit_code" "exit code"
+  assert_contains "$handoff_output" "Uncommitted changes: none" "uncommitted changes"
+}
+
+test_state_outside_a_repository_says_so() {
+  mkdir -p "$sandbox_dir/loose-notes"
+  cd "$sandbox_dir/loose-notes" || exit 1
+  run_handoff state
+  assert_equals 0 "$handoff_exit_code" "exit code"
+  assert_contains "$handoff_output" "Not a git repository" "message"
 }
 
 test_unknown_command_prints_usage() {

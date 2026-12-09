@@ -1,11 +1,16 @@
 {
   "name": "handoff",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Hand work off between sessions: /handoff:save writes a handoff in one fixed layout to one fixed place, and /handoff:pickup loads it in a new session",
   "author": {
     "name": "Jorden Parker"
   },
   "repository": "https://github.com/jorden-parker/claude-work-plugins",
   "license": "MIT",
-  "keywords": ["handoff", "session", "context"]
+  "keywords": [
+    "handoff",
+    "session",
+    "context"
+  ],
+  "types": "./types/index.d.ts"
 }

@@ -11,7 +11,7 @@ Load a handoff that an earlier session saved for this project, check it against 
 
 The user's arguments: $ARGUMENTS
 
-## Load it
+## 1. Load it
 
 - With no arguments, load the newest handoff:
 
@@ -24,19 +24,29 @@ The user's arguments: $ARGUMENTS
 
 When the script reports that nothing is saved or nothing matches, tell the user what it said and stop. When it reports several matches, show them and ask which one.
 
-## Check it against the repository
+## 2. Check it against the repository
 
-The handoff records the state when it was saved. Before acting on it, compare it with the present:
+The handoff records the state when it was saved, and its `## Done` section holds claims, not facts. Before acting on it:
 
-1. Compare `branch` and `commit` in its front matter with the current branch and `git log --oneline -5`.
-2. Run `git status` and compare with `uncommitted_changes`.
-3. Confirm that the files named under `## Files and commands` still exist.
+1. Run the script's `state` command and compare the branch, the worktree, the latest commit and the uncommitted changes with the handoff's front matter and its `## Current state`.
+2. Confirm that the files named under `## Files, commands and checks` still exist.
+3. Rerun the checks listed there and compare each result with the one the handoff expects.
 
-Tell the user about every difference in one short list. The repository is right where the two disagree.
+Where the repository and the handoff disagree, the repository is right.
 
-## Continue
+## 3. Read it back
 
-1. Tell the user in a few lines what you loaded: the title, the goal, the first next step, and any open questions.
-2. When an open question blocks the first next step, ask it before doing anything else.
-3. Otherwise start on item 1 of `## Next steps`, respecting `## Decisions and constraints`.
-4. Rerun the checks under `## Verification` before relying on their recorded results.
+Before changing anything, tell the user in a few lines:
+
+- the title and the goal
+- the current state, as you just confirmed it
+- the first next step
+- every difference you found between the handoff and the repository
+- the open questions
+
+## 4. Continue
+
+1. When an open question or a difference you found makes the first next step wrong or unsafe, ask the user before doing anything else.
+2. Otherwise start on item 1 of `## Next steps`, and only that item. Go on to the next when it is finished and checked.
+3. Follow `## User instructions and constraints` as if the user had just said them.
+4. Do not reopen a choice recorded under `## Decisions and dead ends`, and do not retry an approach it lists as dropped, unless you have evidence the earlier session did not have. Say so when you do.

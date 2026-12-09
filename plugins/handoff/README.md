@@ -2,34 +2,65 @@
 
 Hand work off from one Claude Code session to the next. `/handoff:save` writes a handoff in one fixed layout to one fixed place, and `/handoff:pickup` loads it in a new session. A script checks the layout and chooses the location, so every handoff looks the same and is found in the same place.
 
+## Install
+
+```
+/plugin install handoff --marketplace jorden-parker/claude-work-plugins
+```
+
 ## Commands
 
-| Command                 | What it does                                                               |
-| ----------------------- | -------------------------------------------------------------------------- |
-| `/handoff:save [focus]` | Write a handoff of this session and save it, centred on the focus if given |
-| `/handoff:pickup`       | Load this project's newest handoff, check it against the repository, go on |
-| `/handoff:pickup <id>`  | Load the handoff whose id contains `<id>`                                  |
-| `/handoff:pickup list`  | List this project's handoffs, newest first                                 |
+| Command                 | What it does                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `/handoff:save`         | Write a handoff of this session and save it. No arguments are needed                |
+| `/handoff:save <focus>` | The same, centred on the focus                                                      |
+| `/handoff:pickup`       | Pick a handoff of this project from a list, check it against the repository, go on |
+| `/handoff:pickup <id>`  | Load the handoff whose id contains `<id>`, with no list                             |
+| `/handoff:pickup list`  | Print this project's handoffs, newest first                                         |
+
+### The picker
+
+`/handoff:pickup` typed alone opens a list of the project's handoffs when there are two or more: the arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. With one handoff it loads that one. The picker needs a Claude Code version that loads hooks modules; where it cannot be shown, `/handoff:pickup` loads the newest handoff.
+
+## What a handoff records
+
+`/handoff:save` reads the repository's state, goes back over the whole session, and fills eight sections:
+
+| Section                           | What it holds                                                                               |
+| --------------------------------- | ------------------------------------------------------------------------------------------- |
+| Goal                              | The user's request in their own words, and what done looks like                             |
+| Current state                     | Whether it builds and the checks pass, what was in flight, what is uncommitted              |
+| Done                              | Each finished item with its evidence, or the words "not verified"                           |
+| Next steps                        | A numbered list; item 1 can be started without a question                                   |
+| User instructions and constraints | The user's corrections, preferences and standing rules, quoted word for word                |
+| Decisions and dead ends           | Each choice with its reason and who made it, and each approach dropped with what went wrong |
+| Files, commands and checks        | Files touched or read, and each command exactly as run with the result to expect            |
+| Open questions                    | What is blocked on the user, and each assumption made in place of an answer                 |
+
+`/handoff:pickup` treats the Done section as claims: it compares the handoff with the repository, reruns the listed checks, reads the handoff back to the user, and then starts on the first next step only.
 
 ## Where handoffs are saved
 
 ```
-~/.local/share/claude-handoffs/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/.claude/handoffs/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
 ```
 
-- `<project>` is the name of the repository's main folder. A worktree files under its repository, not under the worktree's folder. Outside a repository it is the name of the current folder.
-- Set `CLAUDE_HANDOFFS_DIR` to keep handoffs somewhere else. `XDG_DATA_HOME` is respected when it is set.
+- `<project>` is the name of the repository's main folder. A worktree files under its repository, not under the worktree's folder, and the front matter records which worktree and branch the handoff came from. Outside a repository it is the name of the current folder.
+- A bare repository kept in a hidden folder, such as `~/src/acme-api/.bare` with its worktrees beside it, files under the folder that holds it: `acme-api`.
+- Set `CLAUDE_HANDOFFS_DIR` to keep handoffs somewhere else. `CLAUDE_CONFIG_DIR` is respected when it is set.
 - Handoffs are never written inside a repository.
+- Version 0.1.0 saved to `~/.local/share/claude-handoffs/`. Move its project folders into `~/.claude/handoffs/` to keep using them.
 
 ## Layout
 
-The model writes the title and the seven sections. The script adds the front matter from the repository's state.
+The model writes the title and the eight sections. The script adds the front matter from the repository's state.
 
 ```markdown
 ---
 title: "Fix login redirect loop"
 project: acme-api
 branch: main
+worktree: acme-api
 commit: 3f9c2ab
 uncommitted_changes: true
 created: 2026-12-09T14:32:07+0000
@@ -40,15 +71,17 @@ cwd: /Users/me/src/acme-api
 
 ## Goal
 
+## Current state
+
 ## Done
 
 ## Next steps
 
-## Files and commands
+## User instructions and constraints
 
-## Decisions and constraints
+## Decisions and dead ends
 
-## Verification
+## Files, commands and checks
 
 ## Open questions
 ```
@@ -73,6 +106,7 @@ Headings inside code fences are ignored.
 `scripts/handoff.sh` needs only `bash` and `git`, and can be run by hand:
 
 ```
+scripts/handoff.sh state
 scripts/handoff.sh save < handoff.md
 scripts/handoff.sh list
 scripts/handoff.sh show [id]
@@ -83,4 +117,7 @@ scripts/handoff.sh template
 
 ```
 bash tests/handoff.test.sh
+claude plugin test .
 ```
+
+The first covers the script. The second covers the picker in `hooks/register.tsx`.
