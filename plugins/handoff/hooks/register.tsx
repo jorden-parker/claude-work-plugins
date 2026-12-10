@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { SavedHandoff } from '../types'
 
@@ -8,9 +8,12 @@ const PICKER_PANE = 'handoff-picker'
 const PICKER_TITLE = 'Pick up a handoff'
 const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
 const NOTHING_PICKED_TEXT = 'No handoff picked.'
+const DOCTOR_ARGUMENT = 'doctor'
 const LISTED_HANDOFF_PATTERN = /^(\S+) {2}(\S+) {2}(.*)$/
 const HOTKEYS = '123456789'
 const MAX_PICKER_ROWS = 14
+const REFERENCE_TOKEN = '#handoff:'
+const REFERENCE_PATTERN = /#handoff:([a-z0-9-]+)/g
 
 const savedHandoffs = atom(
   { plugin: 'handoff', key: 'savedHandoffs' } as const,
@@ -30,17 +33,81 @@ const parseListedHandoffs = (listOutput: string): SavedHandoff[] =>
 const describeSavedAt = (handoffId: string): string =>
   `${handoffId.slice(0, 10)} ${handoffId.slice(11, 13)}:${handoffId.slice(13, 15)}`
 
+const runHandoffScript = ($: EngineInterface, ...scriptArguments: string[]) =>
+  $.process.run([`${$.plugin.root}/scripts/handoff.sh`, ...scriptArguments])
+
+const listSavedHandoffs = async ($: EngineInterface): Promise<SavedHandoff[]> => {
+  const listed = await runHandoffScript($, 'list')
+
+  return listed.exitCode === 0 ? parseListedHandoffs(listed.stdout) : []
+}
+
+const idTypedSoFar = (token: string): string | undefined => {
+  if (token.startsWith(REFERENCE_TOKEN)) {
+    return token.slice(REFERENCE_TOKEN.length)
+  }
+
+  return REFERENCE_TOKEN.startsWith(token) ? '' : undefined
+}
+
+const loadAsReference = async ($: EngineInterface, handoffId: string): Promise<string> => {
+  const shown = await runHandoffScript($, 'show', handoffId)
+
+  return shown.exitCode === 0
+    ? `The user's message names this saved handoff as ${REFERENCE_TOKEN}${handoffId}. It is reference only: answer from it, and do not pick it up or continue its work unless the user asks. It records the state when it was saved.\n\n${shown.stdout}`
+    : `${REFERENCE_TOKEN}${handoffId} could not be loaded. Tell the user what the handoff script said:\n${shown.stderr}`
+}
+
 export const register: Register = on => {
+  on('prompt.submit', async ($, e, next) => {
+    const referencedIds = [
+      ...new Set(Array.from(e.text.matchAll(REFERENCE_PATTERN), ([, id = '']) => id)),
+    ]
+
+    if (referencedIds.length === 0) {
+      return next(e)
+    }
+
+    const references = await Promise.all(referencedIds.map(id => loadAsReference($, id)))
+
+    return next({ ...e, context: [...(e.context ?? []), ...references] })
+  })
+
+  on('prompt.autocomplete', { token: /^#/ }, async ($, e, next) => {
+    const typedId = idTypedSoFar(e.token)
+
+    if (typedId === undefined) {
+      return next(e)
+    }
+
+    const [beneath, handoffs] = await Promise.all([next(e), listSavedHandoffs($)])
+
+    return {
+      suggestions: [
+        ...beneath.suggestions,
+        ...handoffs
+          .filter(handoff => handoff.id.includes(typedId))
+          .map(handoff => ({
+            text: `${REFERENCE_TOKEN}${handoff.id}`,
+            label: handoff.title,
+            description: `${describeSavedAt(handoff.id)} ${handoff.branch}`,
+          })),
+      ],
+    }
+  })
+
   on('command.run', { command: PICKUP_COMMAND }, async ($, e, next) => {
+    if (e.args.trim() === DOCTOR_ARGUMENT) {
+      const diagnosed = await runHandoffScript($, DOCTOR_ARGUMENT)
+
+      return { text: diagnosed.stdout + diagnosed.stderr, isTextDisplayOnly: true }
+    }
+
     if (e.args.trim() !== '') {
       return next(e)
     }
 
-    const listed = await $.process.run([
-      `${$.plugin.root}/scripts/handoff.sh`,
-      'list',
-    ])
-    const handoffs = listed.exitCode === 0 ? parseListedHandoffs(listed.stdout) : []
+    const handoffs = await listSavedHandoffs($)
 
     if (handoffs.length < 2) {
       return next(e)

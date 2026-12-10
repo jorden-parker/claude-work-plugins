@@ -509,6 +509,27 @@ test_state_outside_a_repository_says_so() {
   assert_contains "$handoff_output" "Not a git repository" "message"
 }
 
+test_doctor_in_a_worktree_reports_the_parent_project_and_its_handoffs() {
+  write_stored_handoff "2026-01-01-090000-older-work" "Older work"
+  write_stored_handoff "2026-03-05-101500-newer-work" "Newer work"
+  local installed_copy="$sandbox_dir/home/.claude/plugins/cache/market/handoff/0.1.0/scripts/handoff.sh"
+  mkdir -p "$(dirname "$installed_copy")"
+  touch "$installed_copy"
+  run_git worktree add -q "$sandbox_dir/acme-api-feature" -b feature
+  cd "$sandbox_dir/acme-api-feature" || exit 1
+  handoff_output="$(env -u CLAUDE_CONFIG_DIR HOME="$sandbox_dir/home" "$HANDOFF_SCRIPT" doctor 2>&1)"
+  handoff_exit_code=$?
+  assert_equals 0 "$handoff_exit_code" "exit code"
+  assert_contains "$handoff_output" "Script: $HANDOFF_SCRIPT" "script path"
+  assert_matches "$handoff_output" "Plugin version: [0-9]+\.[0-9]+\.[0-9]+" "plugin version"
+  assert_contains "$handoff_output" "Worktree root: $sandbox_dir/acme-api-feature" "worktree root"
+  assert_contains "$handoff_output" "Git common dir: $repository_dir/.git" "git common dir"
+  assert_contains "$handoff_output" "Project: acme-api" "project name"
+  assert_contains "$handoff_output" "Handoffs dir: $CLAUDE_HANDOFFS_DIR/acme-api" "handoffs dir"
+  assert_contains "$handoff_output" "$installed_copy" "installed copy"
+  assert_contains "$handoff_output" "2026-03-05-101500-newer-work  main  Newer work" "listed handoff"
+}
+
 test_unknown_command_prints_usage() {
   run_handoff frobnicate
   assert_equals 2 "$handoff_exit_code" "exit code"

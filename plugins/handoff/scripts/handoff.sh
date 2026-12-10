@@ -51,6 +51,7 @@ Usage: handoff.sh <command>
   list        list this project's handoffs, newest first
   show [id]   print the newest handoff, or the one whose id contains [id]
   template    print the layout every handoff must follow
+  doctor      print where this script looks for handoffs and why, to debug an empty list
 USAGE
 }
 
@@ -478,6 +479,30 @@ print_repository_state() {
   { git diff --stat HEAD 2>/dev/null || true; } | sed -n "1,${MAX_STATE_LIST_LINES}p"
 }
 
+print_diagnosis() {
+  local script_path plugin_dir plugin_version installed_plugins_dir
+  script_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+  plugin_dir="$(dirname "$(dirname "$script_path")")"
+  plugin_version="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$plugin_dir/.claude-plugin/plugin.json" 2>/dev/null | head -1)"
+  installed_plugins_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+
+  printf 'Script: %s\n' "$script_path"
+  printf 'Plugin version: %s\n' "${plugin_version:-unknown}"
+  printf 'Working directory: %s\n' "$(pwd -P)"
+  if is_inside_git_repository; then
+    printf 'Worktree root: %s\n' "$(cd "$(git rev-parse --show-toplevel)" && pwd -P)"
+    printf 'Git common dir: %s\n' "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+  else
+    printf 'Worktree root: not a git repository\n'
+  fi
+  printf 'Project: %s\n' "$(resolve_project_name)"
+  printf 'Handoffs dir: %s\n' "$(project_handoffs_dir)"
+  printf '\nInstalled copies of this script under %s:\n' "$installed_plugins_dir"
+  find "$installed_plugins_dir" -name handoff.sh -path '*/handoff/*/handoff.sh' 2>/dev/null || true
+  printf '\nList output:\n'
+  list_handoffs
+}
+
 command_name="${1:-}"
 case "$command_name" in
   state) print_repository_state ;;
@@ -485,6 +510,7 @@ case "$command_name" in
   list) list_handoffs ;;
   show) show_handoff "${2:-}" ;;
   template) print_template ;;
+  doctor) print_diagnosis ;;
   *)
     print_usage >&2
     exit 2

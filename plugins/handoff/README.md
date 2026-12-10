@@ -17,10 +17,16 @@ Hand work off from one Claude Code session to the next. `/handoff:save` writes a
 | `/handoff:pickup`       | Pick a handoff of this project from a list, check it against the repository, go on |
 | `/handoff:pickup <id>`  | Load the handoff whose id contains `<id>`, with no list                             |
 | `/handoff:pickup list`  | Print this project's handoffs, newest first                                         |
+| `/handoff:pickup doctor` | Print the script's path and version, the worktree, the project name, the handoffs folder, every installed copy and the list: for when the list comes up empty |
+| `#handoff:<id>`         | Typed anywhere in a message: attach that handoff as reference, without picking it up |
 
 ### The picker
 
-`/handoff:pickup` typed alone opens a list of the project's handoffs when there are two or more: the arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. With one handoff it loads that one. The picker needs a Claude Code version that loads hooks modules; where it cannot be shown, `/handoff:pickup` loads the newest handoff.
+`/handoff:pickup` typed alone opens a list of the project's handoffs when there are two or more: the arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. With one handoff it loads that one. The picker needs a Claude Code version that loads hooks modules; where it cannot be shown, `/handoff:pickup` loads the newest handoff. The same hooks module answers `/handoff:pickup doctor` itself, without starting a turn; without it, Claude runs the script and shows its output.
+
+### Referring to a handoff
+
+Write `#handoff:<id>` anywhere in a message, with the id or part of one, to have Claude read that handoff beside the message: `Does #handoff:login-redirect say why we dropped the cookie approach?`. The handoff is reference only: nothing is checked against the repository and none of its next steps are started. Typing `#` or `#handoff:` lists the project's handoffs to complete the id from. A message can name several handoffs. Like the picker, this needs a Claude Code version that loads hooks modules; without one the token stays plain text.
 
 ## What a handoff records
 
@@ -120,4 +126,4 @@ bash tests/handoff.test.sh
 claude plugin test .
 ```
 
-The first covers the script. The second covers the picker in `hooks/register.tsx`.
+The first covers the script. The second covers the picker and the `#handoff:` references in `hooks/register.tsx`.

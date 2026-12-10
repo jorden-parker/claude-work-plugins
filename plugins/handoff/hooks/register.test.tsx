@@ -1,4 +1,6 @@
+import type { PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 
 const NEWER_ID = '2026-03-05-101500-newer-work'
 const OLDER_ID = '2026-01-01-090000-older-work'
@@ -139,6 +141,28 @@ test('a picker closed without a pick runs nothing', async ($, on) => {
   expect(answer.isTextDisplayOnly).toBe(true)
 })
 
+test('typed with doctor, pickup prints the diagnosis and starts no turn', async ($, on) => {
+  let hasSkillRun = false
+  let argvRun: readonly string[] = []
+  on('process.run', (_, e) => {
+    argvRun = e.argv
+
+    return listedBy('Project: acme-api\n')()
+  })
+  on('command.run', () => {
+    hasSkillRun = true
+
+    return { text: 'skill ran' }
+  })
+
+  const answer = await $.command.run(typedPickup('doctor'))
+
+  expect(hasSkillRun).toBe(false)
+  expect(argvRun.at(-1)).toBe('doctor')
+  expect(answer.text).toBe('Project: acme-api\n')
+  expect(answer.isTextDisplayOnly).toBe(true)
+})
+
 test('where no surface shows a pane, pickup runs as typed', async ($, on) => {
   let argsTheSkillReceived: string | undefined
   on('process.run', listedBy(TWO_HANDOFFS_LISTED))
@@ -200,4 +224,148 @@ test('the picker draws a row for each handoff, and a press closes it with that i
     expect(closedPanes.pop()).toEqual({ id: 'handoff-picker', value: OLDER_ID })
     await ui.unmount()
   }
+})
+
+const OLDER_HANDOFF_SHOWN = [
+  `File: /store/acme-api/${OLDER_ID}.md`,
+  '',
+  '# Older work',
+  '',
+  '## Decisions and dead ends',
+  '',
+  '- Cache by tenant, chosen by the user.',
+  '',
+].join('\n')
+const NO_MATCH_REPORTED =
+  'No handoff of acme-api matches missing. Run the list command to see the ids.\n'
+
+const typedPrompt = (text: string) => ({
+  text,
+  wait: false,
+  origin: { kind: 'composer' as const },
+})
+
+type AutocompleteCall = (e: PromptAutocompleteInput) => Promise<PromptAutocompleteResult>
+
+const suggestionsWhileTyping = async ($: Engine, token: string) => {
+  const prompt = $.prompt as unknown as { autocomplete: AutocompleteCall }
+  const { suggestions } = await prompt.autocomplete({
+    text: `compare with ${token}`,
+    cursor: 'compare with '.length + token.length,
+    token,
+    start: 'compare with '.length,
+  })
+
+  return suggestions
+}
+
+const exitedWith = (exitCode: number, stdout: string, stderr: string) => ({
+  value: {
+    exitCode,
+    stdout,
+    stderr,
+    isStdoutTruncated: false,
+    isStderrTruncated: false,
+  },
+})
+
+test('a message that names a handoff carries it as reference, its text as typed', async ($, on) => {
+  const scriptArguments: (readonly string[])[] = []
+  let promptThatEntered: { text: string; context?: readonly string[] } | undefined
+  on('process.run', (_, e) => {
+    scriptArguments.push(e.argv.slice(1))
+
+    return exitedWith(0, OLDER_HANDOFF_SHOWN, '')
+  })
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.prompt.submit(
+    typedPrompt('What did #handoff:older decide? Does #handoff:older still hold?'),
+  )
+
+  expect(scriptArguments).toEqual([['show', 'older']])
+  expect(promptThatEntered?.text).toBe(
+    'What did #handoff:older decide? Does #handoff:older still hold?',
+  )
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('Cache by tenant')
+  expect(promptThatEntered?.context?.[0]).toContain(`/store/acme-api/${OLDER_ID}.md`)
+  expect(promptThatEntered?.context?.[0]).toContain('reference only')
+})
+
+test('a message that names no handoff enters as typed and reads nothing', async ($, on) => {
+  let scriptRunCount = 0
+  let promptThatEntered: { text: string; context?: readonly string[] } | undefined
+  on('process.run', () => {
+    scriptRunCount += 1
+
+    return exitedWith(0, OLDER_HANDOFF_SHOWN, '')
+  })
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.prompt.submit(typedPrompt('Run /handoff:pickup after the #handoff meeting'))
+
+  expect(scriptRunCount).toBe(0)
+  expect(promptThatEntered?.context).toBeUndefined()
+})
+
+test('a named handoff that cannot be loaded carries what the script said', async ($, on) => {
+  let promptThatEntered: { text: string; context?: readonly string[] } | undefined
+  on('process.run', () => exitedWith(1, '', NO_MATCH_REPORTED))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.prompt.submit(typedPrompt('See #handoff:missing'))
+
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('#handoff:missing')
+  expect(promptThatEntered?.context?.[0]).toContain('No handoff of acme-api matches missing')
+})
+
+test('typing the handoff token lists the handoffs, narrowed by the id typed so far', async ($, on) => {
+  on('process.run', listedBy(TWO_HANDOFFS_LISTED))
+  on('prompt.autocomplete', () => ({ suggestions: [] }))
+
+  const whileTypingTheToken = await suggestionsWhileTyping($, '#hand')
+  const withPartOfAnId = await suggestionsWhileTyping($, '#handoff:older')
+
+  expect(whileTypingTheToken).toEqual([
+    {
+      text: `#handoff:${NEWER_ID}`,
+      label: 'Newer work',
+      description: '2026-03-05 10:15 main',
+    },
+    {
+      text: `#handoff:${OLDER_ID}`,
+      label: 'Older work',
+      description: '2026-01-01 09:00 feature/login',
+    },
+  ])
+  expect(withPartOfAnId.map(suggestion => suggestion.text)).toEqual([
+    `#handoff:${OLDER_ID}`,
+  ])
+})
+
+test('another token starting with # lists no handoffs', async ($, on) => {
+  let scriptRunCount = 0
+  on('process.run', () => {
+    scriptRunCount += 1
+
+    return exitedWith(0, TWO_HANDOFFS_LISTED, '')
+  })
+  on('prompt.autocomplete', () => ({ suggestions: [] }))
+
+  expect(await suggestionsWhileTyping($, '#123')).toEqual([])
+  expect(scriptRunCount).toBe(0)
 })

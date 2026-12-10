@@ -1,7 +1,7 @@
 ---
 name: pickup
 description: Load a saved handoff of this project and continue the work it describes. Use when the user asks to pick up a handoff, to continue from a previous session, or to list this project's handoffs.
-argument-hint: "[id | list]"
+argument-hint: "[id | list | doctor]"
 allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh" *)
 ---
 
@@ -20,6 +20,7 @@ The user's arguments: $ARGUMENTS
   ```
 
 - When the arguments are `list`, run the script with `list`, show the user its output, and stop.
+- When the arguments are `doctor`, run the script with `doctor`, show the user its whole output in a code block, and stop.
 - Otherwise the first word is an id, or part of one. Pass it to `show`. Treat any words after it as extra instructions from the user.
 
 When the script reports that nothing is saved or nothing matches, tell the user what it said and stop. When it reports several matches, show them and ask which one.
