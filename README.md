@@ -17,11 +17,14 @@ On an older version, add the marketplace first:
 /plugin install handoff@claude-work-plugins
 ```
 
+To bring every marketplace and plugin up to date on a machine, install `plugin-sync` the same way and run `/plugin-sync:update`.
+
 ## Plugins
 
 | Plugin                       | What it does                                                                                                                              |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [handoff](plugins/handoff/) | Hand work off between sessions: `/handoff:save` writes a handoff in one fixed layout to one fixed place, and `/handoff:pickup` loads it |
+| [plugin-sync](plugins/plugin-sync/) | `/plugin-sync:update` updates every marketplace, then every installed plugin |
 
 ## Layout of this repository
 
@@ -42,6 +45,9 @@ bash plugins/handoff/tests/handoff.test.sh
 claude plugin test plugins/handoff
 claude plugin validate .
 claude plugin validate plugins/handoff
+bash plugins/plugin-sync/tests/plugin-sync.test.sh
+claude plugin test plugins/plugin-sync
+claude plugin validate plugins/plugin-sync
 ```
 
 ## Licence
