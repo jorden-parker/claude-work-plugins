@@ -369,3 +369,17 @@ test('another token starting with # lists no handoffs', async ($, on) => {
   expect(await suggestionsWhileTyping($, '#123')).toEqual([])
   expect(scriptRunCount).toBe(0)
 })
+
+test('handoff rows come before rows another plugin adds for #', async ($, on) => {
+  const otherPluginRow = { text: '#other', label: 'Another plugin' }
+  on('process.run', listedBy(TWO_HANDOFFS_LISTED))
+  on('prompt.autocomplete', () => ({ suggestions: [otherPluginRow] }))
+
+  const suggestions = await suggestionsWhileTyping($, '#')
+
+  expect(suggestions.map(suggestion => suggestion.text)).toEqual([
+    `#handoff:${NEWER_ID}`,
+    `#handoff:${OLDER_ID}`,
+    '#other',
+  ])
+})

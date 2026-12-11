@@ -1,6 +1,6 @@
 {
   "name": "handoff",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Hand work off between sessions: /handoff:save writes a handoff in one fixed layout to one fixed place, and /handoff:pickup loads it in a new session",
   "author": {
     "name": "Jorden Parker"

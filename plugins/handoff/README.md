@@ -26,7 +26,7 @@ Hand work off from one Claude Code session to the next. `/handoff:save` writes a
 
 ### Referring to a handoff
 
-Write `#handoff:<id>` anywhere in a message, with the id or part of one, to have Claude read that handoff beside the message: `Does #handoff:login-redirect say why we dropped the cookie approach?`. The handoff is reference only: nothing is checked against the repository and none of its next steps are started. Typing `#` or `#handoff:` lists the project's handoffs to complete the id from. A message can name several handoffs. Like the picker, this needs a Claude Code version that loads hooks modules; without one the token stays plain text.
+Write `#handoff:<id>` anywhere in a message, with the id or part of one, to have Claude read that handoff beside the message: `Does #handoff:login-redirect say why we dropped the cookie approach?`. The handoff is reference only: nothing is checked against the repository and none of its next steps are started. Typing `#` or `#handoff:` lists the project's handoffs to complete the id from, above any rows other plugins add for `#`. The typeahead shows five rows at a time: press ↓ for more, or type part of the id to narrow it. A message can name several handoffs. Like the picker, this needs a Claude Code version that loads hooks modules; without one the token stays plain text.
 
 ## What a handoff records
 

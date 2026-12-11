@@ -84,7 +84,6 @@ export const register: Register = on => {
 
     return {
       suggestions: [
-        ...beneath.suggestions,
         ...handoffs
           .filter(handoff => handoff.id.includes(typedId))
           .map(handoff => ({
@@ -92,6 +91,7 @@ export const register: Register = on => {
             label: handoff.title,
             description: `${describeSavedAt(handoff.id)} ${handoff.branch}`,
           })),
+        ...beneath.suggestions,
       ],
     }
   })
