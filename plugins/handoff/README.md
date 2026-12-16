@@ -30,18 +30,20 @@ Write `#handoff:<id>` anywhere in a message, with the id or part of one, to have
 
 ## What a handoff records
 
-`/handoff:save` reads the repository's state, goes back over the whole session, and fills eight sections:
+`/handoff:save` reads the repository's state, goes back over the whole session, and fills eight sections with what the remaining work needs:
 
-| Section                           | What it holds                                                                               |
-| --------------------------------- | ------------------------------------------------------------------------------------------- |
-| Goal                              | The user's request in their own words, and what done looks like                             |
-| Current state                     | Whether it builds and the checks pass, what was in flight, what is uncommitted              |
-| Done                              | Each finished item with its evidence, or the words "not verified"                           |
-| Next steps                        | A numbered list; item 1 can be started without a question                                   |
-| User instructions and constraints | The user's corrections, preferences and standing rules, quoted word for word                |
-| Decisions and dead ends           | Each choice with its reason and who made it, and each approach dropped with what went wrong |
-| Files, commands and checks        | Files touched or read, and each command exactly as run with the result to expect            |
-| Open questions                    | What is blocked on the user, and each assumption made in place of an answer                 |
+| Section                           | What it holds                                                                                                  |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Goal                              | The user's request in their own words and what done looks like, in two or three sentences                      |
+| Current state                     | Whether it builds and the checks pass, what was in flight, what is uncommitted                                 |
+| Done                              | Only the finished items a next step builds on or could repeat, each with its check or the words "not verified" |
+| Next steps                        | A numbered list; item 1 can be started without a question, later items take one line each                      |
+| User instructions and constraints | The user's corrections, preferences and standing rules that still apply, quoted word for word                  |
+| Decisions and dead ends           | Each choice the next session could reopen, and each dropped approach it could retry                            |
+| Files, commands and checks        | Files a next step opens or changes, and each build, run or test command with the result to expect              |
+| Open questions                    | What is blocked on the user, and each assumption made in place of an answer                                    |
+
+A handoff is a briefing for the remaining work, not a record of the session. It leaves out what the next session is given anyway (`CLAUDE.md`, `AGENTS.md`, the code, `git log`), requests that were carried out and leave nothing more to follow, finished work no next step touches, files read only for background, and anything already said in another section. What stays is kept exact: paths, commands, error messages and the user's words are not shortened.
 
 `/handoff:pickup` treats the Done section as claims: it compares the handoff with the repository, reruns the listed checks, reads the handoff back to the user, and then starts on the first next step only.
 

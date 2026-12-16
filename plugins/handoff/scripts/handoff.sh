@@ -12,13 +12,13 @@ SECTION_NAMES=(
   "Open questions"
 )
 SECTION_GUIDANCE=(
-  "<The user's request in their own words, why it matters, and what done looks like.>"
+  "<The user's request in their own words and what done looks like, in two or three sentences.>"
   "<Bullets: whether it builds and the checks pass, what was in flight at the stop, what is uncommitted.>"
-  "<Bullets: each finished item with its evidence, the command and its result, or the words not verified.>"
-  "<Numbered list in order. Item 1 names the file, the command and the result to expect. Add if X, then Y for known risks.>"
-  "<Bullets: the user's corrections, preferences and standing rules, quoted word for word.>"
-  "<Bullets: each choice with its reason and who made it, and each approach dropped with what went wrong.>"
-  "<Bullets: each file touched or read with its role, and each command exactly as run with the result to expect.>"
+  "<Bullets: only the finished items a next step builds on or could repeat, one line each, with the check that proved it or the words not verified.>"
+  "<Numbered list in order. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>"
+  "<Bullets: the user's corrections, preferences and standing rules that still apply to the remaining work, quoted word for word.>"
+  "<Bullets: each choice the next session could reopen, with its reason and who made it, and each dropped approach it could retry, with what went wrong.>"
+  "<Bullets: each file a next step opens or changes with its role, and each command that builds, runs or tests the work, exactly as run, with the result to expect.>"
   "<Bullets: what is blocked on the user, and each assumption made in place of an answer.>"
 )
 SECTION_COUNT=${#SECTION_NAMES[@]}
