@@ -1,25 +1,31 @@
-import { Fragment, useId, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 
 import { Checkbox } from '@/components/ui/checkbox'
 import { parseBlocks, type Block, type ListItem } from '@/lib/parse-markdown'
 
-const CODE_SPAN_PATTERN = /(`[^`\n]+`)/
 const INLINE_PATTERN =
-  /\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<]+?)(?=[.,;:!?)]*(?:\s|$))/g
+  /`([^`\n]+)`|\*\*((?:`[^`\n]+`|[^`])+?)\*\*|(?<!\w)__((?:`[^`\n]+`|[^`])+?)__(?!\w)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<]+?)(?=[.,;:!?)]*(?:\s|$))/g
 
 const linkClass = 'font-medium text-ds-blue-900 underline-offset-4 hover:underline'
 
-const renderPlainInline = (text: string): ReactNode[] => {
+const renderInline = (text: string): ReactNode[] => {
   const nodes: ReactNode[] = []
   let lastEnd = 0
 
   for (const match of text.matchAll(INLINE_PATTERN)) {
-    const [whole, boldText, linkText, linkUrl, before, bareUrl] = match
+    const [whole, codeText, starBoldText, underscoreBoldText, linkText, linkUrl, before, bareUrl] = match
+    const boldText = starBoldText ?? underscoreBoldText
     const start = match.index
 
     nodes.push(text.slice(lastEnd, start))
-    if (boldText !== undefined) {
-      nodes.push(<strong key={start} className="font-semibold">{renderPlainInline(boldText)}</strong>)
+    if (codeText !== undefined) {
+      nodes.push(
+        <code key={start} className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em]">
+          {codeText}
+        </code>,
+      )
+    } else if (boldText !== undefined) {
+      nodes.push(<strong key={start} className="font-semibold">{renderInline(boldText)}</strong>)
     } else if (linkText !== undefined) {
       nodes.push(<a key={start} href={linkUrl} rel="noreferrer" className={linkClass}>{linkText}</a>)
     } else {
@@ -31,17 +37,6 @@ const renderPlainInline = (text: string): ReactNode[] => {
 
   return nodes.filter(node => node !== '')
 }
-
-const renderInline = (text: string): ReactNode =>
-  text.split(CODE_SPAN_PATTERN).map((part, position) =>
-    CODE_SPAN_PATTERN.test(part) ? (
-      <code key={position} className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em]">
-        {part.slice(1, -1)}
-      </code>
-    ) : (
-      <Fragment key={position}>{renderPlainInline(part)}</Fragment>
-    ),
-  )
 
 const DEPTH_INDENTS = ['', 'ml-6', 'ml-12', 'ml-18', 'ml-24']
 

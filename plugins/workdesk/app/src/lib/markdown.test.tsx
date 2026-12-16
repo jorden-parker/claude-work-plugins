@@ -41,6 +41,18 @@ test('document text is drawn as text, and markdown as markup', () => {
   expect(container.querySelector('blockquote')?.textContent).toBe('A quote')
 })
 
+test('bold works around code, with a star inside and with underscores', () => {
+  const { container } = render(
+    <Markdown text={'**Run `npm test`** first, **a*b** next, __under__ then `**not bold**` and snake_case_name.'} />,
+  )
+  const boldTexts = [...container.querySelectorAll('strong')].map(strong => strong.textContent)
+
+  expect(boldTexts).toEqual(['Run npm test', 'a*b', 'under'])
+  expect(container.querySelector('strong code')?.textContent).toBe('npm test')
+  expect(screen.getByText('**not bold**').tagName).toBe('CODE')
+  expect(container.textContent).toContain('snake_case_name')
+})
+
 test('tasks are numbered in order, nested ones included and code left out', () => {
   const blocks = parseBlocks('- [ ] One\n  - [x] Two\n- Plain\n\n```\n- [ ] not a task\n```\n\n1. [X] Three')
   const tasks = blocks.flatMap(block => (block.type === 'list' ? block.items : [])).flatMap(item => item.task ?? [])
