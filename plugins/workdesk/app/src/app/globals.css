@@ -1,8 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "geist/css/sans.css";
-@import "geist/css/mono.css";
 
 @custom-variant dark (@media (prefers-color-scheme: dark));
 
@@ -141,5 +139,93 @@
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    scale: 0.6;
+  }
+}
+@keyframes slide-x {
+  from {
+    translate: var(--slide-offset);
+  }
+}
+
+@utility reveal {
+  animation: rise-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@utility reveal-late {
+  animation: fade-in 200ms ease-out 200ms both;
+}
+@utility pop-in {
+  animation: pop-in 180ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@utility site-header {
+  view-transition-name: site-header;
+}
+
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-group(site-header) {
+  animation: none;
+  z-index: 100;
+}
+::view-transition-old(site-header) {
+  display: none;
+}
+::view-transition-new(site-header) {
+  animation: none;
+}
+::view-transition-old(.nav-forward),
+::view-transition-old(.nav-back) {
+  animation:
+    110ms ease-in both fade-in reverse,
+    260ms cubic-bezier(0.22, 1, 0.36, 1) both slide-x reverse;
+}
+::view-transition-new(.nav-forward),
+::view-transition-new(.nav-back) {
+  animation:
+    180ms ease-out 90ms both fade-in,
+    260ms cubic-bezier(0.22, 1, 0.36, 1) both slide-x;
+}
+::view-transition-old(.nav-forward),
+::view-transition-new(.nav-back) {
+  --slide-offset: -24px;
+}
+::view-transition-new(.nav-forward),
+::view-transition-old(.nav-back) {
+  --slide-offset: 24px;
+}
+::view-transition-group(index-list),
+::view-transition-old(index-list),
+::view-transition-new(index-list) {
+  animation-duration: 180ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after,
+  ::view-transition-old(*),
+  ::view-transition-new(*),
+  ::view-transition-group(*) {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    transition-duration: 0s !important;
   }
 }

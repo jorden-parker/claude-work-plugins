@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 
 import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
+import { cn } from '@/lib/utils'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const CODE_FENCE_PATTERN = /^\s*(```|~~~)/
@@ -92,7 +93,7 @@ export const Markdown = ({ text, onTick }: MarkdownProps) => {
               onCheckedChange={isChecked => onTick?.(task.number, isChecked === true)}
               className="mt-[0.2rem]"
             />
-            <label htmlFor={id} className={task.isDone ? 'text-muted-foreground line-through decoration-1' : undefined}>
+            <label htmlFor={id} className={cn('transition-colors duration-300', task.isDone && 'text-muted-foreground line-through decoration-1')}>
               {parts.filter(child => !isNestedList(child))}
             </label>
           </div>

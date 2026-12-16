@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -47,16 +48,12 @@ const POLL_INTERVAL_MS = 100
 const MAX_POLLS = 50
 const PAGE_PATH_PATTERN = /^\/(?!\/)[A-Za-z0-9._~/?=&%-]*$/
 const WEB_DIR = join(PLUGIN_DIR, 'web')
-const ASSET_CONTENT_TYPES = {
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
-}
-const ASSET_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
+const WEB_FILE_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
+const INLINE_SCRIPT_PATTERN = /<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g
 const MAX_TICK_BODY_BYTES = 1024
+const CONTENT_SECURITY_POLICY = "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 const SECURITY_HEADERS = {
-  'Content-Security-Policy': "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': CONTENT_SECURITY_POLICY,
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
@@ -64,6 +61,14 @@ const SECURITY_HEADERS = {
 const HTML = 'text/html; charset=utf-8'
 const PLAIN_TEXT = 'text/plain; charset=utf-8'
 const JSON_TYPE = 'application/json; charset=utf-8'
+const WEB_FILE_CONTENT_TYPES = {
+  '.css': 'text/css; charset=utf-8',
+  '.html': HTML,
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.txt': PLAIN_TEXT,
+  '.woff2': 'font/woff2',
+}
 const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
@@ -291,29 +296,59 @@ const parseAddress = (requestUrl, port) => {
   }
 }
 
-const assetOf = name => {
-  const extension = extname(name)
+const hashOfScript = script => `'sha256-${createHash('sha256').update(script).digest('base64')}'`
 
-  return ASSET_NAME_PATTERN.test(name) && Object.hasOwn(ASSET_CONTENT_TYPES, extension)
-    ? { contentType: ASSET_CONTENT_TYPES[extension], path: join(WEB_DIR, 'assets', name) }
-    : undefined
+const webPage = (name, status = 200) => {
+  const body = readFileSync(join(WEB_DIR, name), 'utf8')
+  const scriptHashes = [...body.matchAll(INLINE_SCRIPT_PATTERN)].map(([, script]) => hashOfScript(script))
+
+  return {
+    status,
+    contentType: HTML,
+    body,
+    headers: { 'Content-Security-Policy': [CONTENT_SECURITY_POLICY, `script-src ${["'self'", ...scriptHashes].join(' ')}`].join('; ') },
+  }
 }
 
-const webAppShell = status => ({ status, contentType: HTML, body: readFileSync(join(WEB_DIR, 'index.html')) })
-const asJson = (status, data) => ({ status, contentType: JSON_TYPE, body: JSON.stringify(data) })
-const notFound = area => (area === 'api' ? asJson(404, { error: 'Nothing is saved at this address.' }) : webAppShell(404))
+const webFileOf = segments => {
+  const path = join(WEB_DIR, ...segments)
+  const extension = extname(path)
+  const isWebFile =
+    segments.every(segment => WEB_FILE_NAME_PATTERN.test(segment)) &&
+    Object.hasOwn(WEB_FILE_CONTENT_TYPES, extension) &&
+    statSync(path, { throwIfNoEntry: false })?.isFile() === true
 
-const routeRead = ({ pathname, segments }) => {
+  if (!isWebFile) {
+    return undefined
+  }
+
+  return extension === '.html'
+    ? webPage(join(...segments))
+    : { status: 200, contentType: WEB_FILE_CONTENT_TYPES[extension], body: readFileSync(path) }
+}
+
+const asJson = (status, data) => ({ status, contentType: JSON_TYPE, body: JSON.stringify(data) })
+const notFound = area =>
+  area === 'api' ? asJson(404, { error: 'Nothing is saved at this address.' }) : webPage('404.html', 404)
+const pageAddressOf = (kind, project, id) => `/doc?${new URLSearchParams({ kind, project, id })}`
+const redirectTo = address => ({ status: 302, contentType: PLAIN_TEXT, body: '', headers: { Location: address } })
+
+const routeRead = ({ pathname, searchParams, segments }) => {
   const [area, ...rest] = segments
 
   if (pathname === '/') {
-    return webAppShell(200)
+    return webPage('index.html')
+  }
+  if (pathname === '/doc') {
+    const [kind, project, id] = ['kind', 'project', 'id'].map(name => searchParams.get(name))
+
+    return kind && project && id && readDocument(kind, project, id) !== undefined ? webPage('doc.html') : undefined
   }
   if (pathname === '/health') {
     return asJson(200, { app: APP_NAME, version: VERSION, pid: process.pid })
   }
   if (area === 'doc' && rest.length === 3) {
-    return readDocument(...rest) === undefined ? undefined : webAppShell(200)
+    return readDocument(...rest) === undefined ? undefined : redirectTo(pageAddressOf(...rest))
   }
   if (area === 'api' && pathname === '/api/index') {
     return asJson(200, describeIndex())
@@ -323,15 +358,8 @@ const routeRead = ({ pathname, segments }) => {
 
     return document === undefined ? undefined : asJson(200, describeDocument(document))
   }
-  if (area === 'assets' && rest.length === 1) {
-    const asset = assetOf(rest[0])
 
-    return asset === undefined || !existsSync(asset.path)
-      ? undefined
-      : { status: 200, contentType: asset.contentType, body: readFileSync(asset.path) }
-  }
-
-  return undefined
+  return webFileOf(segments)
 }
 
 const WHOLE_NUMBER_PATTERN = /^\d+$/
@@ -431,7 +459,7 @@ const answerRequest = async (request, response) => {
     if (request.method === 'PUT' && tickTarget !== undefined) {
       const answer = await routeTick(request, tickTarget)
 
-      return send(request, response, answer.status, answer.contentType, answer.body)
+      return send(request, response, answer.status, answer.contentType, answer.body, answer.headers)
     }
     if (!isReading) {
       return send(request, response, 405, PLAIN_TEXT, 'This address can only be read.\n', { Allow: 'GET, HEAD' })
@@ -439,7 +467,7 @@ const answerRequest = async (request, response) => {
 
     const answer = (address === undefined ? undefined : routeRead(address)) ?? notFound(address?.segments[0])
 
-    return send(request, response, answer.status, answer.contentType, answer.body)
+    return send(request, response, answer.status, answer.contentType, answer.body, answer.headers)
   } catch (failure) {
     return send(request, response, 500, PLAIN_TEXT, `The page could not be drawn: ${failure.message}\n`)
   }

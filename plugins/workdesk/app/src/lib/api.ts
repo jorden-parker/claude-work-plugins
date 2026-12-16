@@ -1,3 +1,7 @@
+import useSWR, { mutate } from 'swr'
+
+import type { DocumentIdentity } from '@/lib/addresses'
+
 export type Tone = 'amber' | 'blue' | 'violet' | 'red'
 
 export type KindInfo = {
@@ -57,18 +61,36 @@ const readJson = async <Data,>(response: Response): Promise<Data> => {
   return data as Data
 }
 
-export const documentAddress = ({ kind, project, id }: Pick<DocumentSummary, 'kind' | 'project' | 'id'>) =>
-  `/doc/${encodeURIComponent(kind)}/${encodeURIComponent(project)}/${encodeURIComponent(id)}`
+const documentDataAddress = ({ kind, project, id }: DocumentIdentity) =>
+  `/api/doc/${encodeURIComponent(kind)}/${encodeURIComponent(project)}/${encodeURIComponent(id)}`
 
-export const fetchIndex = async () => readJson<IndexData>(await fetch('/api/index'))
+const fetchJson = async <Data,>(address: string) => readJson<Data>(await fetch(address))
 
-export const fetchDocument = async (address: string) => readJson<DocumentData>(await fetch(`/api${address}`))
+const INDEX_DATA_ADDRESS = '/api/index'
 
-export const saveTick = async (document: DocumentData, sectionNumber: number, taskNumber: number, isDone: boolean) =>
-  readJson<DocumentData>(
-    await fetch(`/api${documentAddress(document)}/sections/${sectionNumber}/tasks/${taskNumber}`, {
+const fetchAhead = (address: string) => {
+  mutate(address, fetchJson(address), { revalidate: false }).catch(() => undefined)
+}
+
+export const useIndex = () => useSWR<IndexData, RequestFailure>(INDEX_DATA_ADDRESS, fetchJson)
+
+export const fetchIndexAhead = () => fetchAhead(INDEX_DATA_ADDRESS)
+
+export const useDocument = (identity?: DocumentIdentity) =>
+  useSWR<DocumentData, RequestFailure>(identity === undefined ? null : documentDataAddress(identity), fetchJson)
+
+export const fetchDocumentAhead = (identity: DocumentIdentity) => fetchAhead(documentDataAddress(identity))
+
+export const saveTick = async (document: DocumentData, sectionNumber: number, taskNumber: number, isDone: boolean) => {
+  const saved = await readJson<DocumentData>(
+    await fetch(`${documentDataAddress(document)}/sections/${sectionNumber}/tasks/${taskNumber}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isDone }),
     }),
   )
+
+  await mutate(documentDataAddress(saved), saved, { revalidate: false })
+
+  return saved
+}

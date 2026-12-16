@@ -67,15 +67,17 @@ http://127.0.0.1:4747/
 - **Text size** is set with the A↓ and A↑ buttons at the top right, from 80% to 200% in steps of 10%. The page remembers it for the next visit, and the reset button puts it back to 100%.
 - **A page with fields**, such as a ticket draft, is laid out like a Shortcut story: the description, tasks and links on the left, the other fields in a panel on the right. Every field that is set has its own Copy button. The description copies as markdown, ready to paste. Tasks, labels, owners and links copy as plain lines, one on each line, without list marks.
 
-The web app reads the files each time a page loads, so a reload always shows what is saved. It follows the system's light or dark setting.
+Moving between the list and a document does not reload the page: the new page slides in, and a document you point at is fetched before you click it. The web app reads the files each time a page opens and each time you come back to its tab, so it always shows what is saved. It follows the system's light or dark setting, and it does not animate when the system asks for reduced motion.
 
-It is built with React, [shadcn/ui](https://ui.shadcn.com) components and Vercel's [Geist](https://vercel.com/geist) colours and fonts. The fonts ship with the plugin, so nothing is loaded from the internet.
+A document's page is at `/doc?kind=<kind>&project=<project>&id=<id>`. The shorter `/doc/<kind>/<project>/<id>`, which the `workdesk` command prints, leads there.
+
+It is built with [Next.js](https://nextjs.org), [shadcn/ui](https://ui.shadcn.com) components and Vercel's [Geist](https://vercel.com/geist) colours and fonts. The fonts ship with the plugin, so nothing is loaded from the internet.
 
 It is local and changes only checkboxes:
 
 - It listens on `127.0.0.1` only and refuses requests addressed to any other host name.
 - It answers `GET` everywhere, and `PUT` only at a checkbox's address. A tick must be JSON sent from the Workdesk page itself (its `Origin` header must be the app's own address), so another website open in the browser cannot change a file. A tick changes the one `[ ]` or `[x]` mark and nothing else in the file.
-- Its security policy lets the page run only the app's own script, and document text is drawn as text, never as markup.
+- Its security policy lets a page run only the app's own script files and the scripts built into that page, each named by its hash, and document text is drawn as text, never as markup.
 
 After the plugin updates, `workdesk` replaces a web app left running by the older version.
 
@@ -196,7 +198,7 @@ They cover the command, the server and its JSON API, ticking, and the layouts an
 
 ## Changing the web app
 
-The source is in `app/`, a Vite + React + Tailwind project with shadcn components (`app/src/components/ui`). Installed plugins never run `npm install`, so the built files in `web/` are committed. After a change:
+The source is in `app/`, a Next.js (App Router) + Tailwind project with shadcn components (`app/src/components/ui`). Installed plugins never run `npm install`, so the app is built as a static export, with no Next.js server, and the built files in `web/` are committed. The `workdesk` server serves them and answers `/api`. After a change:
 
 ```
 cd plugins/workdesk/app
@@ -206,3 +208,8 @@ npm run build
 ```
 
 `npm run build` type-checks the app and writes `web/`. Commit `app/` and `web/` together. `npm run dev` runs the app with live reload, sending `/api` to a Workdesk server on port 4747.
+
+- The routes are in `app/src/app`: `/` is the list and `/doc` is a document. A static export cannot have a route for each document, so the document is named in the query.
+- Pages fetch `/api` in the browser with SWR (`app/src/lib/api.ts`). Nothing can run on a server: no Server Actions, Route Handlers or `next/image` optimisation.
+- Page transitions are React `<ViewTransition>`s (`app/src/components/page-transition.tsx`) with their CSS in `app/src/app/globals.css`.
+- The server serves only `.html`, `.js`, `.css`, `.txt`, `.svg` and `.woff2` files from `web/`. A build that adds another type needs it added to `WEB_FILE_CONTENT_TYPES` in `scripts/workdesk.mjs`; the server tests fetch every built file.

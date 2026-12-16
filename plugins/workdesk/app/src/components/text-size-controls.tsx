@@ -1,22 +1,28 @@
+'use client'
+
 import { AArrowDownIcon, AArrowUpIcon, RotateCcwIcon } from 'lucide-react'
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useSyncExternalStore } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { DEFAULT_PERCENT, LARGEST_PERCENT, SMALLEST_PERCENT, TEXT_SIZE_STORAGE_KEY } from '@/lib/text-size'
 
-const STORAGE_KEY = 'workdesk-text-size'
-const DEFAULT_PERCENT = 100
-const SMALLEST_PERCENT = 80
-const LARGEST_PERCENT = 200
 const STEP_PERCENT = 10
+const sizeListeners = new Set<() => void>()
+
+const listenToSize = (listener: () => void) => {
+  sizeListeners.add(listener)
+
+  return () => void sizeListeners.delete(listener)
+}
 
 const readSavedPercent = () => {
-  const saved = Number(localStorage.getItem(STORAGE_KEY))
+  const saved = Number(localStorage.getItem(TEXT_SIZE_STORAGE_KEY))
 
   return Number.isFinite(saved) && saved >= SMALLEST_PERCENT && saved <= LARGEST_PERCENT ? saved : DEFAULT_PERCENT
 }
 
 export const TextSizeControls = () => {
-  const [percent, setPercent] = useState(readSavedPercent)
+  const percent = useSyncExternalStore(listenToSize, readSavedPercent, () => DEFAULT_PERCENT)
 
   useLayoutEffect(() => {
     document.documentElement.style.fontSize = `${percent}%`
@@ -24,8 +30,8 @@ export const TextSizeControls = () => {
 
   const changeTo = (wantedPercent: number) => {
     const nextPercent = Math.min(LARGEST_PERCENT, Math.max(SMALLEST_PERCENT, wantedPercent))
-    localStorage.setItem(STORAGE_KEY, String(nextPercent))
-    setPercent(nextPercent)
+    localStorage.setItem(TEXT_SIZE_STORAGE_KEY, String(nextPercent))
+    sizeListeners.forEach(listener => listener())
   }
 
   return (

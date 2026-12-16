@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 
 import type { IndexData } from '@/lib/api'
-import { IndexPage } from '@/pages/index-page'
+import { IndexPage } from '@/components/index-page'
 
 const index: IndexData = {
   kinds: {
@@ -22,8 +22,8 @@ test('the list shows every document newest first, linked to its page, grouped by
   const links = screen.getAllByRole('link', { name: /gateway|Old billing/ })
 
   expect(links.map(link => link.getAttribute('href'))).toEqual([
-    '/doc/plan/acme-api/2026-12-16-090000-move-sign-in',
-    '/doc/handoff/billing/2020-01-01-090000-old-billing-work',
+    '/doc?kind=plan&project=acme-api&id=2026-12-16-090000-move-sign-in',
+    '/doc?kind=handoff&project=billing&id=2020-01-01-090000-old-billing-work',
   ])
   expect(screen.getByRole('heading', { name: 'Today' })).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: /2020/ })).toBeInTheDocument()

@@ -54,7 +54,7 @@ plugins/<name>/                   one folder per plugin
   hooks/                           hooks modules and their tests
   scripts/
   bin/                             commands Claude can run by name
-  app/                             a web app's source (Vite, React, shadcn)
+  app/                             a web app's source (Next.js, shadcn)
   web/                             a web app's built files, committed
   tests/
 ```

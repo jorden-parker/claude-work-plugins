@@ -1,13 +1,14 @@
 import { FileTextIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import Link from 'next/link'
+import { ViewTransition, type ReactNode } from 'react'
 
 import { KindBadge } from '@/components/kind-badge'
-import { PageFrame } from '@/components/page-frame'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { documentAddress, type DocumentSummary, type IndexData } from '@/lib/api'
-import { indexAddress, type Selection } from '@/lib/addresses'
+import { documentAddress, indexAddress, type Selection } from '@/lib/addresses'
+import { fetchDocumentAhead, type DocumentSummary, type IndexData } from '@/lib/api'
 import { describeDay, describeSavedAt } from '@/lib/dates'
+import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
 type FilterLink = { href: string; label: ReactNode; count: number; isCurrent: boolean }
@@ -18,17 +19,18 @@ const FilterGroup = ({ heading, links }: { heading: string; links: FilterLink[] 
     <ul className="grid gap-0.5">
       {links.map(({ href, label, count, isCurrent }) => (
         <li key={href}>
-          <a
+          <Link
             href={href}
+            scroll={false}
             aria-current={isCurrent ? 'true' : undefined}
             className={cn(
-              'flex h-8 items-center justify-between gap-2 rounded-md px-2 text-sm hover:bg-accent',
+              'flex h-8 items-center justify-between gap-2 rounded-md px-2 text-sm transition-colors hover:bg-accent active:bg-accent/60',
               isCurrent && 'bg-accent font-medium',
             )}
           >
             <span className="truncate">{label}</span>
             <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
-          </a>
+          </Link>
         </li>
       ))}
     </ul>
@@ -40,9 +42,12 @@ const DocumentRow = ({ document, index }: { document: DocumentSummary; index: In
 
   return (
     <li>
-      <a
+      <Link
         href={documentAddress(document)}
-        className="grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 hover:bg-accent sm:grid-cols-[3rem_minmax(0,1fr)_auto_12rem]"
+        transitionTypes={NAV_FORWARD}
+        onPointerEnter={() => fetchDocumentAhead(document)}
+        onFocus={() => fetchDocumentAhead(document)}
+        className="grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 transition-colors hover:bg-accent active:bg-accent/60 sm:grid-cols-[3rem_minmax(0,1fr)_auto_12rem]"
       >
         <span className="font-mono text-xs text-muted-foreground tabular-nums">{describeSavedAt(document.id).time}</span>
         <span className="truncate font-medium">{document.title}</span>
@@ -51,7 +56,7 @@ const DocumentRow = ({ document, index }: { document: DocumentSummary; index: In
           {document.project}
           {document.branch === undefined ? null : <span className="font-mono text-xs"> · {document.branch}</span>}
         </span>
-      </a>
+      </Link>
     </li>
   )
 }
@@ -110,7 +115,6 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const title = describeSelection({ kind, project }, index)
 
   return (
-    <PageFrame>
       <div className="grid gap-8 md:grid-cols-[14rem_minmax(0,1fr)]">
         <nav aria-label="Filters" className="grid content-start gap-6 md:sticky md:top-22">
           <FilterGroup
@@ -138,6 +142,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             ]}
           />
         </nav>
+        <ViewTransition key={indexAddress({ kind, project })} name="index-list" share="auto" enter="auto" default="none">
         <div className="grid content-start gap-6">
           <h1 className="flex items-center gap-3 text-2xl font-semibold tracking-tight">
             {title}
@@ -164,7 +169,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             ))
           )}
         </div>
+        </ViewTransition>
       </div>
-    </PageFrame>
   )
 }

@@ -1,15 +1,15 @@
+'use client'
+
 import { CircleAlertIcon, InfoIcon, PartyPopperIcon } from 'lucide-react'
 import { useState } from 'react'
 
 import { CopyButton } from '@/components/copy-button'
 import { KindBadge } from '@/components/kind-badge'
-import { PageFrame } from '@/components/page-frame'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
-import { indexAddress } from '@/lib/addresses'
 import { saveTick, type DocumentData, type Section } from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
 import { Markdown } from '@/lib/markdown'
@@ -46,7 +46,7 @@ const ChecklistProgress = ({ done, total }: { done: number; total: number }) =>
         {done} of {total} done
       </span>
       {done === total ? (
-        <Badge className="bg-ds-green-100 text-ds-green-900">
+        <Badge className="pop-in bg-ds-green-100 text-ds-green-900">
           <PartyPopperIcon data-icon="inline-start" />
           All done
         </Badge>
@@ -109,12 +109,18 @@ const shortenHomeDir = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+\
 
 export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentData }) => {
   const [document, setDocument] = useState(initialDocument)
+  const [syncedDocument, setSyncedDocument] = useState(initialDocument)
   const [tickFailure, setTickFailure] = useState<string>()
-  const { kind, project, title, fields, kindInfo, sections } = document
+  const { title, fields, kindInfo, sections } = document
   const savedAt = describeSavedAt(document.id)
   const numbered = sections.map((section, sectionNumber) => ({ section, sectionNumber }))
   const attributes = numbered.filter(({ section }) => section.isAttribute)
   const body = numbered.filter(({ section }) => !section.isAttribute)
+
+  if (syncedDocument !== initialDocument) {
+    setSyncedDocument(initialDocument)
+    setDocument(initialDocument)
+  }
 
   const tick = async (sectionNumber: number, taskNumber: number, isDone: boolean) => {
     const before = document
@@ -135,12 +141,6 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   }
 
   return (
-    <PageFrame
-      breadcrumb={[
-        { href: indexAddress({ kind }), label: kindInfo.pluralLabel },
-        { href: indexAddress({ kind, project }), label: project },
-      ]}
-    >
       <article className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-8">
         <header className="grid gap-4">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -174,7 +174,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           <Separator />
         </header>
         {tickFailure === undefined ? null : (
-          <Alert variant="destructive" role="alert">
+          <Alert variant="destructive" role="alert" className="reveal">
             <CircleAlertIcon />
             <AlertTitle>The tick was not saved</AlertTitle>
             <AlertDescription>{tickFailure}</AlertDescription>
@@ -204,6 +204,5 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           )}
         </div>
       </article>
-    </PageFrame>
   )
 }

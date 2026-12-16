@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { DocumentData } from '@/lib/api'
-import { DocumentPage } from '@/pages/document-page'
+import { DocumentPage } from '@/components/document-page'
 
 const plan = (stepsBody: string, done: number): DocumentData => ({
   kind: 'plan',

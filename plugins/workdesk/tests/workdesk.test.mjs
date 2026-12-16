@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
@@ -277,6 +278,9 @@ const fetchPage = async url => {
 
   return { status: response.status, headers: response.headers, body: await response.text() }
 }
+
+const WEB_APP_MARK = '/_next/static/'
+const NOT_FOUND_MARK = 'Nothing is saved at this address'
 
 const fetchJson = async url => {
   const response = await fetch(url)
@@ -650,7 +654,7 @@ test('the index page is the web app, and its data lists every document from ever
 
   assert.equal(page.status, 200)
   assert.match(page.headers.get('content-type'), /^text\/html/)
-  assert.ok(page.body.includes('<div id="root"></div>'))
+  assert.ok(page.body.includes(WEB_APP_MARK))
   assert.equal(status, 200)
   assert.deepEqual(listed.toSorted(), [`plan/acme-api/${planId}`, `ticket/acme-api/${ticketId}`, 'handoff/billing/2020-01-01-090000-old-billing-work'].toSorted())
   assert.equal(listed.at(-1), 'handoff/billing/2020-01-01-090000-old-billing-work', 'newest first')
@@ -671,7 +675,7 @@ test('a ticket gives every field that is set the text its copy button copies', a
   const { body: ticket } = await fetchJson(`${baseUrl}/api/doc/ticket/acme-api/${ticketId}`)
 
   assert.equal(page.status, 200)
-  assert.ok(page.body.includes('<div id="root"></div>'))
+  assert.ok(page.body.includes(WEB_APP_MARK))
   assert.equal(ticket.title, 'Reset password email is never sent')
   assert.equal(ticket.kindInfo.titleLabel, 'name')
   assert.equal(sectionOf(ticket, 'Story type').copyText, 'bug')
@@ -884,6 +888,14 @@ test('the server answers nothing outside its documents and assets', async t => {
     '/api/nowhere',
     '/assets/..%2F..%2Fscripts%2Fworkdesk.mjs',
     '/assets/missing.css',
+    '/_next/..%2F..%2Fscripts%2Fworkdesk.mjs',
+    '/_next/static/..%2F..%2F..%2Fscripts%2Fworkdesk.mjs',
+    '/..%2Fscripts%2Fworkdesk.mjs',
+    '/.%2E/README.md',
+    '/_next/static/chunks',
+    '/doc',
+    '/doc?kind=plan&project=acme-api&id=2020-01-01-000000-missing',
+    '/doc?kind=plan&project=acme-api&id=..%2F..%2F..%2Fsecret',
     '/nowhere',
   ]
 
@@ -906,31 +918,78 @@ test('an address that names no real kind or is malformed is answered calmly', as
     const answered = await fetchPage(`${baseUrl}${path}`)
 
     assert.equal(answered.status, 404, path)
-    assert.ok(answered.body.includes('<div id="root"></div>'), 'the web app says so itself')
+    assert.ok(answered.body.includes(NOT_FOUND_MARK), 'the web app says so itself')
     assert.equal((await fetchPage(`${baseUrl}/api${path}`)).status, 404, `/api${path}`)
   }
   assert.equal(runWorkdesk(['list', 'constructor']).status, 2)
 })
 
-test('the server serves the built web app, its fonts and icon, and says what it is', async t => {
+const builtFilesIn = (dir, prefix = '') =>
+  readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? builtFilesIn(join(dir, entry.name), `${prefix}/${entry.name}`) : [`${prefix}/${entry.name}`],
+  )
+
+test('the server serves every file of the built web app, its fonts and icon, and says what it is', async t => {
   const baseUrl = await startServer(t)
+  const builtFiles = builtFilesIn(join(PLUGIN_DIR, 'web'))
+  const typeOf = async path => {
+    const answered = await fetchPage(`${baseUrl}${path}`)
+
+    assert.equal(answered.status, 200, path)
+
+    return answered.headers.get('content-type')
+  }
 
   const page = await fetchPage(`${baseUrl}/`)
-  const assetPaths = [...page.body.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(([, path]) => path)
   const health = await (await fetch(`${baseUrl}/health`)).json()
 
-  assert.ok(assetPaths.some(path => path.endsWith('.js')), page.body)
-  assert.ok(assetPaths.some(path => path.endsWith('.css')), page.body)
-  for (const path of assetPaths) {
-    const asset = await fetchPage(`${baseUrl}${path}`)
-
-    assert.equal(asset.status, 200, path)
-    assert.match(asset.headers.get('content-type'), /^(text\/javascript|text\/css|image\/svg\+xml)/, path)
+  for (const extension of ['.js', '.css', '.woff2', '.txt', '.html']) {
+    assert.ok(builtFiles.some(path => path.endsWith(extension)), `the built web app has a ${extension} file`)
   }
-  assert.ok(readdirSync(join(PLUGIN_DIR, 'web', 'assets')).some(name => name.endsWith('.woff2')), 'Geist fonts ship with the plugin')
+  for (const path of builtFiles) {
+    await typeOf(path)
+  }
+  for (const [, path] of page.body.matchAll(/(?:src|href)="(\/[^"]+)"/g)) {
+    assert.match(await typeOf(path), /^(text\/javascript|text\/css|image\/svg\+xml|font\/woff2)/, path)
+  }
+  assert.match(await typeOf('/doc.txt?_rsc=abc'), /^text\/plain/, 'page data for moving between pages without a reload')
+  assert.match(await typeOf('/assets/icon.svg'), /^image\/svg\+xml/)
   assert.equal(health.app, 'workdesk')
   assert.equal(health.version, PLUGIN_VERSION)
   assert.equal(typeof health.pid, 'number')
+})
+
+test('a page may run only the scripts built into it', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const baseUrl = await startServer(t)
+
+  for (const path of ['/', `/doc?kind=plan&project=acme-api&id=${planId}`, '/nowhere']) {
+    const page = await fetchPage(`${baseUrl}${path}`)
+    const policy = page.headers.get('content-security-policy')
+    const inlineScripts = [...page.body.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(([, script]) => script)
+
+    assert.ok(inlineScripts.length > 0, path)
+    for (const script of inlineScripts) {
+      assert.ok(policy.includes(`'sha256-${createHash('sha256').update(script).digest('base64')}'`), `${path}: ${script.slice(0, 60)}`)
+    }
+    assert.match(policy, /default-src 'self'/)
+    assert.doesNotMatch(policy, /unsafe-inline|unsafe-eval/)
+  }
+})
+
+test('the short address of a document leads to its page', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const baseUrl = await startServer(t)
+
+  const answered = await fetch(`${baseUrl}/doc/plan/acme-api/${planId}`, { redirect: 'manual' })
+  const page = await fetchPage(`${baseUrl}${answered.headers.get('location')}`)
+
+  assert.equal(answered.status, 302)
+  assert.equal(answered.headers.get('location'), `/doc?kind=plan&project=acme-api&id=${planId}`)
+  assert.equal(page.status, 200)
+  assert.ok(page.body.includes(WEB_APP_MARK))
 })
 
 test('open starts the web app, opens the page in the browser, and stop ends it', async t => {

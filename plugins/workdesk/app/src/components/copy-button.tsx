@@ -1,3 +1,5 @@
+'use client'
+
 import { CheckIcon, CopyIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -30,7 +32,7 @@ export const CopyButton = ({ text, label = 'Copy', spokenLabel = label }: CopyBu
   return (
     <>
       <Button type="button" variant="outline" size="sm" onClick={copy} aria-label={spokenLabel}>
-        <Icon data-icon="inline-start" />
+        <Icon key={outcome ?? 'idle'} data-icon="inline-start" className={outcome === undefined ? undefined : 'pop-in'} />
         {outcome === undefined ? label : OUTCOME_LABELS[outcome]}
       </Button>
       <span role="status" className="sr-only">

@@ -1,22 +1,21 @@
 import { FileQuestionIcon } from 'lucide-react'
+import Link from 'next/link'
 
-import { PageFrame } from '@/components/page-frame'
 import { Card, CardContent } from '@/components/ui/card'
+import { NAV_BACK } from '@/lib/transitions'
 
 export const NotFoundPage = () => (
-  <PageFrame>
-    <Card className="mx-auto max-w-lg">
+  <Card className="reveal mx-auto max-w-lg">
       <CardContent className="grid gap-3">
         <FileQuestionIcon className="size-5 text-muted-foreground" />
         <h1 className="text-lg font-semibold">Nothing is saved at this address</h1>
         <p className="text-sm text-muted-foreground">
           The document may have been moved or deleted.{' '}
-          <a href="/" className="font-medium text-foreground underline underline-offset-4">
+          <Link href="/" transitionTypes={NAV_BACK} className="font-medium text-foreground underline underline-offset-4">
             See everything saved
-          </a>
+          </Link>
           .
         </p>
       </CardContent>
-    </Card>
-  </PageFrame>
+  </Card>
 )

@@ -1,0 +1,31 @@
+import { GeistMono } from 'geist/font/mono'
+import { GeistSans } from 'geist/font/sans'
+import type { Metadata } from 'next'
+import type { ReactNode } from 'react'
+
+import { SiteHeader } from '@/components/site-header'
+import { APPLY_SAVED_TEXT_SIZE_SCRIPT } from '@/lib/text-size'
+
+import './globals.css'
+
+export const metadata: Metadata = { title: 'Workdesk', icons: { icon: '/assets/icon.svg' } }
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`} suppressHydrationWarning>
+      <body>
+        <script dangerouslySetInnerHTML={{ __html: APPLY_SAVED_TEXT_SIZE_SCRIPT }} />
+        <a
+          href="#content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-20 focus:rounded-md focus:bg-card focus:px-3 focus:py-2"
+        >
+          Skip to content
+        </a>
+        <SiteHeader />
+        <main id="content" className="mx-auto max-w-6xl px-6 py-8">
+          {children}
+        </main>
+      </body>
+    </html>
+  )
+}
