@@ -29,6 +29,11 @@
       "name": "ticket",
       "source": "./plugins/ticket",
       "description": "Draft Shortcut tickets without creating them: /ticket:draft saves every story field and opens the draft in the Workdesk app, where each field has a Copy button"
+    },
+    {
+      "name": "pr-review",
+      "source": "./plugins/pr-review",
+      "description": "Review pull requests without posting anything: /pr-review:draft drafts a review in Conventional Comments, /pr-review:guide explains the pull request and the order to read it in, and each opens in the Workdesk app"
     }
   ]
 }

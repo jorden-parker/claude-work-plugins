@@ -74,7 +74,7 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 
 A plugin gets a place in the web app in one of two ways.
 
-**Let Workdesk check and save the document.** This is what `work-log` and `ticket` do, and such a plugin needs no code:
+**Let Workdesk check and save the document.** This is what `work-log`, `ticket` and `pr-review` do, and such a plugin needs no code:
 
 1. Add `"dependencies": ["workdesk"]` to the plugin's `plugin.json`.
 2. Add a layout file, `layouts/<kind>.json`.

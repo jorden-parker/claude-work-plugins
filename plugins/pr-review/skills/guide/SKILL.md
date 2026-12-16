@@ -1,0 +1,116 @@
+---
+name: guide
+description: Write a guide that explains a pull request, what it changes, why, and the order to read it in, and open it in Workdesk. Use when the user asks to explain, walk through, summarise or understand a pull request, a PR number or URL, or the current branch's changes, or wants a guide before reviewing it.
+argument-hint: "[PR number, URL or branch]"
+allowed-tools: Bash(workdesk *) Bash(gh pr view *) Bash(gh pr diff *) Bash(gh pr list *) Bash(git diff *) Bash(git log *) Bash(git show *)
+---
+
+# Write a guide to a pull request
+
+Read a pull request and write a guide that lets someone who has not seen it understand it quickly: what it does, why, and the order to read it in. Save it with the `workdesk` command and open it in the Workdesk app.
+
+The guide explains; it does not judge. Leave verdicts and change requests to `/pr-review:draft`. Never post, comment on or change anything on GitHub.
+
+The `workdesk` command comes with the workdesk plugin, which this plugin installs with it. If the shell cannot find the command, tell the user to install the workdesk plugin, and stop.
+
+The pull request: $ARGUMENTS
+
+- A number or URL: that pull request.
+- A branch name: the pull request for that branch, or the branch compared with its base when it has none.
+- No arguments: the pull request for the current branch (`gh pr view`). When there is none, compare the current branch with the default branch. When the current branch is the default branch, ask the user which pull request to explain and stop.
+
+## 1. Read the change
+
+```bash
+gh pr view <pr> --json number,title,url,body,baseRefName,headRefName,author,files,commits
+gh pr diff <pr>
+```
+
+Without a pull request, use `git log --oneline <base>..HEAD` and `git diff <base>...HEAD`.
+
+Read the files around each change too, so the guide explains how the new code fits the code that was already there. When `gh` is missing or not signed in, say so in one line and fall back to `git diff`.
+
+## 2. What goes in each section
+
+**In short.** Three to five plain sentences: the problem, what the change does about it, and anything a reader would not guess. Take the why from the pull request's description and commits; when they do not say, write that the reason is not stated.
+
+**Reading order.** Every changed file that matters, in the order that builds understanding: usually types and data first, then the core logic, then its callers, then tests. One line each: `` `path` `` and what changed in it. Group generated files, lockfiles and snapshots on one last line.
+
+**Walkthrough.** One `###` heading for each part of the change, in the reading order. For each: what it did before, what it does now, and how it connects to the next part. Quote short pieces of the diff in fenced blocks where they make it clearer. Name functions and files exactly.
+
+**How to try it.** The commands or steps that show the change working, from the pull request's description, its tests or the project's scripts. `None.` when there is no way to try it by hand.
+
+**Where to look closely.** The places a reviewer should spend time on: tricky logic, changed behaviour callers depend on, missing tests, security or data handling. Each with `` `path:line` `` and why. These are pointers, not verdicts.
+
+## 3. Write it in this layout
+
+```markdown
+# <Guide to #, then the pull request's number and title>
+
+## Pull request
+
+<The pull request's URL, or the branch compared with its base when there is no pull request.>
+
+## In short
+
+<What the change does and why, in a few plain sentences, for someone who has not seen the code.>
+
+## Reading order
+
+<Numbered list: each file to read, in the order that makes the change easiest to follow, with what changed in it in one line.>
+
+## Walkthrough
+
+<One ### heading for each part of the change: what it did before, what it does now, and how it connects to the other parts, quoting short pieces of the diff.>
+
+## How to try it
+
+<Bullets: each command or step that shows the change working, and what to expect.>
+
+## Where to look closely
+
+<Bullets: the places a reviewer should spend time on, with `path:line` and why.>
+```
+
+Rules the command checks:
+
+- The first line is `# ` and the title, at most 100 characters, such as `# Guide to #42: Retry failed webhook deliveries`. Without a pull request, `# Guide to <branch>`.
+- The six sections appear once each, with these exact names, in this order. No other `#` or `##` headings. Use `###` inside a section.
+- No section is empty. A section with nothing to record holds only the line `None.`
+- `## Reading order` is a numbered list starting with `1.`
+- No placeholder in angle brackets is left over.
+
+## 4. Save it and show it
+
+Pipe the guide to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:
+
+```bash
+workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/pr-guide.json" <<'WORKDESK'
+# Guide to #42: Retry failed webhook deliveries
+
+## Pull request
+
+...
+WORKDESK
+```
+
+The command picks the folder and file name. Do not write the file any other way. When it rejects the guide, it lists each problem: fix exactly those and run it again.
+
+When the guide is saved, the command prints the file. Open it in the browser:
+
+```bash
+workdesk open "<file>"
+```
+
+Then reply with the In short section and the page address, and offer `/pr-review:draft` in one line to draft a review next.
+
+## 5. Change a saved guide
+
+When the user asks to change a guide that is already saved, edit its file in place and keep the layout. `workdesk list pr-guide` prints the files. Then check the file and show it:
+
+```bash
+workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/pr-guide.json" "<file>"
+workdesk open "<file>"
+```
+
+When the check lists problems, fix exactly those in the file and check again.

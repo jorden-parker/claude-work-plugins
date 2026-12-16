@@ -27,6 +27,7 @@ To bring every marketplace and plugin up to date on a machine, install `plugin-s
 | [plugin-sync](plugins/plugin-sync/) | `/plugin-sync:update` updates every marketplace, then every installed plugin |
 | [workdesk](plugins/workdesk/) | The app the others save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field. Run it with `workdesk` in a terminal |
 | [work-log](plugins/work-log/) | `/work-log:log` records what was done and what is left, and `/work-log:plan` lays out a piece of work. Each opens in Workdesk when it is saved |
+| [pr-review](plugins/pr-review/) | `/pr-review:guide` explains a pull request and the order to read it in, and `/pr-review:draft` drafts a review in Conventional Comments. Nothing is posted; each opens in Workdesk |
 | [ticket](plugins/ticket/) | `/ticket:draft` drafts a Shortcut ticket without creating it, and opens it in Workdesk, where every field has a Copy button |
 
 ### How the plugins fit together
@@ -63,6 +64,7 @@ claude plugin test plugins/workdesk
 claude plugin validate plugins/workdesk
 claude plugin validate plugins/work-log
 claude plugin validate plugins/ticket
+claude plugin validate plugins/pr-review
 ```
 
 ## Licence

@@ -26,11 +26,15 @@ const LAYOUT_FILES = {
   log: join(PLUGINS_DIR, 'work-log', 'layouts', 'log.json'),
   plan: join(PLUGINS_DIR, 'work-log', 'layouts', 'plan.json'),
   ticket: join(PLUGINS_DIR, 'ticket', 'layouts', 'ticket.json'),
+  review: join(PLUGINS_DIR, 'pr-review', 'layouts', 'review.json'),
+  'pr-guide': join(PLUGINS_DIR, 'pr-review', 'layouts', 'pr-guide.json'),
 }
 const SKILL_FILES = {
   log: join(PLUGINS_DIR, 'work-log', 'skills', 'log', 'SKILL.md'),
   plan: join(PLUGINS_DIR, 'work-log', 'skills', 'plan', 'SKILL.md'),
   ticket: join(PLUGINS_DIR, 'ticket', 'skills', 'draft', 'SKILL.md'),
+  review: join(PLUGINS_DIR, 'pr-review', 'skills', 'draft', 'SKILL.md'),
+  'pr-guide': join(PLUGINS_DIR, 'pr-review', 'skills', 'guide', 'SKILL.md'),
 }
 const PLUGIN_VERSION = JSON.parse(
   readFileSync(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'), 'utf8'),
@@ -472,6 +476,49 @@ test('a ticket must name a Shortcut story type and a whole number of points', ()
   assert.equal(noEstimate.status, 0, noEstimate.stderr)
 })
 
+const VALID_REVIEW = `# Review of #42: Retry failed webhook deliveries
+
+## Pull request
+
+https://github.com/acme/api/pull/42
+
+## Verdict
+
+request changes
+
+## Summary
+
+Adds a retry queue for webhook deliveries. The retry loop never stops on a 410.
+
+## Comments
+
+### \`src/webhooks/retry.ts:31\`
+
+**issue (blocking):** A 410 response is retried forever.
+
+The endpoint is gone, so the delivery should be dropped.
+
+### \`src/webhooks/retry.ts:12\`
+
+**praise:** The backoff is easy to follow.
+
+## Not checked
+
+- The migration was not run.
+`
+
+test('a review must give a GitHub verdict', () => {
+  const saved = save('review', VALID_REVIEW)
+  const wrongVerdict = save('review', VALID_REVIEW.replace('\nrequest changes\n', '\nlooks fine\n'))
+
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.equal(wrongVerdict.status, 1)
+  assert.ok(
+    wrongVerdict.stderr.includes('- ## Verdict must be approve, comment or request changes'),
+    wrongVerdict.stderr,
+  )
+})
+
 const writeLayoutFile = (fileName, fileText) => {
   const layoutFile = join(sandbox.dir, fileName)
   writeFileSync(layoutFile, fileText)
@@ -809,7 +856,7 @@ test('open leaves a port held by another program alone and says so', async t => 
   assert.match(opened.stderr, new RegExp(`Port ${port} is in use by another program`))
 })
 
-for (const kind of ['log', 'plan', 'ticket']) {
+for (const kind of ['log', 'plan', 'ticket', 'review', 'pr-guide']) {
   test(`the ${kind} skill shows the layout the script checks, saves with it, and opens the saved file`, () => {
     const skill = readFileSync(SKILL_FILES[kind], 'utf8')
 
@@ -817,7 +864,7 @@ for (const kind of ['log', 'plan', 'ticket']) {
     assert.ok(skill.includes(`workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/${kind}.json" <<'WORKDESK'`))
     assert.ok(skill.includes(`workdesk check "\${CLAUDE_PLUGIN_ROOT}/layouts/${kind}.json" "<file>"`))
     assert.ok(skill.includes('workdesk open "<file>"'))
-    assert.match(skill, /^allowed-tools: Bash\(workdesk \*\)$/m)
+    assert.match(skill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
   })
 }
 

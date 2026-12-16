@@ -1,0 +1,18 @@
+{
+  "name": "pr-review",
+  "version": "0.1.0",
+  "description": "Review pull requests without posting anything: /pr-review:draft drafts a review in Conventional Comments, /pr-review:guide writes a guide that explains the pull request, and each opens in the Workdesk app",
+  "author": {
+    "name": "Jorden Parker"
+  },
+  "repository": "https://github.com/jorden-parker/claude-work-plugins",
+  "license": "MIT",
+  "keywords": [
+    "pull request",
+    "code review",
+    "conventional comments"
+  ],
+  "dependencies": [
+    "workdesk"
+  ]
+}

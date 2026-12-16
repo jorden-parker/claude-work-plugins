@@ -1,0 +1,38 @@
+{
+  "kind": "pr-guide",
+  "label": "PR guide",
+  "pluralLabel": "PR guides",
+  "tone": "blue",
+  "command": "/pr-review:guide",
+  "commandPurpose": "explains a pull request and the order to read it in",
+  "attributesLabel": "Pull request",
+  "titleGuidance": "<Guide to #, then the pull request's number and title>",
+  "sections": [
+    {
+      "name": "Pull request",
+      "guidance": "<The pull request's URL, or the branch compared with its base when there is no pull request.>",
+      "isAttribute": true
+    },
+    {
+      "name": "In short",
+      "guidance": "<What the change does and why, in a few plain sentences, for someone who has not seen the code.>"
+    },
+    {
+      "name": "Reading order",
+      "guidance": "<Numbered list: each file to read, in the order that makes the change easiest to follow, with what changed in it in one line.>",
+      "isNumbered": true
+    },
+    {
+      "name": "Walkthrough",
+      "guidance": "<One ### heading for each part of the change: what it did before, what it does now, and how it connects to the other parts, quoting short pieces of the diff.>"
+    },
+    {
+      "name": "How to try it",
+      "guidance": "<Bullets: each command or step that shows the change working, and what to expect.>"
+    },
+    {
+      "name": "Where to look closely",
+      "guidance": "<Bullets: the places a reviewer should spend time on, with `path:line` and why.>"
+    }
+  ]
+}
