@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -19,7 +20,18 @@ import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PLUGINS_DIR = join(PLUGIN_DIR, '..')
 const WORKDESK_SCRIPT = join(PLUGIN_DIR, 'scripts', 'workdesk.mjs')
+const LAYOUT_FILES = {
+  log: join(PLUGINS_DIR, 'work-log', 'layouts', 'log.json'),
+  plan: join(PLUGINS_DIR, 'work-log', 'layouts', 'plan.json'),
+  ticket: join(PLUGINS_DIR, 'ticket', 'layouts', 'ticket.json'),
+}
+const SKILL_FILES = {
+  log: join(PLUGINS_DIR, 'work-log', 'skills', 'log', 'SKILL.md'),
+  plan: join(PLUGINS_DIR, 'work-log', 'skills', 'plan', 'SKILL.md'),
+  ticket: join(PLUGINS_DIR, 'ticket', 'skills', 'draft', 'SKILL.md'),
+}
 const PLUGIN_VERSION = JSON.parse(
   readFileSync(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'), 'utf8'),
 ).version
@@ -212,16 +224,17 @@ afterEach(() => {
 
 const runWorkdesk = (
   commandArguments,
-  { input = '', cwd = sandbox.repositoryDir, env = sandbox.env } = {},
+  { input = '', cwd = sandbox.repositoryDir, env = sandbox.env, script = WORKDESK_SCRIPT } = {},
 ) =>
-  spawnSync(process.execPath, [WORKDESK_SCRIPT, ...commandArguments], {
+  spawnSync(process.execPath, [script, ...commandArguments], {
     input,
     cwd,
     env,
     encoding: 'utf8',
   })
 
-const save = (kind, document, options) => runWorkdesk(['save', kind], { input: document, ...options })
+const save = (kind, document, options) =>
+  runWorkdesk(['save', LAYOUT_FILES[kind]], { input: document, ...options })
 
 const savedIdsOf = (storeFolder, project = 'acme-api') => {
   const projectDir = join(sandbox.storeDir, storeFolder, project)
@@ -295,7 +308,7 @@ const readHealth = async port => {
 }
 
 test('template prints the title line and every section of the kind in order', () => {
-  const printed = runWorkdesk(['template', 'plan'])
+  const printed = runWorkdesk(['template', LAYOUT_FILES.plan])
 
   assert.equal(printed.status, 0)
   assert.match(printed.stdout, /^# <Short title naming the work>\n/)
@@ -306,7 +319,7 @@ test('template prints the title line and every section of the kind in order', ()
 })
 
 test('the ticket template has one section for each Shortcut story field', () => {
-  const printed = runWorkdesk(['template', 'ticket'])
+  const printed = runWorkdesk(['template', LAYOUT_FILES.ticket])
 
   assert.deepEqual(
     Array.from(printed.stdout.matchAll(/^## (.*)$/gm), ([, sectionName]) => sectionName),
@@ -335,10 +348,10 @@ test('save files a valid plan under the project with front matter from the repos
   const saved = save('plan', VALID_PLAN)
 
   assert.equal(saved.status, 0, saved.stderr)
-  const [planId] = savedIdsOf('plans')
+  const [planId] = savedIdsOf('plan')
   assert.match(planId, DOCUMENT_ID_PATTERN)
   assert.match(planId, /-move-sign-in-to-the-gateway$/)
-  const planPath = join(sandbox.storeDir, 'plans', 'acme-api', `${planId}.md`)
+  const planPath = join(sandbox.storeDir, 'plan', 'acme-api', `${planId}.md`)
   assert.equal(
     saved.stdout,
     `Saved plan: ${planPath}\nPage: http://127.0.0.1:4999/doc/plan/acme-api/${planId}\n`,
@@ -352,15 +365,15 @@ test('save files each kind in its own folder', () => {
   assert.equal(save('log', VALID_LOG).status, 0)
   assert.equal(save('ticket', VALID_TICKET).status, 0)
 
-  assert.equal(savedIdsOf('logs').length, 1)
-  assert.equal(savedIdsOf('tickets').length, 1)
+  assert.equal(savedIdsOf('log').length, 1)
+  assert.equal(savedIdsOf('ticket').length, 1)
 })
 
 test('two documents with one title saved in the same second get separate files', () => {
   save('plan', VALID_PLAN)
   save('plan', VALID_PLAN)
 
-  assert.equal(savedIdsOf('plans').length, 2)
+  assert.equal(savedIdsOf('plan').length, 2)
 })
 
 test('a worktree files under its repository and a folder outside git under its own name', () => {
@@ -372,8 +385,8 @@ test('a worktree files under its repository and a folder outside git under its o
   assert.equal(save('plan', VALID_PLAN, { cwd: worktreeDir }).status, 0)
   assert.equal(save('plan', VALID_PLAN, { cwd: looseDir }).status, 0)
 
-  assert.equal(savedIdsOf('plans', 'acme-api').length, 1)
-  assert.equal(savedIdsOf('plans', 'loose-notes').length, 1)
+  assert.equal(savedIdsOf('plan', 'acme-api').length, 1)
+  assert.equal(savedIdsOf('plan', 'loose-notes').length, 1)
 })
 
 const REJECTED_PLANS = [
@@ -434,7 +447,7 @@ for (const [description, document, expectedProblem] of REJECTED_PLANS) {
     assert.match(saved.stderr, /^Plan rejected, nothing was saved\./)
     assert.ok(saved.stderr.includes(`- ${expectedProblem}`), saved.stderr)
     assert.ok(saved.stderr.includes('## Open questions'), 'the layout is printed')
-    assert.deepEqual(savedIdsOf('plans'), [])
+    assert.deepEqual(savedIdsOf('plan'), [])
   })
 }
 
@@ -459,20 +472,44 @@ test('a ticket must name a Shortcut story type and a whole number of points', ()
   assert.equal(noEstimate.status, 0, noEstimate.stderr)
 })
 
-test('save and template refuse a kind that cannot be saved', () => {
-  for (const kind of ['handoff', 'memo', undefined]) {
-    const saved = runWorkdesk(['save', kind].filter(Boolean), { input: VALID_PLAN })
+const writeLayoutFile = (fileName, fileText) => {
+  const layoutFile = join(sandbox.dir, fileName)
+  writeFileSync(layoutFile, fileText)
 
-    assert.equal(saved.status, 2)
-    assert.match(saved.stderr, /log, plan or ticket/)
+  return layoutFile
+}
+
+const changePlanLayout = changes =>
+  JSON.stringify({ ...JSON.parse(readFileSync(LAYOUT_FILES.plan, 'utf8')), ...changes })
+
+test('save and template refuse a layout file that is missing, malformed or names a kind it may not', () => {
+  const unusableLayoutFiles = [
+    undefined,
+    join(sandbox.dir, 'no-such-layout.json'),
+    writeLayoutFile('not-json.json', 'kind: plan'),
+    writeLayoutFile('no-sections.json', changePlanLayout({ sections: [] })),
+    writeLayoutFile('no-label.json', changePlanLayout({ label: undefined })),
+    writeLayoutFile('built-in-kind.json', changePlanLayout({ kind: 'handoff' })),
+    writeLayoutFile('escaping-kind.json', changePlanLayout({ kind: '../elsewhere' })),
+    writeLayoutFile('hidden-kind.json', changePlanLayout({ kind: '.hidden' })),
+  ]
+
+  for (const layoutFile of unusableLayoutFiles) {
+    for (const commandName of ['save', 'template']) {
+      const refused = runWorkdesk([commandName, layoutFile].filter(Boolean), { input: VALID_PLAN })
+
+      assert.equal(refused.status, 2, String(layoutFile))
+      assert.match(refused.stderr, new RegExp(`^${commandName} needs the layout file of a kind of document`))
+    }
   }
+  assert.ok(!existsSync(sandbox.storeDir), 'nothing was saved')
 })
 
 test('an unknown command prints the usage', () => {
   const answered = runWorkdesk(['frobnicate'])
 
   assert.equal(answered.status, 2)
-  assert.match(answered.stderr, /^Usage: workdesk\.mjs <command>/)
+  assert.match(answered.stderr, /^Usage: workdesk \[command\]/)
 })
 
 test('list prints this project\'s documents of every kind, and of one kind when asked', () => {
@@ -487,7 +524,7 @@ test('list prints this project\'s documents of every kind, and of one kind when 
   const ticketsOnly = runWorkdesk(['list', 'ticket'])
 
   assert.equal(everything.status, 0)
-  assert.match(everything.stdout, /^plan {2}\S+\/plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway$/m)
+  assert.match(everything.stdout, /^plan {2}\S+\/plan\/acme-api\/\S+\.md {2}Move sign-in to the gateway$/m)
   assert.match(everything.stdout, /^ticket {2}\S+ {2}Reset password email is never sent$/m)
   assert.match(everything.stdout, /^handoff {2}\S+ {2}Login work$/m)
   assert.doesNotMatch(everything.stdout, /Fixed the reset email queue/)
@@ -506,8 +543,8 @@ test('the index lists every kind from every project, newest first, and filters',
   save('plan', VALID_PLAN)
   save('ticket', VALID_TICKET)
   saveHandoff('billing', '2020-01-01-090000-old-billing-work', 'Old billing work')
-  const [planId] = savedIdsOf('plans')
-  const [ticketId] = savedIdsOf('tickets')
+  const [planId] = savedIdsOf('plan')
+  const [ticketId] = savedIdsOf('ticket')
   const baseUrl = await startServer(t)
 
   const everything = await fetchPage(`${baseUrl}/`)
@@ -532,7 +569,7 @@ test('the index lists every kind from every project, newest first, and filters',
 
 test('a ticket page gives every field that is set a copy button holding its text', async t => {
   save('ticket', VALID_TICKET)
-  const [ticketId] = savedIdsOf('tickets')
+  const [ticketId] = savedIdsOf('ticket')
   const baseUrl = await startServer(t)
 
   const page = await fetchPage(`${baseUrl}/doc/ticket/acme-api/${ticketId}`)
@@ -557,13 +594,13 @@ test('a ticket page gives every field that is set a copy button holding its text
 
 test('a plan page copies a section as the markdown it was written in', async t => {
   save('plan', VALID_PLAN)
-  const [planId] = savedIdsOf('plans')
+  const [planId] = savedIdsOf('plan')
   const baseUrl = await startServer(t)
 
   const page = await fetchPage(`${baseUrl}/doc/plan/acme-api/${planId}`)
 
   assert.ok(page.body.includes('data-copy="- In: the session check.\n- Out: the login page."'))
-  assert.ok(page.body.includes(`data-copy="${join(sandbox.storeDir, 'plans', 'acme-api', `${planId}.md`)}"`), 'file path')
+  assert.ok(page.body.includes(`data-copy="${join(sandbox.storeDir, 'plan', 'acme-api', `${planId}.md`)}"`), 'file path')
 })
 
 test('a handoff page shows the sections the handoff plugin saved', async t => {
@@ -598,7 +635,7 @@ test('document text is drawn as text, and markdown as markup', async t => {
     ].join('\n'),
   )
   save('plan', riskyPlan)
-  const [planId] = savedIdsOf('plans')
+  const [planId] = savedIdsOf('plan')
   const baseUrl = await startServer(t)
 
   const page = await fetchPage(`${baseUrl}/doc/plan/acme-api/${planId}`)
@@ -773,9 +810,458 @@ test('open leaves a port held by another program alone and says so', async t => 
 })
 
 for (const kind of ['log', 'plan', 'ticket']) {
-  test(`the ${kind} skill shows the layout the script checks`, () => {
-    const skill = readFileSync(join(PLUGIN_DIR, 'skills', kind, 'SKILL.md'), 'utf8')
+  test(`the ${kind} skill shows the layout the script checks, saves with it, and opens the saved file`, () => {
+    const skill = readFileSync(SKILL_FILES[kind], 'utf8')
 
-    assert.ok(skill.includes(runWorkdesk(['template', kind]).stdout))
+    assert.ok(skill.includes(runWorkdesk(['template', LAYOUT_FILES[kind]]).stdout))
+    assert.ok(skill.includes(`workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/${kind}.json" <<'WORKDESK'`))
+    assert.ok(skill.includes(`workdesk check "\${CLAUDE_PLUGIN_ROOT}/layouts/${kind}.json" "<file>"`))
+    assert.ok(skill.includes('workdesk open "<file>"'))
+    assert.match(skill, /^allowed-tools: Bash\(workdesk \*\)$/m)
   })
 }
+
+test('the workdesk command in the bin folder of the plugin runs the script', () => {
+  const ran = spawnSync(join(PLUGIN_DIR, 'bin', 'workdesk'), ['version'], { env: commandEnv(), encoding: 'utf8' })
+
+  assert.equal(ran.status, 0, ran.stderr)
+  assert.equal(ran.stdout, `${PLUGIN_VERSION}\n`)
+})
+
+test('save keeps the layout beside the documents, and a damaged copy still leaves them listed', async t => {
+  save('ticket', VALID_TICKET)
+  const storedLayoutFile = join(sandbox.storeDir, 'ticket', 'layout.json')
+  const baseUrl = await startServer(t)
+
+  assert.deepEqual(
+    JSON.parse(readFileSync(storedLayoutFile, 'utf8')),
+    JSON.parse(readFileSync(LAYOUT_FILES.ticket, 'utf8')),
+  )
+  assert.ok((await fetchPage(`${baseUrl}/`)).body.includes('<span class="kind tone-red">Ticket</span>'))
+
+  writeFileSync(storedLayoutFile, '{ damaged')
+  const withDamagedLayout = await fetchPage(`${baseUrl}/`)
+
+  assert.equal(withDamagedLayout.status, 200)
+  assert.ok(withDamagedLayout.body.includes('Reset password email is never sent'))
+  assert.ok(withDamagedLayout.body.includes('<span class="kind">Ticket</span>'))
+})
+
+test('the web app names the command of each kind from its layout, and draws layout text as text', async t => {
+  const memoLayoutFile = writeLayoutFile(
+    'memo.json',
+    changePlanLayout({
+      kind: 'memo',
+      label: 'Memo <b>bold</b>',
+      pluralLabel: 'Memos & notes',
+      tone: 'violet"><script>alert(1)</script>',
+      command: '/memo:write <now>',
+      notice: 'Draft <i>only</i>',
+    }),
+  )
+  runWorkdesk(['save', memoLayoutFile], { input: VALID_PLAN })
+  save('plan', VALID_PLAN)
+  const [memoId] = savedIdsOf('memo')
+  const baseUrl = await startServer(t)
+
+  const nothingForBilling = await fetchPage(`${baseUrl}/?project=billing`)
+  const memoPage = await fetchPage(`${baseUrl}/doc/memo/acme-api/${memoId}`)
+
+  assert.ok(nothingForBilling.body.includes('<code>/work-log:plan</code> plans a piece of work'))
+  assert.ok(nothingForBilling.body.includes('<code>/handoff:save</code>'))
+  assert.ok(nothingForBilling.body.includes('<code>/memo:write &lt;now&gt;</code>'))
+  assert.ok(nothingForBilling.body.includes('<span class="kind">Memos &amp; notes</span>'))
+  assert.ok(memoPage.body.includes('Draft &lt;i&gt;only&lt;/i&gt;'))
+  for (const page of [nothingForBilling, memoPage]) {
+    assert.ok(!page.body.includes('<script>alert'))
+    assert.ok(!page.body.includes('<b>bold</b>'))
+  }
+})
+
+test('check says whether a saved file still follows its layout', () => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const planFile = join(sandbox.storeDir, 'plan', 'acme-api', `${planId}.md`)
+
+  const followed = runWorkdesk(['check', LAYOUT_FILES.plan, planFile])
+  writeFileSync(planFile, readFileSync(planFile, 'utf8').replace('## Risks\n\nNone.\n\n', ''))
+  const broken = runWorkdesk(['check', LAYOUT_FILES.plan, planFile])
+  const missing = runWorkdesk(['check', LAYOUT_FILES.plan, join(sandbox.dir, 'no-such-plan.md')])
+
+  assert.equal(followed.status, 0, followed.stderr)
+  assert.equal(followed.stdout, `${planFile} follows the plan layout.\n`)
+  assert.equal(broken.status, 1)
+  assert.match(broken.stderr, /^- missing section: ## Risks$/m)
+  assert.equal(missing.status, 2)
+})
+
+test('kinds prints handoff and every kind that has a folder', () => {
+  save('plan', VALID_PLAN)
+  mkdirSync(join(sandbox.storeDir, 'release-notes'))
+
+  assert.equal(runWorkdesk(['kinds']).stdout, 'handoff\nplan\nrelease-notes\n')
+})
+
+test('open takes the file of a saved document and opens its page', async t => {
+  const port = await findFreePort()
+  const env = { ...sandbox.env, WORKDESK_PORT: String(port) }
+  t.after(() => runWorkdesk(['stop'], { env }))
+  save('plan', VALID_PLAN)
+  saveHandoff('acme-api', '2026-03-05-101500-login-work', 'Login work')
+  const [planId] = savedIdsOf('plan')
+  const strayFile = writeLayoutFile('stray.md', '# Not a saved document\n')
+
+  const openedPlan = runWorkdesk(['open', join(sandbox.storeDir, 'plan', 'acme-api', `${planId}.md`)], { env })
+  const openedHandoff = runWorkdesk(
+    ['open', join(sandbox.handoffsDir, 'acme-api', '2026-03-05-101500-login-work.md')],
+    { env },
+  )
+  const openedStray = runWorkdesk(['open', strayFile], { env })
+
+  assert.equal(openedPlan.stdout, `Workdesk: http://127.0.0.1:${port}/doc/plan/acme-api/${planId}\n`)
+  assert.equal(
+    openedHandoff.stdout,
+    `Workdesk: http://127.0.0.1:${port}/doc/handoff/acme-api/2026-03-05-101500-login-work\n`,
+  )
+  assert.equal(openedStray.status, 2)
+  assert.match(openedStray.stderr, /is not a document Workdesk shows/)
+})
+
+const saveUnderWorkdeskFolder = (folder, project, id, title) => {
+  mkdirSync(join(sandbox.storeDir, folder, project), { recursive: true })
+  writeFileSync(
+    join(sandbox.storeDir, folder, project, `${id}.md`),
+    `---\ntitle: "${title}"\nproject: ${project}\nbranch: main\n---\n\n# ${title}\n\n## Highlights\n\nThe spring release is out.\n`,
+  )
+}
+
+test('a folder another plugin saves under the workdesk folder gets a place in the web app and in list', async t => {
+  saveUnderWorkdeskFolder('release-notes', 'acme-api', '2026-03-05-101500-spring-release', 'Spring release')
+  save('plan', VALID_PLAN)
+  const baseUrl = await startServer(t)
+
+  const everything = await fetchPage(`${baseUrl}/`)
+  const releaseNotesOnly = await fetchPage(`${baseUrl}/?kind=release-notes`)
+  const page = await fetchPage(`${baseUrl}/doc/release-notes/acme-api/2026-03-05-101500-spring-release`)
+  const listed = runWorkdesk(['list', 'release-notes'])
+
+  assert.ok(everything.body.includes('href="/doc/release-notes/acme-api/2026-03-05-101500-spring-release"'))
+  assert.ok(everything.body.includes('href="/?kind=release-notes"'))
+  assert.ok(everything.body.includes('>Release notes</span>'))
+  assert.ok(releaseNotesOnly.body.includes('Spring release'))
+  assert.ok(!releaseNotesOnly.body.includes('Move sign-in to the gateway'))
+  assert.equal(page.status, 200)
+  assert.ok(page.body.includes('>Highlights</h2>'))
+  assert.ok(page.body.includes('data-copy="The spring release is out."'))
+  assert.equal(listed.status, 0)
+  assert.match(listed.stdout, /^release-notes {2}\S+\/release-notes\/acme-api\/\S+\.md {2}Spring release\n$/)
+})
+
+test('a hidden folder, or one named like a built-in kind, is not a kind, and an empty one says so', async t => {
+  saveUnderWorkdeskFolder('.cache', 'acme-api', '2026-03-05-101500-hidden', 'Hidden thing')
+  saveUnderWorkdeskFolder('handoff', 'acme-api', '2026-03-05-101500-shadow', 'Shadow handoff')
+  mkdirSync(join(sandbox.storeDir, 'release-notes'))
+  const baseUrl = await startServer(t)
+
+  const everything = await fetchPage(`${baseUrl}/`)
+  const releaseNotesOnly = await fetchPage(`${baseUrl}/?kind=release-notes`)
+
+  assert.ok(!everything.body.includes('Hidden thing'))
+  assert.ok(!everything.body.includes('Shadow handoff'))
+  assert.equal((await fetchPage(`${baseUrl}/doc/.cache/acme-api/2026-03-05-101500-hidden`)).status, 404)
+  assert.ok(releaseNotesOnly.body.includes('No release notes are saved yet.'))
+  assert.ok(!releaseNotesOnly.body.includes('In Claude Code'))
+})
+
+const COMMAND_NAMES = [
+  'open',
+  'serve',
+  'stop',
+  'list',
+  'kinds',
+  'template',
+  'save',
+  'check',
+  'install',
+  'update',
+  'uninstall',
+  'completions',
+]
+
+const homeEnv = () => {
+  const homeDir = join(sandbox.dir, 'home')
+  const env = { ...sandbox.env, HOME: homeDir, PATH: `${dirname(process.execPath)}:${process.env.PATH}` }
+  delete env.XDG_CONFIG_HOME
+  delete env.XDG_DATA_HOME
+  mkdirSync(homeDir, { recursive: true })
+
+  return env
+}
+
+const installedFilesIn = homeDir => ({
+  command: join(homeDir, '.local', 'bin', 'workdesk'),
+  fish: join(homeDir, '.config', 'fish', 'completions', 'workdesk.fish'),
+  zsh: join(homeDir, '.local', 'share', 'zsh', 'site-functions', '_workdesk'),
+  bash: join(homeDir, '.local', 'share', 'bash-completion', 'completions', 'workdesk'),
+})
+
+const runInstalledCommand = (commandArguments, env) =>
+  spawnSync(installedFilesIn(env.HOME).command, commandArguments, { cwd: sandbox.repositoryDir, env, encoding: 'utf8' })
+
+const copyPluginTo = (pluginDir, version = PLUGIN_VERSION) => {
+  for (const folder of ['scripts', '.claude-plugin']) {
+    cpSync(join(PLUGIN_DIR, folder), join(pluginDir, folder), { recursive: true })
+  }
+  const manifestPath = join(pluginDir, '.claude-plugin', 'plugin.json')
+  writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, 'utf8')), version }))
+
+  return join(pluginDir, 'scripts', 'workdesk.mjs')
+}
+
+const copyIntoPluginCache = version =>
+  copyPluginTo(join(sandbox.dir, 'cache', 'some-market', 'workdesk', version), version)
+
+const fakeCommand = (name, exitCode = 0) => {
+  const binDir = join(sandbox.dir, 'fake-bin')
+  const callsFile = join(sandbox.dir, `${name}-calls`)
+  mkdirSync(binDir, { recursive: true })
+  writeFileSync(join(binDir, name), `#!/bin/sh\necho "$*" >> "${callsFile}"\nexit ${exitCode}\n`)
+  chmodSync(join(binDir, name), 0o755)
+
+  return {
+    binDir,
+    readCalls: () => (existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n') : []),
+  }
+}
+
+const hasShell = shell => spawnSync(shell, ['--version']).status === 0
+
+const commandEnv = () => ({
+  ...sandbox.env,
+  PATH: `${join(PLUGIN_DIR, 'bin')}:${dirname(process.execPath)}:${process.env.PATH}`,
+})
+
+test('with no command the web app opens', async t => {
+  const port = await findFreePort()
+  const env = { ...sandbox.env, WORKDESK_PORT: String(port) }
+  t.after(() => runWorkdesk(['stop'], { env }))
+
+  const opened = runWorkdesk([], { env })
+
+  assert.equal(opened.status, 0, opened.stderr)
+  assert.equal(opened.stdout, `Workdesk: http://127.0.0.1:${port}/\n`)
+  assert.equal((await readHealth(port))?.app, 'workdesk')
+})
+
+test('help prints every command and version prints the version of the plugin', () => {
+  for (const spelling of ['help', '--help', '-h']) {
+    const helped = runWorkdesk([spelling])
+
+    assert.equal(helped.status, 0)
+    assert.match(helped.stdout, /^Usage: workdesk \[command\]/)
+    for (const commandName of COMMAND_NAMES) {
+      assert.match(helped.stdout, new RegExp(`^  ${commandName}\\b`, 'm'))
+    }
+  }
+  for (const spelling of ['version', '--version']) {
+    assert.equal(runWorkdesk([spelling]).stdout, `${PLUGIN_VERSION}\n`)
+  }
+})
+
+test('install puts the command and its completions in the home folder, and the command runs this copy', () => {
+  const env = homeEnv()
+  const installedFiles = installedFilesIn(env.HOME)
+
+  const installed = runWorkdesk(['install'], { env })
+
+  assert.equal(installed.status, 0, installed.stderr)
+  for (const installedFile of Object.values(installedFiles)) {
+    assert.ok(existsSync(installedFile), installedFile)
+    assert.ok(installed.stdout.includes(installedFile), `says it wrote ${installedFile}`)
+  }
+  assert.match(installed.stdout, /is not on your PATH/)
+  assert.equal(runInstalledCommand(['version'], env).stdout, `${PLUGIN_VERSION}\n`)
+
+  const installedAgain = runWorkdesk(['install'], {
+    env: { ...env, PATH: `${dirname(installedFiles.command)}:${env.PATH}` },
+  })
+
+  assert.equal(installedAgain.status, 0, installedAgain.stderr)
+  assert.doesNotMatch(installedAgain.stdout, /is not on your PATH/)
+})
+
+test('installed from the Claude Code plugin cache, the command runs the newest version there', () => {
+  const env = homeEnv()
+  const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
+
+  assert.equal(runWorkdesk(['install'], { script: installedScript, env }).status, 0)
+  assert.equal(runInstalledCommand(['version'], env).stdout, `${PLUGIN_VERSION}\n`)
+
+  copyIntoPluginCache('99.9.0')
+  copyIntoPluginCache('99.10.0')
+  assert.equal(runInstalledCommand(['version'], env).stdout, '99.10.0\n')
+
+  rmSync(dirname(dirname(installedScript)), { recursive: true })
+  assert.equal(runInstalledCommand(['version'], env).stdout, '99.10.0\n')
+
+  rmSync(join(sandbox.dir, 'cache'), { recursive: true })
+  const orphaned = runInstalledCommand(['version'], env)
+
+  assert.equal(orphaned.status, 1)
+  assert.match(orphaned.stderr, /no longer installed/)
+})
+
+test('install and uninstall leave alone a workdesk command that is not this one', () => {
+  const env = homeEnv()
+  const installedFiles = installedFilesIn(env.HOME)
+  const anotherTool = '#!/bin/sh\necho another tool\n'
+  mkdirSync(dirname(installedFiles.command), { recursive: true })
+  writeFileSync(installedFiles.command, anotherTool)
+
+  const installed = runWorkdesk(['install'], { env })
+  const uninstalled = runWorkdesk(['uninstall'], { env })
+
+  assert.equal(installed.status, 1)
+  assert.match(installed.stderr, /already exists and is not this command/)
+  assert.ok(!existsSync(installedFiles.fish))
+  assert.equal(uninstalled.status, 0)
+  assert.equal(readFileSync(installedFiles.command, 'utf8'), anotherTool)
+})
+
+test('uninstall removes the command and completions, stops the web app, and keeps every document', async t => {
+  const port = await findFreePort()
+  const env = { ...homeEnv(), WORKDESK_PORT: String(port) }
+  t.after(() => runWorkdesk(['stop'], { env }))
+  save('plan', VALID_PLAN)
+  runWorkdesk(['install'], { env })
+  runWorkdesk(['open'], { env })
+
+  const uninstalled = runWorkdesk(['uninstall'], { env })
+
+  assert.equal(uninstalled.status, 0, uninstalled.stderr)
+  for (const installedFile of Object.values(installedFilesIn(env.HOME))) {
+    assert.ok(!existsSync(installedFile), installedFile)
+    assert.ok(uninstalled.stdout.includes(installedFile), `says it removed ${installedFile}`)
+  }
+  assert.equal(await readHealth(port), undefined)
+  assert.equal(savedIdsOf('plan').length, 1)
+  assert.match(uninstalled.stdout, /Your documents and the Claude Code plugin are untouched\./)
+  assert.equal(
+    runWorkdesk(['uninstall'], { env }).stdout,
+    'Workdesk is not installed as a command. Nothing was removed.\n',
+  )
+})
+
+test('update asks Claude Code for the newest plugin when the copy came from its cache, then installs again', () => {
+  const claude = fakeCommand('claude')
+  const homeEnvironment = homeEnv()
+  const env = { ...homeEnvironment, PATH: `${claude.binDir}:${homeEnvironment.PATH}` }
+  const installedFiles = installedFilesIn(env.HOME)
+  const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
+  runWorkdesk(['install'], { script: installedScript, env })
+  rmSync(installedFiles.fish)
+
+  const updated = runWorkdesk(['update'], { script: installedScript, env })
+
+  assert.equal(updated.status, 0, updated.stderr)
+  assert.deepEqual(claude.readCalls(), [
+    'plugin marketplace update some-market',
+    'plugin update workdesk@some-market',
+  ])
+  assert.ok(existsSync(installedFiles.fish), 'the completions were written again')
+})
+
+test('update stops and says so when Claude Code cannot update the plugin', () => {
+  const claude = fakeCommand('claude', 1)
+  const homeEnvironment = homeEnv()
+  const env = { ...homeEnvironment, PATH: `${claude.binDir}:${homeEnvironment.PATH}` }
+
+  const updated = runWorkdesk(['update'], { script: copyIntoPluginCache(PLUGIN_VERSION), env })
+
+  assert.equal(updated.status, 1)
+  assert.match(updated.stderr, /Workdesk was not updated/)
+  assert.deepEqual(claude.readCalls(), ['plugin marketplace update some-market'])
+})
+
+test('update pulls a copy that is a checkout with git', () => {
+  const git = fakeCommand('git')
+  const homeEnvironment = homeEnv()
+  const env = { ...homeEnvironment, PATH: `${git.binDir}:${homeEnvironment.PATH}` }
+  const checkoutDir = join(sandbox.dir, 'checkout', 'workdesk')
+
+  const updated = runWorkdesk(['update'], { script: copyPluginTo(checkoutDir), env })
+
+  assert.equal(updated.status, 0, updated.stderr)
+  assert.deepEqual(git.readCalls(), [`-C ${checkoutDir} pull --ff-only`])
+})
+
+const printCompletions = shell => {
+  const completionsFile = join(sandbox.dir, `completions.${shell}`)
+  writeFileSync(completionsFile, runWorkdesk(['completions', shell]).stdout)
+
+  return completionsFile
+}
+
+const completeInBash = (...words) =>
+  spawnSync(
+    'bash',
+    [
+      '-c',
+      'source "$1"; shift; COMP_WORDS=("$@"); COMP_CWORD=$(( $# - 1 )); _workdesk; printf "%s\\n" "${COMPREPLY[@]}"',
+      'bash',
+      printCompletions('bash'),
+      ...words,
+    ],
+    { env: commandEnv(), encoding: 'utf8' },
+  )
+    .stdout.trim()
+    .split('\n')
+
+test('completions refuses a shell it has no script for', () => {
+  for (const shell of ['powershell', undefined]) {
+    const refused = runWorkdesk(['completions', shell].filter(Boolean))
+
+    assert.equal(refused.status, 2)
+    assert.match(refused.stderr, /fish, zsh or bash/)
+  }
+})
+
+test('bash completes the commands, the kinds and the shells', () => {
+  save('plan', VALID_PLAN)
+  assert.deepEqual(completeInBash('workdesk', '').sort(), [...COMMAND_NAMES, 'help', 'version'].sort())
+  assert.deepEqual(completeInBash('workdesk', 'st'), ['stop'])
+  assert.deepEqual(completeInBash('workdesk', 'save', LAYOUT_FILES.plan.slice(0, -3)), [LAYOUT_FILES.plan])
+  assert.deepEqual(completeInBash('workdesk', 'list', ''), ['handoff', 'plan'])
+  assert.deepEqual(completeInBash('workdesk', 'completions', ''), ['fish', 'zsh', 'bash'])
+  assert.deepEqual(completeInBash('workdesk', 'list', 'plan', ''), [''])
+})
+
+test('fish completes the commands, the kinds and the shells', { skip: !hasShell('fish') }, () => {
+  save('plan', VALID_PLAN)
+  const completeInFish = typed =>
+    spawnSync('fish', ['--no-config', '-c', 'source $argv[1]; complete -C $argv[2]', printCompletions('fish'), typed], {
+      env: { ...commandEnv(), HOME: homeEnv().HOME },
+      encoding: 'utf8',
+    })
+      .stdout.trim()
+      .split('\n')
+      .map(completion => completion.split('\t')[0])
+
+  assert.deepEqual(completeInFish('workdesk st'), ['stop'])
+  assert.deepEqual(completeInFish('workdesk ').sort(), [...COMMAND_NAMES, 'help', 'version'].sort())
+  assert.deepEqual(completeInFish('workdesk list '), ['handoff', 'plan'])
+  assert.deepEqual(completeInFish('workdesk completions z'), ['zsh'])
+  assert.deepEqual(completeInFish('workdesk list plan '), [''])
+  assert.ok(
+    completeInFish(`workdesk template ${LAYOUT_FILES.plan.slice(0, -3)}`).some(completion =>
+      completion.endsWith('plan.json'),
+    ),
+  )
+})
+
+test('the zsh completions are a completion function for the command that zsh can read', { skip: !hasShell('zsh') }, () => {
+  const completionsFile = printCompletions('zsh')
+
+  assert.match(readFileSync(completionsFile, 'utf8'), /^#compdef workdesk\n/)
+  assert.equal(spawnSync('zsh', ['-n', completionsFile]).status, 0)
+})

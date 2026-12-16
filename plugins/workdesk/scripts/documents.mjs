@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
 export const NOTHING_TO_RECORD = 'None.'
-const WORK_TITLE_GUIDANCE = '<Short title naming the work>'
+const LAYOUT_FILE_NAME = 'layout.json'
 const MAX_TITLE_LENGTH = 100
 const MAX_SLUG_LENGTH = 50
 
@@ -22,177 +22,106 @@ const ONLY_DOTS_PATTERN = /^\.+$/
 const claudeDir = () => join(homedir(), '.claude')
 const workdeskRootDir = () => process.env.CLAUDE_WORKDESK_DIR || join(claudeDir(), 'workdesk')
 
-export const KINDS = {
+const BUILT_IN_KINDS = {
   handoff: {
     label: 'Handoff',
     pluralLabel: 'Handoffs',
+    tone: 'amber',
     command: '/handoff:save',
     commandPurpose: 'saves a handoff of the session',
     rootDir: () => process.env.CLAUDE_HANDOFFS_DIR || join(claudeDir(), 'handoffs'),
   },
-  log: {
-    label: 'Work log',
-    pluralLabel: 'Work logs',
-    command: '/workdesk:log',
-    commandPurpose: 'writes a work log of the session',
-    rootDir: () => join(workdeskRootDir(), 'logs'),
-    titleGuidance: WORK_TITLE_GUIDANCE,
-    sections: [
-      {
-        name: 'Summary',
-        guidance: '<Two to four sentences: what was asked for, what came of it, and where it stands now.>',
-      },
-      {
-        name: 'Done',
-        guidance:
-          '<Bullets: each finished item with its evidence (the commit, the pull request, or the command and its result), or the words not verified.>',
-      },
-      {
-        name: 'To do',
-        guidance: '<Numbered list in the order to do it: each piece of work that remains, and what done looks like for it.>',
-        isNumbered: true,
-      },
-      {
-        name: 'Decisions',
-        guidance: '<Bullets: each choice with its reason and who made it.>',
-      },
-      {
-        name: 'Blockers and open questions',
-        guidance: '<Bullets: what the work waits on, and who can unblock it.>',
-      },
-      {
-        name: 'References',
-        guidance: '<Bullets: the commits, pull requests, tickets, files and links a reader may want to open.>',
-      },
-    ],
-  },
-  plan: {
-    label: 'Plan',
-    pluralLabel: 'Plans',
-    command: '/workdesk:plan',
-    commandPurpose: 'plans a piece of work',
-    rootDir: () => join(workdeskRootDir(), 'plans'),
-    titleGuidance: WORK_TITLE_GUIDANCE,
-    sections: [
-      {
-        name: 'Goal',
-        guidance: '<What is wanted and why, and what done looks like.>',
-      },
-      {
-        name: 'Background',
-        guidance: '<Bullets: what exists today and each fact or constraint the plan rests on, with where it was read.>',
-      },
-      {
-        name: 'Scope',
-        guidance: '<Bullets: what is in, and what is deliberately left out.>',
-      },
-      {
-        name: 'Approach',
-        guidance: '<The chosen way in a few sentences, then each alternative set aside with its reason.>',
-      },
-      {
-        name: 'Steps',
-        guidance:
-          '<Numbered list in the order to do it. Each step is one bounded piece of work, with what done looks like and a time estimate.>',
-        isNumbered: true,
-      },
-      {
-        name: 'Risks',
-        guidance: '<Bullets: what could go wrong, how it would show, and what to do then.>',
-      },
-      {
-        name: 'Checks',
-        guidance: '<Bullets: how the finished work is verified: each command or test, and the result to expect.>',
-      },
-      {
-        name: 'Open questions',
-        guidance: '<Bullets: what needs an answer, who can give it, and the assumption made until then.>',
-      },
-    ],
-  },
-  ticket: {
-    label: 'Ticket',
-    pluralLabel: 'Tickets',
-    command: '/workdesk:ticket',
-    commandPurpose: 'drafts a Shortcut ticket',
-    rootDir: () => join(workdeskRootDir(), 'tickets'),
-    titleGuidance: '<Story name: the outcome wanted, in a few words>',
-    sections: [
-      {
-        name: 'Story type',
-        guidance: '<One word: feature, bug or chore.>',
-        isAttribute: true,
-        allowed: { pattern: /^(feature|bug|chore)$/, description: 'feature, bug or chore' },
-      },
-      {
-        name: 'Description',
-        guidance:
-          '<Markdown as it will be pasted into Shortcut: the context, what is wanted, and the acceptance criteria. For a bug: the steps to reproduce, what was expected and what happened.>',
-      },
-      { name: 'Team', guidance: '<The team that owns the story.>', isAttribute: true },
-      {
-        name: 'Workflow state',
-        guidance: '<The workflow and the state the story starts in.>',
-        isAttribute: true,
-      },
-      { name: 'Epic', guidance: '<The epic the story belongs to.>', isAttribute: true },
-      { name: 'Iteration', guidance: '<The iteration the story is planned for.>', isAttribute: true },
-      {
-        name: 'Estimate',
-        guidance: '<A whole number of points.>',
-        isAttribute: true,
-        allowed: { pattern: /^(\d+|None\.)$/, description: 'a whole number of points, or None.' },
-      },
-      {
-        name: 'Owners',
-        guidance: '<Bullets: each person who will do the work.>',
-        isAttribute: true,
-        isPlainList: true,
-      },
-      { name: 'Requester', guidance: '<The person who asked for the story.>', isAttribute: true },
-      {
-        name: 'Followers',
-        guidance: '<Bullets: each person to keep informed.>',
-        isAttribute: true,
-        isPlainList: true,
-      },
-      { name: 'Labels', guidance: '<Bullets: one label on each line.>', isAttribute: true, isPlainList: true },
-      {
-        name: 'Custom fields',
-        guidance: '<Bullets: one field on each line, as Field: value, such as Priority: High.>',
-        isAttribute: true,
-        isPlainList: true,
-      },
-      {
-        name: 'Due date',
-        guidance: '<The date, written YYYY-MM-DD.>',
-        isAttribute: true,
-        allowed: { pattern: /^(\d{4}-\d{2}-\d{2}|None\.)$/, description: 'a date written YYYY-MM-DD, or None.' },
-      },
-      {
-        name: 'Tasks',
-        guidance: '<Checklist: one task on each line, written - [ ] task.>',
-        isPlainList: true,
-      },
-      {
-        name: 'Story links',
-        guidance: '<Bullets: one on each line, as blocks, is blocked by, duplicates or relates to, then the story.>',
-        isPlainList: true,
-      },
-      { name: 'External links', guidance: '<Bullets: one URL on each line.>', isPlainList: true },
-    ],
-  },
 }
 
-export const SAVABLE_KINDS = Object.keys(KINDS).filter(kind => KINDS[kind].sections !== undefined)
+const isFilledText = value => typeof value === 'string' && value.trim() !== ''
+const isTextOrAbsent = value => value === undefined || typeof value === 'string'
 
-export const isKind = name => Object.hasOwn(KINDS, name ?? '')
-
-export const renderTemplate = kind => {
-  const { titleGuidance, sections } = KINDS[kind]
-
-  return [`# ${titleGuidance}`, ...sections.map(section => `\n## ${section.name}\n\n${section.guidance}`)].join('\n') + '\n'
+const isPattern = source => {
+  try {
+    return isFilledText(source) && new RegExp(source) !== undefined
+  } catch {
+    return false
+  }
 }
+
+export const readLayout = layoutPath => {
+  const layout = JSON.parse(readFileSync(layoutPath, 'utf8'))
+  const isUsable =
+    isFilledText(layout?.kind) &&
+    isSafeName(layout.kind) &&
+    !layout.kind.startsWith('.') &&
+    !Object.hasOwn(BUILT_IN_KINDS, layout.kind) &&
+    [layout.label, layout.pluralLabel, layout.titleGuidance].every(isFilledText) &&
+    [layout.tone, layout.command, layout.commandPurpose, layout.titleLabel, layout.attributesLabel, layout.notice].every(
+      isTextOrAbsent,
+    ) &&
+    Array.isArray(layout.sections) &&
+    layout.sections.length > 0 &&
+    layout.sections.every(
+      section =>
+        isFilledText(section?.name) &&
+        isFilledText(section.guidance) &&
+        (section.allowed === undefined ||
+          (isFilledText(section.allowed?.description) && isPattern(section.allowed.pattern))),
+    )
+
+  if (!isUsable) {
+    throw new Error(
+      'a layout names a kind that is a plain folder name, a label, a pluralLabel, a titleGuidance, and sections that each have a name and guidance',
+    )
+  }
+
+  return layout
+}
+
+const readStoredLayout = kindDir => {
+  try {
+    return readLayout(join(kindDir, LAYOUT_FILE_NAME))
+  } catch {
+    return {}
+  }
+}
+
+const describeFolderName = folderName => {
+  const words = folderName.replace(/[-_.]+/g, ' ')
+
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+const listKindFolderNames = () => {
+  const builtInRootDirs = Object.values(BUILT_IN_KINDS).map(kind => kind.rootDir())
+
+  return listFolderNames(workdeskRootDir()).filter(
+    folderName =>
+      !folderName.startsWith('.') &&
+      !Object.hasOwn(BUILT_IN_KINDS, folderName) &&
+      !builtInRootDirs.includes(join(workdeskRootDir(), folderName)),
+  )
+}
+
+export const allKinds = () => ({
+  ...BUILT_IN_KINDS,
+  ...Object.fromEntries(
+    listKindFolderNames().map(folderName => {
+      const kindDir = join(workdeskRootDir(), folderName)
+
+      return [
+        folderName,
+        {
+          label: describeFolderName(folderName),
+          pluralLabel: describeFolderName(folderName),
+          ...readStoredLayout(kindDir),
+          rootDir: () => kindDir,
+        },
+      ]
+    }),
+  ),
+})
+
+export const isKind = (name, kinds = allKinds()) => Object.hasOwn(kinds, name ?? '')
+
+export const renderTemplate = ({ titleGuidance, sections }) =>
+  [`# ${titleGuidance}`, ...sections.map(section => `\n## ${section.name}\n\n${section.guidance}`)].join('\n') + '\n'
 
 export const parseDocument = markdown => {
   const parsed = {
@@ -287,7 +216,9 @@ const findSectionProblems = (section, sectionLayout) => {
       ? [`## ${name} must be a numbered list starting with 1. (or ${NOTHING_TO_RECORD})`]
       : []),
     ...(placeholder !== undefined ? [`placeholder left in ## ${name}: ${placeholder}`] : []),
-    ...(sectionLayout?.allowed !== undefined && placeholder === undefined && !sectionLayout.allowed.pattern.test(body)
+    ...(sectionLayout?.allowed !== undefined &&
+    placeholder === undefined &&
+    !new RegExp(`^(?:${sectionLayout.allowed.pattern})$`).test(body)
       ? [`## ${name} must be ${sectionLayout.allowed.description}`]
       : []),
   ]
@@ -307,12 +238,11 @@ const findSectionSetProblems = (foundNames, requiredNames) => {
     : problems
 }
 
-export const findLayoutProblems = (kind, parsed) => {
-  const layout = KINDS[kind]
+export const findLayoutProblems = (layout, parsed) => {
   const { firstLine, title } = parsed
 
   if (firstLine === undefined) {
-    return [`the ${kind} is empty`]
+    return [`the ${layout.kind} is empty`]
   }
 
   return [
@@ -393,17 +323,18 @@ const writeToUnusedPath = (pathWithoutExtension, fileText) => {
   }
 }
 
-export const saveDocument = (kind, markdown) => {
+export const saveDocument = (layout, markdown) => {
   const body = markdown.replace(/\r/g, '').replace(/^\s*\n/, '')
   const parsed = parseDocument(body)
-  const problems = findLayoutProblems(kind, parsed)
+  const problems = findLayoutProblems(layout, parsed)
 
   if (problems.length > 0) {
     return { problems }
   }
 
   const project = resolveProjectName()
-  const projectDir = join(KINDS[kind].rootDir(), project)
+  const kindDir = join(workdeskRootDir(), layout.kind)
+  const projectDir = join(kindDir, project)
   const { createdAt, fileTimestamp } = describeMoment(new Date())
   const frontMatter = [
     '---',
@@ -417,8 +348,9 @@ export const saveDocument = (kind, markdown) => {
   ].join('\n')
 
   mkdirSync(projectDir, { recursive: true })
+  writeFileSync(join(kindDir, LAYOUT_FILE_NAME), `${JSON.stringify(layout, null, 2)}\n`)
   const path = writeToUnusedPath(
-    join(projectDir, `${fileTimestamp}-${slugify(parsed.title, kind)}`),
+    join(projectDir, `${fileTimestamp}-${slugify(parsed.title, layout.kind)}`),
     `${frontMatter}\n\n${body}`,
   )
 
@@ -453,6 +385,9 @@ const splitFrontMatter = fileText => {
 
 const isSafeName = name => SAFE_NAME_PATTERN.test(name) && !ONLY_DOTS_PATTERN.test(name)
 
+export const findProblemsInFile = (layout, filePath) =>
+  findLayoutProblems(layout, parseDocument(splitFrontMatter(readFileSync(filePath, 'utf8').replace(/\r/g, '')).body))
+
 const listFolderNames = folderDir =>
   existsSync(folderDir)
     ? readdirSync(folderDir, { withFileTypes: true })
@@ -467,12 +402,12 @@ const listDocumentIds = projectDir =>
         .map(entry => basename(entry.name, '.md'))
     : []
 
-export const readDocument = (kind, project, id) => {
-  if (!isKind(kind) || !isSafeName(project) || !isSafeName(id)) {
+export const readDocument = (kind, project, id, kinds = allKinds()) => {
+  if (!isKind(kind, kinds) || !isSafeName(project) || !isSafeName(id)) {
     return undefined
   }
 
-  const path = join(KINDS[kind].rootDir(), project, `${id}.md`)
+  const path = join(kinds[kind].rootDir(), project, `${id}.md`)
 
   if (!existsSync(path)) {
     return undefined
@@ -492,16 +427,19 @@ export const readDocument = (kind, project, id) => {
   }
 }
 
-export const listDocuments = ({ kind, project } = {}) =>
-  Object.keys(KINDS)
+export const listDocuments = ({ kind, project } = {}) => {
+  const kinds = allKinds()
+
+  return Object.keys(kinds)
     .filter(listedKind => kind === undefined || listedKind === kind)
     .flatMap(listedKind =>
-      listFolderNames(KINDS[listedKind].rootDir())
+      listFolderNames(kinds[listedKind].rootDir())
         .filter(listedProject => project === undefined || listedProject === project)
         .flatMap(listedProject =>
-          listDocumentIds(join(KINDS[listedKind].rootDir(), listedProject)).flatMap(
-            id => readDocument(listedKind, listedProject, id) ?? [],
+          listDocumentIds(join(kinds[listedKind].rootDir(), listedProject)).flatMap(
+            id => readDocument(listedKind, listedProject, id, kinds) ?? [],
           ),
         ),
     )
     .sort((earlier, later) => later.id.localeCompare(earlier.id))
+}

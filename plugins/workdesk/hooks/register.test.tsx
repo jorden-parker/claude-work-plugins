@@ -49,6 +49,21 @@ test('open stop stops the web app', async ($, on) => {
   expect(answer.isTextDisplayOnly).toBe(true)
 })
 
+test('open install installs the command for the terminal', async ($, on) => {
+  let argvRun: readonly string[] = []
+  on('process.run', (_, e) => {
+    argvRun = e.argv
+
+    return exitedWith(0, 'Installed workdesk 0.2.0:\n')
+  })
+
+  const answer = await $.command.run(typedOpen('install'))
+
+  expect(argvRun.at(-1)).toBe('install')
+  expect(answer.text).toBe('Installed workdesk 0.2.0:\n')
+  expect(answer.isTextDisplayOnly).toBe(true)
+})
+
 test('a start that fails shows what the script wrote to both streams', async ($, on) => {
   on('process.run', () => exitedWith(1, '', 'Port 4747 is in use by another program.\n'))
 

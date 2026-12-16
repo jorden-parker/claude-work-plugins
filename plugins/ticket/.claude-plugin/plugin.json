@@ -1,0 +1,18 @@
+{
+  "name": "ticket",
+  "version": "0.1.0",
+  "description": "Draft Shortcut tickets without creating them: /ticket:draft saves every story field and opens the draft in the Workdesk app, where each field has a Copy button",
+  "author": {
+    "name": "Jorden Parker"
+  },
+  "repository": "https://github.com/jorden-parker/claude-work-plugins",
+  "license": "MIT",
+  "keywords": [
+    "shortcut",
+    "ticket",
+    "story"
+  ],
+  "dependencies": [
+    "workdesk"
+  ]
+}

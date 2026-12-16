@@ -25,7 +25,13 @@ To bring every marketplace and plugin up to date on a machine, install `plugin-s
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [handoff](plugins/handoff/) | Hand work off between sessions: `/handoff:save` writes a handoff in one fixed layout to one fixed place, and `/handoff:pickup` loads it |
 | [plugin-sync](plugins/plugin-sync/) | `/plugin-sync:update` updates every marketplace, then every installed plugin |
-| [workdesk](plugins/workdesk/) | Write up work and read it in one place: `/workdesk:log`, `/workdesk:plan` and `/workdesk:ticket` save a work log, a plan or a Shortcut ticket draft, and `/workdesk:open` shows them with your handoffs in a local web app where every field has a Copy button |
+| [workdesk](plugins/workdesk/) | The app the others save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field. Run it with `workdesk` in a terminal or `/workdesk:open` in Claude Code |
+| [work-log](plugins/work-log/) | `/work-log:log` records what was done and what is left, and `/work-log:plan` lays out a piece of work. Each opens in Workdesk when it is saved |
+| [ticket](plugins/ticket/) | `/ticket:draft` drafts a Shortcut ticket without creating it, and opens it in Workdesk, where every field has a Copy button |
+
+### How the plugins fit together
+
+Workdesk shows documents, and the other plugins write them. A plugin that writes a kind of document ships a layout file and saves through the `workdesk` command, which checks the layout, saves the file and opens it in the browser. A new plugin gets its place in the web app the same way, with no change to Workdesk: see [Giving a plugin a place on Workdesk](plugins/workdesk/README.md#giving-a-plugin-a-place-on-workdesk).
 
 ## Layout of this repository
 
@@ -34,8 +40,10 @@ To bring every marketplace and plugin up to date on a machine, install `plugin-s
 plugins/<name>/                   one folder per plugin
   .claude-plugin/plugin.json
   skills/<skill>/SKILL.md
+  layouts/<kind>.json              the layout of a kind of document saved through workdesk
   hooks/                           hooks modules and their tests
   scripts/
+  bin/                             commands Claude can run by name
   web/                             a web app's stylesheet and script
   tests/
 ```
@@ -53,6 +61,8 @@ claude plugin validate plugins/plugin-sync
 node --test plugins/workdesk/tests/workdesk.test.mjs
 claude plugin test plugins/workdesk
 claude plugin validate plugins/workdesk
+claude plugin validate plugins/work-log
+claude plugin validate plugins/ticket
 ```
 
 ## Licence

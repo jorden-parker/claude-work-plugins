@@ -1,7 +1,7 @@
 ---
 name: open
-description: Open the workdesk web app in the browser, where every handoff, work log, plan and ticket draft can be read and copied, or stop it. Use when the user asks to open, see or browse their handoffs, work logs, plans or ticket drafts, to start or stop the workdesk web app, or for its address.
-argument-hint: "[stop]"
+description: Open the workdesk web app in the browser, where every handoff, work log, plan and ticket draft can be read and copied, stop it, or install the workdesk command for the terminal. Use when the user asks to open, see or browse their handoffs, work logs, plans or ticket drafts, to start or stop the workdesk web app, for its address, or to run it without Claude.
+argument-hint: "[stop | install]"
 allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" *)
 ---
 
@@ -23,13 +23,19 @@ The user's arguments: $ARGUMENTS
   "${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" stop
   ```
 
-- Otherwise the arguments name what to open. Run the script's `list` command to find it. Each line it prints is a kind, a file and a title, and the file ends in `<project>/<id>.md`. Then open one of these, with the path in quotes:
+- When the arguments are `install`, put the `workdesk` command and its shell completions in the user's home folder, so they can run the web app from a terminal without Claude:
 
   ```bash
-  "${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open "/doc/<kind>/<project>/<id>"
+  "${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" install
+  ```
+
+- Otherwise the arguments name what to open. Run the script's `list` command to find it. Each line it prints is a kind, a file and a title. Then open the file, or every document of one kind in the project, in quotes:
+
+  ```bash
+  "${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open "<file>"
   "${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open "/?kind=<kind>&project=<project>"
   ```
 
-  The kinds are `handoff`, `log`, `plan` and `ticket`.
+  The script's `kinds` command prints the kinds.
 
-Tell the user the address the script printed, and stop. When the script fails, tell them what it said.
+Tell the user what the script printed, and stop. When the script fails, tell them what it said.

@@ -8,7 +8,7 @@
     {
       "name": "handoff",
       "source": "./plugins/handoff",
-      "description": "Hand work off between sessions: /handoff:save writes a handoff in one fixed layout to one fixed place, and /handoff:pickup loads it in a new session"
+      "description": "Hand work off between sessions: /handoff:save writes a handoff in one fixed layout to one fixed place, and /handoff:pickup loads it in a new session. A saved handoff opens in the Workdesk app when that plugin is installed"
     },
     {
       "name": "plugin-sync",
@@ -18,7 +18,17 @@
     {
       "name": "workdesk",
       "source": "./plugins/workdesk",
-      "description": "Write work logs, plans and Shortcut ticket drafts in fixed layouts, and browse them with your handoffs in a local web app where every field has a copy button"
+      "description": "The app the other plugins save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field, and the workdesk command that checks, saves and opens them"
+    },
+    {
+      "name": "work-log",
+      "source": "./plugins/work-log",
+      "description": "Write up work in fixed layouts: /work-log:log records what was done and what is left, /work-log:plan lays out a piece of work, and each opens in the Workdesk app when it is saved"
+    },
+    {
+      "name": "ticket",
+      "source": "./plugins/ticket",
+      "description": "Draft Shortcut tickets without creating them: /ticket:draft saves every story field and opens the draft in the Workdesk app, where each field has a Copy button"
     }
   ]
 }

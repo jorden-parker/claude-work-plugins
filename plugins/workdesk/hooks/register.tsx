@@ -4,6 +4,7 @@ const OPEN_COMMAND = 'workdesk:open'
 const SCRIPT_COMMANDS_BY_ARGUMENT = new Map([
   ['', 'open'],
   ['stop', 'stop'],
+  ['install', 'install'],
 ])
 
 export const register: Register = on => {

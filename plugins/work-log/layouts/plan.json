@@ -1,0 +1,44 @@
+{
+  "kind": "plan",
+  "label": "Plan",
+  "pluralLabel": "Plans",
+  "tone": "violet",
+  "command": "/work-log:plan",
+  "commandPurpose": "plans a piece of work",
+  "titleGuidance": "<Short title naming the work>",
+  "sections": [
+    {
+      "name": "Goal",
+      "guidance": "<What is wanted and why, and what done looks like.>"
+    },
+    {
+      "name": "Background",
+      "guidance": "<Bullets: what exists today and each fact or constraint the plan rests on, with where it was read.>"
+    },
+    {
+      "name": "Scope",
+      "guidance": "<Bullets: what is in, and what is deliberately left out.>"
+    },
+    {
+      "name": "Approach",
+      "guidance": "<The chosen way in a few sentences, then each alternative set aside with its reason.>"
+    },
+    {
+      "name": "Steps",
+      "guidance": "<Numbered list in the order to do it. Each step is one bounded piece of work, with what done looks like and a time estimate.>",
+      "isNumbered": true
+    },
+    {
+      "name": "Risks",
+      "guidance": "<Bullets: what could go wrong, how it would show, and what to do then.>"
+    },
+    {
+      "name": "Checks",
+      "guidance": "<Bullets: how the finished work is verified: each command or test, and the result to expect.>"
+    },
+    {
+      "name": "Open questions",
+      "guidance": "<Bullets: what needs an answer, who can give it, and the assumption made until then.>"
+    }
+  ]
+}

@@ -1,17 +1,15 @@
 {
   "name": "workdesk",
-  "version": "0.1.0",
-  "description": "Write work logs, plans and Shortcut ticket drafts in fixed layouts, and browse them with your handoffs in a local web app where every field has a copy button",
+  "version": "0.2.0",
+  "description": "The app the other plugins save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field, and the workdesk command that checks, saves and opens them",
   "author": {
     "name": "Jorden Parker"
   },
   "repository": "https://github.com/jorden-parker/claude-work-plugins",
   "license": "MIT",
   "keywords": [
-    "worklog",
-    "plan",
-    "shortcut",
-    "tickets",
+    "web app",
+    "documents",
     "dashboard"
   ]
 }

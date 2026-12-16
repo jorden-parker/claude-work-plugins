@@ -1,20 +1,22 @@
 ---
-name: ticket
+name: draft
 description: Draft a Shortcut story without creating it in Shortcut, and save every field so each one can be copied into Shortcut by hand. Use when the user asks to draft, write or prepare a Shortcut ticket or story, or to turn a bug, a piece of work or a plan into tickets.
 argument-hint: "[what the ticket is for]"
-allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" *)
+allowed-tools: Bash(workdesk *)
 ---
 
 # Draft a Shortcut ticket
 
-Draft a Shortcut story and save it with the workdesk script. The draft is a file on this computer, shown on a page where every field has a Copy button. The user copies the fields into Shortcut themselves.
+Draft a Shortcut story, save it with the `workdesk` command, and open it in the Workdesk app. The draft is a file on this computer, shown on a page where every field has a Copy button. The user copies the fields into Shortcut themselves.
 
 Never create, change or look up anything in Shortcut, even when a Shortcut tool or an API token is available.
+
+The `workdesk` command comes with the workdesk plugin, which this plugin installs with it. If the shell cannot find the command, tell the user to install the workdesk plugin, and stop.
 
 What the ticket is for: $ARGUMENTS
 
 - With no arguments, draft a ticket for the work this session has been about. When the session has none, ask the user what the ticket is for and stop.
-- When the user names several pieces of work, or asks for tickets from a plan, draft one ticket for each piece and save each one separately. To read a saved plan, run the script's `list plan` command and read the file it names.
+- When the user names several pieces of work, or asks for tickets from a plan, draft one ticket for each piece and save each one separately. To read a saved plan, run the command's `list plan` command and read the file it names.
 
 ## 1. Collect what the ticket needs
 
@@ -24,7 +26,7 @@ Do not invent names. A team, workflow state, epic, iteration, person, label or c
 
 ## 2. Write it in this layout
 
-Every ticket follows this layout: the title is the story's name, and each section is one field of a Shortcut story. The script rejects anything else.
+Every ticket follows this layout: the title is the story's name, and each section is one field of a Shortcut story. The command rejects anything else.
 
 ```markdown
 # <Story name: the outcome wanted, in a few words>
@@ -94,7 +96,7 @@ Every ticket follows this layout: the title is the story's name, and each sectio
 <Bullets: one URL on each line.>
 ```
 
-Rules the script checks:
+Rules the command checks:
 
 - The first line is the story's name: `# ` and at most 100 characters.
 - The sixteen sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the name and `## Story type`. Use `###` for a heading inside the description.
@@ -138,10 +140,10 @@ Leave out passwords, tokens and keys.
 
 ## 4. Save it and show it
 
-Pipe each ticket to the script on standard input, with a quoted heredoc so nothing in it is expanded:
+Pipe each ticket to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" save ticket <<'WORKDESK'
+workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/ticket.json" <<'WORKDESK'
 # Reset password email is never sent
 
 ## Story type
@@ -152,15 +154,15 @@ bug
 WORKDESK
 ```
 
-The script picks the folder and file name. Do not write the file any other way.
+The command picks the folder and file name. Do not write the file any other way.
 
-When the script rejects the ticket, it lists each problem. Fix exactly those and run it again.
+When the command rejects the ticket, it lists each problem. Fix exactly those and run it again.
 
-When a ticket is saved, the script prints the file and a `Page:` address. Open the page in the browser, passing the part of the address from `/doc/` on. After saving several tickets, open the project's ticket list once instead:
+When a ticket is saved, the command prints the file. Open it in the Workdesk app in the browser. After saving several tickets, open the project's ticket list once instead:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open /doc/ticket/<project>/<id>
-"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open "/?kind=ticket&project=<project>"
+workdesk open "<file>"
+workdesk open "/?kind=ticket&project=<project>"
 ```
 
 Then show the draft in your reply:
@@ -172,3 +174,14 @@ Then show the draft in your reply:
 For several tickets, show a table of their names, types and page addresses instead.
 
 End with the page address, and say in one line that every field there has a Copy button and that nothing was sent to Shortcut.
+
+## 5. Change a saved ticket
+
+When the user asks to change a ticket that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files. Then check the file and show it:
+
+```bash
+workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/ticket.json" "<file>"
+workdesk open "<file>"
+```
+
+When the check lists problems, fix exactly those in the file and check again.

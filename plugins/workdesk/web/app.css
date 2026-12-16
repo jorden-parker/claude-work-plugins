@@ -9,10 +9,10 @@
   --accent: oklch(44% 0.105 162);
   --accent-soft: oklch(94.5% 0.035 162);
   --danger: oklch(48% 0.16 28);
-  --kind-handoff: oklch(68% 0.15 70);
-  --kind-log: oklch(66% 0.11 215);
-  --kind-plan: oklch(62% 0.16 305);
-  --kind-ticket: oklch(64% 0.17 20);
+  --tone-amber: oklch(68% 0.15 70);
+  --tone-blue: oklch(66% 0.11 215);
+  --tone-violet: oklch(62% 0.16 305);
+  --tone-red: oklch(64% 0.17 20);
   --press: color-mix(in oklch, var(--ink) 7%, transparent);
   --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -177,24 +177,24 @@ main {
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 50%;
-  background: var(--kind-color);
+  background: var(--kind-color, var(--line-strong));
   content: '';
 }
 
-.kind-handoff {
-  --kind-color: var(--kind-handoff);
+.tone-amber {
+  --kind-color: var(--tone-amber);
 }
 
-.kind-log {
-  --kind-color: var(--kind-log);
+.tone-blue {
+  --kind-color: var(--tone-blue);
 }
 
-.kind-plan {
-  --kind-color: var(--kind-plan);
+.tone-violet {
+  --kind-color: var(--tone-violet);
 }
 
-.kind-ticket {
-  --kind-color: var(--kind-ticket);
+.tone-red {
+  --kind-color: var(--tone-red);
 }
 
 .browse {
@@ -273,7 +273,7 @@ main {
 
 .row {
   display: grid;
-  grid-template-columns: 2.75rem minmax(0, 1fr) 5.5rem minmax(0, 9rem) minmax(0, 8rem);
+  grid-template-columns: 2.75rem minmax(0, 1fr) 7.5rem minmax(0, 9rem) minmax(0, 8rem);
   gap: 1rem;
   align-items: baseline;
   padding: 0.5625rem 0.75rem;
@@ -283,6 +283,10 @@ main {
 
 .row:hover {
   background: var(--press);
+}
+
+.row .kind {
+  overflow: hidden;
 }
 
 .row-time {

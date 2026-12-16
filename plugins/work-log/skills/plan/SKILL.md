@@ -2,14 +2,16 @@
 name: plan
 description: Plan a piece of work and lay it out in one fixed format, with the goal, scope, approach, numbered steps with time estimates, risks and checks. Use when the user asks to plan work, break work down, scope a task or a project, or write a plan document.
 argument-hint: "[the work to plan]"
-allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" *)
+allowed-tools: Bash(workdesk *)
 ---
 
 # Plan a piece of work
 
-Plan a piece of work with the user, write the plan in one fixed layout, and save it with the workdesk script. The plan is read later by the user, and by whoever does the work, with none of this conversation.
+Plan a piece of work with the user, write the plan in one fixed layout, save it with the `workdesk` command, and open it in the Workdesk app. The plan is read later by the user, and by whoever does the work, with none of this conversation.
 
 The work to plan: $ARGUMENTS
+
+The `workdesk` command comes with the workdesk plugin, which this plugin installs with it. If the shell cannot find the command, tell the user to install the workdesk plugin, and stop.
 
 When no work is named, plan the work this session has been about. When the session has none either, ask the user what to plan and stop.
 
@@ -21,10 +23,10 @@ Before planning, read enough to name real files, commands and constraints:
 
 - the code, documents and tickets the work touches
 - how the project is built, run and tested
-- what was planned or done before: run the script's `list` command, and read any plan, work log or handoff that is about this work
+- what was planned or done before: list this project's saved documents, and read any plan, work log or handoff that is about this work
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" list
+workdesk list
 ```
 
 Keep, for each fact the plan rests on, where you read it. When something is unknown and you cannot find it out, it is an open question, not a fact.
@@ -35,7 +37,7 @@ Ask the user a question only when the answer changes the steps and you cannot fi
 
 ## 3. Write it in this layout
 
-Every plan follows this layout. The script rejects anything else.
+Every plan follows this layout. The command rejects anything else.
 
 ```markdown
 # <Short title naming the work>
@@ -73,7 +75,7 @@ Every plan follows this layout. The script rejects anything else.
 <Bullets: what needs an answer, who can give it, and the assumption made until then.>
 ```
 
-Rules the script checks:
+Rules the command checks:
 
 - The first line is the title: `# ` and at most 100 characters that name the work, such as `# Move sign-in to the gateway`.
 - The eight sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Goal`. Use `###` for a heading inside a section.
@@ -112,14 +114,14 @@ Rules the script checks:
 - Record what was read or run as fact and what you expect as an expectation, and say which is which.
 - Give file paths in full from the repository root. Put file names, paths, commands and code names in backticks.
 - Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
-- Do not add the date, branch, commit or folder. The script records them.
+- Do not add the date, branch, commit or folder. The command records them.
 
 ## 6. Save it and show it
 
-Pipe the plan to the script on standard input, with a quoted heredoc so nothing in it is expanded:
+Pipe the plan to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" save plan <<'WORKDESK'
+workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'
 # Move sign-in to the gateway
 
 ## Goal
@@ -128,14 +130,25 @@ Pipe the plan to the script on standard input, with a quoted heredoc so nothing 
 WORKDESK
 ```
 
-The script picks the folder and file name. Do not write the file any other way.
+The command picks the folder and file name. Do not write the file any other way.
 
-When the script rejects the plan, it lists each problem. Fix exactly those and run it again.
+When the command rejects the plan, it lists each problem. Fix exactly those and run it again.
 
-When it is saved, the script prints the file and a `Page:` address. Open that page in the browser, passing the part of the address from `/doc/` on:
+When it is saved, the command prints the file. Open it in the Workdesk app in the browser:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open /doc/plan/<project>/<id>
+workdesk open "<file>"
 ```
 
-Then tell the user the file and the page address, and give them the goal, the first step and the total estimate in three or four lines. Ask whether to change anything before the work starts.
+Then tell the user the file, and give them the goal, the first step and the total estimate in three or four lines. Ask whether to change anything before the work starts.
+
+## 7. Change a saved plan
+
+When the user asks to change a plan that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files. Then check the file and show it:
+
+```bash
+workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<file>"
+workdesk open "<file>"
+```
+
+When the check lists problems, fix exactly those in the file and check again.

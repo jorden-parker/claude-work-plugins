@@ -2,14 +2,16 @@
 name: log
 description: Write a work log of this session, recording what was done with its evidence and what is still to do. Use when the user asks for a work log, a write-up or summary of the work done, a status update, or a record of what remains.
 argument-hint: "[focus]"
-allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" *)
+allowed-tools: Bash(workdesk *)
 ---
 
 # Write a work log
 
-Write a work log of this session and save it with the workdesk script. The reader is the user, or a colleague of theirs, some days from now: someone who wants to know what was done, how they can tell, and what is left, without reading this conversation.
+Write a work log of this session, save it with the `workdesk` command, and open it in the Workdesk app. The reader is the user, or a colleague of theirs, some days from now: someone who wants to know what was done, how they can tell, and what is left, without reading this conversation.
 
 No arguments are needed: you work out what to record from this session yourself. Do not ask the user what to include.
+
+The `workdesk` command comes with the workdesk plugin, which this plugin installs with it. If the shell cannot find the command, tell the user to install the workdesk plugin, and stop.
 
 The user's focus, if they gave one: $ARGUMENTS
 
@@ -29,7 +31,7 @@ Where your memory of the session and git disagree, git is right.
 
 ## 2. Write it in this layout
 
-Every work log follows this layout. The script rejects anything else.
+Every work log follows this layout. The command rejects anything else.
 
 ```markdown
 # <Short title naming the work>
@@ -59,7 +61,7 @@ Every work log follows this layout. The script rejects anything else.
 <Bullets: the commits, pull requests, tickets, files and links a reader may want to open.>
 ```
 
-Rules the script checks:
+Rules the command checks:
 
 - The first line is the title: `# ` and at most 100 characters that name the work, such as `# Fixed the reset email queue`.
 - The six sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Summary`. Use `###` for a heading inside a section.
@@ -89,14 +91,14 @@ Rules the script checks:
 - Put file names, paths, commands and code names in backticks, and error messages word for word.
 - Keep it short by choosing what matters, not by compressing sentences.
 - Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
-- Do not add the date, branch, commit or folder. The script records them.
+- Do not add the date, branch, commit or folder. The command records them.
 
-## 5. Save it
+## 5. Save it and show it
 
-Pipe the work log to the script on standard input, with a quoted heredoc so nothing in it is expanded:
+Pipe the work log to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" save log <<'WORKDESK'
+workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/log.json" <<'WORKDESK'
 # Fixed the reset email queue
 
 ## Summary
@@ -105,8 +107,25 @@ Pipe the work log to the script on standard input, with a quoted heredoc so noth
 WORKDESK
 ```
 
-The script picks the folder and file name. Do not write the file any other way.
+The command picks the folder and file name. Do not write the file any other way.
 
-When the script rejects the work log, it lists each problem. Fix exactly those and run it again.
+When the command rejects the work log, it lists each problem. Fix exactly those and run it again.
 
-When it is saved, tell the user the file and the page address the script printed, and that `/workdesk:open` shows it in the browser. Then give them the summary and the first item still to do in two or three lines.
+When it is saved, the command prints the file. Open it in the Workdesk app in the browser:
+
+```bash
+workdesk open "<file>"
+```
+
+Then tell the user the file, and give them the summary and the first item still to do in two or three lines.
+
+## 6. Change a saved work log
+
+When the user asks to change a work log that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files. Then check the file and show it:
+
+```bash
+workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/log.json" "<file>"
+workdesk open "<file>"
+```
+
+When the check lists problems, fix exactly those in the file and check again.

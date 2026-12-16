@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 
-import { KINDS, NOTHING_TO_RECORD } from './documents.mjs'
+import { NOTHING_TO_RECORD, allKinds } from './documents.mjs'
 
 const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const MAX_LIST_DEPTH = 4
@@ -189,10 +189,13 @@ const indexHref = ({ kind, project }) => {
 
 const documentHref = ({ kind, project, id }) => `/doc/${kind}/${escapeHtml(project)}/${escapeHtml(id)}`
 
-const renderKindTag = (kind, label = KINDS[kind].label) => `<span class="kind kind-${kind}">${label}</span>`
+const TONES = ['amber', 'blue', 'violet', 'red']
+
+const renderKindTag = ({ tone }, label) =>
+  `<span class="kind${TONES.includes(tone) ? ` tone-${tone}` : ''}">${escapeHtml(label)}</span>`
 
 const renderCopyButton = (textToCopy, label = 'Copy', spokenLabel = label) =>
-  `<button type="button" class="copy" data-copy="${escapeHtml(textToCopy)}" aria-label="${escapeHtml(spokenLabel)}">${label}</button>`
+  `<button type="button" class="copy" data-copy="${escapeHtml(textToCopy)}" aria-label="${escapeHtml(spokenLabel)}">${escapeHtml(label)}</button>`
 
 const shortenHomeDir = path => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path)
 
@@ -233,15 +236,15 @@ const renderFilterGroup = (heading, links) => `<section class="filter-group">
   .join('')}</ul>
 </section>`
 
-const renderDocumentRow = document => {
+const renderDocumentRow = (document, kinds) => {
   const branch = document.fields.branch
 
-  return `<li><a class="row" href="${documentHref(document)}"><span class="row-time">${describeSavedAt(document.id).time}</span><span class="row-title">${escapeHtml(document.title)}</span>${renderKindTag(document.kind)}<span class="row-project">${escapeHtml(document.project)}</span>${
+  return `<li><a class="row" href="${documentHref(document)}"><span class="row-time">${describeSavedAt(document.id).time}</span><span class="row-title">${escapeHtml(document.title)}</span>${renderKindTag(kinds[document.kind], kinds[document.kind].label)}<span class="row-project">${escapeHtml(document.project)}</span>${
     branch === undefined || branch === 'none' ? '' : `<span class="row-branch">${escapeHtml(branch)}</span>`
   }</a></li>`
 }
 
-const renderDays = (documents, now) => {
+const renderDays = (documents, now, kinds) => {
   const days = [...new Set(documents.map(document => describeSavedAt(document.id).day))]
 
   return days
@@ -250,38 +253,45 @@ const renderDays = (documents, now) => {
 <h2>${describeDay(day, now)}</h2>
 <ul class="rows">${documents
         .filter(document => describeSavedAt(document.id).day === day)
-        .map(renderDocumentRow)
+        .map(document => renderDocumentRow(document, kinds))
         .join('')}</ul>
 </section>`,
     )
     .join('\n')
 }
 
-const renderEmptyState = ({ kind, project }) => {
-  const what = kind === undefined ? 'Nothing is' : `No ${KINDS[kind].pluralLabel.toLowerCase()} are`
+const renderEmptyState = ({ kind, project }, kinds) => {
+  const what = kind === undefined ? 'Nothing is' : `No ${escapeHtml(kinds[kind].pluralLabel.toLowerCase())} are`
   const where = project === undefined ? '' : ` for ${escapeHtml(project)}`
+  const kindsWithCommand = Object.keys(kinds).filter(
+    listedKind => (kind === undefined || listedKind === kind) && kinds[listedKind].command !== undefined,
+  )
 
   return `<div class="empty">
-<p>${what} saved${where} yet.</p>
+<p>${what} saved${where} yet.</p>${
+    kindsWithCommand.length === 0
+      ? ''
+      : `
 <p>In Claude Code, inside the project:</p>
-<ul class="list">${Object.keys(KINDS)
-    .filter(listedKind => kind === undefined || listedKind === kind)
-    .map(
-      listedKind =>
-        `<li class="depth-0"><span class="marker bullet" aria-hidden="true"></span><span><code>${KINDS[listedKind].command}</code> ${KINDS[listedKind].commandPurpose}</span></li>`,
-    )
-    .join('')}</ul>
+<ul class="list">${kindsWithCommand
+          .map(
+            listedKind =>
+              `<li class="depth-0"><span class="marker bullet" aria-hidden="true"></span><span><code>${escapeHtml(kinds[listedKind].command)}</code> ${escapeHtml(kinds[listedKind].commandPurpose ?? '')}</span></li>`,
+          )
+          .join('')}</ul>`
+  }
 </div>`
 }
 
-const describeSelection = ({ kind, project }) => {
-  const what = kind === undefined ? 'Everything' : KINDS[kind].pluralLabel
+const describeSelection = ({ kind, project }, kinds) => {
+  const what = kind === undefined ? 'Everything' : kinds[kind].pluralLabel
 
   return project === undefined ? (kind === undefined ? 'Everything saved' : what) : `${what} in ${project}`
 }
 
 export const renderIndexPage = (allDocuments, selection, now = new Date()) => {
   const { kind, project } = selection
+  const kinds = allKinds()
   const isOfKind = document => kind === undefined || document.kind === kind
   const isOfProject = document => project === undefined || document.project === project
   const ofProject = allDocuments.filter(isOfProject)
@@ -290,14 +300,14 @@ export const renderIndexPage = (allDocuments, selection, now = new Date()) => {
   const projects = [...new Set(allDocuments.map(document => document.project))].sort()
 
   return renderPage({
-    title: describeSelection(selection),
+    title: describeSelection(selection, kinds),
     content: `<div class="browse">
 <nav class="filters" aria-label="Filters">
 ${renderFilterGroup('Kind', [
   { href: indexHref({ project }), label: 'All kinds', count: ofProject.length, isCurrent: kind === undefined },
-  ...Object.keys(KINDS).map(listedKind => ({
+  ...Object.keys(kinds).map(listedKind => ({
     href: indexHref({ kind: listedKind, project }),
-    label: renderKindTag(listedKind, KINDS[listedKind].pluralLabel),
+    label: renderKindTag(kinds[listedKind], kinds[listedKind].pluralLabel),
     count: ofProject.filter(document => document.kind === listedKind).length,
     isCurrent: kind === listedKind,
   })),
@@ -313,8 +323,8 @@ ${renderFilterGroup('Project', [
 ])}
 </nav>
 <div class="documents">
-<h1>${escapeHtml(describeSelection(selection))} <span class="count">${shown.length}</span></h1>
-${shown.length === 0 ? renderEmptyState(selection) : renderDays(shown, now)}
+<h1>${escapeHtml(describeSelection(selection, kinds))} <span class="count">${shown.length}</span></h1>
+${shown.length === 0 ? renderEmptyState(selection, kinds) : renderDays(shown, now, kinds)}
 </div>
 </div>`,
   })
@@ -351,7 +361,14 @@ const renderMetaEntry = (term, value, isCode = false) =>
 
 export const renderDocumentPage = document => {
   const { kind, project, title, fields, sections } = document
-  const layoutOf = sectionName => KINDS[kind].sections?.find(sectionLayout => sectionLayout.name === sectionName)
+  const {
+    pluralLabel,
+    titleLabel = 'title',
+    attributesLabel = 'Fields',
+    notice,
+    sections: sectionLayouts,
+  } = allKinds()[kind]
+  const layoutOf = sectionName => sectionLayouts?.find(sectionLayout => sectionLayout.name === sectionName)
   const savedAt = describeSavedAt(document.id)
   const wholeDocument = [`# ${title}`, ...sections.map(section => `## ${section.name}\n\n${section.body}`)].join('\n\n')
   const renderedSections = sections.map((section, position) => ({
@@ -364,13 +381,13 @@ export const renderDocumentPage = document => {
   return renderPage({
     title,
     breadcrumb: [
-      { href: indexHref({ kind }), label: KINDS[kind].pluralLabel },
+      { href: indexHref({ kind }), label: pluralLabel },
       { href: indexHref({ kind, project }), label: project },
     ],
     content: `<article class="document${attributes.length > 0 ? ' has-attributes' : ''}">
 <header class="document-head">
-<div class="title-row"><h1>${escapeHtml(title)}</h1><div class="title-actions">${renderCopyButton(title, kind === 'ticket' ? 'Copy name' : 'Copy title')}${renderCopyButton(wholeDocument, 'Copy all', 'Copy all sections as markdown')}</div></div>
-${kind === 'ticket' ? '<p class="draft-note">Draft only. Nothing has been sent to Shortcut.</p>' : ''}
+<div class="title-row"><h1>${escapeHtml(title)}</h1><div class="title-actions">${renderCopyButton(title, `Copy ${titleLabel}`)}${renderCopyButton(wholeDocument, 'Copy all', 'Copy all sections as markdown')}</div></div>
+${notice === undefined ? '' : `<p class="draft-note">${escapeHtml(notice)}</p>`}
 <dl class="meta">
 ${renderMetaEntry('Saved', savedAt.day === undefined ? fields.created : `${savedAt.day} ${savedAt.time}`)}
 ${renderMetaEntry('Branch', fields.branch, true)}
@@ -382,7 +399,7 @@ ${renderMetaEntry('Commit', fields.commit, true)}
 <div class="sections">
 ${body.map(section => section.html).join('\n')}
 </div>
-${attributes.length > 0 ? `<aside class="attributes" aria-label="Story fields">\n${attributes.map(section => section.html).join('\n')}\n</aside>` : ''}
+${attributes.length > 0 ? `<aside class="attributes" aria-label="${escapeHtml(attributesLabel)}">\n${attributes.map(section => section.html).join('\n')}\n</aside>` : ''}
 </div>
 </article>`,
   })
