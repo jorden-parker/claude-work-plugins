@@ -1,6 +1,6 @@
 {
   "name": "workdesk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "The app the other plugins save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field, and the workdesk command that checks, saves and opens them",
   "author": {
     "name": "Jorden Parker"

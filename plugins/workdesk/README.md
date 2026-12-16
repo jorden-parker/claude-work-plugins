@@ -22,7 +22,7 @@ Installing `work-log` or `ticket` installs it too. It needs Node 18 or later and
 
 ## Run it yourself, without Claude
 
-1. Once on each computer, in Claude Code, run `/workdesk:open install`.
+1. Once on each computer, in Claude Code, run `! workdesk install`.
 2. Open a new terminal and run `workdesk`.
 
 | Command              | What it does                                                          |
@@ -52,16 +52,7 @@ Installing `work-log` or `ticket` installs it too. It needs Node 18 or later and
 
 ## In Claude Code
 
-| Command                  | What it does                                                       |
-| ------------------------ | ------------------------------------------------------------------ |
-| `/workdesk:open`         | Start the web app if it is not running, and open it in the browser |
-| `/workdesk:open stop`    | Stop the web app                                                   |
-| `/workdesk:open install` | Install the `workdesk` command for your terminal                   |
-| `/workdesk:open <what>`  | Open the document or list you describe                             |
-
-With a Claude Code version that loads hooks modules, the first three run the script directly and print its output without starting a turn. Without one, Claude runs the script for you.
-
-Inside Claude Code the `workdesk` command needs no install: the plugin's `bin/` folder is on the path of the shell Claude runs commands in.
+Workdesk has no slash command. Claude opens a document in it after writing or editing one. Inside Claude Code the `workdesk` command needs no install: the plugin's `bin/` folder is on the path of the shell Claude runs commands in, so `! workdesk` works there too.
 
 ## The web app
 
@@ -77,7 +68,7 @@ The web app reads the files each time a page loads, so a reload always shows wha
 
 It is read-only and local: it listens on `127.0.0.1` only, refuses requests addressed to any other host name, answers `GET` only, and draws document text as text, never as markup.
 
-After the plugin updates, `workdesk` and `/workdesk:open` replace a web app left running by the older version.
+After the plugin updates, `workdesk` replaces a web app left running by the older version.
 
 ## Giving a plugin a place on Workdesk
 
@@ -184,7 +175,6 @@ workdesk help
 
 ```
 node --test tests/workdesk.test.mjs
-claude plugin test .
 ```
 
-The first covers the command, the web app, and the layouts and skills of `work-log` and `ticket`. The second covers `/workdesk:open` in `hooks/register.tsx`.
+They cover the command, the web app, and the layouts and skills of `work-log` and `ticket`.

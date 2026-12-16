@@ -25,7 +25,7 @@ To bring every marketplace and plugin up to date on a machine, install `plugin-s
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [handoff](plugins/handoff/) | Hand work off between sessions: `/handoff:save` writes a handoff in one fixed layout to one fixed place, and `/handoff:pickup` loads it |
 | [plugin-sync](plugins/plugin-sync/) | `/plugin-sync:update` updates every marketplace, then every installed plugin |
-| [workdesk](plugins/workdesk/) | The app the others save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field. Run it with `workdesk` in a terminal or `/workdesk:open` in Claude Code |
+| [workdesk](plugins/workdesk/) | The app the others save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field. Run it with `workdesk` in a terminal |
 | [work-log](plugins/work-log/) | `/work-log:log` records what was done and what is left, and `/work-log:plan` lays out a piece of work. Each opens in Workdesk when it is saved |
 | [ticket](plugins/ticket/) | `/ticket:draft` drafts a Shortcut ticket without creating it, and opens it in Workdesk, where every field has a Copy button |
 
