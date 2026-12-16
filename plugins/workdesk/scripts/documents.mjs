@@ -17,10 +17,11 @@ const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
 const FRONT_MATTER_FIELD_PATTERN = /^([a-z_]+): (.*)$/
 const SAFE_NAME_PATTERN = /^[A-Za-z0-9._-]+$/
+const KIND_FOLDER_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9 ._-]*$/
+const NOT_IN_KIND_FOLDER_NAME_PATTERN = /[^A-Za-z0-9 ._-]+/g
 const ONLY_DOTS_PATTERN = /^\.+$/
 
-const claudeDir = () => join(homedir(), '.claude')
-const workdeskRootDir = () => process.env.CLAUDE_WORKDESK_DIR || join(claudeDir(), 'workdesk')
+const workdeskRootDir = () => process.env.CLAUDE_WORKDESK_DIR || join(homedir(), 'Documents', 'Workdesk')
 
 const BUILT_IN_KINDS = {
   handoff: {
@@ -29,7 +30,7 @@ const BUILT_IN_KINDS = {
     tone: 'amber',
     command: '/handoff:save',
     commandPurpose: 'saves a handoff of the session',
-    rootDir: () => process.env.CLAUDE_HANDOFFS_DIR || join(claudeDir(), 'handoffs'),
+    rootDir: () => process.env.CLAUDE_HANDOFFS_DIR || join(workdeskRootDir(), 'Handoffs'),
   },
 }
 
@@ -88,35 +89,47 @@ const describeFolderName = folderName => {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-const listKindFolderNames = () => {
+const describeKindFolders = () => {
   const builtInRootDirs = Object.values(BUILT_IN_KINDS).map(kind => kind.rootDir())
 
-  return listFolderNames(workdeskRootDir()).filter(
-    folderName =>
-      !folderName.startsWith('.') &&
-      !Object.hasOwn(BUILT_IN_KINDS, folderName) &&
-      !builtInRootDirs.includes(join(workdeskRootDir(), folderName)),
-  )
+  return listFolderNames(workdeskRootDir(), KIND_FOLDER_NAME_PATTERN)
+    .filter(folderName => !builtInRootDirs.includes(join(workdeskRootDir(), folderName)))
+    .map(folderName => {
+      const kindDir = join(workdeskRootDir(), folderName)
+      const storedLayout = readStoredLayout(kindDir)
+
+      return {
+        kind: storedLayout.kind ?? folderName.toLowerCase().replaceAll(' ', '-'),
+        details: {
+          label: describeFolderName(folderName),
+          pluralLabel: describeFolderName(folderName),
+          ...storedLayout,
+          rootDir: () => kindDir,
+        },
+      }
+    })
+    .filter(({ kind }) => !Object.hasOwn(BUILT_IN_KINDS, kind))
 }
 
 export const allKinds = () => ({
   ...BUILT_IN_KINDS,
-  ...Object.fromEntries(
-    listKindFolderNames().map(folderName => {
-      const kindDir = join(workdeskRootDir(), folderName)
-
-      return [
-        folderName,
-        {
-          label: describeFolderName(folderName),
-          pluralLabel: describeFolderName(folderName),
-          ...readStoredLayout(kindDir),
-          rootDir: () => kindDir,
-        },
-      ]
-    }),
-  ),
+  ...Object.fromEntries(describeKindFolders().map(({ kind, details }) => [kind, details])),
 })
+
+const folderNameOf = layout => {
+  const words = layout.pluralLabel
+    .replace(NOT_IN_KIND_FOLDER_NAME_PATTERN, ' ')
+    .split(' ')
+    .filter(word => word !== '')
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+
+  return KIND_FOLDER_NAME_PATTERN.test(words) && !ONLY_DOTS_PATTERN.test(words) ? words : layout.kind
+}
+
+const kindDirFor = layout =>
+  describeKindFolders().find(({ kind }) => kind === layout.kind)?.details.rootDir() ??
+  join(workdeskRootDir(), folderNameOf(layout))
 
 export const isKind = (name, kinds = allKinds()) => Object.hasOwn(kinds, name ?? '')
 
@@ -333,7 +346,7 @@ export const saveDocument = (layout, markdown) => {
   }
 
   const project = resolveProjectName()
-  const kindDir = join(workdeskRootDir(), layout.kind)
+  const kindDir = kindDirFor(layout)
   const projectDir = join(kindDir, project)
   const { createdAt, fileTimestamp } = describeMoment(new Date())
   const frontMatter = [
@@ -388,10 +401,10 @@ const isSafeName = name => SAFE_NAME_PATTERN.test(name) && !ONLY_DOTS_PATTERN.te
 export const findProblemsInFile = (layout, filePath) =>
   findLayoutProblems(layout, parseDocument(splitFrontMatter(readFileSync(filePath, 'utf8').replace(/\r/g, '')).body))
 
-const listFolderNames = folderDir =>
+const listFolderNames = (folderDir, namePattern = SAFE_NAME_PATTERN) =>
   existsSync(folderDir)
     ? readdirSync(folderDir, { withFileTypes: true })
-        .filter(entry => entry.isDirectory() && isSafeName(entry.name))
+        .filter(entry => entry.isDirectory() && namePattern.test(entry.name) && !ONLY_DOTS_PATTERN.test(entry.name))
         .map(entry => entry.name)
     : []
 

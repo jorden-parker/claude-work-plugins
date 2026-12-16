@@ -228,11 +228,11 @@ find_handoff_problems() {
 }
 
 handoffs_root_dir() {
-  printf '%s\n' "${CLAUDE_HANDOFFS_DIR:-$HOME/.claude/handoffs}"
+  printf '%s\n' "${CLAUDE_HANDOFFS_DIR:-${CLAUDE_WORKDESK_DIR:-$HOME/Documents/Workdesk}/Handoffs}"
 }
 
-earlier_handoffs_root_dir() {
-  printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/claude-handoffs"
+earlier_handoffs_root_dirs() {
+  printf '%s\n' "$HOME/.claude/handoffs" "${XDG_DATA_HOME:-$HOME/.local/share}/claude-handoffs"
 }
 
 is_inside_git_repository() {
@@ -392,12 +392,14 @@ handoff_id_of() {
 }
 
 print_no_handoffs_message() {
-  local earlier_project_dir
+  local earlier_root_dir earlier_project_dir
   printf 'No handoffs saved for %s in %s\n' "$(resolve_project_name)" "$(project_handoffs_dir)"
-  earlier_project_dir="$(earlier_handoffs_root_dir)/$(resolve_project_name)"
-  if [ -d "$earlier_project_dir" ] && [ "$earlier_project_dir" != "$(project_handoffs_dir)" ]; then
-    printf 'An earlier version saved handoffs in %s\nMove that folder into %s/ to use them.\n' "$earlier_project_dir" "$(handoffs_root_dir)"
-  fi
+  while IFS= read -r earlier_root_dir; do
+    earlier_project_dir="$earlier_root_dir/$(resolve_project_name)"
+    if [ -d "$earlier_project_dir" ] && [ "$earlier_project_dir" != "$(project_handoffs_dir)" ]; then
+      printf 'An earlier version saved handoffs in %s\nMove that folder into %s/ to use them.\n' "$earlier_project_dir" "$(handoffs_root_dir)"
+    fi
+  done < <(earlier_handoffs_root_dirs)
 }
 
 list_handoffs() {

@@ -48,7 +48,7 @@ A field with no value holds the line `None.` Claude fills in a team, an epic, a 
 ## Where drafts are saved
 
 ```
-~/.claude/workdesk/ticket/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/Documents/Workdesk/Tickets/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
 ```
 
 `<project>` is the repository's main folder, also from a worktree, or the current folder outside a repository. To delete a draft, delete its file.

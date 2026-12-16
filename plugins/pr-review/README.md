@@ -40,8 +40,8 @@ Pull request, In short, Reading order (numbered), Walkthrough, How to try it, Wh
 ## Where documents are saved
 
 ```
-~/.claude/workdesk/review/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
-~/.claude/workdesk/pr-guide/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/Documents/Workdesk/Reviews/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/Documents/Workdesk/PR Guides/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
 ```
 
 To delete one, delete its file.

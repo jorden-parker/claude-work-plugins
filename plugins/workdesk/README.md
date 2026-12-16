@@ -96,31 +96,34 @@ A layout file:
 
 A section can also set `isNumbered` (it must be a numbered list), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
 
-`save` keeps a copy of the layout beside the documents, as `~/.claude/workdesk/<kind>/layout.json`, so the web app can draw them when the plugin that wrote them is not installed.
+`save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw them when the plugin that wrote them is not installed.
 
-**Or save the files yourself.** Any folder of markdown files at `~/.claude/workdesk/<kind>/<project>/<name>.md` appears in the web app under the folder's name. A file's first `# ` line is its title and each `## ` heading is a section with a Copy button. Name files `<YYYY-MM-DD>-<HHMMSS>-<slug>.md` to have them sorted and grouped by day. The handoff plugin predates this folder and keeps its own, `~/.claude/handoffs`, which Workdesk reads as the kind `handoff`.
+**Or save the files yourself.** Any folder of markdown files at `~/Documents/Workdesk/<Folder>/<project>/<name>.md` appears in the web app under the folder's name. Its address uses the name in lower case with dashes, so `Release Notes` is `release-notes`. A file's first `# ` line is its title and each `## ` heading is a section with a Copy button. Name files `<YYYY-MM-DD>-<HHMMSS>-<slug>.md` to have them sorted and grouped by day. Handoffs are saved by the handoff plugin into `Handoffs`, which Workdesk reads as the kind `handoff`.
 
 A plugin that saves no documents, such as plugin-sync, has no page.
 
 ## Where documents are saved
 
 ```
-~/.claude/workdesk/<kind>/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
-~/.claude/workdesk/<kind>/layout.json
+~/Documents/Workdesk/<Folder>/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/Documents/Workdesk/<Folder>/layout.json
 ```
+
+- `<Folder>` is the layout's `pluralLabel` in title case, such as `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides` and `Handoffs`. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
+- The folder is outside `~/.claude`, so resetting Claude Code keeps every document.
 
 - `<project>` is chosen the way the handoff plugin chooses it, so a project's handoffs, logs, plans and tickets share one name: the repository's main folder, also from a worktree, or the current folder outside a repository.
 - `save` adds front matter to each file: the title, project, branch, commit, time and folder.
 - Documents are never written inside a repository.
 - To delete a document, delete its file.
-- Version 0.1.0 saved into `logs`, `plans` and `tickets`. Documents left there still appear, under those folder names. Move them into `log`, `plan` and `ticket` to have them drawn with their layouts.
+- Versions before 0.4.0 saved into `~/.claude/workdesk/<kind>` and `~/.claude/handoffs`. Move those folders into `~/Documents/Workdesk`, naming them as above, to keep seeing them. Version 0.1.0 saved into `logs`, `plans` and `tickets`; move their project folders into `Work Logs`, `Plans` and `Tickets`.
 
 ## Settings
 
 | Environment variable  | What it changes                                            | Default                               |
 | --------------------- | ---------------------------------------------------------- | ------------------------------------- |
-| `CLAUDE_WORKDESK_DIR` | Where documents are saved                                  | `~/.claude/workdesk`                  |
-| `CLAUDE_HANDOFFS_DIR` | Where the web app reads handoffs, as in the handoff plugin | `~/.claude/handoffs`                  |
+| `CLAUDE_WORKDESK_DIR` | Where documents are saved                                  | `~/Documents/Workdesk`                |
+| `CLAUDE_HANDOFFS_DIR` | Where the web app reads handoffs, as in the handoff plugin | `<CLAUDE_WORKDESK_DIR>/Handoffs`      |
 | `WORKDESK_PORT`       | The port the web app listens on                            | `4747`                                |
 | `WORKDESK_BROWSER`    | The command that opens an address in the browser           | `open` on macOS, `xdg-open` elsewhere |
 

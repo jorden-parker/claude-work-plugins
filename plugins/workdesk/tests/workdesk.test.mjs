@@ -240,8 +240,10 @@ const runWorkdesk = (
 const save = (kind, document, options) =>
   runWorkdesk(['save', LAYOUT_FILES[kind]], { input: document, ...options })
 
-const savedIdsOf = (storeFolder, project = 'acme-api') => {
-  const projectDir = join(sandbox.storeDir, storeFolder, project)
+const FOLDER_OF_KIND = { plan: 'Plans', log: 'Work Logs', ticket: 'Tickets', memo: 'Memos Notes' }
+
+const savedIdsOf = (kind, project = 'acme-api') => {
+  const projectDir = join(sandbox.storeDir, FOLDER_OF_KIND[kind] ?? kind, project)
 
   return existsSync(projectDir)
     ? readdirSync(projectDir).map(fileName => fileName.replace(/\.md$/, ''))
@@ -355,7 +357,7 @@ test('save files a valid plan under the project with front matter from the repos
   const [planId] = savedIdsOf('plan')
   assert.match(planId, DOCUMENT_ID_PATTERN)
   assert.match(planId, /-move-sign-in-to-the-gateway$/)
-  const planPath = join(sandbox.storeDir, 'plan', 'acme-api', `${planId}.md`)
+  const planPath = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
   assert.equal(
     saved.stdout,
     `Saved plan: ${planPath}\nPage: http://127.0.0.1:4999/doc/plan/acme-api/${planId}\n`,
@@ -371,6 +373,43 @@ test('save files each kind in its own folder', () => {
 
   assert.equal(savedIdsOf('log').length, 1)
   assert.equal(savedIdsOf('ticket').length, 1)
+})
+
+test('save names each folder after the kind in words', () => {
+  save('log', VALID_LOG)
+  save('ticket', VALID_TICKET)
+  save('plan', VALID_PLAN)
+
+  assert.deepEqual(readdirSync(sandbox.storeDir).sort(), ['Plans', 'Tickets', 'Work Logs'])
+})
+
+test('save keeps using a folder an earlier version made for the kind', () => {
+  mkdirSync(join(sandbox.storeDir, 'plan', 'acme-api'), { recursive: true })
+  cpSync(LAYOUT_FILES.plan, join(sandbox.storeDir, 'plan', 'layout.json'))
+
+  const saved = save('plan', VALID_PLAN)
+
+  assert.match(saved.stdout, /^Saved plan: \S+\/store\/plan\/acme-api\//)
+  assert.ok(!existsSync(join(sandbox.storeDir, 'Plans')))
+  assert.equal(runWorkdesk(['kinds']).stdout, 'handoff\nplan\n')
+})
+
+test('with no folder chosen, documents and handoffs live in Documents/Workdesk', () => {
+  const env = homeEnv()
+  delete env.CLAUDE_WORKDESK_DIR
+  delete env.CLAUDE_HANDOFFS_DIR
+  const deskDir = join(env.HOME, 'Documents', 'Workdesk')
+  mkdirSync(join(deskDir, 'Handoffs', 'acme-api'), { recursive: true })
+  writeFileSync(
+    join(deskDir, 'Handoffs', 'acme-api', '2026-03-05-101500-login-work.md'),
+    '# Login work\n\n## Goal\n\nFinish it.\n',
+  )
+
+  const saved = save('plan', VALID_PLAN, { env })
+
+  assert.match(saved.stdout, new RegExp(`^Saved plan: ${deskDir}/Plans/acme-api/`))
+  assert.equal(runWorkdesk(['kinds'], { env }).stdout, 'handoff\nplan\n')
+  assert.match(runWorkdesk(['list'], { env }).stdout, /^handoff {2}\S+\/Workdesk\/Handoffs\/acme-api\//m)
 })
 
 test('two documents with one title saved in the same second get separate files', () => {
@@ -571,7 +610,7 @@ test('list prints this project\'s documents of every kind, and of one kind when 
   const ticketsOnly = runWorkdesk(['list', 'ticket'])
 
   assert.equal(everything.status, 0)
-  assert.match(everything.stdout, /^plan {2}\S+\/plan\/acme-api\/\S+\.md {2}Move sign-in to the gateway$/m)
+  assert.match(everything.stdout, /^plan {2}\S+\/Plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway$/m)
   assert.match(everything.stdout, /^ticket {2}\S+ {2}Reset password email is never sent$/m)
   assert.match(everything.stdout, /^handoff {2}\S+ {2}Login work$/m)
   assert.doesNotMatch(everything.stdout, /Fixed the reset email queue/)
@@ -647,7 +686,7 @@ test('a plan page copies a section as the markdown it was written in', async t =
   const page = await fetchPage(`${baseUrl}/doc/plan/acme-api/${planId}`)
 
   assert.ok(page.body.includes('data-copy="- In: the session check.\n- Out: the login page."'))
-  assert.ok(page.body.includes(`data-copy="${join(sandbox.storeDir, 'plan', 'acme-api', `${planId}.md`)}"`), 'file path')
+  assert.ok(page.body.includes(`data-copy="${join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)}"`), 'file path')
 })
 
 test('a handoff page shows the sections the handoff plugin saved', async t => {
@@ -877,7 +916,7 @@ test('the workdesk command in the bin folder of the plugin runs the script', () 
 
 test('save keeps the layout beside the documents, and a damaged copy still leaves them listed', async t => {
   save('ticket', VALID_TICKET)
-  const storedLayoutFile = join(sandbox.storeDir, 'ticket', 'layout.json')
+  const storedLayoutFile = join(sandbox.storeDir, 'Tickets', 'layout.json')
   const baseUrl = await startServer(t)
 
   assert.deepEqual(
@@ -891,7 +930,7 @@ test('save keeps the layout beside the documents, and a damaged copy still leave
 
   assert.equal(withDamagedLayout.status, 200)
   assert.ok(withDamagedLayout.body.includes('Reset password email is never sent'))
-  assert.ok(withDamagedLayout.body.includes('<span class="kind">Ticket</span>'))
+  assert.ok(withDamagedLayout.body.includes('<span class="kind">Tickets</span>'))
 })
 
 test('the web app names the command of each kind from its layout, and draws layout text as text', async t => {
@@ -928,7 +967,7 @@ test('the web app names the command of each kind from its layout, and draws layo
 test('check says whether a saved file still follows its layout', () => {
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'plan', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
 
   const followed = runWorkdesk(['check', LAYOUT_FILES.plan, planFile])
   writeFileSync(planFile, readFileSync(planFile, 'utf8').replace('## Risks\n\nNone.\n\n', ''))
@@ -958,7 +997,7 @@ test('open takes the file of a saved document and opens its page', async t => {
   const [planId] = savedIdsOf('plan')
   const strayFile = writeLayoutFile('stray.md', '# Not a saved document\n')
 
-  const openedPlan = runWorkdesk(['open', join(sandbox.storeDir, 'plan', 'acme-api', `${planId}.md`)], { env })
+  const openedPlan = runWorkdesk(['open', join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)], { env })
   const openedHandoff = runWorkdesk(
     ['open', join(sandbox.handoffsDir, 'acme-api', '2026-03-05-101500-login-work.md')],
     { env },
@@ -1002,6 +1041,17 @@ test('a folder another plugin saves under the workdesk folder gets a place in th
   assert.ok(page.body.includes('data-copy="The spring release is out."'))
   assert.equal(listed.status, 0)
   assert.match(listed.stdout, /^release-notes {2}\S+\/release-notes\/acme-api\/\S+\.md {2}Spring release\n$/)
+})
+
+test('a folder named in words is a kind with an address made from its name', async t => {
+  saveUnderWorkdeskFolder('Release Notes', 'acme-api', '2026-03-05-101500-spring-release', 'Spring release')
+  const baseUrl = await startServer(t)
+
+  const page = await fetchPage(`${baseUrl}/doc/release-notes/acme-api/2026-03-05-101500-spring-release`)
+
+  assert.equal(runWorkdesk(['kinds']).stdout, 'handoff\nrelease-notes\n')
+  assert.equal(page.status, 200)
+  assert.ok((await fetchPage(`${baseUrl}/`)).body.includes('>Release Notes</span>'))
 })
 
 test('a hidden folder, or one named like a built-in kind, is not a kind, and an empty one says so', async t => {

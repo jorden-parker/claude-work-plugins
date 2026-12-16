@@ -50,7 +50,7 @@ run_handoff() {
 run_handoff_with_default_store() {
   local claude_config_dir="$1"
   shift
-  handoff_output="$(env -u CLAUDE_HANDOFFS_DIR -u XDG_DATA_HOME HOME="$sandbox_dir/home" CLAUDE_CONFIG_DIR="$claude_config_dir" "$HANDOFF_SCRIPT" "$@" 2>&1)"
+  handoff_output="$(env -u CLAUDE_HANDOFFS_DIR -u CLAUDE_WORKDESK_DIR -u XDG_DATA_HOME HOME="$sandbox_dir/home" CLAUDE_CONFIG_DIR="$claude_config_dir" "$HANDOFF_SCRIPT" "$@" 2>&1)"
   handoff_exit_code=$?
 }
 
@@ -215,32 +215,45 @@ test_save_from_a_worktree_inside_a_bare_repository_files_under_the_repository_na
   assert_contains "$(saved_handoff_files)" "$CLAUDE_HANDOFFS_DIR/billing/" "project folder"
 }
 
-test_save_without_a_chosen_folder_files_in_the_claude_config_folder() {
+test_save_without_a_chosen_folder_files_in_the_workdesk_documents_folder() {
   run_handoff_with_default_store "" save < <(valid_handoff_body)
   assert_equals 0 "$handoff_exit_code" "exit code"
-  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/home/.claude/handoffs/acme-api/" "saved path"
+  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/home/Documents/Workdesk/Handoffs/acme-api/" "saved path"
 }
 
 test_save_ignores_a_moved_claude_config_folder() {
   run_handoff_with_default_store "$sandbox_dir/claude-config" save < <(valid_handoff_body)
   assert_equals 0 "$handoff_exit_code" "exit code"
-  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/home/.claude/handoffs/acme-api/" "saved path"
+  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/home/Documents/Workdesk/Handoffs/acme-api/" "saved path"
+}
+
+test_save_files_in_a_chosen_workdesk_folder() {
+  handoff_output="$(env -u CLAUDE_HANDOFFS_DIR HOME="$sandbox_dir/home" CLAUDE_WORKDESK_DIR="$sandbox_dir/desk" "$HANDOFF_SCRIPT" save < <(valid_handoff_body) 2>&1)"
+  assert_contains "$handoff_output" "Saved handoff: $sandbox_dir/desk/Handoffs/acme-api/" "saved path"
 }
 
 test_list_points_at_handoffs_left_in_the_earlier_folder() {
-  local earlier_project_dir="$sandbox_dir/home/.local/share/claude-handoffs/acme-api"
+  local earlier_project_dir="$sandbox_dir/home/.claude/handoffs/acme-api"
   mkdir -p "$earlier_project_dir"
   printf 'earlier handoff\n' > "$earlier_project_dir/2026-01-01-090000-older-work.md"
   run_handoff_with_default_store "" list
   assert_equals 0 "$handoff_exit_code" "exit code"
   assert_contains "$handoff_output" "No handoffs saved for acme-api" "message"
   assert_contains "$handoff_output" "$earlier_project_dir" "earlier folder"
-  assert_contains "$handoff_output" "$sandbox_dir/home/.claude/handoffs/" "folder to move it into"
+  assert_contains "$handoff_output" "$sandbox_dir/home/Documents/Workdesk/Handoffs/" "folder to move it into"
+}
+
+test_list_points_at_handoffs_left_in_the_first_folder() {
+  local first_project_dir="$sandbox_dir/home/.local/share/claude-handoffs/acme-api"
+  mkdir -p "$first_project_dir"
+  printf 'earlier handoff\n' > "$first_project_dir/2026-01-01-090000-older-work.md"
+  run_handoff_with_default_store "" list
+  assert_contains "$handoff_output" "$first_project_dir" "earlier folder"
 }
 
 test_list_stays_quiet_about_the_earlier_folder_when_it_is_absent() {
   run_handoff_with_default_store "" list
-  assert_not_contains "$handoff_output" "claude-handoffs" "earlier folder"
+  assert_not_contains "$handoff_output" "earlier version" "earlier folder"
 }
 
 test_save_outside_a_repository_files_under_the_folder_name() {

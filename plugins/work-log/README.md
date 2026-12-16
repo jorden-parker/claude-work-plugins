@@ -51,8 +51,8 @@ A section with nothing to record holds the line `None.`
 ## Where documents are saved
 
 ```
-~/.claude/workdesk/log/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
-~/.claude/workdesk/plan/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/Documents/Workdesk/Work Logs/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/Documents/Workdesk/Plans/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
 ```
 
 `<project>` is the repository's main folder, also from a worktree, or the current folder outside a repository. Documents are never written inside a repository. To delete one, delete its file.

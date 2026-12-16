@@ -50,14 +50,15 @@ A handoff is a briefing for the remaining work, not a record of the session. It 
 ## Where handoffs are saved
 
 ```
-~/.claude/handoffs/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/Documents/Workdesk/Handoffs/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
 ```
 
 - `<project>` is the name of the repository's main folder. A worktree files under its repository, not under the worktree's folder, and the front matter records which worktree and branch the handoff came from. Outside a repository it is the name of the current folder.
 - A bare repository kept in a hidden folder, such as `~/src/acme-api/.bare` with its worktrees beside it, files under the folder that holds it: `acme-api`.
-- Set `CLAUDE_HANDOFFS_DIR` to keep handoffs somewhere else. `CLAUDE_CONFIG_DIR` does not move them, so a session started with its own config folder shares the same handoffs.
+- The folder is outside `~/.claude`, so resetting Claude Code keeps every handoff. The workdesk web app shows them.
+- Set `CLAUDE_WORKDESK_DIR` to move the whole Workdesk folder, handoffs included, or `CLAUDE_HANDOFFS_DIR` to move handoffs alone. `CLAUDE_CONFIG_DIR` does not move them, so a session started with its own config folder shares the same handoffs.
 - Handoffs are never written inside a repository.
-- Version 0.1.0 saved to `~/.local/share/claude-handoffs/`. Move its project folders into `~/.claude/handoffs/` to keep using them.
+- Versions 0.2.0 to 0.5.0 saved to `~/.claude/handoffs/`, and 0.1.0 to `~/.local/share/claude-handoffs/`. Move their project folders into `~/Documents/Workdesk/Handoffs/` to keep using them; `list` says so when it finds them.
 
 ## Layout
 
