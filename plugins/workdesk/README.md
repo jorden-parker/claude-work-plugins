@@ -63,7 +63,8 @@ http://127.0.0.1:4747/
 
 - **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind (handoffs, work logs, plans, tickets and any kind another plugin adds) and by project.
 - **A document page** shows the title, when it was saved, the branch and commit, the file, and each section. Every section has a Copy button that copies it as the markdown it was written in. `Copy all` copies the whole document.
-- **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. When a tick cannot be saved, the box goes back and the page says why.
+- **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. Indented `- [ ]` subtasks under an item are boxes too, and count towards the progress. When a tick cannot be saved, the box goes back and the page says why.
+- **Text size** is set with the A↓ and A↑ buttons at the top right, from 80% to 200% in steps of 10%. The page remembers it for the next visit, and the reset button puts it back to 100%.
 - **A page with fields**, such as a ticket draft, is laid out like a Shortcut story: the description, tasks and links on the left, the other fields in a panel on the right. Every field that is set has its own Copy button. The description copies as markdown, ready to paste. Tasks, labels, owners and links copy as plain lines, one on each line, without list marks.
 
 The web app reads the files each time a page loads, so a reload always shows what is saved. It follows the system's light or dark setting.
@@ -174,7 +175,7 @@ workdesk help
 
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository.
-- `tidy` reads the layout files of the plugins installed beside Workdesk (the newest version of each), and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items. It changes nothing else: nested items, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
+- `tidy` reads the layout files of the plugins installed beside Workdesk (the newest version of each), and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items, and in any section turns a `-`, `*` or `+` bullet nested under a `- [ ]` item into a `- [ ]` subtask. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
 - From a checkout, the same commands are `plugins/workdesk/bin/workdesk <command>`.
 
 ## Limits

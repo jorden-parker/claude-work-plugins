@@ -15,6 +15,8 @@ const PLACEHOLDER_PATTERN = /^<.*>$/
 const FIRST_NUMBERED_ITEM_PATTERN = /^1\.\s/
 const CHECKLIST_ITEM_PATTERN = /^[-*+]\s+\[[ xX]\]\s/
 const TOP_LEVEL_LIST_ITEM_PATTERN = /^([-*+]|\d+[.)])\s+(.*)$/
+const ANY_LIST_ITEM_PATTERN = /^( *)([-*+]|\d+[.)])\s+(.*)$/
+const NESTED_CHECKLIST_ITEM_PATTERN = /^ *[-*+]\s+\[[ xX]\]\s/
 const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
 const FRONT_MATTER_FIELD_PATTERN = /^([a-z_]+): (.*)$/
@@ -411,31 +413,65 @@ const toChecklistItem = line => {
   return itemText === undefined || CHECKLIST_ITEM_PATTERN.test(line) ? line : `- [ ] ${itemText}`
 }
 
+const withSubtaskChecklists = lines => {
+  const openItems = []
+
+  return lines.map(line => {
+    const [, indent, marker, itemText] = ANY_LIST_ITEM_PATTERN.exec(line) ?? []
+
+    if (indent === undefined) {
+      if (line.trim() !== '' && !line.startsWith(' ')) {
+        openItems.length = 0
+      }
+      return line
+    }
+    while (openItems.length > 0 && openItems.at(-1).indent >= indent.length) {
+      openItems.pop()
+    }
+    const isUnderCheckbox = openItems.at(-1)?.isChecklist === true
+    const tidiedLine =
+      isUnderCheckbox && /[-*+]/.test(marker) && !NESTED_CHECKLIST_ITEM_PATTERN.test(line)
+        ? `${indent}- [ ] ${itemText}`
+        : line
+    openItems.push({ indent: indent.length, isChecklist: NESTED_CHECKLIST_ITEM_PATTERN.test(tidiedLine) })
+
+    return tidiedLine
+  })
+}
+
 const tidyFile = (layout, filePath) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
   const { body } = splitFrontMatter(fileText)
   const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name)
   let isInChecklist = false
   let isInCodeFence = false
-  const tidiedBody = body
-    .split('\n')
-    .map(line => {
-      if (CODE_FENCE_PATTERN.test(line)) {
-        isInCodeFence = !isInCodeFence
-      }
-      if (isInCodeFence || CODE_FENCE_PATTERN.test(line)) {
-        return line
-      }
+  const tidiedLines = []
+  let proseLines = []
+  const keepProse = () => {
+    tidiedLines.push(...withSubtaskChecklists(proseLines))
+    proseLines = []
+  }
 
-      const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
+  for (const line of body.split('\n')) {
+    if (CODE_FENCE_PATTERN.test(line)) {
+      isInCodeFence = !isInCodeFence
+    }
+    if (isInCodeFence || CODE_FENCE_PATTERN.test(line)) {
+      keepProse()
+      tidiedLines.push(line)
+      continue
+    }
 
-      if (sectionName !== undefined) {
-        isInChecklist = checklistNames.includes(sectionName)
-      }
+    const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
 
-      return isInChecklist ? toChecklistItem(line) : line
-    })
-    .join('\n')
+    if (sectionName !== undefined) {
+      keepProse()
+      isInChecklist = checklistNames.includes(sectionName)
+    }
+    proseLines.push(isInChecklist ? toChecklistItem(line) : line)
+  }
+  keepProse()
+  const tidiedBody = tidiedLines.join('\n')
   const isChanged = tidiedBody !== body
 
   if (isChanged) {

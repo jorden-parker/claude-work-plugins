@@ -794,7 +794,7 @@ test('ticking is refused from another site, without JSON, or for a box that is n
 
 const OLD_PLAN = VALID_PLAN.replace(
   '- [ ] Add the middleware. Done when `npm test` passes. About 30 minutes.\n- [ ] Remove the old check.',
-  '1. Add the middleware. Done when `npm test` passes. About 30 minutes.\n   1. A nested step stays as it is.\n2) Remove the old check.',
+  '1. Add the middleware. Done when `npm test` passes. About 30 minutes.\n   1. A nested step stays as it is.\n      - A bullet under a numbered step stays.\n   - A bullet under a step.\n     * A bullet under that.\n2) Remove the old check.',
 ).replace('- `npm test` passes.', '```\n1. not a step\n```')
 
 const writeSavedFile = (folder, fileName, body) => {
@@ -817,6 +817,10 @@ test('tidy turns the numbered lists of documents saved before checklists into ch
   assert.equal(tidied.status, 1, 'a document still breaking its layout is reported')
   assert.ok(oldPlan.includes('- [ ] Add the middleware.'), oldPlan)
   assert.ok(oldPlan.includes('   1. A nested step stays as it is.'), oldPlan)
+  assert.ok(oldPlan.includes('      - A bullet under a numbered step stays.'), oldPlan)
+  assert.ok(oldPlan.includes('   - [ ] A bullet under a step.'), oldPlan)
+  assert.ok(oldPlan.includes('     - [ ] A bullet under that.'), oldPlan)
+  assert.ok(oldPlan.includes('- In: the session check.'), 'bullets with no checkbox parent stay')
   assert.ok(oldPlan.includes('- [ ] Remove the old check.'), oldPlan)
   assert.ok(oldPlan.includes('```\n1. not a step\n```'), 'code is left alone')
   assert.ok(oldPlan.startsWith('---\ntitle: "Old"'), 'front matter is kept')

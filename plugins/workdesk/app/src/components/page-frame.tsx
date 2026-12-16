@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 
+import { TextSizeControls } from '@/components/text-size-controls'
+
 type Crumb = { href: string; label: string }
 
 export const PageFrame = ({ breadcrumb = [], children }: { breadcrumb?: Crumb[]; children: ReactNode }) => (
@@ -24,6 +26,7 @@ export const PageFrame = ({ breadcrumb = [], children }: { breadcrumb?: Crumb[];
             </a>
           </span>
         ))}
+        <TextSizeControls />
       </nav>
     </header>
     <main id="content" className="mx-auto max-w-6xl px-6 py-8">
