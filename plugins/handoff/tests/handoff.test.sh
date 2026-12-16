@@ -102,7 +102,7 @@ valid_handoff_body() {
     "Goal" "Stop the login page redirecting to itself for every user" \
     "Current state" "- The reproducing test fails and every other test passes." \
     "Done" "- Reproduced the loop with a failing test in \`tests/login.test.ts\`." \
-    "Next steps" "1. Make \`redirectAfterLogin\` read the \`next\` parameter."$'\n'"2. Run the full suite." \
+    "Next steps" "- [ ] Make \`redirectAfterLogin\` read the \`next\` parameter."$'\n'"- [ ] Run the full suite." \
     "User instructions and constraints" "- Keep the session cookie name as it is." \
     "Decisions and dead ends" "- Clearing the cookie did not stop the loop, so that was dropped." \
     "Files, commands and checks" "- \`npm test -- login\` fails: expected /dashboard, got /login." \
@@ -306,7 +306,7 @@ test_save_rejects_sections_out_of_order() {
     "Current state" "- One test fails." \
     "Goal" "Stop the redirect loop." \
     "Done" "- Reproduced the loop." \
-    "Next steps" "1. Fix it." \
+    "Next steps" "- [ ] Fix it." \
     "User instructions and constraints" "None." \
     "Decisions and dead ends" "None." \
     "Files, commands and checks" "- \`src/auth/redirect.ts\`" \
@@ -386,10 +386,16 @@ test_save_rejects_an_unclosed_code_fence() {
   assert_contains "$handoff_output" "code fence is never closed" "problem"
 }
 
-test_save_rejects_next_steps_that_are_not_numbered() {
-  run_handoff save < <(valid_handoff_body | sed 's/^1\. Make/- Make/')
+test_save_rejects_next_steps_written_as_a_numbered_list() {
+  run_handoff save < <(valid_handoff_body | sed 's/^- \[ \] Make/1. Make/')
   assert_equals 1 "$handoff_exit_code" "exit code"
-  assert_contains "$handoff_output" "## Next steps must be a numbered list starting with 1." "problem"
+  assert_contains "$handoff_output" "## Next steps must be a checklist: write each item as - [ ] (or None.)" "problem"
+}
+
+test_save_rejects_a_plain_bullet_among_the_next_steps() {
+  run_handoff save < <(valid_handoff_body | sed 's/^- \[ \] Run the full/- Run the full/')
+  assert_equals 1 "$handoff_exit_code" "exit code"
+  assert_contains "$handoff_output" "## Next steps must be a checklist: write each item as - [ ] (or None.)" "problem"
 }
 
 test_save_accepts_next_steps_marked_as_none() {

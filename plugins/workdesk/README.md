@@ -31,6 +31,7 @@ Installing `work-log` or `ticket` installs it too. It needs Node 18 or later and
 | `workdesk serve`     | Run the web app in this terminal until you press Ctrl-C               |
 | `workdesk stop`      | Stop the web app that `workdesk` started                              |
 | `workdesk list`      | List the documents of the project you are in, newest first            |
+| `workdesk tidy`      | Bring documents saved by older versions up to date with their layout  |
 | `workdesk update`    | Update the plugin through Claude Code, then install the command again |
 | `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
 | `workdesk help`      | Print every command                                                   |
@@ -62,11 +63,18 @@ http://127.0.0.1:4747/
 
 - **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind (handoffs, work logs, plans, tickets and any kind another plugin adds) and by project.
 - **A document page** shows the title, when it was saved, the branch and commit, the file, and each section. Every section has a Copy button that copies it as the markdown it was written in. `Copy all` copies the whole document.
+- **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. When a tick cannot be saved, the box goes back and the page says why.
 - **A page with fields**, such as a ticket draft, is laid out like a Shortcut story: the description, tasks and links on the left, the other fields in a panel on the right. Every field that is set has its own Copy button. The description copies as markdown, ready to paste. Tasks, labels, owners and links copy as plain lines, one on each line, without list marks.
 
 The web app reads the files each time a page loads, so a reload always shows what is saved. It follows the system's light or dark setting.
 
-It is read-only and local: it listens on `127.0.0.1` only, refuses requests addressed to any other host name, answers `GET` only, and draws document text as text, never as markup.
+It is built with React, [shadcn/ui](https://ui.shadcn.com) components and Vercel's [Geist](https://vercel.com/geist) colours and fonts. The fonts ship with the plugin, so nothing is loaded from the internet.
+
+It is local and changes only checkboxes:
+
+- It listens on `127.0.0.1` only and refuses requests addressed to any other host name.
+- It answers `GET` everywhere, and `PUT` only at a checkbox's address. A tick must be JSON sent from the Workdesk page itself (its `Origin` header must be the app's own address), so another website open in the browser cannot change a file. A tick changes the one `[ ]` or `[x]` mark and nothing else in the file.
+- Its security policy lets the page run only the app's own script, and document text is drawn as text, never as markup.
 
 After the plugin updates, `workdesk` replaces a web app left running by the older version.
 
@@ -94,7 +102,7 @@ A layout file:
 | `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
 | `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |
 
-A section can also set `isNumbered` (it must be a numbered list), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
+A section can also set `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
 
 `save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw them when the plugin that wrote them is not installed.
 
@@ -136,7 +144,8 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - Text between the title and the first section, or a second `#` title line
 - An empty section: a section with nothing to record must hold the single line `None.`
 - `None.` written as a bullet, or beside other content
-- A section the layout marks as numbered, such as `## To do` in a work log or `## Steps` in a plan, that is not a numbered list starting with `1.`
+- A section the layout marks as a checklist, such as `## To do` in a work log, `## Steps` in a plan, `## Reading order` in a PR guide or `## Tasks` in a ticket, with an item not written `- [ ] `
+- A section the layout marks as numbered that is not a numbered list starting with `1.`
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
 - A placeholder from the template left in place
 - A code fence that is never closed
@@ -154,6 +163,7 @@ workdesk kinds
 workdesk template <layout>
 workdesk save <layout> < document.md
 workdesk check <layout> <file>
+workdesk tidy
 workdesk install
 workdesk update
 workdesk uninstall
@@ -164,14 +174,15 @@ workdesk help
 
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository.
+- `tidy` reads the layout files of the plugins installed beside Workdesk (the newest version of each), and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items. It changes nothing else: nested items, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
 - From a checkout, the same commands are `plugins/workdesk/bin/workdesk <command>`.
 
 ## Limits
 
 - The web app draws the markdown these layouts use: headings, lists, checklists, tables, code, bold, links and quotes. Anything else is shown as plain text.
-- It has no search and cannot edit or delete a document.
+- It has no search. Apart from ticking a box, it cannot edit or delete a document.
 - `open` knows how to start a browser on macOS and Linux. Elsewhere, set `WORKDESK_BROWSER`.
-- A web app left running keeps the page code it started with. After changing `scripts/` in a checkout, run `workdesk stop` and open it again.
+- A web app left running keeps the server code it started with. After changing `scripts/` in a checkout, run `workdesk stop` and open it again. A rebuilt `web/` shows on the next reload.
 - The zsh completions are checked for syntax only, not by completing in a real zsh.
 
 ## Tests
@@ -180,4 +191,17 @@ workdesk help
 node --test tests/workdesk.test.mjs
 ```
 
-They cover the command, the web app, and the layouts and skills of `work-log` and `ticket`.
+They cover the command, the server and its JSON API, ticking, and the layouts and skills of `work-log` and `ticket`.
+
+## Changing the web app
+
+The source is in `app/`, a Vite + React + Tailwind project with shadcn components (`app/src/components/ui`). Installed plugins never run `npm install`, so the built files in `web/` are committed. After a change:
+
+```
+cd plugins/workdesk/app
+npm install
+npm test
+npm run build
+```
+
+`npm run build` type-checks the app and writes `web/`. Commit `app/` and `web/` together. `npm run dev` runs the app with live reload, sending `/api` to a Workdesk server on port 4747.

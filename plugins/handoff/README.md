@@ -37,7 +37,7 @@ Write `#handoff:<id>` anywhere in a message, with the id or part of one, to have
 | Goal                              | The user's request in their own words and what done looks like, in two or three sentences                      |
 | Current state                     | Whether it builds and the checks pass, what was in flight, what is uncommitted                                 |
 | Done                              | Only the finished items a next step builds on or could repeat, each with its check or the words "not verified" |
-| Next steps                        | A numbered list; item 1 can be started without a question, later items take one line each                      |
+| Next steps                        | A `- [ ]` checklist; item 1 can be started without a question, later items take one line each                  |
 | User instructions and constraints | The user's corrections, preferences and standing rules that still apply, quoted word for word                  |
 | Decisions and dead ends           | Each choice the next session could reopen, and each dropped approach it could retry                            |
 | Files, commands and checks        | Files a next step opens or changes, and each build, run or test command with the result to expect              |
@@ -104,7 +104,7 @@ A handoff that breaks a rule is not saved. The script lists every problem and pr
 - Text between the title and `## Goal`, or a second `#` title line
 - An empty section: a section with nothing to record must hold the single line `None.`
 - `None.` written as a bullet, or beside other content
-- `## Next steps` that is not a numbered list starting with `1.`
+- `## Next steps` that is not a checklist, each item written `- [ ] `
 - A placeholder from the template left in place
 - A code fence that is never closed
 

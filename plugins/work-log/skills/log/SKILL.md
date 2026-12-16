@@ -46,7 +46,7 @@ Every work log follows this layout. The command rejects anything else.
 
 ## To do
 
-<Numbered list in the order to do it: each piece of work that remains, and what done looks like for it.>
+<Checklist in the order to do it: one line per piece of work, written - [ ] task, ending with what done looks like and a time estimate.>
 
 ## Decisions
 
@@ -66,16 +66,16 @@ Rules the command checks:
 - The first line is the title: `# ` and at most 100 characters that name the work, such as `# Fixed the reset email queue`.
 - The six sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Summary`. Use `###` for a heading inside a section.
 - No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
-- `## To do` is a numbered list that starts with `1.`
+- `## To do` is a checklist: every item is written `- [ ] ` (or `- [x] ` once it is done).
 - No placeholder in angle brackets is left over.
 
 ## 3. What goes in each section
 
-**Summary.** Say what was asked for, what came of it, and where it stands now. A reader who stops here should know whether the work is finished.
+**Summary.** Start with the state in bold: **Finished**, **In progress** or **Blocked**. Then say what was asked for and what came of it. A reader who stops after the first line should know whether the work is finished.
 
 **Done.** One bullet per finished item, each with its evidence: the commit, the pull request, or the command that showed it works and what the command printed. An item you wrote and did not run is marked "not verified". Leave out anything you cannot point to evidence for, or move it to To do.
 
-**To do.** Number the work that remains in the order to do it. Say for each item what done looks like, and give a time estimate in concrete units when you can judge one, such as "about 20 minutes". Item 1 is the thing to pick up first.
+**To do.** A checklist of the work that remains, in the order to do it, one `- [ ] ` line per piece of work. Say for each item what done looks like. The first item is the thing to pick up next: make it small enough to start right away, under 15 minutes. Split anything bigger than half a day.
 
 **Decisions.** For each decision: what was chosen, why, what was rejected, and whether the user or you decided.
 
@@ -90,6 +90,13 @@ Rules the command checks:
 - Take the content from this conversation and the working directory only. When something is unknown, say that it is unknown.
 - Put file names, paths, commands and code names in backticks, and error messages word for word.
 - Keep it short by choosing what matters, not by compressing sentences.
+- Write for a reader with ADHD: someone who skims, loses their place, and acts on the first clear thing they see.
+  - Put the most important line first in every section.
+  - One idea per bullet, at most about 20 words. Put details in indented bullets under it.
+  - Bold the one phrase in a bullet that a skimming reader must not miss, and nothing else.
+  - No paragraph longer than three sentences.
+  - Plain words. Say what a term means the first time it appears.
+- Each checklist item starts with a verb, is one bounded action, and ends with its time estimate in concrete units, such as `(about 20 minutes)`.
 - Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
 - Do not add the date, branch, commit or folder. The command records them.
 
@@ -117,7 +124,7 @@ When it is saved, the command prints the file. Open it in the Workdesk app in th
 workdesk open "<file>"
 ```
 
-Then tell the user the file, and give them the summary and the first item still to do in two or three lines.
+Then tell the user the file, the state, and the first item still to do, in two or three lines.
 
 ## 6. Change a saved work log
 

@@ -48,6 +48,6 @@ Before changing anything, tell the user in a few lines:
 ## 4. Continue
 
 1. When an open question or a difference you found makes the first next step wrong or unsafe, ask the user before doing anything else.
-2. Otherwise start on item 1 of `## Next steps`, and only that item. Go on to the next when it is finished and checked.
+2. Otherwise start on the first unticked item of `## Next steps`, and only that item. Go on to the next when it is finished and checked.
 3. Follow `## User instructions and constraints` as if the user had just said them.
 4. Do not reopen a choice recorded under `## Decisions and dead ends`, and do not retry an approach it lists as dropped, unless you have evidence the earlier session did not have. Say so when you do.

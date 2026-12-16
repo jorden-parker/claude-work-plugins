@@ -1,0 +1,88 @@
+import { NOTHING_TO_RECORD, allKinds, listDocuments } from './documents.mjs'
+
+const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
+const TASK_PATTERN = /^\[([ xX])\]\s+(.*)$/
+const TASK_LINE_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s/
+const CODE_FENCE_PATTERN = /^(```|~~~)/
+
+const describeKind = ({ label, pluralLabel, tone, command, commandPurpose, titleLabel, attributesLabel, notice }) => ({
+  label,
+  pluralLabel,
+  tone,
+  command,
+  commandPurpose,
+  titleLabel: titleLabel ?? 'title',
+  attributesLabel: attributesLabel ?? 'Fields',
+  notice,
+})
+
+export const describeIndex = () => {
+  const kinds = allKinds()
+
+  return {
+    kinds: Object.fromEntries(Object.entries(kinds).map(([kind, details]) => [kind, describeKind(details)])),
+    documents: listDocuments().map(({ kind, project, id, title, fields }) => ({
+      kind,
+      project,
+      id,
+      title,
+      branch: fields.branch === 'none' ? undefined : fields.branch,
+    })),
+  }
+}
+
+const copyTextOf = (section, sectionLayout) =>
+  sectionLayout?.isPlainList
+    ? section.body
+        .split('\n')
+        .filter(line => line.trim() !== '')
+        .map(line => {
+          const itemText = LIST_ITEM_PATTERN.exec(line)?.[1] ?? line.trim()
+
+          return TASK_PATTERN.exec(itemText)?.[2] ?? itemText
+        })
+        .join('\n')
+    : section.body
+
+const progressOf = body => {
+  let isInCodeFence = false
+  const marks = body.split('\n').flatMap(line => {
+    if (CODE_FENCE_PATTERN.test(line)) {
+      isInCodeFence = !isInCodeFence
+    }
+
+    return isInCodeFence ? [] : (TASK_LINE_PATTERN.exec(line)?.slice(1, 2) ?? [])
+  })
+
+  return { done: marks.filter(mark => mark !== ' ').length, total: marks.length }
+}
+
+export const describeDocument = document => {
+  const { kind, project, id, path, title, fields, sections } = document
+  const details = allKinds()[kind]
+  const layoutOf = sectionName => details.sections?.find(sectionLayout => sectionLayout.name === sectionName)
+
+  return {
+    kind,
+    project,
+    id,
+    path,
+    title,
+    fields,
+    kindInfo: describeKind(details),
+    copyAll: [`# ${title}`, ...sections.map(section => `## ${section.name}\n\n${section.body}`)].join('\n\n'),
+    sections: sections.map(section => {
+      const sectionLayout = layoutOf(section.name)
+      const isUnset = section.body === NOTHING_TO_RECORD
+
+      return {
+        name: section.name,
+        body: section.body,
+        isUnset,
+        isAttribute: sectionLayout?.isAttribute === true,
+        copyText: isUnset ? undefined : copyTextOf(section, sectionLayout),
+        progress: sectionLayout?.isChecklist && !isUnset ? progressOf(section.body) : undefined,
+      }
+    }),
+  }
+}

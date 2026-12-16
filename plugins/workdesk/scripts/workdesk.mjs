@@ -1,9 +1,19 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -16,8 +26,10 @@ import {
   renderTemplate,
   resolveProjectName,
   saveDocument,
+  setTaskDone,
+  tidyDocuments,
 } from './documents.mjs'
-import { renderDocumentPage, renderIndexPage, renderNotFoundPage } from './pages.mjs'
+import { describeDocument, describeIndex } from './api.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -34,11 +46,15 @@ const HEALTH_TIMEOUT_MS = 1000
 const POLL_INTERVAL_MS = 100
 const MAX_POLLS = 50
 const PAGE_PATH_PATTERN = /^\/(?!\/)[A-Za-z0-9._~/?=&%-]*$/
+const WEB_DIR = join(PLUGIN_DIR, 'web')
 const ASSET_CONTENT_TYPES = {
-  'app.css': 'text/css; charset=utf-8',
-  'app.js': 'text/javascript; charset=utf-8',
-  'icon.svg': 'image/svg+xml',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
 }
+const ASSET_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
+const MAX_TICK_BODY_BYTES = 1024
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
@@ -47,6 +63,7 @@ const SECURITY_HEADERS = {
 }
 const HTML = 'text/html; charset=utf-8'
 const PLAIN_TEXT = 'text/plain; charset=utf-8'
+const JSON_TYPE = 'application/json; charset=utf-8'
 const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
@@ -56,6 +73,7 @@ const COMMAND_GUIDE = [
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, and save it' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout' },
+  { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
   { name: 'uninstall', takes: '', purpose: 'remove the workdesk command and its completions, and keep every document' },
@@ -202,6 +220,39 @@ const check = (layoutFile, documentFile) => {
   process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n`)
 }
 
+const listFilesIn = (folderDir, isWanted = () => true) =>
+  existsSync(folderDir) ? readdirSync(folderDir).filter(isWanted).map(name => join(folderDir, name)) : []
+
+const newestVersionDir = pluginDir =>
+  listFilesIn(pluginDir).sort((older, newer) => older.localeCompare(newer, undefined, { numeric: true })).at(-1)
+
+const findShippedLayouts = () =>
+  (IS_PLUGIN_CACHE_COPY
+    ? listFilesIn(dirname(INSTALLED_VERSIONS_DIR)).flatMap(pluginDir => newestVersionDir(pluginDir) ?? [])
+    : listFilesIn(dirname(PLUGIN_DIR))
+  ).flatMap(pluginDir => listFilesIn(join(pluginDir, 'layouts'), name => name.endsWith('.json')))
+
+const tidy = () => {
+  const results = findShippedLayouts().flatMap(layoutFile => tidyDocuments(readLayout(layoutFile)))
+  const changed = results.filter(result => result.isChanged)
+  const broken = results.filter(result => result.problems.length > 0)
+
+  if (changed.length > 0) {
+    process.stdout.write(`Tidied ${changed.length} document${changed.length === 1 ? '' : 's'}:\n${listPaths(changed.map(result => result.path))}`)
+  }
+  if (broken.length > 0) {
+    exitWith(
+      1,
+      `These do not follow their layout yet. Fix them by hand:\n${broken
+        .map(result => `${result.path}\n${result.problems.map(problem => `  - ${problem}`).join('\n')}\n`)
+        .join('')}`,
+    )
+  }
+  if (changed.length === 0) {
+    process.stdout.write('Every document already follows its layout.\n')
+  }
+}
+
 const printKinds = () => {
   process.stdout.write(
     Object.keys(allKinds())
@@ -240,53 +291,155 @@ const parseAddress = (requestUrl, port) => {
   }
 }
 
-const routeRequest = ({ pathname, searchParams, segments }) => {
+const assetOf = name => {
+  const extension = extname(name)
+
+  return ASSET_NAME_PATTERN.test(name) && Object.hasOwn(ASSET_CONTENT_TYPES, extension)
+    ? { contentType: ASSET_CONTENT_TYPES[extension], path: join(WEB_DIR, 'assets', name) }
+    : undefined
+}
+
+const webAppShell = status => ({ status, contentType: HTML, body: readFileSync(join(WEB_DIR, 'index.html')) })
+const asJson = (status, data) => ({ status, contentType: JSON_TYPE, body: JSON.stringify(data) })
+const notFound = area => (area === 'api' ? asJson(404, { error: 'Nothing is saved at this address.' }) : webAppShell(404))
+
+const routeRead = ({ pathname, segments }) => {
   const [area, ...rest] = segments
 
   if (pathname === '/') {
-    const kind = searchParams.get('kind')
-    const project = searchParams.get('project') ?? undefined
-
-    return {
-      contentType: HTML,
-      body: renderIndexPage(listDocuments(), { kind: isKind(kind) ? kind : undefined, project }),
-    }
+    return webAppShell(200)
   }
   if (pathname === '/health') {
-    return {
-      contentType: 'application/json',
-      body: JSON.stringify({ app: APP_NAME, version: VERSION, pid: process.pid }),
-    }
+    return asJson(200, { app: APP_NAME, version: VERSION, pid: process.pid })
   }
   if (area === 'doc' && rest.length === 3) {
-    const document = readDocument(...rest)
-
-    return document === undefined ? undefined : { contentType: HTML, body: renderDocumentPage(document) }
+    return readDocument(...rest) === undefined ? undefined : webAppShell(200)
   }
-  if (area === 'assets' && rest.length === 1 && Object.hasOwn(ASSET_CONTENT_TYPES, rest[0])) {
-    return { contentType: ASSET_CONTENT_TYPES[rest[0]], body: readFileSync(join(PLUGIN_DIR, 'web', rest[0])) }
+  if (area === 'api' && pathname === '/api/index') {
+    return asJson(200, describeIndex())
+  }
+  if (area === 'api' && rest[0] === 'doc' && rest.length === 4) {
+    const document = readDocument(...rest.slice(1))
+
+    return document === undefined ? undefined : asJson(200, describeDocument(document))
+  }
+  if (area === 'assets' && rest.length === 1) {
+    const asset = assetOf(rest[0])
+
+    return asset === undefined || !existsSync(asset.path)
+      ? undefined
+      : { status: 200, contentType: asset.contentType, body: readFileSync(asset.path) }
   }
 
   return undefined
 }
 
-const answerRequest = (request, response) => {
+const WHOLE_NUMBER_PATTERN = /^\d+$/
+
+const findTickTarget = segments => {
+  const [area, doc, kind, project, id, sectionsWord, sectionNumber, tasksWord, taskNumber] = segments
+  const isTickAddress =
+    segments.length === 9 && area === 'api' && doc === 'doc' && sectionsWord === 'sections' && tasksWord === 'tasks'
+
+  return isTickAddress
+    ? {
+        kind,
+        project,
+        id,
+        isNumbered: WHOLE_NUMBER_PATTERN.test(sectionNumber) && WHOLE_NUMBER_PATTERN.test(taskNumber),
+        sectionNumber: Number(sectionNumber),
+        taskNumber: Number(taskNumber),
+      }
+    : undefined
+}
+
+const readBody = request =>
+  new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+
+    request.on('data', chunk => {
+      size += chunk.length
+      if (size > MAX_TICK_BODY_BYTES) {
+        reject(new Error('too large'))
+        request.destroy()
+      } else {
+        chunks.push(chunk)
+      }
+    })
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    request.on('error', reject)
+  })
+
+const parseTick = text => {
+  try {
+    const { isDone } = JSON.parse(text)
+
+    return typeof isDone === 'boolean' ? isDone : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const routeTick = async (request, target) => {
+  if (!target.isNumbered) {
+    return asJson(404, { error: 'There is no box to tick at this address.' })
+  }
+  if (request.headers.origin !== `http://${request.headers.host}`) {
+    return asJson(403, { error: 'Boxes can be ticked only from the Workdesk page.' })
+  }
+  if (!/^application\/json(;|$)/.test(request.headers['content-type'] ?? '')) {
+    return asJson(415, { error: 'Send the change as JSON.' })
+  }
+  if (Number(request.headers['content-length'] ?? 0) > MAX_TICK_BODY_BYTES) {
+    return asJson(413, { error: 'The change is too large.' })
+  }
+
+  let body
+
+  try {
+    body = await readBody(request)
+  } catch {
+    return asJson(413, { error: 'The change is too large.' })
+  }
+
+  const isDone = parseTick(body)
+
+  if (isDone === undefined) {
+    return asJson(400, { error: 'Send {"isDone": true} or {"isDone": false}.' })
+  }
+
+  const document = setTaskDone(target.kind, target.project, target.id, { ...target, isDone })
+
+  return document === undefined
+    ? asJson(404, { error: 'There is no box to tick at this address.' })
+    : asJson(200, describeDocument(document))
+}
+
+const answerRequest = async (request, response) => {
   const port = request.socket.localPort
 
   if (![`${HOST}:${port}`, `localhost:${port}`].includes(request.headers.host)) {
     return send(request, response, 403, PLAIN_TEXT, 'This web app answers only on this computer.\n')
   }
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return send(request, response, 405, PLAIN_TEXT, 'This web app is read-only.\n', { Allow: 'GET, HEAD' })
-  }
 
   try {
     const address = parseAddress(request.url, port)
-    const answer = address === undefined ? undefined : routeRequest(address)
+    const tickTarget = address === undefined ? undefined : findTickTarget(address.segments)
+    const isReading = request.method === 'GET' || request.method === 'HEAD'
 
-    return answer === undefined
-      ? send(request, response, 404, HTML, renderNotFoundPage())
-      : send(request, response, 200, answer.contentType, answer.body)
+    if (request.method === 'PUT' && tickTarget !== undefined) {
+      const answer = await routeTick(request, tickTarget)
+
+      return send(request, response, answer.status, answer.contentType, answer.body)
+    }
+    if (!isReading) {
+      return send(request, response, 405, PLAIN_TEXT, 'This address can only be read.\n', { Allow: 'GET, HEAD' })
+    }
+
+    const answer = (address === undefined ? undefined : routeRead(address)) ?? notFound(address?.segments[0])
+
+    return send(request, response, answer.status, answer.contentType, answer.body)
   } catch (failure) {
     return send(request, response, 500, PLAIN_TEXT, `The page could not be drawn: ${failure.message}\n`)
   }
@@ -520,6 +673,7 @@ const COMMANDS = {
   check,
   list,
   kinds: printKinds,
+  tidy,
   serve,
   open,
   stop,

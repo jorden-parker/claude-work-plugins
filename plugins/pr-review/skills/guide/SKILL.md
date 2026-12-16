@@ -32,15 +32,17 @@ Read the files around each change too, so the guide explains how the new code fi
 
 ## 2. What goes in each section
 
-**In short.** Three to five plain sentences: the problem, what the change does about it, and anything a reader would not guess. Take the why from the pull request's description and commits; when they do not say, write that the reason is not stated.
+**In short.** Three to five plain sentences, the most important first: the problem, what the change does about it, and anything a reader would not guess. Take the why from the pull request's description and commits; when they do not say, write that the reason is not stated.
 
-**Reading order.** Every changed file that matters, in the order that builds understanding: usually types and data first, then the core logic, then its callers, then tests. One line each: `` `path` `` and what changed in it. Group generated files, lockfiles and snapshots on one last line.
+**Reading order.** Every changed file that matters, in the order that builds understanding: usually types and data first, then the core logic, then its callers, then tests. One checklist line each: `` - [ ] `path` `` and what changed in it. Group generated files, lockfiles and snapshots on one last line.
 
 **Walkthrough.** One `###` heading for each part of the change, in the reading order. For each: what it did before, what it does now, and how it connects to the next part. Quote short pieces of the diff in fenced blocks where they make it clearer. Name functions and files exactly.
 
 **How to try it.** The commands or steps that show the change working, from the pull request's description, its tests or the project's scripts. `None.` when there is no way to try it by hand.
 
 **Where to look closely.** The places a reviewer should spend time on: tricky logic, changed behaviour callers depend on, missing tests, security or data handling. Each with `` `path:line` `` and why. These are pointers, not verdicts.
+
+Write for a reader with ADHD: one idea per bullet, no paragraph longer than three sentences, plain words, and the one phrase that must not be missed in bold.
 
 ## 3. Write it in this layout
 
@@ -57,7 +59,7 @@ Read the files around each change too, so the guide explains how the new code fi
 
 ## Reading order
 
-<Numbered list: each file to read, in the order that makes the change easiest to follow, with what changed in it in one line.>
+<Checklist: each file to read, written - [ ] `path`, in the order that makes the change easiest to follow, with what changed in it in one line.>
 
 ## Walkthrough
 
@@ -77,7 +79,7 @@ Rules the command checks:
 - The first line is `# ` and the title, at most 100 characters, such as `# Guide to #42: Retry failed webhook deliveries`. Without a pull request, `# Guide to <branch>`.
 - The six sections appear once each, with these exact names, in this order. No other `#` or `##` headings. Use `###` inside a section.
 - No section is empty. A section with nothing to record holds only the line `None.`
-- `## Reading order` is a numbered list starting with `1.`
+- `## Reading order` is a checklist: every file is written `- [ ] ` so the reader can tick it off.
 - No placeholder in angle brackets is left over.
 
 ## 4. Save it and show it

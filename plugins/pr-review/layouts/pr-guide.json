@@ -19,8 +19,8 @@
     },
     {
       "name": "Reading order",
-      "guidance": "<Numbered list: each file to read, in the order that makes the change easiest to follow, with what changed in it in one line.>",
-      "isNumbered": true
+      "guidance": "<Checklist: each file to read, written - [ ] `path`, in the order that makes the change easiest to follow, with what changed in it in one line.>",
+      "isChecklist": true
     },
     {
       "name": "Walkthrough",

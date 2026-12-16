@@ -13,6 +13,8 @@ const SECTION_LINE_PATTERN = /^##(?!#)\s*(.*)$/
 const CODE_FENCE_PATTERN = /^(```|~~~)/
 const PLACEHOLDER_PATTERN = /^<.*>$/
 const FIRST_NUMBERED_ITEM_PATTERN = /^1\.\s/
+const CHECKLIST_ITEM_PATTERN = /^[-*+]\s+\[[ xX]\]\s/
+const TOP_LEVEL_LIST_ITEM_PATTERN = /^([-*+]|\d+[.)])\s+(.*)$/
 const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
 const FRONT_MATTER_FIELD_PATTERN = /^([a-z_]+): (.*)$/
@@ -228,6 +230,11 @@ const findSectionProblems = (section, sectionLayout) => {
     ...(sectionLayout?.isNumbered && !startsWithNothingToRecord && !FIRST_NUMBERED_ITEM_PATTERN.test(firstContentLine)
       ? [`## ${name} must be a numbered list starting with 1. (or ${NOTHING_TO_RECORD})`]
       : []),
+    ...(sectionLayout?.isChecklist &&
+    !startsWithNothingToRecord &&
+    !contentLines.filter(line => TOP_LEVEL_LIST_ITEM_PATTERN.test(line) || line === firstContentLine).every(line => CHECKLIST_ITEM_PATTERN.test(line))
+      ? [`## ${name} must be a checklist: write each item as - [ ] (or ${NOTHING_TO_RECORD})`]
+      : []),
     ...(placeholder !== undefined ? [`placeholder left in ## ${name}: ${placeholder}`] : []),
     ...(sectionLayout?.allowed !== undefined &&
     placeholder === undefined &&
@@ -397,6 +404,111 @@ const splitFrontMatter = fileText => {
 }
 
 const isSafeName = name => SAFE_NAME_PATTERN.test(name) && !ONLY_DOTS_PATTERN.test(name)
+
+const toChecklistItem = line => {
+  const itemText = TOP_LEVEL_LIST_ITEM_PATTERN.exec(line)?.[2]
+
+  return itemText === undefined || CHECKLIST_ITEM_PATTERN.test(line) ? line : `- [ ] ${itemText}`
+}
+
+const tidyFile = (layout, filePath) => {
+  const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
+  const { body } = splitFrontMatter(fileText)
+  const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name)
+  let isInChecklist = false
+  let isInCodeFence = false
+  const tidiedBody = body
+    .split('\n')
+    .map(line => {
+      if (CODE_FENCE_PATTERN.test(line)) {
+        isInCodeFence = !isInCodeFence
+      }
+      if (isInCodeFence || CODE_FENCE_PATTERN.test(line)) {
+        return line
+      }
+
+      const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
+
+      if (sectionName !== undefined) {
+        isInChecklist = checklistNames.includes(sectionName)
+      }
+
+      return isInChecklist ? toChecklistItem(line) : line
+    })
+    .join('\n')
+  const isChanged = tidiedBody !== body
+
+  if (isChanged) {
+    writeFileSync(filePath, fileText.slice(0, fileText.length - body.length) + tidiedBody)
+  }
+
+  return { isChanged, problems: findLayoutProblems(layout, parseDocument(tidiedBody)) }
+}
+
+export const tidyDocuments = layout => {
+  const kindDir = kindDirFor(layout)
+
+  return listFolderNames(kindDir)
+    .flatMap(project => listDocumentIds(join(kindDir, project)).map(id => join(kindDir, project, `${id}.md`)))
+    .sort((earlier, later) => basename(later).localeCompare(basename(earlier)))
+    .map(path => ({ path, ...tidyFile(layout, path) }))
+}
+
+const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
+
+export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDone }) => {
+  const document = readDocument(kind, project, id)
+
+  if (document === undefined) {
+    return undefined
+  }
+
+  const fileText = readFileSync(document.path, 'utf8')
+  const lines = fileText.split('\n')
+  const bodyStart = fileText.length - splitFrontMatter(fileText.replace(/\r/g, '')).body.length
+  let lineStart = 0
+  let currentSectionNumber = -1
+  let currentTaskNumber = 0
+  let isInCodeFence = false
+
+  for (const [position, line] of lines.entries()) {
+    const isInBody = lineStart >= bodyStart
+    lineStart += line.length + 1
+
+    if (!isInBody) {
+      continue
+    }
+    if (CODE_FENCE_PATTERN.test(line.trimEnd())) {
+      isInCodeFence = !isInCodeFence
+      continue
+    }
+    if (isInCodeFence) {
+      continue
+    }
+    if (SECTION_LINE_PATTERN.test(line.trimEnd())) {
+      currentSectionNumber += 1
+      currentTaskNumber = 0
+      continue
+    }
+    if (currentSectionNumber !== sectionNumber || !TASK_LINE_PATTERN.test(line)) {
+      continue
+    }
+    if (currentTaskNumber === taskNumber) {
+      const wantedMark = isDone ? 'x' : ' '
+      const [, , currentMark] = TASK_LINE_PATTERN.exec(line)
+
+      if ((currentMark !== ' ') !== isDone) {
+        lines[position] = line.replace(TASK_LINE_PATTERN, `$1${wantedMark}$3`)
+        writeFileSync(document.path, lines.join('\n'))
+      }
+
+      return readDocument(kind, project, id)
+    }
+    currentTaskNumber += 1
+  }
+
+  return undefined
+}
 
 export const findProblemsInFile = (layout, filePath) =>
   findLayoutProblems(layout, parseDocument(splitFrontMatter(readFileSync(filePath, 'utf8').replace(/\r/g, '')).body))

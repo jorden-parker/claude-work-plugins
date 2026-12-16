@@ -93,7 +93,8 @@
     {
       "name": "Tasks",
       "guidance": "<Checklist: one task on each line, written - [ ] task.>",
-      "isPlainList": true
+      "isPlainList": true,
+      "isChecklist": true
     },
     {
       "name": "Story links",

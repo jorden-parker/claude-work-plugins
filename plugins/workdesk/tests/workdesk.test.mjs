@@ -62,8 +62,8 @@ Move the check behind the gateway's middleware.
 
 ## Steps
 
-1. Add the middleware. Done when \`npm test\` passes. About 30 minutes.
-2. Remove the old check. About 10 minutes.
+- [ ] Add the middleware. Done when \`npm test\` passes. About 30 minutes.
+- [ ] Remove the old check. About 10 minutes.
 
 ## Risks
 
@@ -90,7 +90,7 @@ The reset email was sent to a queue nobody read. It now goes to the mail queue.
 
 ## To do
 
-1. Deploy to staging.
+- [ ] Deploy to staging.
 
 ## Decisions
 
@@ -278,6 +278,12 @@ const fetchPage = async url => {
   return { status: response.status, headers: response.headers, body: await response.text() }
 }
 
+const fetchJson = async url => {
+  const response = await fetch(url)
+
+  return { status: response.status, body: await response.json() }
+}
+
 const requestWithHost = (url, host) =>
   new Promise(resolve => {
     get(url, { headers: { Host: host } }, response => {
@@ -462,9 +468,14 @@ const REJECTED_PLANS = [
     'placeholder left in ## Risks',
   ],
   [
-    'steps that are not numbered',
-    VALID_PLAN.replace('1. Add the middleware.', '- Add the middleware.'),
-    '## Steps must be a numbered list starting with 1.',
+    'steps written as a numbered list',
+    VALID_PLAN.replace('- [ ] Add the middleware.', '1. Add the middleware.'),
+    '## Steps must be a checklist: write each item as - [ ] (or None.)',
+  ],
+  [
+    'a plain bullet among the steps',
+    VALID_PLAN.replace('- [ ] Remove the old check.', '- Remove the old check.'),
+    '## Steps must be a checklist: write each item as - [ ] (or None.)',
   ],
   [
     'text before the first section',
@@ -625,7 +636,7 @@ test('list says so when the project has nothing saved', () => {
   assert.equal(listed.stdout, 'No documents saved for acme-api.\n')
 })
 
-test('the index lists every kind from every project, newest first, and filters', async t => {
+test('the index page is the web app, and its data lists every document from every project, newest first', async t => {
   save('plan', VALID_PLAN)
   save('ticket', VALID_TICKET)
   saveHandoff('billing', '2020-01-01-090000-old-billing-work', 'Old billing work')
@@ -633,110 +644,224 @@ test('the index lists every kind from every project, newest first, and filters',
   const [ticketId] = savedIdsOf('ticket')
   const baseUrl = await startServer(t)
 
-  const everything = await fetchPage(`${baseUrl}/`)
-  const ticketsOnly = await fetchPage(`${baseUrl}/?kind=ticket`)
-  const billingOnly = await fetchPage(`${baseUrl}/?project=billing`)
+  const page = await fetchPage(`${baseUrl}/?kind=ticket`)
+  const { status, body: index } = await fetchJson(`${baseUrl}/api/index`)
+  const listed = index.documents.map(document => `${document.kind}/${document.project}/${document.id}`)
 
-  assert.equal(everything.status, 200)
-  assert.match(everything.headers.get('content-type'), /^text\/html/)
-  assert.ok(everything.body.includes(`href="/doc/plan/acme-api/${planId}"`))
-  assert.ok(everything.body.includes(`href="/doc/ticket/acme-api/${ticketId}"`))
-  assert.ok(everything.body.includes('href="/doc/handoff/billing/2020-01-01-090000-old-billing-work"'))
-  assert.ok(everything.body.includes('Old billing work'))
-  assert.ok(
-    everything.body.indexOf('Move sign-in to the gateway') < everything.body.indexOf('Old billing work'),
-    'newest first',
-  )
-  assert.ok(ticketsOnly.body.includes('Reset password email is never sent'))
-  assert.ok(!ticketsOnly.body.includes('Move sign-in to the gateway'))
-  assert.ok(billingOnly.body.includes('Old billing work'))
-  assert.ok(!billingOnly.body.includes('Reset password email is never sent'))
+  assert.equal(page.status, 200)
+  assert.match(page.headers.get('content-type'), /^text\/html/)
+  assert.ok(page.body.includes('<div id="root"></div>'))
+  assert.equal(status, 200)
+  assert.deepEqual(listed.toSorted(), [`plan/acme-api/${planId}`, `ticket/acme-api/${ticketId}`, 'handoff/billing/2020-01-01-090000-old-billing-work'].toSorted())
+  assert.equal(listed.at(-1), 'handoff/billing/2020-01-01-090000-old-billing-work', 'newest first')
+  assert.equal(index.documents.at(-1).title, 'Old billing work')
+  assert.equal(index.documents.at(-1).branch, 'feature/login')
+  assert.equal(index.kinds.plan.pluralLabel, 'Plans')
+  assert.equal(index.kinds.handoff.command, '/handoff:save')
 })
 
-test('a ticket page gives every field that is set a copy button holding its text', async t => {
+const sectionOf = (document, name) => document.sections.find(section => section.name === name)
+
+test('a ticket gives every field that is set the text its copy button copies', async t => {
   save('ticket', VALID_TICKET)
   const [ticketId] = savedIdsOf('ticket')
   const baseUrl = await startServer(t)
 
   const page = await fetchPage(`${baseUrl}/doc/ticket/acme-api/${ticketId}`)
+  const { body: ticket } = await fetchJson(`${baseUrl}/api/doc/ticket/acme-api/${ticketId}`)
 
   assert.equal(page.status, 200)
-  assert.ok(page.body.includes('data-copy="Reset password email is never sent"'), 'name')
-  assert.ok(page.body.includes('data-copy="bug"'), 'story type')
-  assert.ok(page.body.includes('data-copy="2"'), 'estimate')
-  assert.ok(page.body.includes('data-copy="backend\nemail"'), 'labels copy as plain lines')
-  assert.ok(page.body.includes('data-copy="Reproduce with a test\nFix the queue name"'), 'tasks copy as plain lines')
-  assert.ok(
-    page.body.includes(
-      'data-copy="Asking for a reset shows a success message, but **no email** arrives.\n\n### Steps to reproduce\n\n1. Open `/login` and choose Forgot password."',
-    ),
+  assert.ok(page.body.includes('<div id="root"></div>'))
+  assert.equal(ticket.title, 'Reset password email is never sent')
+  assert.equal(ticket.kindInfo.titleLabel, 'name')
+  assert.equal(sectionOf(ticket, 'Story type').copyText, 'bug')
+  assert.equal(sectionOf(ticket, 'Estimate').copyText, '2')
+  assert.equal(sectionOf(ticket, 'Labels').copyText, 'backend\nemail', 'labels copy as plain lines')
+  assert.equal(sectionOf(ticket, 'Tasks').copyText, 'Reproduce with a test\nFix the queue name', 'tasks copy as plain lines')
+  assert.equal(
+    sectionOf(ticket, 'Description').copyText,
+    'Asking for a reset shows a success message, but **no email** arrives.\n\n### Steps to reproduce\n\n1. Open `/login` and choose Forgot password.',
     'description copies as markdown',
   )
-  assert.ok(!page.body.includes('data-copy="None."'), 'a field that is not set has nothing to copy')
-  for (const fieldName of ['Story type', 'Description', 'Team', 'Epic', 'Tasks', 'External links']) {
-    assert.ok(page.body.includes(`>${fieldName}</h2>`), fieldName)
-  }
+  assert.equal(sectionOf(ticket, 'Team').isUnset, true, 'a field that is not set has nothing to copy')
+  assert.equal(sectionOf(ticket, 'Team').copyText, undefined)
+  assert.equal(sectionOf(ticket, 'Story type').isAttribute, true)
+  assert.equal(sectionOf(ticket, 'Description').isAttribute, false)
 })
 
-test('a plan page copies a section as the markdown it was written in', async t => {
+test('a plan copies a section as the markdown it was written in, and copies its file path', async t => {
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
   const baseUrl = await startServer(t)
 
-  const page = await fetchPage(`${baseUrl}/doc/plan/acme-api/${planId}`)
+  const { body: plan } = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
 
-  assert.ok(page.body.includes('data-copy="- In: the session check.\n- Out: the login page."'))
-  assert.ok(page.body.includes(`data-copy="${join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)}"`), 'file path')
+  assert.equal(sectionOf(plan, 'Scope').copyText, '- In: the session check.\n- Out: the login page.')
+  assert.equal(plan.path, join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`))
+  assert.ok(plan.copyAll.startsWith('# Move sign-in to the gateway\n\n## Goal\n\n'))
 })
 
-test('a handoff page shows the sections the handoff plugin saved', async t => {
+test('each list of things to do or read is a checklist in its layout', () => {
+  const checklistsOf = kind =>
+    JSON.parse(readFileSync(LAYOUT_FILES[kind], 'utf8'))
+      .sections.filter(section => section.isChecklist)
+      .map(section => section.name)
+
+  assert.deepEqual(checklistsOf('log'), ['To do'])
+  assert.deepEqual(checklistsOf('plan'), ['Steps'])
+  assert.deepEqual(checklistsOf('pr-guide'), ['Reading order'])
+  assert.deepEqual(checklistsOf('ticket'), ['Tasks'])
+})
+
+test('a checklist section says how many of its items are done', async t => {
+  save('plan', VALID_PLAN.replace('- [ ] Add the middleware.', '- [x] Add the middleware.'))
+  const [planId] = savedIdsOf('plan')
+  const baseUrl = await startServer(t)
+
+  const { body: plan } = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
+
+  assert.deepEqual(sectionOf(plan, 'Steps').progress, { done: 1, total: 2 })
+  assert.deepEqual(
+    plan.sections.filter(section => section.progress !== undefined).map(section => section.name),
+    ['Steps'],
+    'only the checklist section counts',
+  )
+})
+
+const tickUrl = (baseUrl, planId, sectionNumber, taskNumber) =>
+  `${baseUrl}/api/doc/plan/acme-api/${planId}/sections/${sectionNumber}/tasks/${taskNumber}`
+
+const tick = (url, isDone, { origin = new URL(url).origin, contentType = 'application/json', body } = {}) =>
+  fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType, ...(origin === null ? {} : { Origin: origin }) },
+    body: body ?? JSON.stringify({ isDone }),
+  })
+
+const PLAN_WITH_MORE_TASKS = VALID_PLAN.replace(
+  '- [ ] Remove the old check. About 10 minutes.',
+  '- [ ] Remove the old check. About 10 minutes.\n  - [ ] Delete `src/auth.ts`.\n\n```\n- [ ] not a task\n```\n\n- [X] Tell the team.',
+)
+const STEPS_SECTION_NUMBER = 4
+
+test('ticking a box in the browser saves it in the file, and unticking undoes it', async t => {
+  save('plan', PLAN_WITH_MORE_TASKS)
+  const [planId] = savedIdsOf('plan')
+  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const before = readFileSync(planFile, 'utf8')
+  const baseUrl = await startServer(t)
+
+  const ticked = await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 2), true)
+  const tickedPlan = await ticked.json()
+  const afterTick = readFileSync(planFile, 'utf8')
+
+  assert.equal(ticked.status, 200)
+  assert.ok(afterTick.includes('  - [x] Delete `src/auth.ts`.'), 'nested tasks count in order')
+  assert.ok(afterTick.includes('```\n- [ ] not a task\n```'), 'code is not a task')
+  assert.equal(afterTick.replace('- [x] Delete', '- [ ] Delete'), before, 'nothing else changes')
+  assert.deepEqual(sectionOf(tickedPlan, 'Steps').progress, { done: 2, total: 4 })
+
+  const lastTask = await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 3), false)
+
+  assert.equal(lastTask.status, 200)
+  assert.ok(readFileSync(planFile, 'utf8').includes('- [ ] Tell the team.'))
+  assert.equal((await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 2), false)).status, 200)
+  assert.equal((await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 3), true)).status, 200)
+  assert.equal(readFileSync(planFile, 'utf8'), before.replace('- [X] Tell', '- [x] Tell'))
+})
+
+test('ticking is refused from another site, without JSON, or for a box that is not there', async t => {
+  save('plan', PLAN_WITH_MORE_TASKS)
+  const [planId] = savedIdsOf('plan')
+  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const before = readFileSync(planFile, 'utf8')
+  const baseUrl = await startServer(t)
+  const firstTask = tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 0)
+
+  assert.equal((await tick(firstTask, true, { origin: 'http://evil.example' })).status, 403)
+  assert.equal((await tick(firstTask, true, { origin: null })).status, 403)
+  assert.equal((await tick(firstTask, true, { contentType: 'text/plain' })).status, 415)
+  assert.equal((await tick(firstTask, true, { body: '{"isDone":"yes"}' })).status, 400)
+  assert.equal((await tick(firstTask, true, { body: 'not json' })).status, 400)
+  assert.equal((await tick(firstTask, true, { body: JSON.stringify({ isDone: true, padding: 'x'.repeat(2000) }) })).status, 413)
+  assert.equal((await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 4), true)).status, 404)
+  assert.equal((await tick(tickUrl(baseUrl, planId, 0, 0), true)).status, 404)
+  assert.equal((await tick(tickUrl(baseUrl, planId, 99, 0), true)).status, 404)
+  assert.equal((await tick(tickUrl(baseUrl, '2020-01-01-000000-missing', STEPS_SECTION_NUMBER, 0), true)).status, 404)
+  assert.equal((await tick(`${baseUrl}/api/doc/plan/acme-api/${planId}/sections/x/tasks/0`, true)).status, 404)
+  assert.equal(readFileSync(planFile, 'utf8'), before)
+})
+
+const OLD_PLAN = VALID_PLAN.replace(
+  '- [ ] Add the middleware. Done when `npm test` passes. About 30 minutes.\n- [ ] Remove the old check.',
+  '1. Add the middleware. Done when `npm test` passes. About 30 minutes.\n   1. A nested step stays as it is.\n2) Remove the old check.',
+).replace('- `npm test` passes.', '```\n1. not a step\n```')
+
+const writeSavedFile = (folder, fileName, body) => {
+  const projectDir = join(sandbox.storeDir, folder, 'acme-api')
+  mkdirSync(projectDir, { recursive: true })
+  writeFileSync(join(projectDir, fileName), `---\ntitle: "Old"\nproject: acme-api\n---\n\n${body}`)
+
+  return join(projectDir, fileName)
+}
+
+test('tidy turns the numbered lists of documents saved before checklists into checklists', () => {
+  const oldPlanFile = writeSavedFile('Plans', '2026-01-01-090000-old.md', OLD_PLAN)
+  const brokenPlanFile = writeSavedFile('Plans', '2026-01-02-090000-broken.md', OLD_PLAN.replace('## Risks\n\nNone.\n\n', ''))
+  const tidyPlanFile = writeSavedFile('Plans', '2026-01-03-090000-tidy.md', VALID_PLAN)
+  const tidyPlan = readFileSync(tidyPlanFile, 'utf8')
+
+  const tidied = runWorkdesk(['tidy'])
+  const oldPlan = readFileSync(oldPlanFile, 'utf8')
+
+  assert.equal(tidied.status, 1, 'a document still breaking its layout is reported')
+  assert.ok(oldPlan.includes('- [ ] Add the middleware.'), oldPlan)
+  assert.ok(oldPlan.includes('   1. A nested step stays as it is.'), oldPlan)
+  assert.ok(oldPlan.includes('- [ ] Remove the old check.'), oldPlan)
+  assert.ok(oldPlan.includes('```\n1. not a step\n```'), 'code is left alone')
+  assert.ok(oldPlan.startsWith('---\ntitle: "Old"'), 'front matter is kept')
+  assert.equal(runWorkdesk(['check', LAYOUT_FILES.plan, oldPlanFile]).status, 0)
+  assert.equal(readFileSync(tidyPlanFile, 'utf8'), tidyPlan)
+  assert.match(tidied.stdout, new RegExp(`Tidied 2 documents:\\n  ${brokenPlanFile}\\n  ${oldPlanFile}`))
+  assert.match(tidied.stderr, new RegExp(`${brokenPlanFile}\\n  - missing section: ## Risks`))
+})
+
+test('tidy says so when every document already follows its layout', () => {
+  save('plan', VALID_PLAN)
+
+  const tidied = runWorkdesk(['tidy'])
+
+  assert.equal(tidied.status, 0, tidied.stderr)
+  assert.equal(tidied.stdout, 'Every document already follows its layout.\n')
+})
+
+test('a handoff shows the sections the handoff plugin saved', async t => {
   saveHandoff('acme-api', '2026-03-05-101500-login-work', 'Login work')
   const baseUrl = await startServer(t)
 
-  const page = await fetchPage(`${baseUrl}/doc/handoff/acme-api/2026-03-05-101500-login-work`)
+  const { status, body: handoff } = await fetchJson(`${baseUrl}/api/doc/handoff/acme-api/2026-03-05-101500-login-work`)
 
-  assert.equal(page.status, 200)
-  assert.ok(page.body.includes('Login work'))
-  assert.ok(page.body.includes('>Next steps</h2>'))
-  assert.ok(page.body.includes('feature/login'))
+  assert.equal(status, 200)
+  assert.equal(handoff.title, 'Login work')
+  assert.deepEqual(handoff.sections.map(section => section.name), ['Goal', 'Next steps'])
+  assert.equal(handoff.fields.branch, 'feature/login')
 })
 
-test('document text is drawn as text, and markdown as markup', async t => {
-  const riskyPlan = VALID_PLAN.replace(
-    'Move the check behind the gateway\'s middleware.',
-    [
-      'Text with <script>alert(1)</script> and "quotes" & more.',
-      '',
-      'A **bold** word, `inline <code>`, a [link](https://example.com/a?b=1&c=2) and a [trap](javascript:alert(1)).',
-      '',
-      '### Alternatives',
-      '',
-      '```js',
-      'const tag = "<b>"',
-      '```',
-      '',
-      '| Option | Cost |',
-      '| --- | --- |',
-      '| Proxy | Low |',
-    ].join('\n'),
-  )
+test('document text is sent as data, and every page forbids scripts from elsewhere', async t => {
+  const riskyPlan = VALID_PLAN.replace("Move the check behind the gateway's middleware.", 'Text with <script>alert(1)</script> & more.')
   save('plan', riskyPlan)
   const [planId] = savedIdsOf('plan')
   const baseUrl = await startServer(t)
 
   const page = await fetchPage(`${baseUrl}/doc/plan/acme-api/${planId}`)
+  const data = await fetchPage(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
 
-  assert.ok(!page.body.includes('<script>alert(1)</script>'))
-  assert.ok(page.body.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
-  assert.ok(page.body.includes('<strong>bold</strong>'))
-  assert.ok(page.body.includes('<code>inline &lt;code&gt;</code>'))
-  assert.ok(page.body.includes('<a href="https://example.com/a?b=1&amp;c=2"'))
-  assert.ok(!page.body.includes('href="javascript:'))
-  assert.ok(page.body.includes('<h3>Alternatives</h3>'))
-  assert.ok(page.body.includes('<pre><code>const tag = &quot;&lt;b&gt;&quot;\n</code></pre>'))
-  assert.ok(page.body.includes('<th>Option</th>'))
-  assert.ok(page.body.includes('<td>Low</td>'))
-  assert.match(page.headers.get('content-security-policy'), /default-src 'self'/)
+  assert.ok(!page.body.includes('alert(1)'), 'the page holds no document text')
+  assert.match(data.headers.get('content-type'), /^application\/json/)
+  assert.equal(sectionOf(JSON.parse(data.body), 'Approach').body, 'Text with <script>alert(1)</script> & more.')
+  for (const answer of [page, data]) {
+    assert.match(answer.headers.get('content-security-policy'), /default-src 'self'/)
+  }
 })
 
 test('the server answers nothing outside its documents and assets', async t => {
@@ -750,7 +875,10 @@ test('the server answers nothing outside its documents and assets', async t => {
     '/doc/plan/..%2F..%2F..%2Fsecret',
     '/doc/plan/acme-api/..%2F..%2F..%2Fsecret',
     '/doc/plan/%2E%2E/secret',
-    '/assets/..%2Fworkdesk.mjs',
+    '/api/doc/plan/acme-api/..%2F..%2F..%2Fsecret',
+    '/api/doc/plan/acme-api/2020-01-01-000000-missing',
+    '/api/nowhere',
+    '/assets/..%2F..%2Fscripts%2Fworkdesk.mjs',
     '/assets/missing.css',
     '/nowhere',
   ]
@@ -759,6 +887,7 @@ test('the server answers nothing outside its documents and assets', async t => {
     assert.equal((await fetchPage(`${baseUrl}${path}`)).status, 404, path)
   }
   assert.equal((await fetch(`${baseUrl}/`, { method: 'POST' })).status, 405)
+  assert.equal((await fetch(`${baseUrl}/api/index`, { method: 'PUT' })).status, 405)
   assert.equal(await requestWithHost(`${baseUrl}/`, 'evil.example'), 403)
   assert.equal(await requestWithHost(`${baseUrl}/`, `localhost:${new URL(baseUrl).port}`), 200)
 })
@@ -767,30 +896,34 @@ test('an address that names no real kind or is malformed is answered calmly', as
   save('plan', VALID_PLAN)
   const baseUrl = await startServer(t)
 
-  const unknownKindFilter = await fetchPage(`${baseUrl}/?kind=constructor&project=acme-api`)
-
-  assert.equal(unknownKindFilter.status, 200)
-  assert.ok(unknownKindFilter.body.includes('Move sign-in to the gateway'))
+  assert.equal((await fetchPage(`${baseUrl}/?kind=constructor&project=acme-api`)).status, 200)
+  assert.equal(Object.hasOwn((await fetchJson(`${baseUrl}/api/index`)).body.kinds, 'constructor'), false)
   for (const path of ['/doc/constructor/acme-api/x', '/doc/__proto__/acme-api/x', '/doc/plan/%E0%A4%A/x']) {
     const answered = await fetchPage(`${baseUrl}${path}`)
 
     assert.equal(answered.status, 404, path)
-    assert.ok(answered.body.includes('Nothing is saved at this address'), path)
+    assert.ok(answered.body.includes('<div id="root"></div>'), 'the web app says so itself')
+    assert.equal((await fetchPage(`${baseUrl}/api${path}`)).status, 404, `/api${path}`)
   }
   assert.equal(runWorkdesk(['list', 'constructor']).status, 2)
 })
 
-test('the server serves its stylesheet and script, and says what it is', async t => {
+test('the server serves the built web app, its fonts and icon, and says what it is', async t => {
   const baseUrl = await startServer(t)
 
-  const stylesheet = await fetchPage(`${baseUrl}/assets/app.css`)
-  const script = await fetchPage(`${baseUrl}/assets/app.js`)
+  const page = await fetchPage(`${baseUrl}/`)
+  const assetPaths = [...page.body.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(([, path]) => path)
   const health = await (await fetch(`${baseUrl}/health`)).json()
 
-  assert.equal(stylesheet.status, 200)
-  assert.match(stylesheet.headers.get('content-type'), /^text\/css/)
-  assert.equal(script.status, 200)
-  assert.match(script.headers.get('content-type'), /^text\/javascript/)
+  assert.ok(assetPaths.some(path => path.endsWith('.js')), page.body)
+  assert.ok(assetPaths.some(path => path.endsWith('.css')), page.body)
+  for (const path of assetPaths) {
+    const asset = await fetchPage(`${baseUrl}${path}`)
+
+    assert.equal(asset.status, 200, path)
+    assert.match(asset.headers.get('content-type'), /^(text\/javascript|text\/css|image\/svg\+xml)/, path)
+  }
+  assert.ok(readdirSync(join(PLUGIN_DIR, 'web', 'assets')).some(name => name.endsWith('.woff2')), 'Geist fonts ship with the plugin')
   assert.equal(health.app, 'workdesk')
   assert.equal(health.version, PLUGIN_VERSION)
   assert.equal(typeof health.pid, 'number')
@@ -923,17 +1056,18 @@ test('save keeps the layout beside the documents, and a damaged copy still leave
     JSON.parse(readFileSync(storedLayoutFile, 'utf8')),
     JSON.parse(readFileSync(LAYOUT_FILES.ticket, 'utf8')),
   )
-  assert.ok((await fetchPage(`${baseUrl}/`)).body.includes('<span class="kind tone-red">Ticket</span>'))
+  assert.equal((await fetchJson(`${baseUrl}/api/index`)).body.kinds.ticket.tone, 'red')
 
   writeFileSync(storedLayoutFile, '{ damaged')
-  const withDamagedLayout = await fetchPage(`${baseUrl}/`)
+  const { status, body: index } = await fetchJson(`${baseUrl}/api/index`)
 
-  assert.equal(withDamagedLayout.status, 200)
-  assert.ok(withDamagedLayout.body.includes('Reset password email is never sent'))
-  assert.ok(withDamagedLayout.body.includes('<span class="kind">Tickets</span>'))
+  assert.equal(status, 200)
+  assert.equal(index.documents[0].title, 'Reset password email is never sent')
+  assert.equal(index.kinds.tickets.pluralLabel, 'Tickets')
+  assert.equal(index.kinds.tickets.tone, undefined)
 })
 
-test('the web app names the command of each kind from its layout, and draws layout text as text', async t => {
+test('the web app is given the command of each kind and its notice from the layout, word for word', async t => {
   const memoLayoutFile = writeLayoutFile(
     'memo.json',
     changePlanLayout({
@@ -950,18 +1084,14 @@ test('the web app names the command of each kind from its layout, and draws layo
   const [memoId] = savedIdsOf('memo')
   const baseUrl = await startServer(t)
 
-  const nothingForBilling = await fetchPage(`${baseUrl}/?project=billing`)
-  const memoPage = await fetchPage(`${baseUrl}/doc/memo/acme-api/${memoId}`)
+  const { body: index } = await fetchJson(`${baseUrl}/api/index`)
+  const { body: memo } = await fetchJson(`${baseUrl}/api/doc/memo/acme-api/${memoId}`)
 
-  assert.ok(nothingForBilling.body.includes('<code>/work-log:plan</code> plans a piece of work'))
-  assert.ok(nothingForBilling.body.includes('<code>/handoff:save</code>'))
-  assert.ok(nothingForBilling.body.includes('<code>/memo:write &lt;now&gt;</code>'))
-  assert.ok(nothingForBilling.body.includes('<span class="kind">Memos &amp; notes</span>'))
-  assert.ok(memoPage.body.includes('Draft &lt;i&gt;only&lt;/i&gt;'))
-  for (const page of [nothingForBilling, memoPage]) {
-    assert.ok(!page.body.includes('<script>alert'))
-    assert.ok(!page.body.includes('<b>bold</b>'))
-  }
+  assert.equal(index.kinds.plan.command, '/work-log:plan')
+  assert.equal(index.kinds.plan.commandPurpose, 'plans a piece of work')
+  assert.equal(index.kinds.memo.command, '/memo:write <now>')
+  assert.equal(index.kinds.memo.pluralLabel, 'Memos & notes')
+  assert.equal(memo.kindInfo.notice, 'Draft <i>only</i>')
 })
 
 test('check says whether a saved file still follows its layout', () => {
@@ -1026,19 +1156,16 @@ test('a folder another plugin saves under the workdesk folder gets a place in th
   save('plan', VALID_PLAN)
   const baseUrl = await startServer(t)
 
-  const everything = await fetchPage(`${baseUrl}/`)
-  const releaseNotesOnly = await fetchPage(`${baseUrl}/?kind=release-notes`)
-  const page = await fetchPage(`${baseUrl}/doc/release-notes/acme-api/2026-03-05-101500-spring-release`)
+  const { body: index } = await fetchJson(`${baseUrl}/api/index`)
+  const { status, body: releaseNotes } = await fetchJson(
+    `${baseUrl}/api/doc/release-notes/acme-api/2026-03-05-101500-spring-release`,
+  )
   const listed = runWorkdesk(['list', 'release-notes'])
 
-  assert.ok(everything.body.includes('href="/doc/release-notes/acme-api/2026-03-05-101500-spring-release"'))
-  assert.ok(everything.body.includes('href="/?kind=release-notes"'))
-  assert.ok(everything.body.includes('>Release notes</span>'))
-  assert.ok(releaseNotesOnly.body.includes('Spring release'))
-  assert.ok(!releaseNotesOnly.body.includes('Move sign-in to the gateway'))
-  assert.equal(page.status, 200)
-  assert.ok(page.body.includes('>Highlights</h2>'))
-  assert.ok(page.body.includes('data-copy="The spring release is out."'))
+  assert.ok(index.documents.some(document => document.kind === 'release-notes' && document.title === 'Spring release'))
+  assert.equal(index.kinds['release-notes'].pluralLabel, 'Release notes')
+  assert.equal(status, 200)
+  assert.equal(sectionOf(releaseNotes, 'Highlights').copyText, 'The spring release is out.')
   assert.equal(listed.status, 0)
   assert.match(listed.stdout, /^release-notes {2}\S+\/release-notes\/acme-api\/\S+\.md {2}Spring release\n$/)
 })
@@ -1047,27 +1174,27 @@ test('a folder named in words is a kind with an address made from its name', asy
   saveUnderWorkdeskFolder('Release Notes', 'acme-api', '2026-03-05-101500-spring-release', 'Spring release')
   const baseUrl = await startServer(t)
 
-  const page = await fetchPage(`${baseUrl}/doc/release-notes/acme-api/2026-03-05-101500-spring-release`)
+  const page = await fetchJson(`${baseUrl}/api/doc/release-notes/acme-api/2026-03-05-101500-spring-release`)
 
   assert.equal(runWorkdesk(['kinds']).stdout, 'handoff\nrelease-notes\n')
   assert.equal(page.status, 200)
-  assert.ok((await fetchPage(`${baseUrl}/`)).body.includes('>Release Notes</span>'))
+  assert.equal((await fetchJson(`${baseUrl}/api/index`)).body.kinds['release-notes'].pluralLabel, 'Release Notes')
 })
 
-test('a hidden folder, or one named like a built-in kind, is not a kind, and an empty one says so', async t => {
+test('a hidden folder, or one named like a built-in kind, is not a kind, and an empty one has no command', async t => {
   saveUnderWorkdeskFolder('.cache', 'acme-api', '2026-03-05-101500-hidden', 'Hidden thing')
   saveUnderWorkdeskFolder('handoff', 'acme-api', '2026-03-05-101500-shadow', 'Shadow handoff')
   mkdirSync(join(sandbox.storeDir, 'release-notes'))
   const baseUrl = await startServer(t)
 
-  const everything = await fetchPage(`${baseUrl}/`)
-  const releaseNotesOnly = await fetchPage(`${baseUrl}/?kind=release-notes`)
+  const { body: index } = await fetchJson(`${baseUrl}/api/index`)
+  const titles = index.documents.map(document => document.title)
 
-  assert.ok(!everything.body.includes('Hidden thing'))
-  assert.ok(!everything.body.includes('Shadow handoff'))
+  assert.ok(!titles.includes('Hidden thing'))
+  assert.ok(!titles.includes('Shadow handoff'))
   assert.equal((await fetchPage(`${baseUrl}/doc/.cache/acme-api/2026-03-05-101500-hidden`)).status, 404)
-  assert.ok(releaseNotesOnly.body.includes('No release notes are saved yet.'))
-  assert.ok(!releaseNotesOnly.body.includes('In Claude Code'))
+  assert.equal(index.kinds['release-notes'].pluralLabel, 'Release notes')
+  assert.equal(index.kinds['release-notes'].command, undefined)
 })
 
 const COMMAND_NAMES = [
@@ -1076,6 +1203,7 @@ const COMMAND_NAMES = [
   'stop',
   'list',
   'kinds',
+  'tidy',
   'template',
   'save',
   'check',

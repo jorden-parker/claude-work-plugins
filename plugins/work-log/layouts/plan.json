@@ -25,8 +25,8 @@
     },
     {
       "name": "Steps",
-      "guidance": "<Numbered list in the order to do it. Each step is one bounded piece of work, with what done looks like and a time estimate.>",
-      "isNumbered": true
+      "guidance": "<Checklist in the order to do it: one line per step, written - [ ] step, with what done looks like and a time estimate.>",
+      "isChecklist": true
     },
     {
       "name": "Risks",

@@ -33,7 +33,7 @@ To bring every marketplace and plugin up to date on a machine, install `plugin-s
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [handoff](plugins/handoff/) | Hand work off between sessions: `/handoff:save` writes a handoff in one fixed layout to one fixed place, and `/handoff:pickup` loads it |
 | [plugin-sync](plugins/plugin-sync/) | `/plugin-sync:update` updates every marketplace, then every installed plugin |
-| [workdesk](plugins/workdesk/) | The app the others save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field. Run it with `workdesk` in a terminal |
+| [workdesk](plugins/workdesk/) | The app the others save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field, where checklist boxes can be ticked. Run it with `workdesk` in a terminal |
 | [work-log](plugins/work-log/) | `/work-log:log` records what was done and what is left, and `/work-log:plan` lays out a piece of work. Each opens in Workdesk when it is saved |
 | [pr-review](plugins/pr-review/) | `/pr-review:guide` explains a pull request and the order to read it in, and `/pr-review:draft` drafts a review in Conventional Comments. Nothing is posted; each opens in Workdesk |
 | [ticket](plugins/ticket/) | `/ticket:draft` drafts a Shortcut ticket without creating it, and opens it in Workdesk, where every field has a Copy button |
@@ -54,7 +54,8 @@ plugins/<name>/                   one folder per plugin
   hooks/                           hooks modules and their tests
   scripts/
   bin/                             commands Claude can run by name
-  web/                             a web app's stylesheet and script
+  app/                             a web app's source (Vite, React, shadcn)
+  web/                             a web app's built files, committed
   tests/
 ```
 
@@ -69,6 +70,8 @@ bash plugins/plugin-sync/tests/plugin-sync.test.sh
 claude plugin test plugins/plugin-sync
 claude plugin validate plugins/plugin-sync
 node --test plugins/workdesk/tests/workdesk.test.mjs
+npm --prefix plugins/workdesk/app test
+npm --prefix plugins/workdesk/app run build && git diff --exit-code plugins/workdesk/web
 claude plugin test plugins/workdesk
 claude plugin validate plugins/workdesk
 claude plugin validate plugins/work-log

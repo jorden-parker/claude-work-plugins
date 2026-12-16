@@ -16,7 +16,7 @@ This installs the `workdesk` plugin with it: that plugin checks, saves and shows
 | ----------------------- | ---------------------------------------------------------------------------------------------- |
 | `/work-log:log`         | Write a work log of this session: what was done, with evidence, and what is still to do        |
 | `/work-log:log <focus>` | The same, centred on the focus                                                                 |
-| `/work-log:plan <work>` | Plan a piece of work: goal, scope, approach, numbered steps with time estimates, risks, checks |
+| `/work-log:plan <work>` | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks, checks |
 
 Each command opens the saved document in the Workdesk app when it finishes. Ask Claude to change a saved work log or plan and it edits the file, checks it against the layout, and opens it again.
 
@@ -28,7 +28,7 @@ A work log, from `/work-log:log`:
 | --------------------------- | --------------------------------------------------------------- |
 | Summary                     | What was asked for, what came of it, and where it stands        |
 | Done                        | Each finished item with its evidence, or the words "not verified" |
-| To do                       | A numbered list of what remains, in order                       |
+| To do                       | A `- [ ]` checklist of what remains, in order                   |
 | Decisions                   | Each choice with its reason and who made it                     |
 | Blockers and open questions | What the work waits on, and who can unblock it                  |
 | References                  | Commits, pull requests, tickets, files and links                |
@@ -41,7 +41,7 @@ A plan, from `/work-log:plan`:
 | Background     | What exists today and each fact the plan rests on, with where it was read     |
 | Scope          | What is in, and what is deliberately left out                                 |
 | Approach       | The chosen way, and each alternative set aside with its reason                |
-| Steps          | A numbered list: each step bounded, with what done looks like and an estimate |
+| Steps          | A `- [ ]` checklist: each step bounded, with what done looks like and an estimate |
 | Risks          | What could go wrong, how it would show, and what to do then                   |
 | Checks         | Each command or test that verifies the finished work, and the result to expect |
 | Open questions | What needs an answer, who can give it, and the assumption made until then     |

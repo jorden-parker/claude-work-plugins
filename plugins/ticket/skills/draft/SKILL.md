@@ -104,6 +104,7 @@ Rules the command checks:
 - `## Story type` is one word: `feature`, `bug` or `chore`.
 - `## Estimate` is a whole number, or `None.`
 - `## Due date` is a date written `YYYY-MM-DD`, or `None.`
+- `## Tasks` is a checklist: every task is written `- [ ] `, or the section is `None.`
 - No placeholder in angle brackets is left over.
 
 ## 3. What goes in each field

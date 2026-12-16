@@ -35,7 +35,7 @@ Ask Claude to change a saved review or guide and it edits the file, checks it ag
 
 ## What a guide records
 
-Pull request, In short, Reading order (numbered), Walkthrough, How to try it, Where to look closely.
+Pull request, In short, Reading order (a checklist), Walkthrough, How to try it, Where to look closely.
 
 ## Where documents are saved
 

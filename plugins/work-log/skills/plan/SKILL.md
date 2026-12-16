@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Plan a piece of work and lay it out in one fixed format, with the goal, scope, approach, numbered steps with time estimates, risks and checks. Use when the user asks to plan work, break work down, scope a task or a project, or write a plan document.
+description: Plan a piece of work and lay it out in one fixed format, with the goal, scope, approach, a checklist of steps with time estimates, risks and checks. Use when the user asks to plan work, break work down, scope a task or a project, or write a plan document.
 argument-hint: "[the work to plan]"
 allowed-tools: Bash(workdesk *)
 ---
@@ -60,7 +60,7 @@ Every plan follows this layout. The command rejects anything else.
 
 ## Steps
 
-<Numbered list in the order to do it. Each step is one bounded piece of work, with what done looks like and a time estimate.>
+<Checklist in the order to do it: one line per step, written - [ ] step, with what done looks like and a time estimate.>
 
 ## Risks
 
@@ -80,7 +80,7 @@ Rules the command checks:
 - The first line is the title: `# ` and at most 100 characters that name the work, such as `# Move sign-in to the gateway`.
 - The eight sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Goal`. Use `###` for a heading inside a section.
 - No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
-- `## Steps` is a numbered list that starts with `1.`
+- `## Steps` is a checklist: every step is written `- [ ] ` (or `- [x] ` once it is done).
 - No placeholder in angle brackets is left over.
 
 ## 4. What goes in each section
@@ -93,14 +93,14 @@ Rules the command checks:
 
 **Approach.** The chosen way in a few sentences. Then each alternative that was set aside, with the reason. This is what stops the next reader from reopening a settled choice.
 
-**Steps.** The work, numbered in the order to do it.
+**Steps.** The work as a checklist in the order to do it, one `- [ ] ` line per step. Start the section with one line giving the total of the estimates, such as `About 3 hours in all.`, so the reader sees the size before the list.
 
 - Each step is one bounded piece of work that can be finished in one sitting: half a day at most. Split anything larger.
 - Each step says what to change and where, what done looks like (a command to run or a thing to see), and a time estimate in concrete units, such as "about 30 minutes" or "half a day". Never "some work" or "a while".
-- Step 1 can be started right away, without a question.
+- The first step can be started right away, without a question, and takes under 15 minutes.
 - Say which steps depend on which, and which can be done in any order.
-- Put details of a step in indented bullets under it, not in a new numbered item.
-- Use the fewest steps that still do the work. End the section with the total of the estimates.
+- Put details of a step in indented bullets under it, not in a new checklist item.
+- Use the fewest steps that still do the work.
 
 **Risks.** What could go wrong, how it would show, and what to do then. Include the step where each risk bites.
 
@@ -114,6 +114,13 @@ Rules the command checks:
 - Record what was read or run as fact and what you expect as an expectation, and say which is which.
 - Give file paths in full from the repository root. Put file names, paths, commands and code names in backticks.
 - Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
+- Write for a reader with ADHD: someone who skims, loses their place, and acts on the first clear thing they see.
+  - Put the most important line first in every section.
+  - One idea per bullet, at most about 20 words. Put details in indented bullets under it.
+  - Bold the one phrase in a bullet that a skimming reader must not miss, and nothing else.
+  - No paragraph longer than three sentences.
+  - Plain words. Say what a term means the first time it appears.
+- Each checklist item starts with a verb, is one bounded action, and ends with its time estimate in concrete units, such as `(about 20 minutes)`.
 - Do not add the date, branch, commit or folder. The command records them.
 
 ## 6. Save it and show it
@@ -140,7 +147,7 @@ When it is saved, the command prints the file. Open it in the Workdesk app in th
 workdesk open "<file>"
 ```
 
-Then tell the user the file, and give them the goal, the first step and the total estimate in three or four lines. Ask whether to change anything before the work starts.
+Then tell the user the file, the goal, the first step and the total estimate, in three or four lines. Ask whether to change anything before the work starts.
 
 ## 7. Change a saved plan
 

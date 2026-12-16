@@ -15,7 +15,7 @@ SECTION_GUIDANCE=(
   "<The user's request in their own words and what done looks like, in two or three sentences.>"
   "<Bullets: whether it builds and the checks pass, what was in flight at the stop, what is uncommitted.>"
   "<Bullets: only the finished items a next step builds on or could repeat, one line each, with the check that proved it or the words not verified.>"
-  "<Numbered list in order. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>"
+  "<Checklist in order, each item written - [ ] step. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>"
   "<Bullets: the user's corrections, preferences and standing rules that still apply to the remaining work, quoted word for word.>"
   "<Bullets: each choice the next session could reopen, with its reason and who made it, and each dropped approach it could retry, with what went wrong.>"
   "<Bullets: each file a next step opens or changes with its role, and each command that builds, runs or tests the work, exactly as run, with the result to expect.>"
@@ -23,7 +23,7 @@ SECTION_GUIDANCE=(
 )
 SECTION_COUNT=${#SECTION_NAMES[@]}
 FIRST_SECTION_NAME="${SECTION_NAMES[0]}"
-NUMBERED_SECTION_NAME="Next steps"
+CHECKLIST_SECTION_NAME="Next steps"
 TITLE_PLACEHOLDER="<Short title naming the work>"
 NOTHING_TO_RECORD="None."
 MAX_TITLE_LENGTH=80
@@ -35,7 +35,8 @@ TITLE_LINE_PATTERN='^#[[:space:]]+(.*)$'
 SECTION_LINE_PATTERN='^##[[:space:]]*(.*)$'
 CODE_FENCE_PATTERN='^(```|~~~)'
 PLACEHOLDER_PATTERN='^<.*>$'
-FIRST_NUMBERED_ITEM_PATTERN='^1\.[[:space:]]'
+CHECKLIST_ITEM_PATTERN='^[-*+][[:space:]]+\[[ xX]\][[:space:]]'
+TOP_LEVEL_LIST_ITEM_PATTERN='^([-*+]|[0-9]+[.)])[[:space:]]'
 BLANK_LINE_PATTERN='^[[:space:]]*$'
 MISWRITTEN_NOTHING_TO_RECORD_PATTERN='^([-*+][[:space:]]+)?None\.?$'
 
@@ -91,6 +92,7 @@ find_handoff_problems() {
   local has_read_first_line=0
   local is_inside_code_fence=0
   local has_text_before_first_section=0
+  local has_reported_unchecked_step=0
   local current_section=""
   local current_section_content_line_count=0
   local current_section_says_nothing_to_record=0
@@ -127,10 +129,11 @@ find_handoff_problems() {
       report_problem "write $NOTHING_TO_RECORD on a line of its own in ## $current_section, found: $content_line"
       return 0
     fi
-    if [ "$current_section_content_line_count" -eq 1 ] && [ "$current_section" = "$NUMBERED_SECTION_NAME" ]; then
-      if [[ ! "$content_line" =~ $FIRST_NUMBERED_ITEM_PATTERN ]]; then
-        report_problem "## $NUMBERED_SECTION_NAME must be a numbered list starting with 1. (or $NOTHING_TO_RECORD)"
-      fi
+    if [ "$current_section" = "$CHECKLIST_SECTION_NAME" ] && [ "$has_reported_unchecked_step" -eq 0 ] &&
+      { [ "$current_section_content_line_count" -eq 1 ] || [[ "$content_line" =~ $TOP_LEVEL_LIST_ITEM_PATTERN ]]; } &&
+      [[ ! "$content_line" =~ $CHECKLIST_ITEM_PATTERN ]]; then
+      has_reported_unchecked_step=1
+      report_problem "## $CHECKLIST_SECTION_NAME must be a checklist: write each item as - [ ] (or $NOTHING_TO_RECORD)"
     fi
     if [[ "$content_line" =~ $PLACEHOLDER_PATTERN ]] && [ "$current_section_has_placeholder" -eq 0 ]; then
       current_section_has_placeholder=1
