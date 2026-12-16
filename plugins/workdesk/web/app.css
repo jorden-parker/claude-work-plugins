@@ -636,7 +636,7 @@ th {
 
 .list li {
   display: grid;
-  grid-template-columns: 1.25rem minmax(0, 1fr);
+  grid-template-columns: minmax(1.25rem, max-content) minmax(0, 1fr);
   column-gap: 0.5rem;
   align-items: baseline;
 }
@@ -658,6 +658,7 @@ th {
 }
 
 .marker {
+  white-space: nowrap;
   color: var(--ink-soft);
   font-variant-numeric: tabular-nums;
   text-align: right;
