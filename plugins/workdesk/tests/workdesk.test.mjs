@@ -1400,6 +1400,24 @@ test('update asks Claude Code for the newest plugin when the copy came from its 
   assert.ok(existsSync(installedFiles.fish), 'the completions were written again')
 })
 
+test('update restarts a running web app with the new copy, so a reload shows the new version', async t => {
+  const claude = fakeCommand('claude')
+  const port = await findFreePort()
+  const homeEnvironment = homeEnv()
+  const env = { ...homeEnvironment, PATH: `${claude.binDir}:${homeEnvironment.PATH}`, WORKDESK_PORT: String(port) }
+  const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
+  runWorkdesk(['install'], { script: installedScript, env })
+  await startHealthAnswerer(t, 'stale/workdesk.mjs', port)
+  copyIntoPluginCache('99.10.0')
+  t.after(() => runWorkdesk(['stop'], { env }))
+
+  const updated = runWorkdesk(['update'], { script: installedScript, env })
+
+  assert.equal(updated.status, 0, updated.stderr)
+  assert.equal((await readHealth(port))?.version, '99.10.0')
+  assert.match(updated.stdout, /Restarted the web app with the new version\./)
+})
+
 test('update stops and says so when Claude Code cannot update the plugin', () => {
   const claude = fakeCommand('claude', 1)
   const homeEnvironment = homeEnv()

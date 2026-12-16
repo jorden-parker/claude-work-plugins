@@ -32,7 +32,7 @@ Installing `work-log` or `ticket` installs it too. It needs Node 18 or later and
 | `workdesk stop`      | Stop the web app that `workdesk` started                              |
 | `workdesk list`      | List the documents of the project you are in, newest first            |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout  |
-| `workdesk update`    | Update the plugin through Claude Code, then install the command again |
+| `workdesk update`    | Update the plugin through Claude Code, install the command again, and restart the web app if it is running |
 | `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
 | `workdesk help`      | Print every command                                                   |
 
@@ -174,7 +174,7 @@ workdesk help
 ```
 
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
-- `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository.
+- `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version.
 - `tidy` reads the layout files of the plugins installed beside Workdesk (the newest version of each), and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items, and in any section turns a `-`, `*` or `+` bullet nested under a `- [ ]` item into a `- [ ]` subtask. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
 - From a checkout, the same commands are `plugins/workdesk/bin/workdesk <command>`.
 

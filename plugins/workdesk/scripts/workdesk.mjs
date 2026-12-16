@@ -623,7 +623,27 @@ const runOrStopUpdating = (command, commandArguments) => {
   }
 }
 
-const update = () => {
+const restartWithNewestCopy = async launcher => {
+  const port = configuredPort()
+  const { holder, pid } = await inspectPort(port)
+
+  if (holder !== 'workdesk') {
+    return
+  }
+  if (!(await stopServer(port, pid))) {
+    exitWith(1, explainUnstoppable(port, pid))
+  }
+  const [command, serveArguments] = isOurLauncher(launcher)
+    ? [launcher, ['serve']]
+    : [process.execPath, [SCRIPT_PATH, 'serve']]
+  spawn(command, serveArguments, { cwd: homedir(), detached: true, stdio: 'ignore' }).unref()
+  if (!(await waitUntil(async () => (await inspectPort(port)).holder === 'workdesk'))) {
+    exitWith(1, 'Workdesk was updated, but the web app did not start again. Run: workdesk open\n')
+  }
+  process.stdout.write('Restarted the web app with the new version. Reload the page to see it.\n')
+}
+
+const update = async () => {
   if (IS_PLUGIN_CACHE_COPY) {
     runOrStopUpdating('claude', ['plugin', 'marketplace', 'update', MARKETPLACE])
     runOrStopUpdating('claude', ['plugin', 'update', `${APP_NAME}@${MARKETPLACE}`])
@@ -636,6 +656,7 @@ const update = () => {
   if (isOurLauncher(launcher)) {
     runOrStopUpdating(launcher, ['install'])
   }
+  await restartWithNewestCopy(launcher)
 }
 
 const uninstall = async () => {
