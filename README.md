@@ -17,6 +17,14 @@ On an older version, add the marketplace first:
 /plugin install handoff@claude-work-plugins
 ```
 
+To set up a whole machine in one line, with the `workdesk` command on your PATH (zsh, bash or fish):
+
+```
+curl -fsSL https://raw.githubusercontent.com/jorden-parker/claude-work-plugins/main/install.sh | sh
+```
+
+It installs `workdesk`, `pr-review`, `work-log`, `ticket` and `handoff`, or only the plugins you name after `sh -s --`. Run it again to update.
+
 To bring every marketplace and plugin up to date on a machine, install `plugin-sync` the same way and run `/plugin-sync:update`.
 
 ## Plugins
@@ -38,6 +46,7 @@ Workdesk shows documents, and the other plugins write them. A plugin that writes
 
 ```
 .claude-plugin/marketplace.json   lists the plugins
+install.sh                         sets up a machine in one line
 plugins/<name>/                   one folder per plugin
   .claude-plugin/plugin.json
   skills/<skill>/SKILL.md
