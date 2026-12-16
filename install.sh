@@ -2,7 +2,7 @@
 set -eu
 
 MARKETPLACE=claude-work-plugins
-PLUGINS="${*:-pr-review work-log ticket handoff}"
+PLUGINS="${*:-pr-review work-log ticket handoff journal}"
 
 claude plugin marketplace add jorden-parker/claude-work-plugins >/dev/null 2>&1 || true
 claude plugin marketplace update "$MARKETPLACE"

@@ -29,6 +29,9 @@ const LAYOUT_FILES = {
   ticket: join(PLUGINS_DIR, 'ticket', 'layouts', 'ticket.json'),
   review: join(PLUGINS_DIR, 'pr-review', 'layouts', 'review.json'),
   'pr-guide': join(PLUGINS_DIR, 'pr-review', 'layouts', 'pr-guide.json'),
+  day: join(PLUGINS_DIR, 'journal', 'layouts', 'day.json'),
+  goals: join(PLUGINS_DIR, 'journal', 'layouts', 'goals.json'),
+  progress: join(PLUGINS_DIR, 'journal', 'layouts', 'progress.json'),
 }
 const SKILL_FILES = {
   log: join(PLUGINS_DIR, 'work-log', 'skills', 'log', 'SKILL.md'),
@@ -36,6 +39,9 @@ const SKILL_FILES = {
   ticket: join(PLUGINS_DIR, 'ticket', 'skills', 'draft', 'SKILL.md'),
   review: join(PLUGINS_DIR, 'pr-review', 'skills', 'draft', 'SKILL.md'),
   'pr-guide': join(PLUGINS_DIR, 'pr-review', 'skills', 'guide', 'SKILL.md'),
+  day: join(PLUGINS_DIR, 'journal', 'skills', 'day', 'SKILL.md'),
+  goals: join(PLUGINS_DIR, 'journal', 'skills', 'goals', 'SKILL.md'),
+  progress: join(PLUGINS_DIR, 'journal', 'skills', 'progress', 'SKILL.md'),
 }
 const PLUGIN_VERSION = JSON.parse(
   readFileSync(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'), 'utf8'),
@@ -241,7 +247,15 @@ const runWorkdesk = (
 const save = (kind, document, options) =>
   runWorkdesk(['save', LAYOUT_FILES[kind]], { input: document, ...options })
 
-const FOLDER_OF_KIND = { plan: 'Plans', log: 'Work Logs', ticket: 'Tickets', memo: 'Memos Notes' }
+const FOLDER_OF_KIND = {
+  plan: 'Plans',
+  log: 'Work Logs',
+  ticket: 'Tickets',
+  memo: 'Memos Notes',
+  day: 'Day Records',
+  goals: 'Goals',
+  progress: 'Progress Reports',
+}
 
 const savedIdsOf = (kind, project = 'acme-api') => {
   const projectDir = join(sandbox.storeDir, FOLDER_OF_KIND[kind] ?? kind, project)
@@ -573,6 +587,103 @@ test('a review must give a GitHub verdict', () => {
   )
 })
 
+const VALID_GOALS = `# Goals for July to December 2026
+
+## Period
+
+2026-07-01 to 2026-12-31
+
+## Goals
+
+### Faster sign-in
+
+Sign-in takes under one second for 95% of requests, measured on the gateway dashboard. Due 2026-11-30.
+
+### Mentor a new engineer
+
+Priya ships a feature alone by the end of the period.
+`
+
+const VALID_DAY = `# 2026-12-16: Sign-in moved behind the gateway
+
+## Summary
+
+Sign-in now runs in the gateway, so every service shares one session check.
+
+## Work by goal
+
+### Faster sign-in
+
+- Sign-in moved behind the gateway's middleware: https://github.com/acme/api/pull/42
+- Session check removed from \`src/auth.ts\`: commit \`4f2a9c1\`
+
+## Other work
+
+- Reviewed the webhook retry pull request: https://github.com/acme/api/pull/40
+- Talked Priya through the importer's failing test (from you)
+
+## Not checked
+
+None.
+`
+
+const VALID_PROGRESS = `# Progress, July to December 2026
+
+## Period
+
+2026-07-01 to 2026-12-31
+
+## Summary
+
+- Sign-in moved behind the gateway on 2026-12-16: https://github.com/acme/api/pull/42
+
+## By goal
+
+### Faster sign-in
+
+Sign-in runs in the gateway. The dashboard figure is not recorded.
+
+- 2026-12-16: sign-in moved behind the gateway's middleware: https://github.com/acme/api/pull/42
+
+### Mentor a new engineer
+
+No work is recorded for this goal.
+
+## Other work
+
+- Reviews: the webhook retry pull request on 2026-12-16.
+
+## Before the review
+
+- [ ] Read the sign-in figure off the gateway dashboard. (about 5 minutes)
+- [ ] Record 2026-12-01 to 2026-12-15: no day records. (about 20 minutes)
+
+## Sources
+
+- 1 day record, 2026-12-16.
+`
+
+test('the journal saves goals, a day record and a progress report, each in its own folder', () => {
+  for (const [kind, document] of [['goals', VALID_GOALS], ['day', VALID_DAY], ['progress', VALID_PROGRESS]]) {
+    const saved = save(kind, document)
+
+    assert.equal(saved.status, 0, saved.stderr)
+    assert.equal(savedIdsOf(kind).length, 1)
+  }
+})
+
+test('goals and a progress report must give their period as two dates', () => {
+  for (const [kind, document] of [['goals', VALID_GOALS], ['progress', VALID_PROGRESS]]) {
+    const wrongPeriod = save(kind, document.replace('\n2026-07-01 to 2026-12-31\n', '\nThe second half of 2026\n'))
+
+    assert.equal(wrongPeriod.status, 1)
+    assert.ok(
+      wrongPeriod.stderr.includes('- ## Period must be two dates written YYYY-MM-DD to YYYY-MM-DD'),
+      wrongPeriod.stderr,
+    )
+  }
+})
+
 const writeLayoutFile = (fileName, fileText) => {
   const layoutFile = join(sandbox.dir, fileName)
   writeFileSync(layoutFile, fileText)
@@ -638,6 +749,44 @@ test('list says so when the project has nothing saved', () => {
 
   assert.equal(listed.status, 0)
   assert.equal(listed.stdout, 'No documents saved for acme-api.\n')
+})
+
+test('list --all prints the documents of every project, and of one kind when asked', () => {
+  save('plan', VALID_PLAN)
+  const otherRepositoryDir = join(sandbox.dir, 'billing')
+  createRepository(otherRepositoryDir)
+  save('log', VALID_LOG, { cwd: otherRepositoryDir })
+
+  const everything = runWorkdesk(['list', '--all'])
+  const logsOnly = runWorkdesk(['list', 'log', '--all'])
+
+  assert.equal(everything.status, 0, everything.stderr)
+  assert.match(everything.stdout, /^plan {2}\S+\/Plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway$/m)
+  assert.match(everything.stdout, /^log {2}\S+\/Work Logs\/billing\/\S+\.md {2}Fixed the reset email queue$/m)
+  assert.equal(logsOnly.stdout.trim().split('\n').length, 1)
+  assert.match(logsOnly.stdout, /^log {2}/)
+})
+
+test('list --since prints only the documents saved on that day or later', () => {
+  saveHandoff('acme-api', '2026-03-04-101500-old-work', 'Old work')
+  saveHandoff('acme-api', '2026-03-05-080000-login-work', 'Login work')
+  saveHandoff('acme-api', 'notes', 'Undated notes')
+
+  const listed = runWorkdesk(['list', '--since', '2026-03-05'])
+  const nothingSince = runWorkdesk(['list', '--all', '--since', '2026-03-06'])
+
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.match(listed.stdout, /^handoff {2}\S+ {2}Login work\n$/)
+  assert.equal(nothingSince.stdout, 'No documents saved since 2026-03-06.\n')
+})
+
+test('list refuses a day that is not written YYYY-MM-DD, and an option it does not know', () => {
+  for (const listArguments of [['--since', 'yesterday'], ['--since'], ['--everything'], ['plan', 'log']]) {
+    const refused = runWorkdesk(['list', ...listArguments])
+
+    assert.equal(refused.status, 2, listArguments.join(' '))
+    assert.match(refused.stderr, /^list takes a kind, --all for every project, and --since <YYYY-MM-DD>\.\n$/)
+  }
 })
 
 test('the index page is the web app, and its data lists every document from every project, newest first', async t => {
@@ -715,6 +864,7 @@ test('each list of things to do or read is a checklist in its layout', () => {
   assert.deepEqual(checklistsOf('plan'), ['Steps'])
   assert.deepEqual(checklistsOf('pr-guide'), ['Reading order'])
   assert.deepEqual(checklistsOf('ticket'), ['Tasks'])
+  assert.deepEqual(checklistsOf('progress'), ['Before the review'])
 })
 
 test('a checklist section says how many of its items are done', async t => {
@@ -1091,7 +1241,7 @@ test('open leaves a port held by another program alone and says so', async t => 
   assert.match(opened.stderr, new RegExp(`Port ${port} is in use by another program`))
 })
 
-for (const kind of ['log', 'plan', 'ticket', 'review', 'pr-guide']) {
+for (const kind of ['log', 'plan', 'ticket', 'review', 'pr-guide', 'day', 'goals', 'progress']) {
   test(`the ${kind} skill shows the layout the script checks, saves with it, and opens the saved file`, () => {
     const skill = readFileSync(SKILL_FILES[kind], 'utf8')
 
@@ -1540,6 +1690,8 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'list', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'completions', ''), ['fish', 'zsh', 'bash'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', ''), [''])
+  assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--since'])
+  assert.deepEqual(completeInBash('workdesk', 'list', 'plan', '--a'), ['--all'])
 })
 
 test('fish completes the commands, the kinds and the shells', { skip: !hasShell('fish') }, () => {
@@ -1558,6 +1710,7 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk list '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk completions z'), ['zsh'])
   assert.deepEqual(completeInFish('workdesk list plan '), [''])
+  assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--since'])
   assert.ok(
     completeInFish(`workdesk template ${LAYOUT_FILES.plan.slice(0, -3)}`).some(completion =>
       completion.endsWith('plan.json'),

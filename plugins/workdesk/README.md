@@ -9,6 +9,8 @@ Workdesk shows documents. Other plugins write them:
 | [handoff](../handoff/)   | Handoffs               |
 | [work-log](../work-log/) | Work logs and plans    |
 | [ticket](../ticket/)     | Shortcut ticket drafts |
+| [pr-review](../pr-review/) | Pull request reviews and guides |
+| [journal](../journal/)   | Day records, goals and progress reports |
 
 When one of them saves or changes a document, Claude opens it in Workdesk in the browser.
 
@@ -31,6 +33,7 @@ Installing `work-log` or `ticket` installs it too. It needs Node 18 or later and
 | `workdesk serve`     | Run the web app in this terminal until you press Ctrl-C               |
 | `workdesk stop`      | Stop the web app that `workdesk` started                              |
 | `workdesk list`      | List the documents of the project you are in, newest first            |
+| `workdesk list --all` | List the documents of every project                                  |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout  |
 | `workdesk update`    | Update the plugin through Claude Code, install the command again, and restart the web app if it is running |
 | `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
@@ -161,7 +164,7 @@ Headings inside code fences are ignored, and `###` headings are allowed inside a
 workdesk open [page or file]
 workdesk serve
 workdesk stop
-workdesk list [kind]
+workdesk list [kind] [--all] [--since <YYYY-MM-DD>]
 workdesk kinds
 workdesk template <layout>
 workdesk save <layout> < document.md
@@ -175,6 +178,7 @@ workdesk version
 workdesk help
 ```
 
+- `list` prints one line per document: its kind, its file and its title. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A kind has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version.
 - `tidy` reads the layout files of the plugins installed beside Workdesk (the newest version of each), and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items, and in any section turns a `-`, `*` or `+` bullet nested under a `- [ ]` item into a `- [ ]` subtask. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
@@ -194,7 +198,7 @@ workdesk help
 node --test tests/workdesk.test.mjs
 ```
 
-They cover the command, the server and its JSON API, ticking, and the layouts and skills of `work-log` and `ticket`.
+They cover the command, the server and its JSON API, ticking, and the layouts and skills of `work-log`, `ticket`, `pr-review` and `journal`.
 
 ## Changing the web app
 

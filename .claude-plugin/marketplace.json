@@ -34,6 +34,11 @@
       "name": "pr-review",
       "source": "./plugins/pr-review",
       "description": "Review pull requests without posting anything: /pr-review:draft drafts a review in Conventional Comments, /pr-review:guide explains the pull request and the order to read it in, and each opens in the Workdesk app"
+    },
+    {
+      "name": "journal",
+      "source": "./plugins/journal",
+      "description": "Keep a record of your work for performance reviews: /journal:day records a day's work from evidence and what you add, filed under your goals, /journal:goals saves the goals, /journal:progress sums up a period by goal, and each opens in the Workdesk app"
     }
   ]
 }

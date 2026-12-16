@@ -23,7 +23,7 @@ To set up a whole machine in one line, with the `workdesk` command on your PATH 
 curl -fsSL https://raw.githubusercontent.com/jorden-parker/claude-work-plugins/main/install.sh | sh
 ```
 
-It installs `workdesk`, `pr-review`, `work-log`, `ticket` and `handoff`, or only the plugins you name after `sh -s --`. Run it again to update.
+It installs `workdesk`, `pr-review`, `work-log`, `ticket`, `handoff` and `journal`, or only the plugins you name after `sh -s --`. Run it again to update.
 
 To bring every marketplace and plugin up to date on a machine, install `plugin-sync` the same way and run `/plugin-sync:update`.
 
@@ -37,6 +37,7 @@ To bring every marketplace and plugin up to date on a machine, install `plugin-s
 | [work-log](plugins/work-log/) | `/work-log:log` records what was done and what is left, and `/work-log:plan` lays out a piece of work. Each opens in Workdesk when it is saved |
 | [pr-review](plugins/pr-review/) | `/pr-review:guide` explains a pull request and the order to read it in, and `/pr-review:draft` drafts a review in Conventional Comments. Nothing is posted; each opens in Workdesk |
 | [ticket](plugins/ticket/) | `/ticket:draft` drafts a Shortcut ticket without creating it, and opens it in Workdesk, where every field has a Copy button |
+| [journal](plugins/journal/) | `/journal:day` records a day's work from evidence and what you add, filed under your goals. `/journal:goals` saves the goals, and `/journal:progress` sums up a period by goal for a performance review. Each opens in Workdesk |
 
 ### How the plugins fit together
 
@@ -77,6 +78,7 @@ claude plugin validate plugins/workdesk
 claude plugin validate plugins/work-log
 claude plugin validate plugins/ticket
 claude plugin validate plugins/pr-review
+claude plugin validate plugins/journal
 ```
 
 ## Licence

@@ -16,6 +16,7 @@ import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
 import {
   allKinds,
@@ -73,7 +74,7 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first (--all: every project, --since <day>)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, and save it' },
@@ -87,6 +88,14 @@ const COMMAND_GUIDE = [
   { name: 'help', takes: '', purpose: 'print this' },
 ]
 const COMMANDS_TAKING_FILES = ['save', 'template', 'check']
+const LIST_OPTIONS = {
+  all: { type: 'boolean', purpose: 'list every project' },
+  since: { type: 'string', purpose: 'only documents saved on or after this day, YYYY-MM-DD' },
+}
+const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
+const LIST_USAGE = 'list takes a kind, --all for every project, and --since <YYYY-MM-DD>.\n'
+const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+const DATED_ID_PATTERN = /^\d{4}-\d{2}-\d{2}-/
 const SHELLS = ['fish', 'zsh', 'bash']
 const USAGE_COMMAND_WIDTH = 24
 const USAGE = `Usage: workdesk [command]
@@ -114,6 +123,12 @@ const COMPLETIONS_BY_SHELL = {
       ({ name, purpose }) => `complete -c ${APP_NAME} -n ${fishConditionAt(1)} -a ${name} -d ${quoteForShell(purpose)}`,
     ),
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['list'])} -a '(${APP_NAME} kinds 2>/dev/null)'`,
+    ...Object.entries(LIST_OPTIONS).map(
+      ([optionName, { type, purpose }]) =>
+        `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] list')} -l ${optionName}${
+          type === 'string' ? ' -x' : ''
+        } -d ${quoteForShell(purpose)}`,
+    ),
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['completions'])} -a ${quoteForShell(SHELLS.join(' '))}`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, COMMANDS_TAKING_FILES)} -F`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(3, ['check'])} -F`,
@@ -125,6 +140,8 @@ ${COMMAND_GUIDE.map(({ name, purpose }) => `  ${quoteForShell(`${name}:${purpose
 )
 if (( CURRENT == 2 )); then
   _describe 'command' workdesk_commands
+elif [[ $words[2] == list && $words[CURRENT] == -* ]]; then
+  compadd -- ${LIST_FLAGS.join(' ')}
 elif (( CURRENT == 3 )); then
   case $words[2] in
     list) compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"} ;;
@@ -142,7 +159,11 @@ fi`,
   fi
   case "\${COMP_WORDS[1]}" in
     ${COMMANDS_TAKING_FILES.join('|')}) COMPREPLY=($(compgen -f -- "$current")) ;;
-    list) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
+    list)
+      case "$current" in
+        -*) COMPREPLY=($(compgen -W ${quoteForShell(LIST_FLAGS.join(' '))} -- "$current")) ;;
+        *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
+      esac ;;
     completions) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W ${quoteForShell(SHELLS.join(' '))} -- "$current")) ;;
   esac
 }
@@ -266,17 +287,35 @@ const printKinds = () => {
   )
 }
 
-const list = kind => {
+const readListArguments = listArguments => {
+  try {
+    return parseArgs({ args: listArguments, options: LIST_OPTIONS, allowPositionals: true })
+  } catch {
+    return exitWith(2, LIST_USAGE)
+  }
+}
+
+const list = (...listArguments) => {
+  const {
+    values: { all: isEveryProject = false, since },
+    positionals: [kind, ...unexpectedArguments],
+  } = readListArguments(listArguments)
+
+  if (unexpectedArguments.length > 0 || (since !== undefined && !DAY_PATTERN.test(since))) {
+    exitWith(2, LIST_USAGE)
+  }
   if (kind !== undefined && !isKind(kind)) {
     exitWith(2, `list takes one of: ${Object.keys(allKinds()).join(', ')}.\n`)
   }
 
-  const project = resolveProjectName()
-  const documents = listDocuments({ kind, project })
+  const project = isEveryProject ? undefined : resolveProjectName()
+  const documents = listDocuments({ kind, project }).filter(
+    document => since === undefined || (DATED_ID_PATTERN.test(document.id) && document.id >= since),
+  )
 
   process.stdout.write(
     documents.length === 0
-      ? `No documents saved for ${project}.\n`
+      ? `No documents saved${project === undefined ? '' : ` for ${project}`}${since === undefined ? '' : ` since ${since}`}.\n`
       : documents.map(document => `${document.kind}  ${document.path}  ${document.title}\n`).join(''),
   )
 }
