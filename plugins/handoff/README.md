@@ -12,7 +12,7 @@ Hand work off from one Claude Code session to the next. `/handoff:save` writes a
 
 | Command                 | What it does                                                                        |
 | ----------------------- | ----------------------------------------------------------------------------------- |
-| `/handoff:save`         | Write a handoff of this session and save it. No arguments are needed                |
+| `/handoff:save`         | Write a handoff of this session and save it. No arguments are needed. With the [workdesk](../workdesk/) plugin installed, the saved handoff opens in its web app |
 | `/handoff:save <focus>` | The same, centred on the focus                                                      |
 | `/handoff:pickup`       | Pick a handoff of this project from a list, check it against the repository, go on |
 | `/handoff:pickup <id>`  | Load the handoff whose id contains `<id>`, with no list                             |

@@ -1,7 +1,7 @@
 {
   "name": "handoff",
-  "version": "0.4.0",
-  "description": "Hand work off between sessions: /handoff:save writes a handoff in one fixed layout to one fixed place, and /handoff:pickup loads it in a new session",
+  "version": "0.5.0",
+  "description": "Hand work off between sessions: /handoff:save writes a handoff in one fixed layout to one fixed place, and /handoff:pickup loads it in a new session. A saved handoff opens in the Workdesk app when that plugin is installed",
   "author": {
     "name": "Jorden Parker"
   },

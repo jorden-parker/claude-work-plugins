@@ -2,7 +2,7 @@
 name: save
 description: Save a handoff of this session so a new session can pick the work up. Use when the user asks to hand off, to wrap up for later, or to save context for another session.
 argument-hint: "[focus]"
-allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh" *)
+allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/handoff.sh" *), Bash(workdesk open *)
 ---
 
 # Save a handoff
@@ -144,4 +144,12 @@ The script picks the folder and file name. Do not write the file any other way.
 
 When the script rejects the handoff, it lists each problem. Fix exactly those and run it again.
 
-When it is saved, tell the user the path the script printed, and that `/handoff:pickup` in a new session loads it. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.
+When it is saved, open it in the Workdesk app in the browser, passing the path the script printed:
+
+```bash
+workdesk open "<path>"
+```
+
+The `workdesk` command comes with the workdesk plugin. When the shell cannot find the command, skip this step and do not mention it.
+
+Then tell the user the path, and that `/handoff:pickup` in a new session loads it. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.

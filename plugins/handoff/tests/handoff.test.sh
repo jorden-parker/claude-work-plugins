@@ -419,6 +419,13 @@ test_save_skill_shows_the_same_template_as_the_script() {
   assert_contains "$(cat "$SAVE_SKILL_FILE")" "$template" "template in the save skill"
 }
 
+test_save_skill_opens_the_saved_handoff_in_the_workdesk_app() {
+  local save_skill
+  save_skill="$(cat "$SAVE_SKILL_FILE")"
+  assert_contains "$save_skill" 'workdesk open "<path>"' "the open step in the save skill"
+  assert_contains "$save_skill" 'Bash(workdesk open *)' "the open command is allowed in the save skill"
+}
+
 test_list_shows_this_project_newest_first() {
   write_stored_handoff "2026-01-01-090000-older-work" "Older work"
   write_stored_handoff "2026-03-05-101500-newer-work" "Newer work"
