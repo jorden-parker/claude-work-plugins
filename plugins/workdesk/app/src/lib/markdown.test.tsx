@@ -2,7 +2,6 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { Markdown } from '@/lib/markdown'
-import { parseBlocks } from '@/lib/parse-markdown'
 
 test('document text is drawn as text, and markdown as markup', () => {
   const { container } = render(
@@ -35,10 +34,10 @@ test('document text is drawn as text, and markdown as markup', () => {
   expect(screen.getByRole('link', { name: 'https://example.com/bare' })).toBeInTheDocument()
   expect(container.querySelector('a[href^="javascript:"]')).toBeNull()
   expect(screen.getByRole('heading', { level: 3, name: 'Alternatives' })).toBeInTheDocument()
-  expect(container.querySelector('pre code')?.textContent).toBe('const tag = "<b>"')
+  expect(container.querySelector('pre code')?.textContent).toBe('const tag = "<b>"\n')
   expect(screen.getByRole('columnheader', { name: 'Option' })).toBeInTheDocument()
   expect(screen.getByRole('cell', { name: 'Low' })).toBeInTheDocument()
-  expect(container.querySelector('blockquote')?.textContent).toBe('A quote')
+  expect(container.querySelector('blockquote')?.textContent?.trim()).toBe('A quote')
 })
 
 test('bold works around code, with a star inside and with underscores', () => {
@@ -53,14 +52,61 @@ test('bold works around code, with a star inside and with underscores', () => {
   expect(container.textContent).toContain('snake_case_name')
 })
 
-test('tasks are numbered in order, nested ones included and code left out', () => {
-  const blocks = parseBlocks('- [ ] One\n  - [x] Two\n- Plain\n\n```\n- [ ] not a task\n```\n\n1. [X] Three')
-  const tasks = blocks.flatMap(block => (block.type === 'list' ? block.items : [])).flatMap(item => item.task ?? [])
+test('every kind of markdown is rendered, with no syntax left as text', () => {
+  const { container } = render(
+    <Markdown
+      text={[
+        '# One',
+        '',
+        '## Two',
+        '',
+        '*italic* and _also_ and ~~gone~~ and ***both***',
+        '',
+        '---',
+        '',
+        '![A picture](https://example.com/a.png)',
+        '',
+        '1. First',
+        '2. Second',
+        '   - Nested',
+        '',
+        '> **Quoted** text',
+        '',
+        'Line one  ',
+        'line two and <https://example.com/auto>',
+        '',
+        '#### Small',
+      ].join('\n')}
+    />,
+  )
 
-  expect(tasks).toEqual([
-    { isDone: false, number: 0 },
-    { isDone: true, number: 1 },
-    { isDone: true, number: 2 },
+  expect(container.textContent).not.toMatch(/[*#~]|---|!\[|<https/)
+  expect(screen.getByRole('heading', { level: 3, name: 'One' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { level: 3, name: 'Two' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { level: 4, name: 'Small' })).toBeInTheDocument()
+  expect(screen.getByText('italic').tagName).toBe('EM')
+  expect(screen.getByText('gone').tagName).toBe('DEL')
+  expect(container.querySelector('[data-slot="separator"]')).not.toBeNull()
+  expect(screen.getByRole('img', { name: 'A picture' })).toHaveAttribute('src', 'https://example.com/a.png')
+  expect(container.querySelector('ol li ul li')?.textContent).toBe('Nested')
+  expect(container.querySelector('blockquote strong')?.textContent).toBe('Quoted')
+  expect(container.querySelector('br')).not.toBeNull()
+  expect(screen.getByRole('link', { name: 'https://example.com/auto' })).toBeInTheDocument()
+})
+
+test('tasks are numbered in order, nested ones included and code left out', async () => {
+  const onTick = vi.fn()
+  render(<Markdown text={'- [ ] One\n  - [x] Two\n- Plain\n\n```\n- [ ] not a task\n```\n\n1. [X] Three'} onTick={onTick} />)
+
+  for (const name of ['One', 'Two', 'Three']) {
+    await userEvent.click(screen.getByRole('checkbox', { name }))
+  }
+
+  expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+  expect(onTick.mock.calls).toEqual([
+    [0, true],
+    [1, false],
+    [2, false],
   ])
 })
 

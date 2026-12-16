@@ -179,7 +179,7 @@ workdesk help
 
 ## Limits
 
-- The web app draws the markdown these layouts use: headings, lists, checklists, tables, code, bold, links and quotes. Anything else is shown as plain text.
+- The web app draws all markdown, with GitHub's additions (tables, checklists, strikethrough, bare links), using shadcn components. Raw HTML in a document is shown as text, not run.
 - It has no search. Apart from ticking a box, it cannot edit or delete a document.
 - `open` knows how to start a browser on macOS and Linux. Elsewhere, set `WORKDESK_BROWSER`.
 - A web app left running keeps the server code it started with. After changing `scripts/` in a checkout, run `workdesk stop` and open it again. A rebuilt `web/` shows on the next reload.

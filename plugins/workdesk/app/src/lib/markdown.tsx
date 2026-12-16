@@ -1,136 +1,123 @@
-import { useId, type ReactNode } from 'react'
+import { Children, isValidElement, useId, type ReactNode } from 'react'
+import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 import { Checkbox } from '@/components/ui/checkbox'
-import { parseBlocks, type Block, type ListItem } from '@/lib/parse-markdown'
+import { Separator } from '@/components/ui/separator'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
-const INLINE_PATTERN =
-  /`([^`\n]+)`|\*\*((?:`[^`\n]+`|[^`])+?)\*\*|(?<!\w)__((?:`[^`\n]+`|[^`])+?)__(?!\w)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<]+?)(?=[.,;:!?)]*(?:\s|$))/g
+const CODE_FENCE_PATTERN = /^\s*(```|~~~)/
+const TASK_LINE_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s/
+
+type MarkdownNode = { type: string; value?: string; children?: MarkdownNode[] }
+
+const showHtmlAsText = () => (tree: MarkdownNode) => {
+  const visit = (node: MarkdownNode) => {
+    if (node.type === 'html') {
+      node.type = 'text'
+    }
+    node.children?.forEach(visit)
+  }
+  visit(tree)
+}
+
+const numberTaskLines = (text: string) => {
+  const taskByLine = new Map<number, { number: number; isDone: boolean }>()
+  let isInCodeFence = false
+
+  text.split('\n').forEach((line, index) => {
+    if (CODE_FENCE_PATTERN.test(line)) {
+      isInCodeFence = !isInCodeFence
+    } else if (!isInCodeFence) {
+      const [, doneMark] = TASK_LINE_PATTERN.exec(line) ?? []
+      if (doneMark !== undefined) {
+        taskByLine.set(index + 1, { number: taskByLine.size, isDone: doneMark !== ' ' })
+      }
+    }
+  })
+
+  return taskByLine
+}
+
+const tagNameOf = (child: ReactNode) =>
+  isValidElement<ExtraProps>(child) ? child.props.node?.tagName : undefined
 
 const linkClass = 'font-medium text-ds-blue-900 underline-offset-4 hover:underline'
 
-const renderInline = (text: string): ReactNode[] => {
-  const nodes: ReactNode[] = []
-  let lastEnd = 0
-
-  for (const match of text.matchAll(INLINE_PATTERN)) {
-    const [whole, codeText, starBoldText, underscoreBoldText, linkText, linkUrl, before, bareUrl] = match
-    const boldText = starBoldText ?? underscoreBoldText
-    const start = match.index
-
-    nodes.push(text.slice(lastEnd, start))
-    if (codeText !== undefined) {
-      nodes.push(
-        <code key={start} className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em]">
-          {codeText}
-        </code>,
-      )
-    } else if (boldText !== undefined) {
-      nodes.push(<strong key={start} className="font-semibold">{renderInline(boldText)}</strong>)
-    } else if (linkText !== undefined) {
-      nodes.push(<a key={start} href={linkUrl} rel="noreferrer" className={linkClass}>{linkText}</a>)
-    } else {
-      nodes.push(before, <a key={start} href={bareUrl} rel="noreferrer" className={linkClass}>{bareUrl}</a>)
-    }
-    lastEnd = start + whole.length
-  }
-  nodes.push(text.slice(lastEnd))
-
-  return nodes.filter(node => node !== '')
-}
-
-const DEPTH_INDENTS = ['', 'ml-6', 'ml-12', 'ml-18', 'ml-24']
-
 type MarkdownProps = { text: string; onTick?: (taskNumber: number, isDone: boolean) => void }
-
-const renderListItem = (item: ListItem, position: number, onTick: MarkdownProps['onTick'], idPrefix: string) => {
-  const label = renderInline(item.text)
-
-  if (item.task !== undefined) {
-    const { isDone, number } = item.task
-    const id = `${idPrefix}-task-${number}`
-
-    return (
-      <li key={position} className={`flex items-start gap-2.5 ${DEPTH_INDENTS[item.depth]}`}>
-        <Checkbox
-          id={id}
-          checked={isDone}
-          disabled={onTick === undefined}
-          onCheckedChange={checked => onTick?.(number, checked === true)}
-          className="mt-[0.2rem]"
-        />
-        <label htmlFor={id} className={isDone ? 'text-muted-foreground line-through decoration-1' : ''}>
-          {label}
-        </label>
-      </li>
-    )
-  }
-
-  return (
-    <li key={position} className={`flex items-start gap-2.5 ${DEPTH_INDENTS[item.depth]}`}>
-      {/\d/.test(item.marker) ? (
-        <span className="min-w-4 text-right text-muted-foreground tabular-nums">{item.marker}</span>
-      ) : (
-        <span aria-hidden className="mt-[0.6rem] size-1.5 shrink-0 rounded-full bg-muted-foreground" />
-      )}
-      <span>{label}</span>
-    </li>
-  )
-}
-
-const renderBlock = (block: Block, position: number, onTick: MarkdownProps['onTick'], idPrefix: string) => {
-  switch (block.type) {
-    case 'code':
-      return (
-        <pre key={position} className="overflow-x-auto rounded-md border bg-muted p-3 font-mono text-[0.8125rem] leading-relaxed">
-          <code>{block.text}</code>
-        </pre>
-      )
-    case 'heading':
-      return block.level === 3 ? (
-        <h3 key={position} className="pt-2 text-sm font-semibold">{renderInline(block.text)}</h3>
-      ) : (
-        <h4 key={position} className="pt-1 text-sm font-medium text-muted-foreground">{renderInline(block.text)}</h4>
-      )
-    case 'list':
-      return (
-        <ul key={position} className="grid gap-1.5">
-          {block.items.map((item, itemPosition) => renderListItem(item, itemPosition, onTick, idPrefix))}
-        </ul>
-      )
-    case 'table':
-      return (
-        <div key={position} className="overflow-x-auto rounded-md border">
-          <table className="w-full text-sm">
-            <thead className="bg-muted text-left text-muted-foreground">
-              <tr>{block.header.map((cell, cellPosition) => <th key={cellPosition} className="px-3 py-2 font-medium">{renderInline(cell)}</th>)}</tr>
-            </thead>
-            <tbody>
-              {block.rows.map((row, rowPosition) => (
-                <tr key={rowPosition} className="border-t">
-                  {row.map((cell, cellPosition) => <td key={cellPosition} className="px-3 py-2">{renderInline(cell)}</td>)}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )
-    case 'quote':
-      return (
-        <blockquote key={position} className="border-l-2 pl-3 text-muted-foreground">
-          {renderInline(block.text)}
-        </blockquote>
-      )
-    case 'paragraph':
-      return <p key={position}>{renderInline(block.text)}</p>
-  }
-}
 
 export const Markdown = ({ text, onTick }: MarkdownProps) => {
   const idPrefix = useId()
+  const taskByLine = numberTaskLines(text)
+
+  const components: Components = {
+    h1: ({ node: _node, ...props }) => <h3 className="pt-2 text-base font-semibold tracking-tight" {...props} />,
+    h2: ({ node: _node, ...props }) => <h3 className="pt-2 text-base font-semibold tracking-tight" {...props} />,
+    h3: ({ node: _node, ...props }) => <h3 className="pt-2 text-sm font-semibold tracking-tight" {...props} />,
+    h4: ({ node: _node, ...props }) => <h4 className="pt-1 text-sm font-medium text-muted-foreground" {...props} />,
+    h5: ({ node: _node, ...props }) => <h4 className="pt-1 text-sm font-medium text-muted-foreground" {...props} />,
+    h6: ({ node: _node, ...props }) => <h4 className="pt-1 text-sm font-medium text-muted-foreground" {...props} />,
+    strong: ({ node: _node, ...props }) => <strong className="font-semibold" {...props} />,
+    a: ({ node: _node, ...props }) => <a rel="noreferrer" className={linkClass} {...props} />,
+    img: ({ node: _node, ...props }) => <img className="max-w-full rounded-md border" {...props} />,
+    hr: () => <Separator />,
+    blockquote: ({ node: _node, ...props }) => <blockquote className="border-l-2 pl-4 text-muted-foreground italic" {...props} />,
+    pre: ({ node: _node, ...props }) => (
+      <pre className="overflow-x-auto rounded-md border bg-muted p-3 font-mono text-[0.8125rem] leading-relaxed" {...props} />
+    ),
+    ul: ({ node: _node, className, ...props }) => (
+      <ul
+        className={className?.includes('contains-task-list') ? 'grid gap-1.5 [&_ul]:mt-1.5 [&_ul]:ml-6.5' : 'ml-6 grid list-disc gap-1.5 [&_ul]:mt-1.5'}
+        {...props}
+      />
+    ),
+    ol: ({ node: _node, ...props }) => <ol className="ml-6 grid list-decimal gap-1.5 marker:text-muted-foreground [&_ul]:mt-1.5" {...props} />,
+    li: ({ node, className, children, ...props }) => {
+      const task = taskByLine.get(node?.position?.start.line ?? -1)
+
+      if (!className?.includes('task-list-item') || task === undefined) {
+        return <li className="pl-1 marker:text-muted-foreground" {...props}>{children}</li>
+      }
+      const parts = Children.toArray(children)
+      const isNestedList = (child: ReactNode) => ['ul', 'ol'].includes(tagNameOf(child) ?? '')
+      const id = `${idPrefix}-task-${task.number}`
+
+      return (
+        <li {...props}>
+          <div className="flex items-start gap-2.5">
+            <Checkbox
+              id={id}
+              checked={task.isDone}
+              disabled={onTick === undefined}
+              onCheckedChange={isChecked => onTick?.(task.number, isChecked === true)}
+              className="mt-[0.2rem]"
+            />
+            <label htmlFor={id} className={task.isDone ? 'text-muted-foreground line-through decoration-1' : undefined}>
+              {parts.filter(child => !isNestedList(child))}
+            </label>
+          </div>
+          {parts.filter(isNestedList)}
+        </li>
+      )
+    },
+    input: () => null,
+    table: ({ node: _node, ...props }) => (
+      <div className="rounded-md border">
+        <Table {...props} />
+      </div>
+    ),
+    thead: ({ node: _node, ...props }) => <TableHeader className="bg-muted" {...props} />,
+    tbody: ({ node: _node, ...props }) => <TableBody {...props} />,
+    tr: ({ node: _node, ...props }) => <TableRow {...props} />,
+    th: ({ node: _node, ...props }) => <TableHead className="px-3 text-muted-foreground" {...props} />,
+    td: ({ node: _node, ...props }) => <TableCell className="px-3 whitespace-normal" {...props} />,
+  }
 
   return (
-    <div className="grid gap-3 text-[0.9375rem] leading-relaxed">
-      {parseBlocks(text).map((block, position) => renderBlock(block, position, onTick, idPrefix))}
+    <div className="grid gap-3 text-[0.9375rem] leading-relaxed [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.85em]">
+      <ReactMarkdown remarkPlugins={[remarkGfm, showHtmlAsText]} components={components}>
+        {text}
+      </ReactMarkdown>
     </div>
   )
 }
