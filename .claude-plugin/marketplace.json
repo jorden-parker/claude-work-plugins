@@ -14,6 +14,11 @@
       "name": "plugin-sync",
       "source": "./plugins/plugin-sync",
       "description": "Bring a machine up to date in one step: /plugin-sync:update updates every marketplace, then every installed plugin"
+    },
+    {
+      "name": "workdesk",
+      "source": "./plugins/workdesk",
+      "description": "Write work logs, plans and Shortcut ticket drafts in fixed layouts, and browse them with your handoffs in a local web app where every field has a copy button"
     }
   ]
 }

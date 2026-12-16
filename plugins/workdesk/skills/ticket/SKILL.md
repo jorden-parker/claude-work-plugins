@@ -1,0 +1,174 @@
+---
+name: ticket
+description: Draft a Shortcut story without creating it in Shortcut, and save every field so each one can be copied into Shortcut by hand. Use when the user asks to draft, write or prepare a Shortcut ticket or story, or to turn a bug, a piece of work or a plan into tickets.
+argument-hint: "[what the ticket is for]"
+allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" *)
+---
+
+# Draft a Shortcut ticket
+
+Draft a Shortcut story and save it with the workdesk script. The draft is a file on this computer, shown on a page where every field has a Copy button. The user copies the fields into Shortcut themselves.
+
+Never create, change or look up anything in Shortcut, even when a Shortcut tool or an API token is available.
+
+What the ticket is for: $ARGUMENTS
+
+- With no arguments, draft a ticket for the work this session has been about. When the session has none, ask the user what the ticket is for and stop.
+- When the user names several pieces of work, or asks for tickets from a plan, draft one ticket for each piece and save each one separately. To read a saved plan, run the script's `list plan` command and read the file it names.
+
+## 1. Collect what the ticket needs
+
+Take the content from the user's words, this session and the project's files. Read the code when the ticket is about code, so that the description names real files and real behaviour.
+
+Do not invent names. A team, workflow state, epic, iteration, person, label or custom field value goes in only when the user gave it or it is written in this session or the project. A field you have no value for holds the single line `None.`
+
+## 2. Write it in this layout
+
+Every ticket follows this layout: the title is the story's name, and each section is one field of a Shortcut story. The script rejects anything else.
+
+```markdown
+# <Story name: the outcome wanted, in a few words>
+
+## Story type
+
+<One word: feature, bug or chore.>
+
+## Description
+
+<Markdown as it will be pasted into Shortcut: the context, what is wanted, and the acceptance criteria. For a bug: the steps to reproduce, what was expected and what happened.>
+
+## Team
+
+<The team that owns the story.>
+
+## Workflow state
+
+<The workflow and the state the story starts in.>
+
+## Epic
+
+<The epic the story belongs to.>
+
+## Iteration
+
+<The iteration the story is planned for.>
+
+## Estimate
+
+<A whole number of points.>
+
+## Owners
+
+<Bullets: each person who will do the work.>
+
+## Requester
+
+<The person who asked for the story.>
+
+## Followers
+
+<Bullets: each person to keep informed.>
+
+## Labels
+
+<Bullets: one label on each line.>
+
+## Custom fields
+
+<Bullets: one field on each line, as Field: value, such as Priority: High.>
+
+## Due date
+
+<The date, written YYYY-MM-DD.>
+
+## Tasks
+
+<Checklist: one task on each line, written - [ ] task.>
+
+## Story links
+
+<Bullets: one on each line, as blocks, is blocked by, duplicates or relates to, then the story.>
+
+## External links
+
+<Bullets: one URL on each line.>
+```
+
+Rules the script checks:
+
+- The first line is the story's name: `# ` and at most 100 characters.
+- The sixteen sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the name and `## Story type`. Use `###` for a heading inside the description.
+- No section is empty. A field with no value contains only the line `None.`, not a bullet and with nothing else beside it.
+- `## Story type` is one word: `feature`, `bug` or `chore`.
+- `## Estimate` is a whole number, or `None.`
+- `## Due date` is a date written `YYYY-MM-DD`, or `None.`
+- No placeholder in angle brackets is left over.
+
+## 3. What goes in each field
+
+**Name (the title).** The outcome wanted, in a few words. For a bug, what is wrong as the person who meets it sees it: "Reset password email is never sent". No type prefix and no ticket number.
+
+**Story type.** `feature` for new or changed behaviour that a user of the product sees, `bug` for behaviour that is wrong, `chore` for work with no visible change: upkeep, refactoring, tooling.
+
+**Description.** Markdown, pasted into Shortcut as it is. Give it `###` headings:
+
+- For a feature or a chore: `### Context` (why this is wanted, and what exists today), `### What is wanted`, and `### Acceptance criteria` as a checklist written `- [ ] ...`, each line something a reviewer can check. Add `### Out of scope` when a reader would expect more.
+- For a bug: `### Steps to reproduce` as a numbered list, `### Expected`, `### Actual` with error messages word for word, and `### Acceptance criteria`.
+- Add `### Notes` for pointers that help whoever picks it up: files with their paths in backticks, commands, links.
+
+Write it for someone who saw none of this session and may not know the code.
+
+**Team, Workflow state, Epic, Iteration, Requester.** One line each, as the user names them in Shortcut.
+
+**Estimate.** The points the user gave, or the points that follow from a scale they described. With neither, `None.`: do not guess a scale.
+
+**Owners, Followers, Labels.** One on each line, as bullets.
+
+**Custom fields.** One on each line, as bullets written `Field: value`, such as `- Priority: High`.
+
+**Due date.** A date the user gave, written `YYYY-MM-DD`.
+
+**Tasks.** The concrete pieces of the work as a checklist, one on each line, written `- [ ] ...` and starting with a verb. Three to seven for most stories. `None.` for a story that is one piece of work.
+
+**Story links.** One on each line, as bullets: `blocks`, `is blocked by`, `duplicates` or `relates to`, then the other story's id or name.
+
+**External links.** One URL on each line, as bullets: the pull request, the log, the design, the document.
+
+Leave out passwords, tokens and keys.
+
+## 4. Save it and show it
+
+Pipe each ticket to the script on standard input, with a quoted heredoc so nothing in it is expanded:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" save ticket <<'WORKDESK'
+# Reset password email is never sent
+
+## Story type
+
+bug
+
+...
+WORKDESK
+```
+
+The script picks the folder and file name. Do not write the file any other way.
+
+When the script rejects the ticket, it lists each problem. Fix exactly those and run it again.
+
+When a ticket is saved, the script prints the file and a `Page:` address. Open the page in the browser, passing the part of the address from `/doc/` on. After saving several tickets, open the project's ticket list once instead:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open /doc/ticket/<project>/<id>
+"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open "/?kind=ticket&project=<project>"
+```
+
+Then show the draft in your reply:
+
+1. The name.
+2. A two-column table of every other field except the description, with its value. Show a field that holds `None.` as a dash.
+3. The description in a fenced `markdown` block.
+
+For several tickets, show a table of their names, types and page addresses instead.
+
+End with the page address, and say in one line that every field there has a Copy button and that nothing was sent to Shortcut.

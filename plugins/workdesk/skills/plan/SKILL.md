@@ -1,0 +1,141 @@
+---
+name: plan
+description: Plan a piece of work and lay it out in one fixed format, with the goal, scope, approach, numbered steps with time estimates, risks and checks. Use when the user asks to plan work, break work down, scope a task or a project, or write a plan document.
+argument-hint: "[the work to plan]"
+allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" *)
+---
+
+# Plan a piece of work
+
+Plan a piece of work with the user, write the plan in one fixed layout, and save it with the workdesk script. The plan is read later by the user, and by whoever does the work, with none of this conversation.
+
+The work to plan: $ARGUMENTS
+
+When no work is named, plan the work this session has been about. When the session has none either, ask the user what to plan and stop.
+
+This skill plans. Do not start the work itself, and do not change any file of the project.
+
+## 1. Find out what is true
+
+Before planning, read enough to name real files, commands and constraints:
+
+- the code, documents and tickets the work touches
+- how the project is built, run and tested
+- what was planned or done before: run the script's `list` command, and read any plan, work log or handoff that is about this work
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" list
+```
+
+Keep, for each fact the plan rests on, where you read it. When something is unknown and you cannot find it out, it is an open question, not a fact.
+
+## 2. Ask only what changes the plan
+
+Ask the user a question only when the answer changes the steps and you cannot find it out yourself: a deadline, what is out of scope, or a choice between approaches with different costs. Ask at most three questions, all at once. For everything else, make the assumption a careful colleague would make and record it under `## Open questions`.
+
+## 3. Write it in this layout
+
+Every plan follows this layout. The script rejects anything else.
+
+```markdown
+# <Short title naming the work>
+
+## Goal
+
+<What is wanted and why, and what done looks like.>
+
+## Background
+
+<Bullets: what exists today and each fact or constraint the plan rests on, with where it was read.>
+
+## Scope
+
+<Bullets: what is in, and what is deliberately left out.>
+
+## Approach
+
+<The chosen way in a few sentences, then each alternative set aside with its reason.>
+
+## Steps
+
+<Numbered list in the order to do it. Each step is one bounded piece of work, with what done looks like and a time estimate.>
+
+## Risks
+
+<Bullets: what could go wrong, how it would show, and what to do then.>
+
+## Checks
+
+<Bullets: how the finished work is verified: each command or test, and the result to expect.>
+
+## Open questions
+
+<Bullets: what needs an answer, who can give it, and the assumption made until then.>
+```
+
+Rules the script checks:
+
+- The first line is the title: `# ` and at most 100 characters that name the work, such as `# Move sign-in to the gateway`.
+- The eight sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Goal`. Use `###` for a heading inside a section.
+- No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
+- `## Steps` is a numbered list that starts with `1.`
+- No placeholder in angle brackets is left over.
+
+## 4. What goes in each section
+
+**Goal.** What is wanted, in the user's words where they gave them, why it matters, and what done looks like: the thing a person could check to say the work is finished.
+
+**Background.** What exists today and each fact or constraint the plan rests on, with where it was read: the file, the command or the person. A reader should be able to check every line.
+
+**Scope.** What is in, and what is deliberately left out. Name the things a reader would expect to be included and are not.
+
+**Approach.** The chosen way in a few sentences. Then each alternative that was set aside, with the reason. This is what stops the next reader from reopening a settled choice.
+
+**Steps.** The work, numbered in the order to do it.
+
+- Each step is one bounded piece of work that can be finished in one sitting: half a day at most. Split anything larger.
+- Each step says what to change and where, what done looks like (a command to run or a thing to see), and a time estimate in concrete units, such as "about 30 minutes" or "half a day". Never "some work" or "a while".
+- Step 1 can be started right away, without a question.
+- Say which steps depend on which, and which can be done in any order.
+- Put details of a step in indented bullets under it, not in a new numbered item.
+- Use the fewest steps that still do the work. End the section with the total of the estimates.
+
+**Risks.** What could go wrong, how it would show, and what to do then. Include the step where each risk bites.
+
+**Checks.** How the finished work is verified: each command or test exactly as it is run, and the result to expect.
+
+**Open questions.** What needs an answer, who can give it, and the assumption the plan makes until then. Say which steps change if the assumption is wrong.
+
+## 5. How to write it
+
+- Write for a reader who saw none of this session. Use full sentences, and no names or labels coined during the session without saying what they mean.
+- Record what was read or run as fact and what you expect as an expectation, and say which is which.
+- Give file paths in full from the repository root. Put file names, paths, commands and code names in backticks.
+- Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
+- Do not add the date, branch, commit or folder. The script records them.
+
+## 6. Save it and show it
+
+Pipe the plan to the script on standard input, with a quoted heredoc so nothing in it is expanded:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" save plan <<'WORKDESK'
+# Move sign-in to the gateway
+
+## Goal
+
+...
+WORKDESK
+```
+
+The script picks the folder and file name. Do not write the file any other way.
+
+When the script rejects the plan, it lists each problem. Fix exactly those and run it again.
+
+When it is saved, the script prints the file and a `Page:` address. Open that page in the browser, passing the part of the address from `/doc/` on:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" open /doc/plan/<project>/<id>
+```
+
+Then tell the user the file and the page address, and give them the goal, the first step and the total estimate in three or four lines. Ask whether to change anything before the work starts.

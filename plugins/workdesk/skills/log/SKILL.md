@@ -1,0 +1,112 @@
+---
+name: log
+description: Write a work log of this session, recording what was done with its evidence and what is still to do. Use when the user asks for a work log, a write-up or summary of the work done, a status update, or a record of what remains.
+argument-hint: "[focus]"
+allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" *)
+---
+
+# Write a work log
+
+Write a work log of this session and save it with the workdesk script. The reader is the user, or a colleague of theirs, some days from now: someone who wants to know what was done, how they can tell, and what is left, without reading this conversation.
+
+No arguments are needed: you work out what to record from this session yourself. Do not ask the user what to include.
+
+The user's focus, if they gave one: $ARGUMENTS
+
+When there is a focus, write the log around it and keep the rest brief.
+
+## 1. Collect the facts
+
+Run `git status --short` and `git log --oneline -n 15` to see what is committed and what is not. Then go back over the whole session, from the first message to the last, and note:
+
+- what the user asked for
+- each piece of work that was finished, and the tool result that shows it works
+- each piece that was started and not finished, and each one agreed on and not started
+- each choice made and its reason
+- what the work is waiting on
+
+Where your memory of the session and git disagree, git is right.
+
+## 2. Write it in this layout
+
+Every work log follows this layout. The script rejects anything else.
+
+```markdown
+# <Short title naming the work>
+
+## Summary
+
+<Two to four sentences: what was asked for, what came of it, and where it stands now.>
+
+## Done
+
+<Bullets: each finished item with its evidence (the commit, the pull request, or the command and its result), or the words not verified.>
+
+## To do
+
+<Numbered list in the order to do it: each piece of work that remains, and what done looks like for it.>
+
+## Decisions
+
+<Bullets: each choice with its reason and who made it.>
+
+## Blockers and open questions
+
+<Bullets: what the work waits on, and who can unblock it.>
+
+## References
+
+<Bullets: the commits, pull requests, tickets, files and links a reader may want to open.>
+```
+
+Rules the script checks:
+
+- The first line is the title: `# ` and at most 100 characters that name the work, such as `# Fixed the reset email queue`.
+- The six sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Summary`. Use `###` for a heading inside a section.
+- No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
+- `## To do` is a numbered list that starts with `1.`
+- No placeholder in angle brackets is left over.
+
+## 3. What goes in each section
+
+**Summary.** Say what was asked for, what came of it, and where it stands now. A reader who stops here should know whether the work is finished.
+
+**Done.** One bullet per finished item, each with its evidence: the commit, the pull request, or the command that showed it works and what the command printed. An item you wrote and did not run is marked "not verified". Leave out anything you cannot point to evidence for, or move it to To do.
+
+**To do.** Number the work that remains in the order to do it. Say for each item what done looks like, and give a time estimate in concrete units when you can judge one, such as "about 20 minutes". Item 1 is the thing to pick up first.
+
+**Decisions.** For each decision: what was chosen, why, what was rejected, and whether the user or you decided.
+
+**Blockers and open questions.** What the work is waiting on, and who can unblock it. Separate what needs an answer from the user from what needs someone else.
+
+**References.** The commits, pull requests, tickets, files and links a reader may want to open. Write each URL in full. Give file paths from the repository root.
+
+## 4. How to write it
+
+- Write for a reader who saw none of this session. Use full sentences, and no names or labels that were coined during the session without saying what they mean.
+- Record what was observed as fact and what you suspect as a suspicion, and say which is which.
+- Take the content from this conversation and the working directory only. When something is unknown, say that it is unknown.
+- Put file names, paths, commands and code names in backticks, and error messages word for word.
+- Keep it short by choosing what matters, not by compressing sentences.
+- Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
+- Do not add the date, branch, commit or folder. The script records them.
+
+## 5. Save it
+
+Pipe the work log to the script on standard input, with a quoted heredoc so nothing in it is expanded:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/workdesk.mjs" save log <<'WORKDESK'
+# Fixed the reset email queue
+
+## Summary
+
+...
+WORKDESK
+```
+
+The script picks the folder and file name. Do not write the file any other way.
+
+When the script rejects the work log, it lists each problem. Fix exactly those and run it again.
+
+When it is saved, tell the user the file and the page address the script printed, and that `/workdesk:open` shows it in the browser. Then give them the summary and the first item still to do in two or three lines.
