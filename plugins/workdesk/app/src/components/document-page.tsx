@@ -1,6 +1,7 @@
 'use client'
 
 import { CircleAlertIcon, InfoIcon, PartyPopperIcon } from 'lucide-react'
+import Link from 'next/link'
 import { useState } from 'react'
 
 import { CopyButton } from '@/components/copy-button'
@@ -10,9 +11,11 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
-import { saveTick, type DocumentData, type Section } from '@/lib/api'
+import { documentAddress } from '@/lib/addresses'
+import { saveTick, type DocumentData, type Section, type VersionSummary } from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
-import { Markdown } from '@/lib/markdown'
+import { Markdown, linkClass } from '@/lib/markdown'
+import { NAV_FORWARD } from '@/lib/transitions'
 
 const CODE_FENCE_PATTERN = /^(```|~~~)/
 const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
@@ -105,13 +108,32 @@ const MetaEntry = ({ term, value, isCode = false }: { term: string; value?: stri
     </div>
   )
 
+const VersionLink = ({ document, version }: { document: DocumentData; version: VersionSummary }) => {
+  const savedAt = describeSavedAt(version.id)
+
+  return (
+    <Link
+      href={documentAddress({ kind: document.kind, project: document.project, id: version.id })}
+      transitionTypes={NAV_FORWARD}
+      className={linkClass}
+    >
+      {savedAt.day === undefined ? null : (
+        <span className="font-mono text-xs tabular-nums">
+          {savedAt.day} {savedAt.time}{' '}
+        </span>
+      )}
+      {version.title}
+    </Link>
+  )
+}
+
 const shortenHomeDir = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
 
 export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentData }) => {
   const [document, setDocument] = useState(initialDocument)
   const [syncedDocument, setSyncedDocument] = useState(initialDocument)
   const [tickFailure, setTickFailure] = useState<string>()
-  const { title, fields, kindInfo, sections } = document
+  const { title, fields, kindInfo, sections, earlierVersions = [], replacedBy } = document
   const savedAt = describeSavedAt(document.id)
   const numbered = sections.map((section, sectionNumber) => ({ section, sectionNumber }))
   const attributes = numbered.filter(({ section }) => section.isAttribute)
@@ -159,6 +181,17 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
               <AlertDescription>{kindInfo.notice}</AlertDescription>
             </Alert>
           )}
+          {replacedBy === undefined ? null : (
+            <Alert>
+              <InfoIcon />
+              <AlertDescription>
+                <p>
+                  A newer {kindInfo.label.toLowerCase()} replaces this one:{' '}
+                  <VersionLink document={document} version={replacedBy} />
+                </p>
+              </AlertDescription>
+            </Alert>
+          )}
           <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
             <MetaEntry term="Saved" value={savedAt.day === undefined ? fields.created : `${savedAt.day} ${savedAt.time}`} />
             <MetaEntry term="Branch" value={fields.branch} isCode />
@@ -170,6 +203,20 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                 <CopyButton text={document.path} label="Copy path" spokenLabel="Copy file path" />
               </dd>
             </div>
+            {earlierVersions.length === 0 ? null : (
+              <div className="flex w-full min-w-0 items-baseline gap-2">
+                <dt className="shrink-0 text-muted-foreground">Earlier versions</dt>
+                <dd>
+                  <ul className="grid gap-1">
+                    {earlierVersions.map(version => (
+                      <li key={version.id}>
+                        <VersionLink document={document} version={version} />
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            )}
           </dl>
           <Separator />
         </header>

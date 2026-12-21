@@ -64,7 +64,7 @@ const numberTaskLines = (text: string) => {
 const tagNameOf = (child: ReactNode) =>
   isValidElement<ExtraProps>(child) ? child.props.node?.tagName : undefined
 
-const linkClass = 'font-medium text-ds-blue-900 underline-offset-4 hover:underline'
+export const linkClass = 'font-medium text-ds-blue-900 underline-offset-4 hover:underline'
 
 type MarkdownProps = {
   text: string

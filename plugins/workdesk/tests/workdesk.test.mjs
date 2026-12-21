@@ -251,11 +251,11 @@ const savedIdsOf = (kind, project = 'acme-api') => {
     : []
 }
 
-const saveHandoff = (project, id, title) => {
+const saveHandoff = (project, id, title, replacedId) => {
   mkdirSync(join(sandbox.handoffsDir, project), { recursive: true })
   writeFileSync(
     join(sandbox.handoffsDir, project, `${id}.md`),
-    `---\ntitle: "${title}"\nproject: ${project}\nbranch: feature/login\n---\n\n# ${title}\n\n## Goal\n\nFinish the login work.\n\n## Next steps\n\n1. Run the tests.\n`,
+    `---\ntitle: "${title}"\nproject: ${project}\nbranch: feature/login\n${replacedId === undefined ? '' : `replaces: ${replacedId}\n`}---\n\n# ${title}\n\n## Goal\n\nFinish the login work.\n\n## Next steps\n\n1. Run the tests.\n`,
   )
 }
 
@@ -775,7 +775,10 @@ test('list refuses a day that is not written YYYY-MM-DD, and an option it does n
     const refused = runWorkdesk(['list', ...listArguments])
 
     assert.equal(refused.status, 2, listArguments.join(' '))
-    assert.match(refused.stderr, /^list takes a kind, --all for every project, and --since <YYYY-MM-DD>\.\n$/)
+    assert.match(
+      refused.stderr,
+      /^list takes a kind, --all for every project, --history for the documents a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
+    )
   }
 })
 
@@ -1512,6 +1515,124 @@ test('show says so when nothing is saved, nothing matches, several match, or the
   }
 })
 
+const EARLIER_HANDOFF_ID = '2020-03-05-101500-login-work'
+const LATER_HANDOFF_ID = '2020-03-06-090000-login-work'
+
+const handoffFileOf = id => join(sandbox.handoffsDir, 'acme-api', `${id}.md`)
+
+const handoffIdsOf = () => readdirSync(join(sandbox.handoffsDir, 'acme-api')).map(fileName => fileName.replace(/\.md$/, ''))
+
+const saveHandoffReplacing = replacedIdOrFile =>
+  runWorkdesk(['save', '--no-open', '--replaces', replacedIdOrFile, LAYOUT_FILES.handoff], { input: VALID_HANDOFF })
+
+test('save --replaces records the earlier document in the new one, and leaves the earlier file as it was', () => {
+  saveHandoff('acme-api', EARLIER_HANDOFF_ID, 'Login work')
+  const earlierBefore = readFileSync(handoffFileOf(EARLIER_HANDOFF_ID), 'utf8')
+
+  const saved = saveHandoffReplacing(EARLIER_HANDOFF_ID)
+  const [newId] = handoffIdsOf().filter(id => id !== EARLIER_HANDOFF_ID)
+
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.equal(
+    saved.stdout,
+    `Saved handoff: ${handoffFileOf(newId)}\nReplaces: ${handoffFileOf(EARLIER_HANDOFF_ID)}\nPage: http://127.0.0.1:4999/doc/handoff/acme-api/${newId}\n`,
+  )
+  assert.match(readFileSync(handoffFileOf(newId), 'utf8'), new RegExp(`^replaces: ${EARLIER_HANDOFF_ID}$`, 'm'))
+  assert.equal(readFileSync(handoffFileOf(EARLIER_HANDOFF_ID), 'utf8'), earlierBefore)
+})
+
+test('save --replaces takes the earlier file as well as its id, and refuses one that is not saved', () => {
+  saveHandoff('acme-api', EARLIER_HANDOFF_ID, 'Login work')
+
+  const byFile = saveHandoffReplacing(handoffFileOf(EARLIER_HANDOFF_ID))
+  const idsAfterFirstSave = handoffIdsOf()
+  const [newId] = idsAfterFirstSave.filter(id => id !== EARLIER_HANDOFF_ID)
+  const notSaved = saveHandoffReplacing('2020-01-01-000000-gone')
+  const noId = runWorkdesk(['save', '--no-open', LAYOUT_FILES.handoff, '--replaces'], { input: VALID_HANDOFF })
+
+  assert.equal(byFile.status, 0, byFile.stderr)
+  assert.match(readFileSync(handoffFileOf(newId), 'utf8'), new RegExp(`^replaces: ${EARLIER_HANDOFF_ID}$`, 'm'))
+  assert.equal(notSaved.status, 1)
+  assert.match(notSaved.stderr, /^- --replaces names no handoff saved for acme-api: 2020-01-01-000000-gone\./m)
+  assert.equal(noId.status, 2)
+  assert.match(noId.stderr, /^save takes a layout, --replaces <id>/)
+  assert.deepEqual(handoffIdsOf(), idsAfterFirstSave, 'nothing more was saved')
+})
+
+test('list leaves out a document a newer one replaces, --history lists it, and show says what replaced it', () => {
+  saveHandoff('acme-api', EARLIER_HANDOFF_ID, 'Login work')
+  saveHandoff('acme-api', LATER_HANDOFF_ID, 'Login work, day two', EARLIER_HANDOFF_ID)
+  saveHandoff('acme-api', '2020-03-07-090000-billing-work', 'Billing work')
+
+  const current = runWorkdesk(['list', 'handoff'])
+  const history = runWorkdesk(['list', 'handoff', '--history'])
+  const earlier = runWorkdesk(['show', 'handoff', '03-05'])
+  const later = runWorkdesk(['show', 'handoff', '03-06'])
+
+  assert.equal(current.status, 0, current.stderr)
+  assert.deepEqual(
+    current.stdout.trim().split('\n').map(line => line.split('  ')[2]),
+    ['Billing work', 'Login work, day two'],
+  )
+  assert.equal(history.stdout.trim().split('\n').length, 3)
+  assert.match(history.stdout, new RegExp(`^handoff {2}\\S+ {2}Login work {2}\\(replaced by ${LATER_HANDOFF_ID}\\)$`, 'm'))
+  assert.ok(
+    earlier.stdout.startsWith(`File: ${handoffFileOf(EARLIER_HANDOFF_ID)}\nReplaced by: #handoff:${LATER_HANDOFF_ID}\n\n---\n`),
+    earlier.stdout,
+  )
+  assert.ok(later.stdout.startsWith(`File: ${handoffFileOf(LATER_HANDOFF_ID)}\n\n---\n`), later.stdout)
+})
+
+test('a page is told the earlier versions it replaces, nearest first, and the index lists only the newest', async t => {
+  const newestId = '2020-03-07-090000-login-work'
+  saveHandoff('acme-api', EARLIER_HANDOFF_ID, 'Login work')
+  saveHandoff('acme-api', LATER_HANDOFF_ID, 'Login work, day two', EARLIER_HANDOFF_ID)
+  saveHandoff('acme-api', newestId, 'Login work, day three', LATER_HANDOFF_ID)
+  const baseUrl = await startServer(t)
+
+  const { body: newest } = await fetchJson(`${baseUrl}/api/doc/handoff/acme-api/${newestId}`)
+  const { body: middle } = await fetchJson(`${baseUrl}/api/doc/handoff/acme-api/${LATER_HANDOFF_ID}`)
+  const { body: index } = await fetchJson(`${baseUrl}/api/index`)
+
+  assert.deepEqual(newest.earlierVersions, [
+    { id: LATER_HANDOFF_ID, title: 'Login work, day two' },
+    { id: EARLIER_HANDOFF_ID, title: 'Login work' },
+  ])
+  assert.equal(newest.replacedBy, undefined)
+  assert.deepEqual(middle.replacedBy, { id: newestId, title: 'Login work, day three' })
+  assert.deepEqual(middle.earlierVersions, [{ id: EARLIER_HANDOFF_ID, title: 'Login work' }])
+  assert.deepEqual(index.documents.map(document => document.id), [newestId])
+})
+
+test('a document cannot replace a newer one, so two that name each other never both disappear', async t => {
+  saveHandoff('acme-api', EARLIER_HANDOFF_ID, 'Login work', LATER_HANDOFF_ID)
+  saveHandoff('acme-api', LATER_HANDOFF_ID, 'Login work, day two', EARLIER_HANDOFF_ID)
+  const baseUrl = await startServer(t)
+
+  const listed = runWorkdesk(['list', 'handoff'])
+  const { body: later } = await fetchJson(`${baseUrl}/api/doc/handoff/acme-api/${LATER_HANDOFF_ID}`)
+
+  assert.match(listed.stdout, /^handoff {2}\S+ {2}Login work, day two\n$/)
+  assert.deepEqual(later.earlierVersions, [{ id: EARLIER_HANDOFF_ID, title: 'Login work' }])
+  assert.equal(later.replacedBy, undefined)
+})
+
+test('a session only ticks the checklist it works from, and a handoff saved after it replaces the one picked up', () => {
+  const handoffSkill = readFileSync(SKILL_FILES.handoff, 'utf8')
+  const pickupSkill = readFileSync(PICKUP_SKILL_FILE, 'utf8')
+
+  assert.ok(pickupSkill.includes('A tick is the only change'), 'the pickup skill adds no item to a checklist')
+  assert.ok(pickupSkill.includes('`  - [ ] `'), 'the pickup skill writes what is left of an item as subtasks under it')
+  assert.ok(pickupSkill.includes('belongs to no item'), 'the pickup skill reports other work instead of adding it')
+  assert.ok(pickupSkill.includes('`Replaced by:`'), 'the pickup skill says when it loaded an earlier version')
+  assert.ok(
+    handoffSkill.includes(`workdesk save --replaces <id> "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'`),
+    'the handoff skill saves the handoff that replaces the one picked up',
+  )
+  assert.ok(handoffSkill.includes('do not add steps to it'), 'the handoff skill never brings a handoff up to date in place')
+  assert.ok(handoffSkill.includes('word for word'), 'the handoff skill carries the user instructions over')
+})
+
 test('the workdesk command in the bin folder of the plugin runs the script', () => {
   const ran = spawnSync(join(PLUGIN_DIR, 'bin', 'workdesk'), ['version'], { env: commandEnv(), encoding: 'utf8' })
 
@@ -1951,7 +2072,7 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'show', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'completions', ''), ['fish', 'zsh', 'bash'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', ''), [''])
-  assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--since'])
+  assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--history', '--since'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', '--a'), ['--all'])
 })
 
@@ -1972,7 +2093,7 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk show '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk completions z'), ['zsh'])
   assert.deepEqual(completeInFish('workdesk list plan '), [''])
-  assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--since'])
+  assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--history', '--since'])
   assert.ok(
     completeInFish(`workdesk template ${LAYOUT_FILES.plan.slice(0, -3)}`).some(completion =>
       completion.endsWith('plan.json'),

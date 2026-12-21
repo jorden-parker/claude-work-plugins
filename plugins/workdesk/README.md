@@ -16,7 +16,7 @@ It needs Node 18 or later and `git`. The web app has no dependencies to install.
 
 | Command                        | What it does                                                                                   |
 | ------------------------------ | ---------------------------------------------------------------------------------------------- |
-| `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work                         |
+| `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work. It replaces the handoff the session carried on from |
 | `/workdesk:pickup`             | Load this project's newest handoff, check it against the repository, and continue              |
 | `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest, or the one whose id contains `[id]`             |
 | `/workdesk:tidy [id \| all]`   | Bring older documents up to date with their layout, and give a handoff that needs a plan a saved plan it links to |
@@ -42,7 +42,7 @@ It needs Node 18 or later and `git`. The web app has no dependencies to install.
 - `/workdesk:pickup <kind> list` prints the documents instead.
 - The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document is loaded.
 
-A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Claude ticks each item in the document's file as it finishes it. Any other kind is loaded as reference.
+A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Claude ticks each item in the document's file as it finishes it, and changes nothing else in it. Any other kind is loaded as reference.
 
 ### A handoff and its plan
 
@@ -54,6 +54,30 @@ A handoff does not carry a plan inside it. When the remaining work needs a plan,
 - To do part of a plan, say which steps: `/workdesk:pickup plan only step 3` does that step, ticks it and stops.
 - `/workdesk:tidy` makes the plan for a handoff that needs one and links none, such as one saved before version 1.1.0, and writes the link into the handoff. It looks at the newest handoff, at the one whose id you give, or with `all` at every handoff of the project. It runs `workdesk tidy` first.
 - In the web app, the reference in the handoff is a link to the plan.
+
+### One current handoff, and its earlier versions
+
+A saved handoff records the state when it was saved, and it is not brought up to date in place.
+
+While Claude works from a handoff, a plan or a work log, it changes the checklist in two ways only:
+
+- It ticks an item that is finished and checked.
+- It writes what is left of an item under it as indented `- [ ]` subtasks, and leaves the item unticked. It never adds, rewords or reorders an item.
+
+Work that belongs to no item is not written into the document. Claude tells you about it when it stops.
+
+When the session stops, `/workdesk:handoff` saves a new handoff that replaces the one it carried on from:
+
+- The new handoff is written whole, from the state as it is then. Finished steps leave Next steps, and new work takes its place in order.
+- **Nothing is deleted.** The earlier handoff is kept as it was, ticks included.
+- The picker, the `#` typeahead, `workdesk list` and the web app's list show the newest one only.
+- Asking Claude to update a handoff after more work does the same. A correction, such as a wrong path, is still made in the file.
+
+To read the history:
+
+- In the web app, the newest handoff's page lists its earlier versions as links, and an earlier version links to the one that replaced it.
+- `workdesk list handoff --history` prints the earlier versions too, each with the id of the one that replaced it.
+- `/workdesk:pickup handoff <id>` and `#handoff:<id>` still load an earlier version. Claude says that a newer one replaced it.
 
 ### Referring to a saved document
 
@@ -151,8 +175,8 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 http://127.0.0.1:4747/
 ```
 
-- **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind and by project.
-- **A document page** shows the title, when it was saved, the branch and commit, the file, and each section. Every section has a Copy button that copies it as the markdown it was written in. `Copy all` copies the whole document.
+- **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind and by project. A document that a newer one replaced is left out.
+- **A document page** shows the title, when it was saved, the branch and commit, the file, and each section. When the document replaced earlier ones, it lists them under Earlier versions, and an earlier version links to the newer one. Every section has a Copy button that copies it as the markdown it was written in. `Copy all` copies the whole document.
 - **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. Indented `- [ ]` subtasks under an item are boxes too, and count towards the progress. When a tick cannot be saved, the box goes back and the page says why.
 - **Text size** is set with the A↓ and A↑ buttons at the top right, from 80% to 200% in steps of 10%. The page remembers it for the next visit, and the reset button puts it back to 100%.
 - **A page with fields**, such as a ticket draft, is laid out like a Shortcut story: the description, tasks and links on the left, the other fields in a panel on the right. Every field that is set has its own Copy button. The description copies as markdown, ready to paste. Tasks, labels, owners and links copy as plain lines, one on each line, without list marks.
@@ -180,7 +204,7 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 
 - `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals` or `Progress Reports`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
 - `<project>` is the name of the repository's main folder. A worktree files under its repository, and a bare repository kept in a hidden folder, such as `~/src/acme-api/.bare`, files under the folder that holds it. Outside a repository it is the name of the current folder.
-- `save` adds front matter to each file: the title, project, branch, commit, time and folder.
+- `save` adds front matter to each file: the title, project, branch, commit, time and folder, and `replaces` with the id of the earlier document when it was saved with `--replaces`.
 - The folder is outside `~/.claude`, so resetting Claude Code keeps every document.
 - Documents are never written inside a repository.
 - To delete a document, delete its file.
@@ -219,11 +243,11 @@ Headings inside code fences are ignored, and `###` headings are allowed inside a
 workdesk open [page or file]
 workdesk serve
 workdesk stop
-workdesk list [kind] [--all] [--since <YYYY-MM-DD>]
+workdesk list [kind] [--all] [--history] [--since <YYYY-MM-DD>]
 workdesk kinds
 workdesk show <kind> [id]
 workdesk template <layout>
-workdesk save [--no-open] <layout> < document.md
+workdesk save [--replaces <id>] [--no-open] <layout> < document.md
 workdesk check [--no-open] <layout> <file>
 workdesk tidy
 workdesk install
@@ -235,8 +259,9 @@ workdesk help
 ```
 
 - `save` and `check` open the document's page when they succeed. When the page cannot be opened they still succeed, and say `Not opened in the app:` and why. `--no-open` leaves the app alone.
-- `list` prints one line per document: its kind, its file and its title. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
-- `show` prints the file of this project's newest document of a kind, then its text. With part of an id it prints that one, and it lists the matches when there are several.
+- `save --replaces <id>` saves the document in place of an earlier one of the same kind and project. `<id>` is the earlier file's name without `.md`, or the file itself. The earlier file is not changed. It is refused, and nothing is saved, when no such document exists. This works for every kind. To undo it, delete the `replaces` line from the new file's front matter.
+- `list` prints one line per document: its kind, its file and its title. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
+- `show` prints the file of this project's newest document of a kind, then its text. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version.
 - `tidy` reads the plugin's layout files, and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items, and in any section turns a `-`, `*` or `+` bullet nested under a `- [ ]` item into a `- [ ]` subtask. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.

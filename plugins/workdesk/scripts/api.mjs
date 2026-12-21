@@ -22,13 +22,15 @@ export const describeIndex = () => {
 
   return {
     kinds: Object.fromEntries(Object.entries(kinds).map(([kind, details]) => [kind, describeKind(details)])),
-    documents: listDocuments().map(({ kind, project, id, title, fields }) => ({
-      kind,
-      project,
-      id,
-      title,
-      branch: fields.branch === 'none' ? undefined : fields.branch,
-    })),
+    documents: listDocuments()
+      .filter(document => document.replacedBy === undefined)
+      .map(({ kind, project, id, title, fields }) => ({
+        kind,
+        project,
+        id,
+        title,
+        branch: fields.branch === 'none' ? undefined : fields.branch,
+      })),
   }
 }
 
@@ -68,6 +70,25 @@ const pagesOfDocumentsNamedIn = (body, project) => {
   return pages.length === 0 ? undefined : Object.fromEntries(pages)
 }
 
+const summaryOfVersion = version => version && { id: version.id, title: version.title }
+
+const earlierVersionsOf = (version, versionWithId) => {
+  const earlier = versionWithId(version?.replaces)
+
+  return earlier === undefined ? [] : [summaryOfVersion(earlier), ...earlierVersionsOf(earlier, versionWithId)]
+}
+
+const describeVersions = ({ kind, project, id }) => {
+  const versions = listDocuments({ kind, project })
+  const versionWithId = versionId => versions.find(version => version.id === versionId)
+  const earlierVersions = earlierVersionsOf(versionWithId(id), versionWithId)
+
+  return {
+    earlierVersions: earlierVersions.length === 0 ? undefined : earlierVersions,
+    replacedBy: summaryOfVersion(versionWithId(versionWithId(id)?.replacedBy)),
+  }
+}
+
 export const describeDocument = document => {
   const { kind, project, id, path, title, fields, sections } = document
   const details = allKinds()[kind]
@@ -80,6 +101,7 @@ export const describeDocument = document => {
     path,
     title,
     fields,
+    ...describeVersions(document),
     kindInfo: describeKind(details),
     copyAll: [`# ${title}`, ...sections.map(section => `## ${section.name}\n\n${section.body}`)].join('\n\n'),
     sections: sections.map(section => {

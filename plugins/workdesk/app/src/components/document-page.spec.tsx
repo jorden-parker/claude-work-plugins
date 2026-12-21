@@ -81,3 +81,35 @@ test('a saved document that a section names is a link to its page', () => {
 
   expect(screen.getByRole('link', { name: '#plan:2026-12-21-090000-gateway' })).toHaveAttribute('href', planPage)
 })
+
+test('a page links the earlier versions it replaces, and the newer one that replaces it', () => {
+  const current = plan('- [ ] Add the middleware.\n- [ ] Remove the old check.', 0)
+  const earlierVersions = [
+    { id: '2026-12-15-140500-move-sign-in', title: 'Move sign-in, second try' },
+    { id: '2026-12-14-093000-move-sign-in', title: 'Move sign-in, first try' },
+  ]
+
+  const { unmount } = render(<DocumentPage initialDocument={{ ...current, earlierVersions }} />)
+  const earlier = screen.getAllByRole('link', { name: /Move sign-in, (first|second) try/ })
+
+  expect(earlier.map(link => link.getAttribute('href'))).toEqual([
+    '/doc?kind=plan&project=acme-api&id=2026-12-15-140500-move-sign-in',
+    '/doc?kind=plan&project=acme-api&id=2026-12-14-093000-move-sign-in',
+  ])
+  expect(earlier[0]).toHaveTextContent('2026-12-15 14:05')
+  expect(screen.queryByText(/replaces this one/)).toBeNull()
+
+  unmount()
+  render(
+    <DocumentPage
+      initialDocument={{ ...current, replacedBy: { id: '2026-12-17-110000-move-sign-in', title: 'Move sign-in, done' } }}
+    />,
+  )
+
+  expect(screen.getByText(/A newer plan replaces this one/)).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /Move sign-in, done/ })).toHaveAttribute(
+    'href',
+    '/doc?kind=plan&project=acme-api&id=2026-12-17-110000-move-sign-in',
+  )
+  expect(screen.queryByText('Earlier versions')).toBeNull()
+})

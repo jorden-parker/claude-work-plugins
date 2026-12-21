@@ -342,16 +342,23 @@ const writeToUnusedPath = (pathWithoutExtension, fileText) => {
   }
 }
 
-export const saveDocument = (layout, markdown) => {
+export const saveDocument = (layout, markdown, replacedIdOrFile) => {
   const body = markdown.replace(/\r/g, '').replace(/^\s*\n/, '')
   const parsed = parseDocument(body)
-  const problems = findLayoutProblems(layout, parsed)
+  const project = resolveProjectName()
+  const replacedId = replacedIdOrFile === undefined ? undefined : basename(replacedIdOrFile, '.md')
+  const replaced = replacedId === undefined ? undefined : readDocument(layout.kind, project, replacedId)
+  const problems = [
+    ...findLayoutProblems(layout, parsed),
+    ...(replacedId !== undefined && replaced === undefined
+      ? [`--replaces names no ${layout.kind} saved for ${project}: ${replacedId}. Give the whole id, which is the name of its file without .md`]
+      : []),
+  ]
 
   if (problems.length > 0) {
     return { problems }
   }
 
-  const project = resolveProjectName()
   const kindDir = kindDirFor(layout)
   const projectDir = join(kindDir, project)
   const { createdAt, fileTimestamp } = describeMoment(new Date())
@@ -363,6 +370,7 @@ export const saveDocument = (layout, markdown) => {
     `commit: ${runGit('rev-parse', '--short', 'HEAD') || 'none'}`,
     `created: ${createdAt}`,
     `cwd: ${realpathSync(process.cwd())}`,
+    ...(replaced === undefined ? [] : [`replaces: ${replaced.id}`]),
     '---',
   ].join('\n')
 
@@ -373,7 +381,7 @@ export const saveDocument = (layout, markdown) => {
     `${frontMatter}\n\n${body}`,
   )
 
-  return { problems, path, project, id: basename(path, '.md') }
+  return { problems, path, project, id: basename(path, '.md'), replacedPath: replaced?.path }
 }
 
 const unquoteFrontMatterValue = value => {
@@ -581,14 +589,16 @@ export const readDocument = (kind, project, id, kinds = allKinds()) => {
     path,
     fields,
     title: fields.title ?? parsed.title ?? id,
+    replaces: fields.replaces !== undefined && fields.replaces.localeCompare(id) < 0 ? fields.replaces : undefined,
     sections: parsed.sections,
   }
 }
 
+const versionKeyOf = (kind, project, id) => [kind, project, id].join('/')
+
 export const listDocuments = ({ kind, project } = {}) => {
   const kinds = allKinds()
-
-  return Object.keys(kinds)
+  const documents = Object.keys(kinds)
     .filter(listedKind => kind === undefined || listedKind === kind)
     .flatMap(listedKind =>
       listFolderNames(kinds[listedKind].rootDir())
@@ -600,4 +610,18 @@ export const listDocuments = ({ kind, project } = {}) => {
         ),
     )
     .sort((earlier, later) => later.id.localeCompare(earlier.id))
+  const newestReplacement = new Map(
+    documents
+      .toReversed()
+      .flatMap(document =>
+        document.replaces === undefined
+          ? []
+          : [[versionKeyOf(document.kind, document.project, document.replaces), document.id]],
+      ),
+  )
+
+  return documents.map(document => ({
+    ...document,
+    replacedBy: newestReplacement.get(versionKeyOf(document.kind, document.project, document.id)),
+  }))
 }

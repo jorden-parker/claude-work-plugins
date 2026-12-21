@@ -36,6 +36,12 @@ Then go back over the whole session, from the first message to the last, and not
 
 Where your memory of the session and that output disagree, the output is right.
 
+Note also whether this session carried on from a saved handoff: it picked one up with `/workdesk:pickup`, or it saved one itself. If it did, the handoff you write now replaces that one, and step 7 saves it that way. There is one current handoff for a piece of work.
+
+- Note the earlier handoff's id, which is the name of its file without `.md`.
+- Write the new handoff whole, from the state as it is now. Do not copy the earlier one and add to it. A next step that is finished leaves `## Next steps`. Work that came up since takes its place among the next steps, in the order to do it.
+- Read the earlier handoff again. Carry over, word for word, each line of its `## User instructions and constraints` that still applies. Carry over each decision, dead end and open question that still applies too.
+
 ## 2. Keep only what the remaining work needs
 
 Most of what you collected does not go in. Put each line to this test: without it, would the next session do the remaining work wrong, do finished work again, or have to ask the user something they already answered? If not, leave the line out.
@@ -172,17 +178,41 @@ WORKDESK
 
 The command picks the folder and file name. Do not write the file any other way.
 
+When step 1 found an earlier handoff that this one replaces, name it with `--replaces`:
+
+```bash
+workdesk save --replaces <id> "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'
+# Fix login redirect loop
+
+## Goal
+
+...
+WORKDESK
+```
+
+- The earlier handoff is not changed and not deleted. It is kept as an earlier version.
+- It leaves `workdesk list` and the picker, so `/workdesk:pickup` offers the new one only.
+- The new handoff's page in the Workdesk app lists it under Earlier versions, `workdesk list handoff --history` prints it, and `workdesk show handoff <id>` still loads it.
+- When you are not sure that the earlier handoff is about the same work, save without `--replaces`.
+
 When the command rejects the handoff, it lists each problem. Fix exactly those and run it again.
 
 When it is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
 
 The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Handoffs/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
 
-Then tell the user the file, and that `/workdesk:pickup` in a new session loads it. When the handoff links a plan, name the plan's file too, and say that pickup loads both. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.
+Then tell the user the file, and that `/workdesk:pickup` in a new session loads it. When the handoff replaces an earlier one, say which, and that the earlier one is kept. When the handoff links a plan, name the plan's file too, and say that pickup loads both. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.
 
 ## 8. Change a saved handoff
 
-When the user asks to change a handoff that is already saved, edit its file in place and keep the layout. `workdesk list handoff` prints the files. Then check the file. The check opens its page again:
+A saved handoff records the state when it was saved. Only two changes are made in its file:
+
+- a tick, or a subtask under a next step that has work left, as `/workdesk:pickup` makes them
+- a correction the user asks for, such as a wrong path or a constraint to add
+
+When work has been done since the handoff was saved and the user asks to update it, do not add steps to it and do not rewrite its sections. Save a new handoff that replaces it: start again at step 1.
+
+For a correction, edit the file in place and keep the layout. `workdesk list handoff` prints the files. Then check the file. The check opens its page again:
 
 ```bash
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" "<file>"

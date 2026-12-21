@@ -37,7 +37,7 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 
 | Command               | What it writes or does                                                    |
 | --------------------- | ------------------------------------------------------------------------- |
-| `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It links a plan when the work needs one |
+| `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It links a plan when the work needs one, and replaces the handoff it carried on from, which is kept as an earlier version |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
 | `/workdesk:tidy`      | Brings older documents up to date, and makes and links the plan a saved handoff needs |
 | `/workdesk:log`       | A work log: what was done and what is left                                |

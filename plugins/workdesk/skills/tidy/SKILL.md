@@ -35,7 +35,7 @@ workdesk list handoff
 
 - With no arguments, look at the newest handoff only. It is the one `/workdesk:pickup` loads.
 - When the argument is an id, or part of one, look at that handoff.
-- When the argument is `all`, look at every handoff in the list, except one whose work a newer handoff in the list carries on.
+- When the argument is `all`, look at every handoff in the list, except one whose work a newer handoff in the list carries on. A handoff that a newer one replaced with `--replaces` is not in the list.
 
 Read each one you look at:
 

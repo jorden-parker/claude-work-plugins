@@ -74,11 +74,11 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first (--all: every project, --since <day>)" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first (--all: every project, --since <day>, --history: replaced ones too)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
-  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it and open its page (--no-open: only save)' },
+  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it and open its page (--replaces <id>: in place of that earlier one, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, and open its page (--no-open: only check)' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
@@ -91,12 +91,19 @@ const COMMAND_GUIDE = [
 const COMMANDS_TAKING_FILES = ['save', 'template', 'check']
 const COMMANDS_TAKING_A_KIND = ['list', 'show']
 const NO_OPEN_FLAG = '--no-open'
+const SAVE_OPTIONS = {
+  'no-open': { type: 'boolean' },
+  replaces: { type: 'string' },
+}
+const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
+  history: { type: 'boolean', purpose: 'also list the documents a newer one replaces' },
   since: { type: 'string', purpose: 'only documents saved on or after this day, YYYY-MM-DD' },
 }
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
-const LIST_USAGE = 'list takes a kind, --all for every project, and --since <YYYY-MM-DD>.\n'
+const LIST_USAGE =
+  'list takes a kind, --all for every project, --history for the documents a newer one replaces, and --since <YYYY-MM-DD>.\n'
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const DATED_ID_PATTERN = /^\d{4}-\d{2}-\d{2}-/
 const SHELLS = ['fish', 'zsh', 'bash']
@@ -223,10 +230,21 @@ const describeOpening = (commandArguments, documentFile) => {
     : `Not opened in the app: ${opened.stderr.trim() || 'the open command failed'}\nThe document is saved. Carry on without the app.\n`
 }
 
+const readOptions = (commandArguments, options, usage) => {
+  try {
+    return parseArgs({ args: commandArguments, options, allowPositionals: true })
+  } catch {
+    return exitWith(2, usage)
+  }
+}
+
 const save = (...saveArguments) => {
-  const [layoutFile] = withoutOpenFlag(saveArguments)
+  const {
+    values: { replaces },
+    positionals: [layoutFile],
+  } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE)
   const layout = readLayoutOrExit('save', layoutFile)
-  const saved = saveDocument(layout, readFileSync(0, 'utf8'))
+  const saved = saveDocument(layout, readFileSync(0, 'utf8'), replaces)
 
   if (saved.problems.length > 0) {
     exitWith(
@@ -238,7 +256,7 @@ const save = (...saveArguments) => {
   }
 
   process.stdout.write(
-    `Saved ${layout.kind}: ${saved.path}\nPage: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeOpening(saveArguments, saved.path)}`,
+    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeOpening(saveArguments, saved.path)}`,
   )
 }
 
@@ -304,14 +322,6 @@ const printKinds = () => {
   )
 }
 
-const readListArguments = listArguments => {
-  try {
-    return parseArgs({ args: listArguments, options: LIST_OPTIONS, allowPositionals: true })
-  } catch {
-    return exitWith(2, LIST_USAGE)
-  }
-}
-
 const show = (kind, idPart = '', ...unexpectedArguments) => {
   if (!isKind(kind) || unexpectedArguments.length > 0) {
     exitWith(2, `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest.\n`)
@@ -335,16 +345,18 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
     )
   }
 
-  const [{ path }] = matching
+  const [{ path, replacedBy }] = matching
 
-  process.stdout.write(`File: ${path}\n\n${readFileSync(path, 'utf8')}`)
+  process.stdout.write(
+    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}\n${readFileSync(path, 'utf8')}`,
+  )
 }
 
 const list = (...listArguments) => {
   const {
-    values: { all: isEveryProject = false, since },
+    values: { all: isEveryProject = false, history: isWithHistory = false, since },
     positionals: [kind, ...unexpectedArguments],
-  } = readListArguments(listArguments)
+  } = readOptions(listArguments, LIST_OPTIONS, LIST_USAGE)
 
   if (unexpectedArguments.length > 0 || (since !== undefined && !DAY_PATTERN.test(since))) {
     exitWith(2, LIST_USAGE)
@@ -355,13 +367,22 @@ const list = (...listArguments) => {
 
   const project = isEveryProject ? undefined : resolveProjectName()
   const documents = listDocuments({ kind, project }).filter(
-    document => since === undefined || (DATED_ID_PATTERN.test(document.id) && document.id >= since),
+    document =>
+      (isWithHistory || document.replacedBy === undefined) &&
+      (since === undefined || (DATED_ID_PATTERN.test(document.id) && document.id >= since)),
   )
 
   process.stdout.write(
     documents.length === 0
       ? `No documents saved${project === undefined ? '' : ` for ${project}`}${since === undefined ? '' : ` since ${since}`}.\n`
-      : documents.map(document => `${document.kind}  ${document.path}  ${document.title}\n`).join(''),
+      : documents
+          .map(
+            document =>
+              `${document.kind}  ${document.path}  ${document.title}${
+                document.replacedBy === undefined ? '' : `  (replaced by ${document.replacedBy})`
+              }\n`,
+          )
+          .join(''),
   )
 }
 

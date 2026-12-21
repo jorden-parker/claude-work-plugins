@@ -38,6 +38,8 @@ export type Section = {
   links?: Record<string, string>
 }
 
+export type VersionSummary = { id: string; title: string }
+
 export type DocumentData = {
   kind: string
   project: string
@@ -45,6 +47,8 @@ export type DocumentData = {
   path: string
   title: string
   fields: Record<string, string>
+  earlierVersions?: VersionSummary[]
+  replacedBy?: VersionSummary
   kindInfo: KindInfo
   copyAll: string
   sections: Section[]
