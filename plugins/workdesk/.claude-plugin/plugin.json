@@ -1,15 +1,20 @@
 {
   "name": "workdesk",
-  "version": "0.8.0",
-  "description": "The app the other plugins save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field, and the workdesk command that checks, saves and opens them",
+  "version": "1.0.0",
+  "description": "Write up work in fixed layouts and read it in one local web app: handoffs, work logs, plans, Shortcut ticket drafts, pull request reviews and guides, day records, goals and progress reports. Each is saved as a markdown file, with or without the app running",
   "author": {
     "name": "Jorden Parker"
   },
   "repository": "https://github.com/jorden-parker/claude-work-plugins",
   "license": "MIT",
   "keywords": [
-    "web app",
-    "documents",
-    "dashboard"
-  ]
+    "handoff",
+    "work log",
+    "plan",
+    "ticket",
+    "pull request",
+    "journal",
+    "web app"
+  ],
+  "types": "./types/index.d.ts"
 }

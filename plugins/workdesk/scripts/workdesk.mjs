@@ -76,9 +76,10 @@ const COMMAND_GUIDE = [
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
   { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first (--all: every project, --since <day>)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
+  { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
-  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, and save it' },
-  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout' },
+  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it and open its page (--no-open: only save)' },
+  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, and open its page (--no-open: only check)' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
@@ -88,6 +89,8 @@ const COMMAND_GUIDE = [
   { name: 'help', takes: '', purpose: 'print this' },
 ]
 const COMMANDS_TAKING_FILES = ['save', 'template', 'check']
+const COMMANDS_TAKING_A_KIND = ['list', 'show']
+const NO_OPEN_FLAG = '--no-open'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
   since: { type: 'string', purpose: 'only documents saved on or after this day, YYYY-MM-DD' },
@@ -122,7 +125,7 @@ const COMPLETIONS_BY_SHELL = {
     ...COMMAND_GUIDE.map(
       ({ name, purpose }) => `complete -c ${APP_NAME} -n ${fishConditionAt(1)} -a ${name} -d ${quoteForShell(purpose)}`,
     ),
-    `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['list'])} -a '(${APP_NAME} kinds 2>/dev/null)'`,
+    `complete -c ${APP_NAME} -n ${fishConditionAt(2, COMMANDS_TAKING_A_KIND)} -a '(${APP_NAME} kinds 2>/dev/null)'`,
     ...Object.entries(LIST_OPTIONS).map(
       ([optionName, { type, purpose }]) =>
         `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] list')} -l ${optionName}${
@@ -144,7 +147,7 @@ elif [[ $words[2] == list && $words[CURRENT] == -* ]]; then
   compadd -- ${LIST_FLAGS.join(' ')}
 elif (( CURRENT == 3 )); then
   case $words[2] in
-    list) compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"} ;;
+    ${COMMANDS_TAKING_A_KIND.join('|')}) compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"} ;;
     completions) compadd ${SHELLS.join(' ')} ;;
     ${COMMANDS_TAKING_FILES.join('|')}) _files ;;
   esac
@@ -164,6 +167,7 @@ fi`,
         -*) COMPREPLY=($(compgen -W ${quoteForShell(LIST_FLAGS.join(' '))} -- "$current")) ;;
         *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
       esac ;;
+    show) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
     completions) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W ${quoteForShell(SHELLS.join(' '))} -- "$current")) ;;
   esac
 }
@@ -206,7 +210,21 @@ const readLayoutOrExit = (commandName, layoutFile) => {
 
 const listProblems = problems => problems.map(problem => `- ${problem}`).join('\n')
 
-const save = layoutFile => {
+const withoutOpenFlag = commandArguments => commandArguments.filter(argument => argument !== NO_OPEN_FLAG)
+
+const describeOpening = (commandArguments, documentFile) => {
+  if (commandArguments.includes(NO_OPEN_FLAG)) {
+    return ''
+  }
+  const opened = spawnSync(process.execPath, [SCRIPT_PATH, 'open', documentFile], { encoding: 'utf8' })
+
+  return opened.status === 0
+    ? ''
+    : `Not opened in the app: ${opened.stderr.trim() || 'the open command failed'}\nThe document is saved. Carry on without the app.\n`
+}
+
+const save = (...saveArguments) => {
+  const [layoutFile] = withoutOpenFlag(saveArguments)
   const layout = readLayoutOrExit('save', layoutFile)
   const saved = saveDocument(layout, readFileSync(0, 'utf8'))
 
@@ -220,7 +238,7 @@ const save = layoutFile => {
   }
 
   process.stdout.write(
-    `Saved ${layout.kind}: ${saved.path}\nPage: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n`,
+    `Saved ${layout.kind}: ${saved.path}\nPage: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeOpening(saveArguments, saved.path)}`,
   )
 }
 
@@ -228,7 +246,8 @@ const printTemplate = layoutFile => {
   process.stdout.write(renderTemplate(readLayoutOrExit('template', layoutFile)))
 }
 
-const check = (layoutFile, documentFile) => {
+const check = (...checkArguments) => {
+  const [layoutFile, documentFile] = withoutOpenFlag(checkArguments)
   const layout = readLayoutOrExit('check', layoutFile)
 
   if (documentFile === undefined || !existsSync(documentFile)) {
@@ -243,23 +262,21 @@ const check = (layoutFile, documentFile) => {
       `${documentFile} does not follow the ${layout.kind} layout. Fix these in the file:\n${listProblems(problems)}\n`,
     )
   }
-  process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n`)
+  process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeOpening(checkArguments, documentFile)}`)
 }
 
 const listFilesIn = (folderDir, isWanted = () => true) =>
   existsSync(folderDir) ? readdirSync(folderDir).filter(isWanted).map(name => join(folderDir, name)) : []
 
-const newestVersionDir = pluginDir =>
-  listFilesIn(pluginDir).sort((older, newer) => older.localeCompare(newer, undefined, { numeric: true })).at(-1)
+const HANDOFF_KIND = 'handoff'
 
-const findShippedLayouts = () =>
-  (IS_PLUGIN_CACHE_COPY
-    ? listFilesIn(dirname(INSTALLED_VERSIONS_DIR)).flatMap(pluginDir => newestVersionDir(pluginDir) ?? [])
-    : listFilesIn(dirname(PLUGIN_DIR))
-  ).flatMap(pluginDir => listFilesIn(join(pluginDir, 'layouts'), name => name.endsWith('.json')))
+const findLayoutsToTidy = () =>
+  listFilesIn(join(PLUGIN_DIR, 'layouts'), name => name.endsWith('.json'))
+    .map(readLayout)
+    .filter(layout => layout.kind !== HANDOFF_KIND)
 
 const tidy = () => {
-  const results = findShippedLayouts().flatMap(layoutFile => tidyDocuments(readLayout(layoutFile)))
+  const results = findLayoutsToTidy().flatMap(tidyDocuments)
   const changed = results.filter(result => result.isChanged)
   const broken = results.filter(result => result.problems.length > 0)
 
@@ -293,6 +310,34 @@ const readListArguments = listArguments => {
   } catch {
     return exitWith(2, LIST_USAGE)
   }
+}
+
+const show = (kind, idPart = '', ...unexpectedArguments) => {
+  if (!isKind(kind) || unexpectedArguments.length > 0) {
+    exitWith(2, `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest.\n`)
+  }
+
+  const project = resolveProjectName()
+  const documents = listDocuments({ kind, project })
+  const namedExactly = documents.filter(document => document.id === idPart)
+  const matching = idPart === '' ? documents.slice(0, 1) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart))
+
+  if (documents.length === 0) {
+    exitWith(1, `No ${kind} is saved for ${project}.\n`)
+  }
+  if (matching.length === 0) {
+    exitWith(1, `No ${kind} of ${project} has an id containing ${idPart}. The list command prints the files.\n`)
+  }
+  if (matching.length > 1) {
+    exitWith(
+      1,
+      `${idPart} matches ${matching.length} ${kind}s. Give more of the id:\n${matching.map(document => `  ${document.id}\n`).join('')}`,
+    )
+  }
+
+  const [{ path }] = matching
+
+  process.stdout.write(`File: ${path}\n\n${readFileSync(path, 'utf8')}`)
 }
 
 const list = (...listArguments) => {
@@ -761,6 +806,7 @@ const COMMANDS = {
   check,
   list,
   kinds: printKinds,
+  show,
   tidy,
   serve,
   open,

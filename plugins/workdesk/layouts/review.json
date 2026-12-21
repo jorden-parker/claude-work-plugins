@@ -1,0 +1,39 @@
+{
+  "kind": "review",
+  "label": "Review",
+  "pluralLabel": "Reviews",
+  "tone": "amber",
+  "command": "/workdesk:review",
+  "commandPurpose": "drafts a pull request review in Conventional Comments",
+  "attributesLabel": "Review fields",
+  "notice": "Draft only. Nothing has been posted to the pull request.",
+  "titleGuidance": "<Review of #, then the pull request's number and title>",
+  "sections": [
+    {
+      "name": "Pull request",
+      "guidance": "<The pull request's URL, or the branch compared with its base when there is no pull request.>",
+      "isAttribute": true
+    },
+    {
+      "name": "Verdict",
+      "guidance": "<approve, comment or request changes.>",
+      "isAttribute": true,
+      "allowed": {
+        "pattern": "approve|comment|request changes",
+        "description": "approve, comment or request changes"
+      }
+    },
+    {
+      "name": "Summary",
+      "guidance": "<The review's top comment, as it will be pasted into GitHub: what the change does, what was checked and the reason for the verdict.>"
+    },
+    {
+      "name": "Comments",
+      "guidance": "<One ### heading for each comment, naming the place as `path:line`, then the comment in Conventional Comments form: **label (decorations):** subject, then the discussion.>"
+    },
+    {
+      "name": "Not checked",
+      "guidance": "<Bullets: what this review did not look at or run.>"
+    }
+  ]
+}

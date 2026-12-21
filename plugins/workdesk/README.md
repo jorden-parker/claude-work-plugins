@@ -1,18 +1,8 @@
 # workdesk
 
-The app the other plugins save into. It is a web app on this computer that shows every handoff, work log, plan and ticket draft in one place, with a Copy button on every section and every field. It also provides the `workdesk` command, which checks, saves and opens those documents.
+One plugin for writing up work and reading it back. Claude writes each document in a fixed layout and saves it as a markdown file. A web app on this computer shows them all in one place, with a Copy button on every section and checklists you can tick.
 
-Workdesk shows documents. Other plugins write them:
-
-| Plugin                   | Writes                 |
-| ------------------------ | ---------------------- |
-| [handoff](../handoff/)   | Handoffs               |
-| [work-log](../work-log/) | Work logs and plans    |
-| [ticket](../ticket/)     | Shortcut ticket drafts |
-| [pr-review](../pr-review/) | Pull request reviews and guides |
-| [journal](../journal/)   | Day records, goals and progress reports |
-
-When one of them saves or changes a document, Claude opens it in Workdesk in the browser.
+Saving never needs the web app. A document is saved first, and the app is only where you read it. When the app cannot be opened, Claude says so in one line and carries on.
 
 ## Install
 
@@ -20,9 +10,92 @@ When one of them saves or changes a document, Claude opens it in Workdesk in the
 /plugin install workdesk --marketplace jorden-parker/claude-work-plugins
 ```
 
-Installing `work-log` or `ticket` installs it too. It needs Node 18 or later and `git`. The web app has no dependencies to install.
+It needs Node 18 or later and `git`. The web app has no dependencies to install.
 
-## Run it yourself, without Claude
+## Commands
+
+| Command                        | What it does                                                                                   |
+| ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work                         |
+| `/workdesk:pickup`             | Load this project's newest handoff, check it against the repository, and continue              |
+| `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest, or the one whose id contains `[id]`             |
+| `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
+| `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
+| `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
+| `/workdesk:review [pr]`        | Draft a pull request review in [Conventional Comments](https://conventionalcomments.org/). Nothing is posted |
+| `/workdesk:pr-guide [pr]`      | Explain a pull request and the order to read it in. Nothing is posted                          |
+| `/workdesk:day [day] [what else you did]` | Record a day's work from the evidence, filed under your goals                       |
+| `/workdesk:goals [goals]`      | Save or show the goals that day records are filed under                                        |
+| `/workdesk:progress [period]`  | Sum up the day records by goal, for a performance review                                       |
+
+- Each command that writes a document saves it and opens its page in the web app.
+- Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.
+- `[pr]` is a number, a URL or a branch. With none, it is the current branch's pull request.
+- The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals` and `progress`. Each command is named after the kind it writes.
+
+### The picker
+
+`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more. `/workdesk:pickup plan` does the same for plans, and so on for every kind. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels.
+
+- With one document of the kind, it loads that one.
+- `/workdesk:pickup <kind> list` prints the documents instead.
+- The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document is loaded.
+
+A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Any other kind is loaded as reference.
+
+### Referring to a saved document
+
+Type `#` in a message and the typeahead lists this project's saved documents of every kind, newest first. Taking a row writes `#<kind>:<id>`, for example `#plan:2026-12-21-112315-gateway-plan`, and Claude reads that document beside your message.
+
+- `#pl` narrows the list to plans. `#handoff:cache` narrows it to the handoffs whose id contains `cache`.
+- A row writes the whole id, so the reference names one document. Typed by hand, part of an id is enough when only one document has it: `#plan:gateway`. When several have it, nothing is loaded and Claude tells you which ids matched.
+- A reference is for reading. Claude answers from the document and does not continue its work. To continue it, use `/workdesk:pickup`.
+- Several references in one message each load. A `#` word whose first part is not a kind with saved documents, such as `#red:500`, is left alone.
+- Like the picker, references need a Claude Code version that loads hooks modules.
+
+### When something is not working
+
+| What is wrong                                   | What happens                                                                                      |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| The web app cannot start, or its port is taken  | The document is saved. The command says `Not opened in the app:` and why, and Claude carries on   |
+| The `workdesk` command cannot run at all        | Claude writes the file itself into the kind's folder, and says it was saved without the layout check |
+| The picker cannot be shown                      | `/workdesk:pickup` loads the newest document                                                      |
+
+A file Claude wrote itself still shows in the web app, and `workdesk check <layout> <file>` checks it later.
+
+## What each document records
+
+| Kind       | Sections                                                                                                   |
+| ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `handoff`  | Goal, Current state, Done, Next steps (a checklist), User instructions and constraints, Decisions and dead ends, Files, commands and checks, Open questions |
+| `log`      | Summary, Done, To do (a checklist), Decisions, Blockers and open questions, References                     |
+| `plan`     | Goal, Background, Scope, Approach, Steps (a checklist), Risks, Checks, Open questions                      |
+| `ticket`   | One section for each field of a Shortcut story, from Story type to External links. Tasks is a checklist    |
+| `review`   | Pull request, Verdict (`approve`, `comment` or `request changes`), Summary, Comments, Not checked          |
+| `pr-guide` | Pull request, In short, Reading order (a checklist), Walkthrough, How to try it, Where to look closely     |
+| `day`      | Summary, Work by goal, Other work, Not checked                                                             |
+| `goals`    | Period, Goals                                                                                              |
+| `progress` | Period, Summary, By goal, Other work, Before the review (a checklist), Sources                             |
+
+A section with nothing to record holds the line `None.` The file `layouts/<kind>.json` holds the layout of each kind, and `workdesk template layouts/<kind>.json` prints it.
+
+- **A handoff** is a briefing for the remaining work, not a record of the session. It leaves out what the next session is given anyway, such as `CLAUDE.md`, the code and `git log`.
+- **A ticket draft** fills in a team, an epic, a person or a label only when you named it. Claude never looks anything up in Shortcut.
+- **A review or a guide** is read with `gh pr view` and `gh pr diff`, or `git diff` without a pull request.
+
+### The journal: goals, days and progress
+
+1. Once per review period, run `/workdesk:goals` and paste your goals.
+2. At the end of each day, run `/workdesk:day`, and answer its one question: what did you do that left no trace?
+3. Before a review, run `/workdesk:progress`.
+
+`/workdesk:day` reads, for the one day: every document saved in Workdesk that day in every project, your commits, your pull requests and reviews on GitHub through `gh`, the session it runs in, and what you tell it. It saves the record from the evidence first and asks its question afterwards. Running it again for the same day adds to that day's record.
+
+- It does not read your calendar, chat or tickets. Tell it about those.
+- A day record's title must start with its day, such as `2026-12-16: …`. That is how a day's record is found again.
+- A goal keeps one name for the whole period, because days are filed under it. The newest goals document is the one in use.
+
+## Run the web app yourself
 
 1. Once on each computer, in Claude Code, run `! workdesk install`.
 2. Open a new terminal and run `workdesk`.
@@ -34,6 +107,7 @@ Installing `work-log` or `ticket` installs it too. It needs Node 18 or later and
 | `workdesk stop`      | Stop the web app that `workdesk` started                              |
 | `workdesk list`      | List the documents of the project you are in, newest first            |
 | `workdesk list --all` | List the documents of every project                                  |
+| `workdesk show <kind>` | Print the newest document of a kind in the project you are in       |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout  |
 | `workdesk update`    | Update the plugin through Claude Code, install the command again, and restart the web app if it is running |
 | `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
@@ -54,9 +128,9 @@ Installing `work-log` or `ticket` installs it too. It needs Node 18 or later and
 - `install` refuses to replace a `workdesk` command that is not this one, and `uninstall` leaves such a command alone.
 - `XDG_CONFIG_HOME` and `XDG_DATA_HOME` move the completion files when they are set.
 
-## In Claude Code
+Inside Claude Code the `workdesk` command needs no install: the plugin's `bin/` folder is on the path of the shell Claude runs commands in, so `! workdesk` works there too.
 
-Workdesk has no slash command. Claude opens a document in it after writing or editing one. Inside Claude Code the `workdesk` command needs no install: the plugin's `bin/` folder is on the path of the shell Claude runs commands in, so `! workdesk` works there too.
+To have Claude Code update the plugin by itself, run `/plugin`, open **Marketplaces**, pick `claude-work-plugins`, and turn on auto-update.
 
 ## The web app
 
@@ -64,7 +138,7 @@ Workdesk has no slash command. Claude opens a document in it after writing or ed
 http://127.0.0.1:4747/
 ```
 
-- **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind (handoffs, work logs, plans, tickets and any kind another plugin adds) and by project.
+- **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind and by project.
 - **A document page** shows the title, when it was saved, the branch and commit, the file, and each section. Every section has a Copy button that copies it as the markdown it was written in. `Copy all` copies the whole document.
 - **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. Indented `- [ ]` subtasks under an item are boxes too, and count towards the progress. When a tick cannot be saved, the box goes back and the page says why.
 - **Text size** is set with the A↓ and A↑ buttons at the top right, from 80% to 200% in steps of 10%. The page remembers it for the next visit, and the reset button puts it back to 100%.
@@ -84,38 +158,6 @@ It is local and changes only checkboxes:
 
 After the plugin updates, `workdesk` replaces a web app left running by the older version.
 
-## Giving a plugin a place on Workdesk
-
-A plugin gets a place in the web app in one of two ways.
-
-**Let Workdesk check and save the document.** This is what `work-log`, `ticket` and `pr-review` do, and such a plugin needs no code:
-
-1. Add `"dependencies": ["workdesk"]` to the plugin's `plugin.json`.
-2. Add a layout file, `layouts/<kind>.json`.
-3. In the skill, pipe the document to `workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json"`, then run `workdesk open "<file>"` with the file it printed. After editing a saved file, run `workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json" "<file>"` and open it again.
-
-A layout file:
-
-| Field                                  | What it is                                                                                           |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `kind`                                 | The folder the documents are saved in and the name in page addresses: letters, digits, `.`, `_`, `-` |
-| `label`, `pluralLabel`                 | What the web app calls one document and many                                                         |
-| `titleGuidance`                        | The placeholder for the title line of the template                                                   |
-| `sections`                             | The sections in order, each with a `name` and the `guidance` shown in the template                   |
-| `tone` (optional)                      | The colour of the kind's dot: `amber`, `blue`, `violet` or `red`                                     |
-| `command`, `commandPurpose` (optional) | The slash command that writes this kind, shown where a list is empty                                 |
-| `titleLabel` (optional)                | What the title is called on its Copy button. The default is `title`                                  |
-| `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
-| `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |
-
-A section can also set `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
-
-`save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw them when the plugin that wrote them is not installed.
-
-**Or save the files yourself.** Any folder of markdown files at `~/Documents/Workdesk/<Folder>/<project>/<name>.md` appears in the web app under the folder's name. Its address uses the name in lower case with dashes, so `Release Notes` is `release-notes`. A file's first `# ` line is its title and each `## ` heading is a section with a Copy button. Name files `<YYYY-MM-DD>-<HHMMSS>-<slug>.md` to have them sorted and grouped by day. Handoffs are saved by the handoff plugin into `Handoffs`, which Workdesk reads as the kind `handoff`.
-
-A plugin that saves no documents, such as plugin-sync, has no page.
-
 ## Where documents are saved
 
 ```
@@ -123,23 +165,23 @@ A plugin that saves no documents, such as plugin-sync, has no page.
 ~/Documents/Workdesk/<Folder>/layout.json
 ```
 
-- `<Folder>` is the layout's `pluralLabel` in title case, such as `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides` and `Handoffs`. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
-- The folder is outside `~/.claude`, so resetting Claude Code keeps every document.
-
-- `<project>` is chosen the way the handoff plugin chooses it, so a project's handoffs, logs, plans and tickets share one name: the repository's main folder, also from a worktree, or the current folder outside a repository.
+- `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals` or `Progress Reports`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
+- `<project>` is the name of the repository's main folder. A worktree files under its repository, and a bare repository kept in a hidden folder, such as `~/src/acme-api/.bare`, files under the folder that holds it. Outside a repository it is the name of the current folder.
 - `save` adds front matter to each file: the title, project, branch, commit, time and folder.
+- The folder is outside `~/.claude`, so resetting Claude Code keeps every document.
 - Documents are never written inside a repository.
 - To delete a document, delete its file.
-- Versions before 0.4.0 saved into `~/.claude/workdesk/<kind>` and `~/.claude/handoffs`. Move those folders into `~/Documents/Workdesk`, naming them as above, to keep seeing them. Version 0.1.0 saved into `logs`, `plans` and `tickets`; move their project folders into `Work Logs`, `Plans` and `Tickets`.
+- Day records, goals and progress reports are filed under the project the command was run from, and are found from every project.
+- Versions before 0.4.0 saved into `~/.claude/workdesk/<kind>` and `~/.claude/handoffs`. Move those folders into `~/Documents/Workdesk`, naming them as above, to keep seeing them.
 
 ## Settings
 
-| Environment variable  | What it changes                                            | Default                               |
-| --------------------- | ---------------------------------------------------------- | ------------------------------------- |
-| `CLAUDE_WORKDESK_DIR` | Where documents are saved                                  | `~/Documents/Workdesk`                |
-| `CLAUDE_HANDOFFS_DIR` | Where the web app reads handoffs, as in the handoff plugin | `<CLAUDE_WORKDESK_DIR>/Handoffs`      |
-| `WORKDESK_PORT`       | The port the web app listens on                            | `4747`                                |
-| `WORKDESK_BROWSER`    | The command that opens an address in the browser           | `open` on macOS, `xdg-open` elsewhere |
+| Environment variable  | What it changes                                  | Default                               |
+| --------------------- | ------------------------------------------------ | ------------------------------------- |
+| `CLAUDE_WORKDESK_DIR` | Where documents are saved                        | `~/Documents/Workdesk`                |
+| `CLAUDE_HANDOFFS_DIR` | Where handoffs are saved                         | `<CLAUDE_WORKDESK_DIR>/Handoffs`      |
+| `WORKDESK_PORT`       | The port the web app listens on                  | `4747`                                |
+| `WORKDESK_BROWSER`    | The command that opens an address in the browser | `open` on macOS, `xdg-open` elsewhere |
 
 ## What save and check reject
 
@@ -150,7 +192,7 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - Text between the title and the first section, or a second `#` title line
 - An empty section: a section with nothing to record must hold the single line `None.`
 - `None.` written as a bullet, or beside other content
-- A section the layout marks as a checklist, such as `## To do` in a work log, `## Steps` in a plan, `## Reading order` in a PR guide or `## Tasks` in a ticket, with an item not written `- [ ] `
+- A section the layout marks as a checklist, such as `## Next steps` in a handoff, `## To do` in a work log, `## Steps` in a plan, `## Reading order` in a PR guide or `## Tasks` in a ticket, with an item not written `- [ ] `
 - A section the layout marks as numbered that is not a numbered list starting with `1.`
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
 - A placeholder from the template left in place
@@ -166,9 +208,10 @@ workdesk serve
 workdesk stop
 workdesk list [kind] [--all] [--since <YYYY-MM-DD>]
 workdesk kinds
+workdesk show <kind> [id]
 workdesk template <layout>
-workdesk save <layout> < document.md
-workdesk check <layout> <file>
+workdesk save [--no-open] <layout> < document.md
+workdesk check [--no-open] <layout> <file>
 workdesk tidy
 workdesk install
 workdesk update
@@ -178,11 +221,61 @@ workdesk version
 workdesk help
 ```
 
-- `list` prints one line per document: its kind, its file and its title. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A kind has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
+- `save` and `check` open the document's page when they succeed. When the page cannot be opened they still succeed, and say `Not opened in the app:` and why. `--no-open` leaves the app alone.
+- `list` prints one line per document: its kind, its file and its title. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
+- `show` prints the file of this project's newest document of a kind, then its text. With part of an id it prints that one, and it lists the matches when there are several.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version.
-- `tidy` reads the layout files of the plugins installed beside Workdesk (the newest version of each), and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items, and in any section turns a `-`, `*` or `+` bullet nested under a `- [ ]` item into a `- [ ]` subtask. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
+- `tidy` reads the plugin's layout files, and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items, and in any section turns a `-`, `*` or `+` bullet nested under a `- [ ]` item into a `- [ ]` subtask. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
 - From a checkout, the same commands are `plugins/workdesk/bin/workdesk <command>`.
+
+## Adding a kind of document
+
+Inside this plugin, a kind is two files: `layouts/<kind>.json` and `skills/<kind>/SKILL.md`. The skill pipes the document to `workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json"`, and after editing a saved file runs `workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json" "<file>"`. The tests check that each skill shows the layout it saves with.
+
+Another plugin can save through Workdesk the same way: it lists `"dependencies": ["workdesk"]` in its `plugin.json` and ships its own layout file.
+
+A layout file:
+
+| Field                                  | What it is                                                                                           |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `kind`                                 | The name in page addresses and commands: letters, digits, `.`, `_`, `-`                              |
+| `label`, `pluralLabel`                 | What the web app calls one document and many. The folder is named after `pluralLabel`                |
+| `titleGuidance`                        | The placeholder for the title line of the template                                                   |
+| `sections`                             | The sections in order, each with a `name` and the `guidance` shown in the template                   |
+| `tone` (optional)                      | The colour of the kind's dot: `amber`, `blue`, `violet` or `red`                                     |
+| `command`, `commandPurpose` (optional) | The slash command that writes this kind, shown where a list is empty                                 |
+| `titleLabel` (optional)                | What the title is called on its Copy button. The default is `title`                                  |
+| `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
+| `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |
+
+A section can also set `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
+
+`save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw documents whose layout came from another plugin.
+
+Any folder of markdown files at `~/Documents/Workdesk/<Folder>/<project>/<name>.md` also appears in the web app under the folder's name, with no layout at all. Its address uses the name in lower case with dashes, so `Release Notes` is `release-notes`. A file's first `# ` line is its title and each `## ` heading is a section with a Copy button. Name files `<YYYY-MM-DD>-<HHMMSS>-<slug>.md` to have them sorted and grouped by day.
+
+## Moving from the separate plugins
+
+Until version 1.0.0 these commands lived in five more plugins. The documents and their folders are unchanged.
+
+| Before                | Now                    |
+| --------------------- | ---------------------- |
+| `/handoff:save`       | `/workdesk:handoff`    |
+| `/handoff:pickup`     | `/workdesk:pickup`     |
+| `/work-log:log`       | `/workdesk:log`        |
+| `/work-log:plan`      | `/workdesk:plan`       |
+| `/ticket:draft`       | `/workdesk:ticket`     |
+| `/pr-review:draft`    | `/workdesk:review`     |
+| `/pr-review:guide`    | `/workdesk:pr-guide`   |
+| `/journal:day`        | `/workdesk:day`        |
+| `/journal:goals`      | `/workdesk:goals`      |
+| `/journal:progress`   | `/workdesk:progress`   |
+
+- The one-line installer in the [repository's README](../../README.md) removes the old plugins. By hand, run `claude plugin uninstall <name>@claude-work-plugins` for `handoff`, `work-log`, `ticket`, `pr-review` and `journal`.
+- `#handoff:<id>` references still work, and every other kind now has them too: `#plan:<id>`, `#log:<id>` and so on.
+- `/handoff:pickup doctor` is gone.
+- Handoffs are now saved by the `workdesk` command, which needs Node. Their front matter no longer has the `worktree` and `uncommitted_changes` lines: `cwd` names the worktree's folder, and the Current state section says what is uncommitted.
 
 ## Limits
 
@@ -191,14 +284,17 @@ workdesk help
 - `open` knows how to start a browser on macOS and Linux. Elsewhere, set `WORKDESK_BROWSER`.
 - A web app left running keeps the server code it started with. After changing `scripts/` in a checkout, run `workdesk stop` and open it again. A rebuilt `web/` shows on the next reload.
 - The zsh completions are checked for syntax only, not by completing in a real zsh.
+- GitHub is read through `gh`. When `gh` is missing or not signed in, a day record says so under Not checked.
+- A progress report over a long period reads every day record in it, so it takes a while.
 
 ## Tests
 
 ```
 node --test tests/workdesk.test.mjs
+claude plugin test .
 ```
 
-They cover the command, the server and its JSON API, ticking, and the layouts and skills of `work-log`, `ticket`, `pr-review` and `journal`.
+The first covers the command, the server and its JSON API, ticking, every layout, and that each skill shows the layout it saves with. The second covers the picker and the `#` references in `hooks/register.tsx`.
 
 ## Changing the web app
 
@@ -216,4 +312,6 @@ npm run build
 - The routes are in `app/src/app`: `/` is the list and `/doc` is a document. A static export cannot have a route for each document, so the document is named in the query.
 - Pages fetch `/api` in the browser with SWR (`app/src/lib/api.ts`). Nothing can run on a server: no Server Actions, Route Handlers or `next/image` optimisation.
 - Page transitions are React `<ViewTransition>`s (`app/src/components/page-transition.tsx`) with their CSS in `app/src/app/globals.css`.
+- The stylesheet takes class names from `app/src` only (`source("..")` in `app/src/app/globals.css`). Without it, words in the skills, such as `block`, become CSS classes and change the built files.
+- The app's tests are named `*.spec.tsx`. `claude plugin test` runs every `*.test.tsx` in the plugin as a hooks module test, so that name is kept for `hooks/` only.
 - The server serves only `.html`, `.js`, `.css`, `.txt`, `.svg` and `.woff2` files from `web/`. A build that adds another type needs it added to `WEB_FILE_CONTENT_TYPES` in `scripts/workdesk.mjs`; the server tests fetch every built file.

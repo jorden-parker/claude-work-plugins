@@ -6,39 +6,14 @@
   },
   "plugins": [
     {
-      "name": "handoff",
-      "source": "./plugins/handoff",
-      "description": "Hand work off between sessions: /handoff:save writes a handoff in one fixed layout to one fixed place, and /handoff:pickup loads it in a new session. A saved handoff opens in the Workdesk app when that plugin is installed"
+      "name": "workdesk",
+      "source": "./plugins/workdesk",
+      "description": "Write up work in fixed layouts and read it in one local web app: /workdesk:handoff, /workdesk:pickup, /workdesk:log, /workdesk:plan, /workdesk:ticket, /workdesk:review, /workdesk:pr-guide, /workdesk:day, /workdesk:goals and /workdesk:progress. Each document is saved as a markdown file, with or without the app running"
     },
     {
       "name": "plugin-sync",
       "source": "./plugins/plugin-sync",
       "description": "Bring a machine up to date in one step: /plugin-sync:update updates every marketplace, then every installed plugin"
-    },
-    {
-      "name": "workdesk",
-      "source": "./plugins/workdesk",
-      "description": "The app the other plugins save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field, and the workdesk command that checks, saves and opens them"
-    },
-    {
-      "name": "work-log",
-      "source": "./plugins/work-log",
-      "description": "Write up work in fixed layouts: /work-log:log records what was done and what is left, /work-log:plan lays out a piece of work, and each opens in the Workdesk app when it is saved"
-    },
-    {
-      "name": "ticket",
-      "source": "./plugins/ticket",
-      "description": "Draft Shortcut tickets without creating them: /ticket:draft saves every story field and opens the draft in the Workdesk app, where each field has a Copy button"
-    },
-    {
-      "name": "pr-review",
-      "source": "./plugins/pr-review",
-      "description": "Review pull requests without posting anything: /pr-review:draft drafts a review in Conventional Comments, /pr-review:guide explains the pull request and the order to read it in, and each opens in the Workdesk app"
-    },
-    {
-      "name": "journal",
-      "source": "./plugins/journal",
-      "description": "Keep a record of your work for performance reviews: /journal:day records a day's work from evidence and what you add, filed under your goals, /journal:goals saves the goals, /journal:progress sums up a period by goal, and each opens in the Workdesk app"
     }
   ]
 }

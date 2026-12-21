@@ -1,0 +1,27 @@
+{
+  "kind": "day",
+  "label": "Day record",
+  "pluralLabel": "Day records",
+  "tone": "blue",
+  "command": "/workdesk:day",
+  "commandPurpose": "records a day's work under your goals",
+  "titleGuidance": "<The day written YYYY-MM-DD, a colon, then the day's main result in a few words>",
+  "sections": [
+    {
+      "name": "Summary",
+      "guidance": "<One to three sentences, the result that mattered most first.>"
+    },
+    {
+      "name": "Work by goal",
+      "guidance": "<One ### heading for each goal worked on, named exactly as in the goals document. Under it, bullets: each piece of work written as its result, ending with its evidence (the commit, the pull request or the saved document) or the words (from you).>"
+    },
+    {
+      "name": "Other work",
+      "guidance": "<Bullets: each piece of work that serves no goal, such as a review, support or a meeting, ending with its evidence or the words (from you).>"
+    },
+    {
+      "name": "Not checked",
+      "guidance": "<Bullets: each source of evidence that could not be read, and why.>"
+    }
+  ]
+}

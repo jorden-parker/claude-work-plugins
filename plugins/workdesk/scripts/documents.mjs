@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const NOTHING_TO_RECORD = 'None.'
 const LAYOUT_FILE_NAME = 'layout.json'
@@ -27,13 +28,11 @@ const ONLY_DOTS_PATTERN = /^\.+$/
 
 const workdeskRootDir = () => process.env.CLAUDE_WORKDESK_DIR || join(homedir(), 'Documents', 'Workdesk')
 
+const HANDOFF_LAYOUT_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'layouts', 'handoff.json')
+
 const BUILT_IN_KINDS = {
   handoff: {
-    label: 'Handoff',
-    pluralLabel: 'Handoffs',
-    tone: 'amber',
-    command: '/handoff:save',
-    commandPurpose: 'saves a handoff of the session',
+    ...JSON.parse(readFileSync(HANDOFF_LAYOUT_FILE, 'utf8')),
     rootDir: () => process.env.CLAUDE_HANDOFFS_DIR || join(workdeskRootDir(), 'Handoffs'),
   },
 }
@@ -55,7 +54,6 @@ export const readLayout = layoutPath => {
     isFilledText(layout?.kind) &&
     isSafeName(layout.kind) &&
     !layout.kind.startsWith('.') &&
-    !Object.hasOwn(BUILT_IN_KINDS, layout.kind) &&
     [layout.label, layout.pluralLabel, layout.titleGuidance].every(isFilledText) &&
     [layout.tone, layout.command, layout.commandPurpose, layout.titleLabel, layout.attributesLabel, layout.notice].every(
       isTextOrAbsent,
@@ -131,9 +129,7 @@ const folderNameOf = layout => {
   return KIND_FOLDER_NAME_PATTERN.test(words) && !ONLY_DOTS_PATTERN.test(words) ? words : layout.kind
 }
 
-const kindDirFor = layout =>
-  describeKindFolders().find(({ kind }) => kind === layout.kind)?.details.rootDir() ??
-  join(workdeskRootDir(), folderNameOf(layout))
+const kindDirFor = layout => allKinds()[layout.kind]?.rootDir() ?? join(workdeskRootDir(), folderNameOf(layout))
 
 export const isKind = (name, kinds = allKinds()) => Object.hasOwn(kinds, name ?? '')
 

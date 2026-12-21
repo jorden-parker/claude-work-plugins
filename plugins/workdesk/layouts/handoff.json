@@ -1,0 +1,44 @@
+{
+  "kind": "handoff",
+  "label": "Handoff",
+  "pluralLabel": "Handoffs",
+  "tone": "amber",
+  "command": "/workdesk:handoff",
+  "commandPurpose": "saves a handoff of the session",
+  "titleGuidance": "<Short title naming the work>",
+  "sections": [
+    {
+      "name": "Goal",
+      "guidance": "<The user's request in their own words and what done looks like, in two or three sentences.>"
+    },
+    {
+      "name": "Current state",
+      "guidance": "<Bullets: whether it builds and the checks pass, what was in flight at the stop, what is uncommitted.>"
+    },
+    {
+      "name": "Done",
+      "guidance": "<Bullets: only the finished items a next step builds on or could repeat, one line each, with the check that proved it or the words not verified.>"
+    },
+    {
+      "name": "Next steps",
+      "guidance": "<Checklist in order, each item written - [ ] step. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>",
+      "isChecklist": true
+    },
+    {
+      "name": "User instructions and constraints",
+      "guidance": "<Bullets: the user's corrections, preferences and standing rules that still apply to the remaining work, quoted word for word.>"
+    },
+    {
+      "name": "Decisions and dead ends",
+      "guidance": "<Bullets: each choice the next session could reopen, with its reason and who made it, and each dropped approach it could retry, with what went wrong.>"
+    },
+    {
+      "name": "Files, commands and checks",
+      "guidance": "<Bullets: each file a next step opens or changes with its role, and each command that builds, runs or tests the work, exactly as run, with the result to expect.>"
+    },
+    {
+      "name": "Open questions",
+      "guidance": "<Bullets: what is blocked on the user, and each assumption made in place of an answer.>"
+    }
+  ]
+}

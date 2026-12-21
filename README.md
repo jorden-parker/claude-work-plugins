@@ -1,21 +1,8 @@
 # claude-work-plugins
 
-Claude Code plugins and skills for work.
+Claude Code plugins for work.
 
 ## Install
-
-Install a plugin in one step, on Claude Code 2.1.275 or later:
-
-```
-/plugin install handoff --marketplace jorden-parker/claude-work-plugins
-```
-
-On an older version, add the marketplace first:
-
-```
-/plugin marketplace add jorden-parker/claude-work-plugins
-/plugin install handoff@claude-work-plugins
-```
 
 To set up a whole machine in one line, with the `workdesk` command on your PATH (zsh, bash or fish):
 
@@ -23,62 +10,79 @@ To set up a whole machine in one line, with the `workdesk` command on your PATH 
 curl -fsSL https://raw.githubusercontent.com/jorden-parker/claude-work-plugins/main/install.sh | sh
 ```
 
-It installs `workdesk`, `pr-review`, `work-log`, `ticket`, `handoff` and `journal`, or only the plugins you name after `sh -s --`. Run it again to update.
+It installs the `workdesk` plugin and its command. Run it again to update. It stops a web app that is running, so the next `workdesk` starts the new version. It also removes the five plugins that `workdesk` replaced in version 1.0.0: `handoff`, `work-log`, `ticket`, `pr-review` and `journal`.
 
-To bring every marketplace and plugin up to date on a machine, install `plugin-sync` the same way and run `/plugin-sync:update`.
+To install the plugin alone, on Claude Code 2.1.275 or later:
+
+```
+/plugin install workdesk --marketplace jorden-parker/claude-work-plugins
+```
+
+On an older version, add the marketplace first:
+
+```
+/plugin marketplace add jorden-parker/claude-work-plugins
+/plugin install workdesk@claude-work-plugins
+```
+
+To have Claude Code update the plugins by itself, run `/plugin`, open **Marketplaces**, pick `claude-work-plugins`, and turn on auto-update.
 
 ## Plugins
 
 | Plugin                       | What it does                                                                                                                              |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| [handoff](plugins/handoff/) | Hand work off between sessions: `/handoff:save` writes a handoff in one fixed layout to one fixed place, and `/handoff:pickup` loads it |
+| [workdesk](plugins/workdesk/) | Writes up work in fixed layouts and shows it in one local web app, with a Copy button on every field and checklists that can be ticked. Run the app with `workdesk` in a terminal |
 | [plugin-sync](plugins/plugin-sync/) | `/plugin-sync:update` updates every marketplace, then every installed plugin |
-| [workdesk](plugins/workdesk/) | The app the others save into: a local web app that shows every handoff, work log, plan and ticket draft with a Copy button on every field, where checklist boxes can be ticked. Run it with `workdesk` in a terminal |
-| [work-log](plugins/work-log/) | `/work-log:log` records what was done and what is left, and `/work-log:plan` lays out a piece of work. Each opens in Workdesk when it is saved |
-| [pr-review](plugins/pr-review/) | `/pr-review:guide` explains a pull request and the order to read it in, and `/pr-review:draft` drafts a review in Conventional Comments. Nothing is posted; each opens in Workdesk |
-| [ticket](plugins/ticket/) | `/ticket:draft` drafts a Shortcut ticket without creating it, and opens it in Workdesk, where every field has a Copy button |
-| [journal](plugins/journal/) | `/journal:day` records a day's work from evidence and what you add, filed under your goals. `/journal:goals` saves the goals, and `/journal:progress` sums up a period by goal for a performance review. Each opens in Workdesk |
 
-### How the plugins fit together
+### The commands of workdesk
 
-Workdesk shows documents, and the other plugins write them. A plugin that writes a kind of document ships a layout file and saves through the `workdesk` command, which checks the layout, saves the file and opens it in the browser. A new plugin gets its place in the web app the same way, with no change to Workdesk: see [Giving a plugin a place on Workdesk](plugins/workdesk/README.md#giving-a-plugin-a-place-on-workdesk).
+| Command               | What it writes or does                                                    |
+| --------------------- | ------------------------------------------------------------------------- |
+| `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work         |
+| `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
+| `/workdesk:log`       | A work log: what was done and what is left                                |
+| `/workdesk:plan`      | A plan for a piece of work                                                |
+| `/workdesk:ticket`    | A Shortcut ticket draft. Nothing is sent to Shortcut                      |
+| `/workdesk:review`    | A pull request review in Conventional Comments. Nothing is posted         |
+| `/workdesk:pr-guide`  | A guide that explains a pull request and the order to read it in          |
+| `/workdesk:day`       | A record of a day's work from evidence, filed under your goals            |
+| `/workdesk:goals`     | The goals that day records are filed under                                |
+| `/workdesk:progress`  | A summary of a period by goal, for a performance review                   |
+
+Type `#` in a message to refer to a saved document: `#handoff:<id>`, `#plan:<id>` and so on for every kind. Claude reads it beside your message.
+
+Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether or not the web app is running: the app is only where you read it.
 
 ## Layout of this repository
 
 ```
 .claude-plugin/marketplace.json   lists the plugins
 install.sh                         sets up a machine in one line
-plugins/<name>/                   one folder per plugin
+plugins/workdesk/
   .claude-plugin/plugin.json
-  skills/<skill>/SKILL.md
-  layouts/<kind>.json              the layout of a kind of document saved through workdesk
-  hooks/                           hooks modules and their tests
-  scripts/
+  skills/<kind>/SKILL.md           one command for each kind of document, and pickup
+  layouts/<kind>.json              the layout of each kind of document
+  hooks/                           the picker and the # references, and their tests
+  scripts/                         the workdesk command and the web app's server
   bin/                             commands Claude can run by name
-  app/                             a web app's source (Next.js, shadcn)
-  web/                             a web app's built files, committed
+  app/                             the web app's source (Next.js, shadcn)
+  web/                             the web app's built files, committed
   tests/
+plugins/plugin-sync/
 ```
 
 ## Checks
 
 ```
-bash plugins/handoff/tests/handoff.test.sh
-claude plugin test plugins/handoff
+node --test plugins/workdesk/tests/workdesk.test.mjs
+claude plugin test plugins/workdesk
 claude plugin validate .
-claude plugin validate plugins/handoff
+claude plugin validate plugins/workdesk
+npm --prefix plugins/workdesk/app test
+npm --prefix plugins/workdesk/app run build && git diff --exit-code plugins/workdesk/web
 bash plugins/plugin-sync/tests/plugin-sync.test.sh
 claude plugin test plugins/plugin-sync
 claude plugin validate plugins/plugin-sync
-node --test plugins/workdesk/tests/workdesk.test.mjs
-npm --prefix plugins/workdesk/app test
-npm --prefix plugins/workdesk/app run build && git diff --exit-code plugins/workdesk/web
-claude plugin test plugins/workdesk
-claude plugin validate plugins/workdesk
-claude plugin validate plugins/work-log
-claude plugin validate plugins/ticket
-claude plugin validate plugins/pr-review
-claude plugin validate plugins/journal
 ```
 
 ## Licence
