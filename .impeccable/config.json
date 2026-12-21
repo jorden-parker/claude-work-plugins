@@ -20,6 +20,24 @@
         "value": "geist sans",
         "createdAt": "2026-12-16T16:29:56.375Z",
         "reason": "Claude decided: Geist predates this session and plugins/workdesk/README.md documents it as the app's chosen font; not confirmed by the user"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "plugins/workdesk/web/404.html"
+        ],
+        "createdAt": "2026-12-21T12:06:09.536Z",
+        "reason": "Claude measured: the rendered not-found card has 16px between its text and its edge on all four sides; the scanner reads the built HTML without its stylesheet"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "plugins/workdesk/web/_not-found.html"
+        ],
+        "createdAt": "2026-12-21T12:06:09.559Z",
+        "reason": "Claude measured: the rendered not-found card has 16px between its text and its edge on all four sides; the scanner reads the built HTML without its stylesheet"
       }
     ]
   }

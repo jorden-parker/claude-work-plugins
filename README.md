@@ -37,8 +37,9 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 
 | Command               | What it writes or does                                                    |
 | --------------------- | ------------------------------------------------------------------------- |
-| `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work         |
+| `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It links a plan when the work needs one |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
+| `/workdesk:tidy`      | Brings older documents up to date, and makes and links the plan a saved handoff needs |
 | `/workdesk:log`       | A work log: what was done and what is left                                |
 | `/workdesk:plan`      | A plan for a piece of work                                                |
 | `/workdesk:ticket`    | A Shortcut ticket draft. Nothing is sent to Shortcut                      |
@@ -59,7 +60,7 @@ Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether
 install.sh                         sets up a machine in one line
 plugins/workdesk/
   .claude-plugin/plugin.json
-  skills/<kind>/SKILL.md           one command for each kind of document, and pickup
+  skills/<kind>/SKILL.md           one command for each kind of document, pickup and tidy
   layouts/<kind>.json              the layout of each kind of document
   hooks/                           the picker and the # references, and their tests
   scripts/                         the workdesk command and the web app's server

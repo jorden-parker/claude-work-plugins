@@ -51,7 +51,36 @@ What passes the test is mostly what exists only in this conversation: what the u
 
 Cut by leaving things out, never by shortening what stays. A detail the next session needs stays exact and complete: a path, a command, an error message, the user's words, an address, a value that was worked out.
 
-## 3. Write it in this layout
+## 3. Save the plan first, when the remaining work needs one
+
+The remaining work needs a plan when any of these is true:
+
+- The session made a plan and steps of it are unfinished: in plan mode, with `/workdesk:plan`, or as a list of steps the user agreed to.
+- The remaining work is more than about half a day.
+- A next step cannot be started until someone decides how to do it.
+
+When none is true, go to step 4.
+
+Otherwise the plan is a document of its own, and the handoff links to it instead of repeating it. Have exactly one plan for this work:
+
+- **A plan of this work is already saved**, by this session or one before it (`workdesk list plan` prints them). Bring its file up to date: tick each step that is done as `- [x] `, and rewrite the steps that changed. Then check it:
+
+  ```bash
+  workdesk check --no-open "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<plan file>"
+  ```
+
+- **No plan is saved.** Make one now: run `/workdesk:plan` for the remaining work. That is the `workdesk:plan` skill. When it cannot be invoked, read `${CLAUDE_PLUGIN_ROOT}/skills/plan/SKILL.md` and follow it. Write the plan from what this session already knows, and ask the user nothing: the plan records each assumption under its `## Open questions`. When the plan is saved, come back here and carry on.
+
+The plan's reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`.
+
+In the handoff, link the plan and do not copy it:
+
+- Item 1 of `## Next steps` is `- [ ] Continue #plan:<id> at its first unticked step: ` and then that step, with its file, its command and the result to expect.
+- Write the reference as plain text, not in backticks. The Workdesk app shows it as a link to the plan, and `/workdesk:pickup` loads the plan with the handoff.
+- The plan's other steps stay in the plan. After item 1, `## Next steps` lists only work the plan does not have.
+- What the plan says about its approach, risks, checks and open questions is not said again in the handoff.
+
+## 4. Write it in this layout
 
 Every handoff follows this layout. The command rejects anything else.
 
@@ -99,7 +128,7 @@ Rules the command checks:
 - `## Next steps` is a checklist: every item is written `- [ ] ` (or `- [x] ` once it is done).
 - No placeholder in angle brackets is left over.
 
-## 4. What goes in each section
+## 5. What goes in each section
 
 **Goal.** Quote the user's request and say what "done" means for this work, in two or three sentences. Add why it matters if they said so. What has happened since the request belongs in the other sections.
 
@@ -107,7 +136,7 @@ Rules the command checks:
 
 **Done.** List only the finished items that a next step builds on, or that the next session would do again if it were not told. Give each one line: what now exists, and the check that proved it, or the words "not verified" for an item you wrote and did not run. Name the check and give its command once, under Files, commands and checks. Leave out the request that led to the item and the way it was reached. When no finished item passes the test, write `None.`
 
-**Next steps.** A checklist in the order to do them, one `- [ ] ` line each. Item 1 must be startable without a question: name the file, the command, and the result to expect. Give every unfinished plan item a place here, so that none is lost and none already done comes back. Write out only the work that comes next. A later item is one line that names the work and does not say how to do it: the next session plans that item when it reaches it, against the repository as it is then. Items that will be done together can share a line. Add to a later item only a fact that exists nowhere but this conversation, such as a value that was worked out or an answer the user gave. Where a step has a known risk, add what to do about it: "If the migration fails on the `users` table, restore from `backup.sql` and stop."
+**Next steps.** A checklist in the order to do them, one `- [ ] ` line each. Item 1 must be startable without a question: name the file, the command, and the result to expect. Give every unfinished plan item a place here, so that none is lost and none already done comes back, unless step 3 saved the plan: then item 1 links it and its items stay in the plan. Write out only the work that comes next. A later item is one line that names the work and does not say how to do it: the next session plans that item when it reaches it, against the repository as it is then. Items that will be done together can share a line. Add to a later item only a fact that exists nowhere but this conversation, such as a value that was worked out or an answer the user gave. Where a step has a known risk, add what to do about it: "If the migration fails on the `users` table, restore from `backup.sql` and stop."
 
 **User instructions and constraints.** Quote, word for word and with quotation marks, the user's corrections, preferences and standing rules that still apply to the remaining work. These exist only in the conversation, so this section is the only place the next session can learn them. Leave out a request that was carried out and leaves nothing more to follow, and every rule that comes from an instruction file. Keep your own inferences out of it.
 
@@ -117,7 +146,7 @@ Rules the command checks:
 
 **Open questions.** List what is blocked on an answer from the user. List separately each assumption you made in place of an answer, so the next session can confirm it. A question for the user is written here; a next step that depends on it refers to it and does not ask it again.
 
-## 5. How to write it
+## 6. How to write it
 
 - Write for a reader who saw none of this session. Use full sentences, and no names or labels that were coined during the session without saying what they mean.
 - Record what was observed as fact and what you suspect as a suspicion, and say which is which.
@@ -127,7 +156,7 @@ Rules the command checks:
 - Do not add the date, branch, commit or folder. The command records them.
 - Before you save, read the handoff once as the next session would, and remove each line that fails the test in step 2. When it runs past about 800 words, look for the three usual causes: later steps written out in detail, one fact in several sections, and finished work listed for the record. A handoff that is still long after that is long because the remaining work is large, and it stays as it is.
 
-## 6. Save it and show it
+## 7. Save it and show it
 
 Pipe the handoff to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:
 
@@ -149,9 +178,9 @@ When it is saved, the command prints the file and opens its page in the Workdesk
 
 The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Handoffs/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
 
-Then tell the user the file, and that `/workdesk:pickup` in a new session loads it. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.
+Then tell the user the file, and that `/workdesk:pickup` in a new session loads it. When the handoff links a plan, name the plan's file too, and say that pickup loads both. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.
 
-## 7. Change a saved handoff
+## 8. Change a saved handoff
 
 When the user asks to change a handoff that is already saved, edit its file in place and keep the layout. `workdesk list handoff` prints the files. Then check the file. The check opens its page again:
 

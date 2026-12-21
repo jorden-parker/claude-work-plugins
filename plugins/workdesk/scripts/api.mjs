@@ -1,9 +1,10 @@
-import { NOTHING_TO_RECORD, allKinds, listDocuments } from './documents.mjs'
+import { NOTHING_TO_RECORD, allKinds, listDocuments, readDocument } from './documents.mjs'
 
 const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
 const TASK_PATTERN = /^\[([ xX])\]\s+(.*)$/
 const TASK_LINE_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s/
 const CODE_FENCE_PATTERN = /^(```|~~~)/
+const REFERENCE_PATTERN = /(?<![\w/])#([a-z][a-z0-9-]*):([a-z0-9-]+)/g
 
 const describeKind = ({ label, pluralLabel, tone, command, commandPurpose, titleLabel, attributesLabel, notice }) => ({
   label,
@@ -57,6 +58,16 @@ const progressOf = body => {
   return { done: marks.filter(mark => mark !== ' ').length, total: marks.length }
 }
 
+export const pageAddressOf = (kind, project, id) => `/doc?${new URLSearchParams({ kind, project, id })}`
+
+const pagesOfDocumentsNamedIn = (body, project) => {
+  const pages = Array.from(body.matchAll(REFERENCE_PATTERN)).flatMap(([reference, kind, id]) =>
+    readDocument(kind, project, id) === undefined ? [] : [[reference, pageAddressOf(kind, project, id)]],
+  )
+
+  return pages.length === 0 ? undefined : Object.fromEntries(pages)
+}
+
 export const describeDocument = document => {
   const { kind, project, id, path, title, fields, sections } = document
   const details = allKinds()[kind]
@@ -82,6 +93,7 @@ export const describeDocument = document => {
         isAttribute: sectionLayout?.isAttribute === true,
         copyText: isUnset ? undefined : copyTextOf(section, sectionLayout),
         progress: sectionLayout?.isChecklist && !isUnset ? progressOf(section.body) : undefined,
+        links: pagesOfDocumentsNamedIn(section.body, project),
       }
     }),
   }

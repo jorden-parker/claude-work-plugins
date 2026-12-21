@@ -31,7 +31,7 @@ import {
   setTaskDone,
   tidyDocuments,
 } from './documents.mjs'
-import { describeDocument, describeIndex } from './api.mjs'
+import { describeDocument, describeIndex, pageAddressOf } from './api.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -414,7 +414,6 @@ const webFileOf = segments => {
 const asJson = (status, data) => ({ status, contentType: JSON_TYPE, body: JSON.stringify(data) })
 const notFound = area =>
   area === 'api' ? asJson(404, { error: 'Nothing is saved at this address.' }) : webPage('404.html', 404)
-const pageAddressOf = (kind, project, id) => `/doc?${new URLSearchParams({ kind, project, id })}`
 const redirectTo = address => ({ status: 302, contentType: PLAIN_TEXT, body: '', headers: { Location: address } })
 
 const routeRead = ({ pathname, searchParams, segments }) => {

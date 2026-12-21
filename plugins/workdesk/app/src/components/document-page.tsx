@@ -75,7 +75,7 @@ const SectionCard = ({ section, anchor, onTick }: SectionCardProps) => (
         )}
       </div>
       <CardContent className={section.isUnset ? 'text-muted-foreground' : undefined}>
-        {section.isUnset ? <p>None.</p> : <Markdown text={section.body} onTick={onTick} />}
+        {section.isUnset ? <p>None.</p> : <Markdown text={section.body} links={section.links} onTick={onTick} />}
       </CardContent>
     </Card>
   </section>
@@ -92,7 +92,7 @@ const AttributeField = ({ section, anchor }: { section: Section; anchor: string 
       )}
     </div>
     <div className={section.isUnset ? 'text-sm text-muted-foreground' : 'text-sm'}>
-      {section.isUnset ? 'None.' : <Markdown text={section.body} />}
+      {section.isUnset ? 'None.' : <Markdown text={section.body} links={section.links} />}
     </div>
   </section>
 )

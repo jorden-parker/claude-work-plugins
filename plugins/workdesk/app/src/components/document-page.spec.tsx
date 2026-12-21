@@ -69,3 +69,15 @@ test('every section that is set has a copy button, and one that is not set has n
   expect(screen.getByRole('button', { name: 'Copy file path' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Copy Risks' })).toBeNull()
 })
+
+test('a saved document that a section names is a link to its page', () => {
+  const handoff = plan('- [ ] Continue #plan:2026-12-21-090000-gateway at its first unticked step.', 0)
+  const planPage = '/doc?kind=plan&project=acme-api&id=2026-12-21-090000-gateway'
+  const sections = handoff.sections.map(section =>
+    section.name === 'Steps' ? { ...section, links: { '#plan:2026-12-21-090000-gateway': planPage } } : section,
+  )
+
+  render(<DocumentPage initialDocument={{ ...handoff, sections }} />)
+
+  expect(screen.getByRole('link', { name: '#plan:2026-12-21-090000-gateway' })).toHaveAttribute('href', planPage)
+})

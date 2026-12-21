@@ -125,3 +125,22 @@ test('without a way to save, tasks are shown but cannot be ticked', () => {
 
   expect(screen.getByRole('checkbox', { name: 'Deploy' })).toBeDisabled()
 })
+
+test('a saved document named in the text is a link to its page, and any other # word stays text', () => {
+  const planPage = '/doc?kind=plan&project=acme-api&id=2026-12-21-090000-gateway'
+
+  render(
+    <Markdown
+      text={[
+        '- [ ] Continue #plan:2026-12-21-090000-gateway at its first unticked step.',
+        '',
+        'Not saved: #plan:2026-12-21-090000-gateway-2 and #red:500. In code: `#plan:2026-12-21-090000-gateway`.',
+      ].join('\n')}
+      links={{ '#plan:2026-12-21-090000-gateway': planPage }}
+    />,
+  )
+
+  expect(screen.getByRole('link', { name: '#plan:2026-12-21-090000-gateway' })).toHaveAttribute('href', planPage)
+  expect(screen.getAllByRole('link')).toHaveLength(1)
+  expect(screen.getByText(/Not saved: #plan:2026-12-21-090000-gateway-2 and #red:500\./)).toBeInTheDocument()
+})

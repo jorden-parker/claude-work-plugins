@@ -1272,6 +1272,27 @@ test('the pickup skill loads a document of any kind with the show command', () =
   assert.match(skill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
 })
 
+test('a handoff links its plan: the handoff and tidy skills save it with the plan command, and pickup only loads it', () => {
+  const handoffSkill = readFileSync(SKILL_FILES.handoff, 'utf8')
+  const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
+  const pickupSkill = readFileSync(PICKUP_SKILL_FILE, 'utf8')
+  const tidySkill = readFileSync(join(PLUGIN_DIR, 'skills', 'tidy', 'SKILL.md'), 'utf8')
+
+  assert.ok(handoffSkill.includes('run `/workdesk:plan`'), 'the handoff skill makes the plan with the plan command')
+  assert.ok(handoffSkill.includes('Continue #plan:<id> at its first unticked step'), 'the handoff names the plan')
+  assert.ok(planSkill.includes('`/workdesk:handoff` or `/workdesk:tidy` sent you here'), 'the plan skill asks nothing then')
+  assert.ok(pickupSkill.includes('#<kind>:<id>'), 'the pickup skill loads what the handoff names')
+  assert.ok(!pickupSkill.includes('run `/workdesk:plan`'), 'the pickup skill never makes a plan')
+  assert.ok(pickupSkill.includes('`/workdesk:tidy`'), 'the pickup skill says which command makes a missing plan')
+  assert.ok(pickupSkill.includes('only step 3'), 'the pickup skill does only the steps the user names')
+  assert.ok(pickupSkill.includes('`- [x]`'), 'the pickup skill ticks what it finishes')
+  assert.match(tidySkill, /^name: tidy$/m)
+  assert.match(tidySkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
+  assert.match(tidySkill, /^workdesk tidy$/m)
+  assert.ok(tidySkill.includes('run `/workdesk:plan`'), 'the tidy skill makes the plan with the plan command')
+  assert.ok(tidySkill.includes('Continue #plan:<id> at its first unticked step'), 'the tidy skill links the plan')
+})
+
 const VALID_HANDOFF = `# Fix login redirect loop
 
 ## Goal
@@ -1404,6 +1425,27 @@ test('a handoff is saved like every other document, into the handoffs folder', a
   assert.deepEqual(sectionOf(handoff, 'Next steps').progress, { done: 0, total: 2 })
   assert.equal(index.kinds.handoff.command, '/workdesk:handoff')
   assert.equal(runWorkdesk(['list', 'handoff']).stdout.split('  ')[0], 'handoff')
+})
+
+test('a section says which page each saved document named in it has, and leaves other # words out', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  save(
+    'handoff',
+    VALID_HANDOFF.replace(
+      '- [ ] Tell the team.',
+      `- [ ] Continue #plan:${planId} at its first unticked step, not #plan:2020-01-01-000000-gone or #red:500.`,
+    ),
+  )
+  const [handoffFile] = readdirSync(join(sandbox.handoffsDir, 'acme-api'))
+  const baseUrl = await startServer(t)
+
+  const { body: handoff } = await fetchJson(`${baseUrl}/api/doc/handoff/acme-api/${handoffFile.replace(/\.md$/, '')}`)
+
+  assert.deepEqual(sectionOf(handoff, 'Next steps').links, {
+    [`#plan:${planId}`]: `/doc?kind=plan&project=acme-api&id=${planId}`,
+  })
+  assert.equal(sectionOf(handoff, 'Goal').links, undefined)
 })
 
 test('a handoff whose next steps are not a checklist is rejected', () => {

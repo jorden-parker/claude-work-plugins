@@ -19,6 +19,7 @@ It needs Node 18 or later and `git`. The web app has no dependencies to install.
 | `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work                         |
 | `/workdesk:pickup`             | Load this project's newest handoff, check it against the repository, and continue              |
 | `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest, or the one whose id contains `[id]`             |
+| `/workdesk:tidy [id \| all]`   | Bring older documents up to date with their layout, and give a handoff that needs a plan a saved plan it links to |
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
@@ -41,7 +42,18 @@ It needs Node 18 or later and `git`. The web app has no dependencies to install.
 - `/workdesk:pickup <kind> list` prints the documents instead.
 - The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document is loaded.
 
-A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Any other kind is loaded as reference.
+A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Claude ticks each item in the document's file as it finishes it. Any other kind is loaded as reference.
+
+### A handoff and its plan
+
+A handoff does not carry a plan inside it. When the remaining work needs a plan, `/workdesk:handoff` saves one with `/workdesk:plan` first, and the handoff's first next step names it: `Continue #plan:<id> at its first unticked step`.
+
+- The work needs a plan when the session made one that is unfinished, when more than about half a day is left, or when a next step cannot be started until someone decides how to do it.
+- When a plan of the work is already saved, the handoff brings that one up to date and links it. It does not save a second.
+- `/workdesk:pickup` loads the plan with the handoff and works from the plan's steps. It never makes a plan.
+- To do part of a plan, say which steps: `/workdesk:pickup plan only step 3` does that step, ticks it and stops.
+- `/workdesk:tidy` makes the plan for a handoff that needs one and links none, such as one saved before version 1.1.0, and writes the link into the handoff. It looks at the newest handoff, at the one whose id you give, or with `all` at every handoff of the project. It runs `workdesk tidy` first.
+- In the web app, the reference in the handoff is a link to the plan.
 
 ### Referring to a saved document
 
@@ -52,6 +64,7 @@ Type `#` in a message and the typeahead lists this project's saved documents of 
 - A reference is for reading. Claude answers from the document and does not continue its work. To continue it, use `/workdesk:pickup`.
 - Several references in one message each load. A `#` word whose first part is not a kind with saved documents, such as `#red:500`, is left alone.
 - Like the picker, references need a Claude Code version that loads hooks modules.
+- A reference written inside a saved document is a link to that document in the web app. It must give the whole id of a document in the same project, and not be in backticks.
 
 ### When something is not working
 

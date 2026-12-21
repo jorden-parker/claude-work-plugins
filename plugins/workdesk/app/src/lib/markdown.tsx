@@ -10,13 +10,34 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 const CODE_FENCE_PATTERN = /^\s*(```|~~~)/
 const TASK_LINE_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s/
 
-type MarkdownNode = { type: string; value?: string; children?: MarkdownNode[] }
+const REFERENCE_PATTERN = /(#[a-z][a-z0-9-]*:[a-z0-9-]+)/
+
+type MarkdownNode = { type: string; value?: string; url?: string; children?: MarkdownNode[] }
 
 const showHtmlAsText = () => (tree: MarkdownNode) => {
   const visit = (node: MarkdownNode) => {
     if (node.type === 'html') {
       node.type = 'text'
     }
+    node.children?.forEach(visit)
+  }
+  visit(tree)
+}
+
+const linkSavedDocuments = (pageByReference: Record<string, string>) => () => (tree: MarkdownNode) => {
+  const visit = (node: MarkdownNode) => {
+    if (node.type === 'link') {
+      return
+    }
+    node.children = node.children?.flatMap(child =>
+      child.type === 'text'
+        ? (child.value ?? '').split(REFERENCE_PATTERN).map(part =>
+            Object.hasOwn(pageByReference, part)
+              ? { type: 'link', url: pageByReference[part], children: [{ type: 'text', value: part }] }
+              : { type: 'text', value: part },
+          )
+        : [child],
+    )
     node.children?.forEach(visit)
   }
   visit(tree)
@@ -45,9 +66,13 @@ const tagNameOf = (child: ReactNode) =>
 
 const linkClass = 'font-medium text-ds-blue-900 underline-offset-4 hover:underline'
 
-type MarkdownProps = { text: string; onTick?: (taskNumber: number, isDone: boolean) => void }
+type MarkdownProps = {
+  text: string
+  links?: Record<string, string>
+  onTick?: (taskNumber: number, isDone: boolean) => void
+}
 
-export const Markdown = ({ text, onTick }: MarkdownProps) => {
+export const Markdown = ({ text, links = {}, onTick }: MarkdownProps) => {
   const idPrefix = useId()
   const taskByLine = numberTaskLines(text)
 
@@ -116,7 +141,7 @@ export const Markdown = ({ text, onTick }: MarkdownProps) => {
 
   return (
     <div className="grid gap-3 text-[0.9375rem] leading-relaxed [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.85em]">
-      <ReactMarkdown remarkPlugins={[remarkGfm, showHtmlAsText]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, showHtmlAsText, linkSavedDocuments(links)]} components={components}>
         {text}
       </ReactMarkdown>
     </div>

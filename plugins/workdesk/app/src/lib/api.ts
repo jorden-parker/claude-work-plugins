@@ -35,6 +35,7 @@ export type Section = {
   isAttribute: boolean
   copyText?: string
   progress?: { done: number; total: number }
+  links?: Record<string, string>
 }
 
 export type DocumentData = {
