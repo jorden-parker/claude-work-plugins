@@ -192,7 +192,7 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - Text between the title and the first section, or a second `#` title line
 - An empty section: a section with nothing to record must hold the single line `None.`
 - `None.` written as a bullet, or beside other content
-- A section the layout marks as a checklist, such as `## Next steps` in a handoff, `## To do` in a work log, `## Steps` in a plan, `## Reading order` in a PR guide or `## Tasks` in a ticket, with an item not written `- [ ] `
+- A section the layout marks as a checklist, such as `## Next steps` in a handoff, `## To do` in a work log, `## Steps` in a plan, `## Reading order` in a PR guide or `## Tasks` in a ticket, with an item not written `- [ ] `, or with no item. A line of text before the items is allowed, such as the total of a plan's estimates
 - A section the layout marks as numbered that is not a numbered list starting with `1.`
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
 - A placeholder from the template left in place

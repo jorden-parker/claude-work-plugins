@@ -477,6 +477,11 @@ const REJECTED_PLANS = [
     '## Steps must be a checklist: write each item as - [ ] (or None.)',
   ],
   [
+    'steps written as text with no item',
+    VALID_PLAN.replace(/- \[ \] Add the middleware\.[^\n]*\n- \[ \] Remove the old check\.[^\n]*/, 'Add the middleware, then remove the old check.'),
+    '## Steps must be a checklist: write each item as - [ ] (or None.)',
+  ],
+  [
     'a plain bullet among the steps',
     VALID_PLAN.replace('- [ ] Remove the old check.', '- Remove the old check.'),
     '## Steps must be a checklist: write each item as - [ ] (or None.)',
@@ -837,6 +842,13 @@ test('a plan copies a section as the markdown it was written in, and copies its 
   assert.equal(sectionOf(plan, 'Scope').copyText, '- In: the session check.\n- Out: the login page.')
   assert.equal(plan.path, join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`))
   assert.ok(plan.copyAll.startsWith('# Move sign-in to the gateway\n\n## Goal\n\n'))
+})
+
+test('a checklist may start with a line that is not an item, as the plan skill asks for the total of the estimates', () => {
+  const saved = save('plan', VALID_PLAN.replace('## Steps\n\n', '## Steps\n\nAbout 1 hour in all.\n\n'))
+
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.ok(readFileSync(SKILL_FILES.plan, 'utf8').includes('Start the section with one line giving the total of the estimates'))
 })
 
 test('each list of things to do or read is a checklist in its layout', () => {

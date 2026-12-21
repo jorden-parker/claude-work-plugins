@@ -211,6 +211,7 @@ const findSectionProblems = (section, sectionLayout) => {
     line => line !== NOTHING_TO_RECORD && MISWRITTEN_NOTHING_TO_RECORD_PATTERN.test(line),
   )
   const placeholder = contentLines.find(line => PLACEHOLDER_PATTERN.test(line))
+  const topLevelItems = contentLines.filter(line => TOP_LEVEL_LIST_ITEM_PATTERN.test(line))
   const startsWithNothingToRecord =
     firstContentLine === NOTHING_TO_RECORD || firstContentLine === miswrittenNothingToRecord
 
@@ -230,7 +231,7 @@ const findSectionProblems = (section, sectionLayout) => {
       : []),
     ...(sectionLayout?.isChecklist &&
     !startsWithNothingToRecord &&
-    !contentLines.filter(line => TOP_LEVEL_LIST_ITEM_PATTERN.test(line) || line === firstContentLine).every(line => CHECKLIST_ITEM_PATTERN.test(line))
+    !(topLevelItems.length > 0 && topLevelItems.every(line => CHECKLIST_ITEM_PATTERN.test(line)))
       ? [`## ${name} must be a checklist: write each item as - [ ] (or ${NOTHING_TO_RECORD})`]
       : []),
     ...(placeholder !== undefined ? [`placeholder left in ## ${name}: ${placeholder}`] : []),
