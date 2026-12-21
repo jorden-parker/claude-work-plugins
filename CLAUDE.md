@@ -1,0 +1,70 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this repository is
+
+A Claude Code plugin marketplace (`.claude-plugin/marketplace.json`) with two plugins:
+
+- `plugins/workdesk`: writes up work as markdown documents in fixed layouts (handoffs, plans, work logs, ticket drafts, reviews, PR guides, day records, goals, progress reports) and shows them in a local web app.
+- `plugins/plugin-sync`: `/plugin-sync:update` updates every marketplace and every installed plugin.
+
+The plugins are installed on another machine with `install.sh`, piped from GitHub into `sh`. Keep that script POSIX `sh`, and remember that an installed plugin never runs `npm install`.
+
+## Rules for anything added to workdesk
+
+Every kind of document must work the same way as the kinds already there. Nothing is built for one kind only.
+
+- A kind is two files: `layouts/<kind>.json` and `skills/<kind>/SKILL.md`. The skill's `name` is the kind, so the command is `/workdesk:<kind>`. Copy an existing skill, such as `skills/plan/SKILL.md`, and keep its steps and wording: save with `workdesk save`, check an edited file with `workdesk check`, and the paragraph on writing the file by hand when the `workdesk` command cannot run.
+- Every kind has the picker and the `#` reference. `/workdesk:pickup <kind>` opens a list to pick from, `#<kind>:<id>` in a message loads the document as reference, and typing `#` lists the saved documents to complete from. A completed reference carries the whole id, so it names exactly one document.
+- The picker and the `#` reference live in `hooks/register.tsx` and know nothing about any one kind: they read `workdesk list` and `workdesk show <kind> <id>`. When something new cannot be reached through those two commands, extend the commands. Do not add a second picker, a second reference syntax or a hook for one kind.
+- A list of things to do or to read is a checklist: the section sets `isChecklist` in the layout and each item is written `- [ ]`.
+- Add the new kind to `KINDS` and `FOLDER_OF_KIND` in `tests/workdesk.test.mjs`, to the list of kinds in `skills/pickup/SKILL.md`, to the command tables in both READMEs, and to the description in `.claude-plugin/marketplace.json`.
+
+## Commands
+
+Run from the repository root. This is the full set of checks:
+
+```
+node --test plugins/workdesk/tests/workdesk.test.mjs
+claude plugin test plugins/workdesk
+claude plugin validate .
+claude plugin validate plugins/workdesk
+npm --prefix plugins/workdesk/app test
+npm --prefix plugins/workdesk/app run build && git diff --exit-code plugins/workdesk/web
+bash plugins/plugin-sync/tests/plugin-sync.test.sh
+claude plugin test plugins/plugin-sync
+claude plugin validate plugins/plugin-sync
+```
+
+One test at a time:
+
+```
+node --test --test-name-pattern "<part of the test's name>" plugins/workdesk/tests/workdesk.test.mjs
+npm --prefix plugins/workdesk/app test -- -t "<part of the test's name>"
+```
+
+`claude plugin test <folder>` has no filter: it runs every `*.test.ts` and `*.test.tsx` under the folder.
+
+Type-check a hooks module with `plugins/workdesk/app/node_modules/.bin/tsc -p plugins/workdesk`. It needs `plugins/workdesk/.claude-plugin/types/`, which is generated and ignored by git. Claude Code writes it when it loads the plugin from this folder (`claude --plugin-dir plugins/workdesk`).
+
+The web app has `npm run dev` (live reload, `/api` sent to a Workdesk server on port 4747) and `npm run lint` (oxlint), both run in `plugins/workdesk/app`.
+
+## How workdesk fits together
+
+- **The command.** `bin/workdesk` starts `scripts/workdesk.mjs`, a Node CLI with no dependencies. Claude Code puts `bin/` on the PATH, so skills call `workdesk` by name. `scripts/documents.mjs` holds layouts, kinds, storage and the checks `save` and `check` apply. `scripts/api.mjs` builds the JSON the web app reads.
+- **Documents.** Each is a markdown file at `~/Documents/Workdesk/<Folder>/<project>/<YYYY-MM-DD>-<HHMMSS>-<slug>.md`. The file name without `.md` is the id. The project is the repository's folder name. `<Folder>` comes from the layout's `pluralLabel`. A kind exists for `list` and `show` once its folder exists, so a kind with nothing saved yet is reported as not a kind. `handoff` is the one kind that is always known.
+- **Saving never depends on the web app.** `save` and `check` open the document's page themselves. When the app cannot start they still exit 0 and print `Not opened in the app:`. `--no-open` skips opening. Skills never call `workdesk open` after a save.
+- **The web app.** The source is `app/` (Next.js App Router as a static export, Tailwind, shadcn). Its built files are in `web/` and are committed, because nothing is built at install time. `workdesk serve` serves `web/` and `/api` on `127.0.0.1:4747`. Change `app/`, run the build, and commit `app/` and `web/` together. Read `plugins/workdesk/app/AGENTS.md` before touching Next.js code.
+- **The hooks module.** `hooks/hooks.json` names `hooks/register.tsx`. The values it keeps in `$.state` are declared in `types/index.d.ts`, which `plugin.json` names under `types`.
+
+`plugins/workdesk/README.md` has every command, the fields of a layout file, the settings and the limits.
+
+## Traps
+
+- Only hooks tests may be named `*.test.tsx`. The web app's tests are `*.spec.tsx`, because `claude plugin test` would otherwise try to run them as hooks tests.
+- `app/src/app/globals.css` starts with `@import "tailwindcss" source("..")`. Without it Tailwind reads the skill files, turns words such as `block` into CSS classes, and changes `web/`.
+- The server serves only the file types in `WEB_FILE_CONTENT_TYPES` in `scripts/workdesk.mjs`. A build that adds another type needs it added there.
+- A web app left running keeps the server code it started with. After changing `scripts/`, run `workdesk stop` before testing by hand.
+- Tests point the command at a scratch folder with `CLAUDE_WORKDESK_DIR`, `WORKDESK_PORT` and `WORKDESK_BROWSER`. A test that starts the server stops it in `t.after` with `cwd: tmpdir()`, or the server outlives the test.
+- `claude plugin install` reports "already installed" and exits 0 without updating. `install.sh` runs `claude plugin update` as well for that reason.
