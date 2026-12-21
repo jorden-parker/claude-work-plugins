@@ -10,7 +10,7 @@ To set up a whole machine in one line, with the `workdesk` command on your PATH 
 curl -fsSL https://raw.githubusercontent.com/jorden-parker/claude-work-plugins/main/install.sh | sh
 ```
 
-It installs the `workdesk` plugin and its command. Run it again to update. It stops a web app that is running, so the next `workdesk` starts the new version. It also removes the five plugins that `workdesk` replaced in version 1.0.0: `handoff`, `work-log`, `ticket`, `pr-review` and `journal`.
+It installs the `workdesk` plugin and its command. Run it again to update. It stops a web app that is running, so the next `workdesk` starts the new version. It also removes the old plugins that are no longer here, and says which: `handoff`, `work-log`, `ticket`, `pr-review` and `journal`, which are all part of `workdesk` since version 1.0.0, and `plugin-sync`. If one cannot be removed, the last lines name it and show what Claude Code answered.
 
 To install the plugin alone, on Claude Code 2.1.275 or later:
 
@@ -25,14 +25,13 @@ On an older version, add the marketplace first:
 /plugin install workdesk@claude-work-plugins
 ```
 
-To have Claude Code update the plugins by itself, run `/plugin`, open **Marketplaces**, pick `claude-work-plugins`, and turn on auto-update.
+To have Claude Code update the plugin by itself, run `/plugin`, open **Marketplaces**, pick `claude-work-plugins`, and turn on auto-update.
 
-## Plugins
+## The plugin
 
 | Plugin                       | What it does                                                                                                                              |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [workdesk](plugins/workdesk/) | Writes up work in fixed layouts and shows it in one local web app, with a Copy button on every field and checklists that can be ticked. Run the app with `workdesk` in a terminal |
-| [plugin-sync](plugins/plugin-sync/) | `/plugin-sync:update` updates every marketplace, then every installed plugin |
 
 ### The commands of workdesk
 
@@ -68,7 +67,7 @@ plugins/workdesk/
   app/                             the web app's source (Next.js, shadcn)
   web/                             the web app's built files, committed
   tests/
-plugins/plugin-sync/
+tests/install.test.sh              the installer's tests
 ```
 
 ## Checks
@@ -80,9 +79,7 @@ claude plugin validate .
 claude plugin validate plugins/workdesk
 npm --prefix plugins/workdesk/app test
 npm --prefix plugins/workdesk/app run build && git diff --exit-code plugins/workdesk/web
-bash plugins/plugin-sync/tests/plugin-sync.test.sh
-claude plugin test plugins/plugin-sync
-claude plugin validate plugins/plugin-sync
+bash tests/install.test.sh
 ```
 
 ## Licence

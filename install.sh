@@ -2,15 +2,36 @@
 set -eu
 
 MARKETPLACE=claude-work-plugins
-MERGED_INTO_WORKDESK="handoff work-log ticket pr-review journal"
+OLD_PLUGINS="handoff work-log ticket pr-review journal plugin-sync"
 
-claude plugin marketplace add jorden-parker/claude-work-plugins >/dev/null 2>&1 || true
-claude plugin marketplace update "$MARKETPLACE"
-for merged_plugin in $MERGED_INTO_WORKDESK; do
-  claude plugin uninstall "$merged_plugin@$MARKETPLACE" >/dev/null 2>&1 || true
-done
-claude plugin install "workdesk@$MARKETPLACE"
-claude plugin update "workdesk@$MARKETPLACE"
+old_plugins_installed() {
+  installed_plugins=$(claude plugin list 2>/dev/null </dev/null || true)
+  for listed_plugin in $OLD_PLUGINS; do
+    case "$installed_plugins" in
+      *"$listed_plugin@$MARKETPLACE"*) printf '%s ' "$listed_plugin" ;;
+    esac
+  done
+}
+
+uninstall_old_plugins() {
+  for old_plugin in $(old_plugins_installed); do
+    claude_said="$claude_said$(claude plugin uninstall "$old_plugin@$MARKETPLACE" "$@" 2>&1 </dev/null || true)
+"
+  done
+}
+
+claude plugin marketplace add jorden-parker/claude-work-plugins >/dev/null 2>&1 </dev/null || true
+
+plugins_to_remove=$(old_plugins_installed)
+claude_said=
+uninstall_old_plugins
+uninstall_old_plugins --scope project
+uninstall_old_plugins --scope local
+plugins_not_removed=$(old_plugins_installed)
+
+claude plugin marketplace update "$MARKETPLACE" </dev/null
+claude plugin install "workdesk@$MARKETPLACE" </dev/null
+claude plugin update "workdesk@$MARKETPLACE" </dev/null
 
 workdesk_script=$(ls -d "$HOME/.claude/plugins/cache/$MARKETPLACE/workdesk/"*/scripts/workdesk.mjs | sort -V | tail -1)
 node "$workdesk_script" install
@@ -27,4 +48,14 @@ if [ -n "$shell_rc" ] && ! grep -qs '\.local/bin' "$shell_rc"; then
   printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >>"$shell_rc"
 fi
 
+if [ -n "$plugins_not_removed" ]; then
+  echo "Workdesk is installed, but these old plugins are still installed: $plugins_not_removed"
+  echo "Claude Code said:"
+  printf '%s' "$claude_said"
+  echo "Remove each one in Claude Code: run /plugin, open Installed, pick the plugin and uninstall it."
+  exit 1
+fi
+if [ -n "$plugins_to_remove" ]; then
+  echo "Removed the old plugins: $plugins_to_remove"
+fi
 echo "Done. Open a new terminal and run: workdesk. Restart Claude Code to load the plugin."

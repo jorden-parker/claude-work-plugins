@@ -4,12 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-A Claude Code plugin marketplace (`.claude-plugin/marketplace.json`) with two plugins:
+A Claude Code plugin marketplace (`.claude-plugin/marketplace.json`) with one plugin, `plugins/workdesk`. It writes up work as markdown documents in fixed layouts (handoffs, plans, work logs, ticket drafts, reviews, PR guides, day records, goals, progress reports) and shows them in a local web app.
 
-- `plugins/workdesk`: writes up work as markdown documents in fixed layouts (handoffs, plans, work logs, ticket drafts, reviews, PR guides, day records, goals, progress reports) and shows them in a local web app.
-- `plugins/plugin-sync`: `/plugin-sync:update` updates every marketplace and every installed plugin.
+The plugin is installed and updated on another machine with `install.sh`, piped from GitHub into `sh`. Keep that script POSIX `sh`, and remember that an installed plugin never runs `npm install`.
 
-The plugins are installed on another machine with `install.sh`, piped from GitHub into `sh`. Keep that script POSIX `sh`, and remember that an installed plugin never runs `npm install`.
+When a plugin leaves the marketplace, add its name to `OLD_PLUGINS` in `install.sh`, so the installer uninstalls it.
 
 ## Rules for anything added to workdesk
 
@@ -32,9 +31,7 @@ claude plugin validate .
 claude plugin validate plugins/workdesk
 npm --prefix plugins/workdesk/app test
 npm --prefix plugins/workdesk/app run build && git diff --exit-code plugins/workdesk/web
-bash plugins/plugin-sync/tests/plugin-sync.test.sh
-claude plugin test plugins/plugin-sync
-claude plugin validate plugins/plugin-sync
+bash tests/install.test.sh
 ```
 
 One test at a time:
@@ -68,3 +65,6 @@ The web app has `npm run dev` (live reload, `/api` sent to a Workdesk server on 
 - A web app left running keeps the server code it started with. After changing `scripts/`, run `workdesk stop` before testing by hand.
 - Tests point the command at a scratch folder with `CLAUDE_WORKDESK_DIR`, `WORKDESK_PORT` and `WORKDESK_BROWSER`. A test that starts the server stops it in `t.after` with `cwd: tmpdir()`, or the server outlives the test.
 - `claude plugin install` reports "already installed" and exits 0 without updating. `install.sh` runs `claude plugin update` as well for that reason.
+- `claude plugin uninstall` refuses a plugin that is enabled at project or local scope unless `--scope` names it. `install.sh` tries all three scopes, and prints what Claude Code answered for any plugin it could not remove. Never send a step's output to `/dev/null` when its failure would otherwise go unseen.
+- Under `curl | sh` the script is the standard input. Every `claude` call in `install.sh` reads from `/dev/null`, so a command that reads its input cannot swallow the rest of the script.
+- `tests/install.test.sh` runs the installer against a fake `claude` command. It does not prove what the real command does: check that in a scratch `HOME` and `CLAUDE_CONFIG_DIR`.

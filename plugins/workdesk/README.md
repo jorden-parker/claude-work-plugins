@@ -272,9 +272,10 @@ Until version 1.0.0 these commands lived in five more plugins. The documents and
 | `/journal:goals`      | `/workdesk:goals`      |
 | `/journal:progress`   | `/workdesk:progress`   |
 
-- The one-line installer in the [repository's README](../../README.md) removes the old plugins. By hand, run `claude plugin uninstall <name>@claude-work-plugins` for `handoff`, `work-log`, `ticket`, `pr-review` and `journal`.
+- The one-line installer in the [repository's README](../../README.md) removes the old plugins. By hand, run `claude plugin uninstall <name>@claude-work-plugins` for `handoff`, `work-log`, `ticket`, `pr-review` and `journal`. A plugin that was installed for one project needs `--scope project` or `--scope local` added, run in that project's folder.
 - `#handoff:<id>` references still work, and every other kind now has them too: `#plan:<id>`, `#log:<id>` and so on.
 - `/handoff:pickup doctor` is gone.
+- The `plugin-sync` plugin and `/plugin-sync:update` are gone. To update, run the installer again or `workdesk update`.
 - Handoffs are now saved by the `workdesk` command, which needs Node. Their front matter no longer has the `worktree` and `uncommitted_changes` lines: `cwd` names the worktree's folder, and the Current state section says what is uncommitted.
 
 ## Limits
