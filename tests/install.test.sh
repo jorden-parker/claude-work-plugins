@@ -76,6 +76,17 @@ esac
 exit 0
 FAKE
   chmod +x "$sandbox_dir/bin/claude"
+  cat > "$sandbox_dir/bin/loco" <<'FAKE'
+#!/usr/bin/env bash
+printf 'loco %s\n' "$*" >> "$CALLS_FILE"
+[ -n "${LOCO_READS_ITS_INPUT:-}" ] && cat >/dev/null
+if [ -n "${LOCO_REFUSES_TO_UPDATE:-}" ] && [ "$1 $2" = "plugin update" ]; then
+  echo "✘ Failed to update plugin \"$3\": refused for the test"
+  exit 1
+fi
+exit 0
+FAKE
+  chmod +x "$sandbox_dir/bin/loco"
 }
 
 install_old_plugins_at() {
@@ -152,6 +163,45 @@ test_stops_a_running_web_app_after_installing_the_command() {
   run_installer_as_curl_pipes_it
   assert_contains "$(cat "$calls_file")" "workdesk install
 workdesk stop" "workdesk calls in order"
+}
+
+test_with_loco_installed_it_brings_locos_copy_of_the_plugin_to_the_same_version() {
+  run_installer_as_curl_pipes_it
+  assert_equals 0 "$installer_exit_code" "exit code"
+  assert_contains "$(cat "$calls_file")" "workdesk stop
+loco marketplace add jorden-parker/claude-work-plugins
+loco marketplace update claude-work-plugins
+loco plugin install workdesk@claude-work-plugins
+loco plugin update workdesk@claude-work-plugins" "loco calls in order, after the workdesk command is installed"
+  assert_contains "$installer_output" "Restart loco" "what to do about loco"
+  assert_contains "$(tail -1 <<<"$installer_output")" "Done." "last line"
+}
+
+test_without_loco_it_runs_no_loco_command_and_says_nothing_of_it() {
+  rm "$sandbox_dir/bin/loco"
+  ln -s "$(command -v node)" "$sandbox_dir/bin/node"
+  run_installer_as_curl_pipes_it PATH="$sandbox_dir/bin:/usr/bin:/bin"
+  assert_equals 0 "$installer_exit_code" "exit code"
+  assert_contains "$(cat "$calls_file")" "workdesk install" "workdesk command still installed"
+  assert_lacks "$(cat "$calls_file")" "loco" "calls"
+  assert_lacks "$installer_output" "loco" "output"
+  assert_contains "$(tail -1 <<<"$installer_output")" "Done." "last line"
+}
+
+test_a_loco_update_that_fails_is_named_at_the_end_with_what_loco_said() {
+  run_installer_as_curl_pipes_it LOCO_REFUSES_TO_UPDATE=1
+  assert_equals 1 "$installer_exit_code" "exit code"
+  assert_contains "$installer_output" "refused for the test" "what loco said"
+  assert_contains "$(tail -1 <<<"$installer_output")" "loco plugin update workdesk@claude-work-plugins" "last line says what to run"
+  assert_lacks "$installer_output" "Done." "output"
+  assert_contains "$(cat "$calls_file")" "workdesk install" "workdesk command still installed"
+}
+
+test_a_loco_command_that_reads_its_input_does_not_swallow_the_rest_of_the_script() {
+  run_installer_as_curl_pipes_it LOCO_READS_ITS_INPUT=1
+  assert_equals 0 "$installer_exit_code" "exit code"
+  assert_contains "$(cat "$calls_file")" "loco plugin update workdesk@claude-work-plugins" "every loco call ran"
+  assert_contains "$(tail -1 <<<"$installer_output")" "Done." "last line"
 }
 
 for test_name in $(declare -F | sed -n 's/^declare -f \(test_.*\)$/\1/p'); do

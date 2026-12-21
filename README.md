@@ -12,6 +12,8 @@ curl -fsSL https://raw.githubusercontent.com/jorden-parker/claude-work-plugins/m
 
 It installs the `workdesk` plugin and its command. Run it again to update. It stops a web app that is running, so the next `workdesk` starts the new version. It also removes the old plugins that are no longer here, and says which: `handoff`, `work-log`, `ticket`, `pr-review` and `journal`, which are all part of `workdesk` since version 1.0.0, and `plugin-sync`. If one cannot be removed, the last lines name it and show what Claude Code answered.
 
+When the `loco` command is on your PATH, the installer also installs or updates the plugin inside loco, which keeps its own plugins, so a local session has the same version. If that fails, the last lines say so and give the two commands to run. `workdesk update` does not do this: it updates the plugin for plain `claude` only.
+
 To install the plugin alone, on Claude Code 2.1.275 or later:
 
 ```

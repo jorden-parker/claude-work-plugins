@@ -69,5 +69,7 @@ The web app has `npm run dev` (live reload, `/api` sent to a Workdesk server on 
 - Tests point the command at a scratch folder with `CLAUDE_WORKDESK_DIR`, `WORKDESK_PORT` and `WORKDESK_BROWSER`. A test that starts the server stops it in `t.after` with `cwd: tmpdir()`, or the server outlives the test.
 - `claude plugin install` reports "already installed" and exits 0 without updating. `install.sh` runs `claude plugin update` as well for that reason.
 - `claude plugin uninstall` refuses a plugin that is enabled at project or local scope unless `--scope` names it. `install.sh` tries all three scopes, and prints what Claude Code answered for any plugin it could not remove. Never send a step's output to `/dev/null` when its failure would otherwise go unseen.
-- Under `curl | sh` the script is the standard input. Every `claude` call in `install.sh` reads from `/dev/null`, so a command that reads its input cannot swallow the rest of the script.
-- `tests/install.test.sh` runs the installer against a fake `claude` command. It does not prove what the real command does: check that in a scratch `HOME` and `CLAUDE_CONFIG_DIR`.
+- Under `curl | sh` the script is the standard input. Every `claude` and `loco` call in `install.sh` reads from `/dev/null`, so a command that reads its input cannot swallow the rest of the script.
+- `tests/install.test.sh` runs the installer against fake `claude` and `loco` commands. It does not prove what the real commands do: check that in a scratch `HOME` and `CLAUDE_CONFIG_DIR`.
+- The test sandbox keeps the real `PATH` behind its own `bin`. Give it a fake of every command `install.sh` calls, or a test run reaches the real one, as it would the real `loco`.
+- `install.sh` also installs and updates the plugin inside loco when `loco` is on the PATH, because loco keeps its own plugins. `loco plugin` has no `list`, so the old plugins are not removed there.
