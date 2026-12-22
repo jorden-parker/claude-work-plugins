@@ -47,7 +47,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 
 | Command               | What it writes or does                                                    |
 | --------------------- | ------------------------------------------------------------------------- |
-| `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It links the saved plan of the work, offers one when the work needs it, and replaces the handoff it carried on from, which is kept as an earlier version |
+| `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It names the saved plan of the work, and replaces the handoff it carried on from, which is kept as an earlier version |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
 | `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions) |
 | `/workdesk:log`       | A work log: what was done and what is left                                |

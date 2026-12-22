@@ -31,7 +31,7 @@ The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `
 - When the first word is not a kind, it is the id of a handoff, or part of one. Pass it to `workdesk show handoff`.
 - When the last word is `list`, run `workdesk list` or `workdesk list <kind>`, show the user its output, and stop.
 - Treat any words after these as extra instructions from the user.
-- Words that read as an instruction, such as `only step 3`, are never an id. They are extra instructions wherever they come: `/workdesk:pickup plan only step 3` loads the newest plan.
+- Words that read as an instruction, such as `only step 3`, are never an id. They are extra instructions wherever they come: `/workdesk:pickup handoff only step 3` loads the newest handoff.
 
 The command skips a document whose checklist is all ticked, unless every one of the kind is. When the one it loads is all ticked, tell the user that the work it describes is finished, and stop.
 
@@ -39,13 +39,10 @@ When the command reports that nothing is saved or that nothing matches, tell the
 
 When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals` and `Progress Reports`.
 
-A handoff names another saved document it depends on as `#<kind>:<id>`, such as `Continue #plan:2026-12-21-112315-gateway-plan at its first unticked step`. Load each one the handoff names, right after the handoff:
+A handoff names another saved document as `#<kind>:<id>`. Load only the handoff:
 
-```bash
-workdesk show <kind> <id>
-```
-
-When the command says that nothing matches, carry on with the handoff alone, and say so in step 3.
+- **Never load a plan that a handoff names,** and do not read its steps back. `/workdesk:build` carries out a plan. Step 4 says what to do instead.
+- Load a document of another kind only when you reach a step that needs it, with `workdesk show <kind> <id>`. When the command says that nothing matches, carry on without it and tell the user.
 
 When the output has a line `Replaced by:` under its `File:` line, a newer document replaced the one you loaded. It is an earlier version, kept as history. Say so in step 3, and ask the user which of the two to continue before you change anything.
 
@@ -69,8 +66,6 @@ The document records the state when it was saved, and what it says was done is a
 2. Confirm that the files it names still exist.
 3. For a handoff, rerun the checks listed under `## Files, commands and checks` and compare each result with the one the handoff expects.
 
-Check a plan that the handoff links in the same way.
-
 Where the repository and the document disagree, the repository is right.
 
 ## 3. Read it back
@@ -79,15 +74,16 @@ Before changing anything, tell the user in a few lines:
 
 - the title, and the goal or what the document is for
 - for a handoff, a plan or a work log: the current state as you just confirmed it, the first item still unticked, and every difference you found between the document and the repository
-- for a handoff that links a plan: the plan's title, how many of its steps are ticked, and its first unticked step
-- for a handoff that links no plan and has more than about half a day of work left: one line saying that `/workdesk:plan` makes one. Never make a plan here
-- for a plan, or a handoff that links one, with two or more steps left: one line saying that typing `/workdesk:build` does the rest on a cheaper model
+- for a plan: that typing `/workdesk:build <id>` carries it out
 - the open questions it lists
 
 ## 4. Continue
 
 1. When an open question or a difference you found makes the first unticked item wrong or unsafe, ask the user before doing anything else.
-2. For a handoff, a plan or a work log, work from its checklist: `## Next steps`, `## Steps` or `## To do`. When a handoff links a plan, the checklist is the plan's `## Steps`, and the handoff's other next steps come after the plan is finished.
+2. For a handoff or a work log, work from its checklist: `## Next steps` or `## To do`.
+   - **A plan is not carried out here.** When the first unticked item continues a plan, tell the user to type `/workdesk:build <id>` in this session, with the plan's id, and stop. Do not tell them to clear the session first: what the handoff says about the user's instructions and dead ends holds for the plan too.
+   - Do another item first only when the user asks for it. Tick the item that names the plan when every step of the plan is ticked.
+   - The same holds for a plan the user loaded with `/workdesk:pickup plan`. Do a step of it here only when the user says to do it in this session.
 3. When the user's extra instructions say which items to do, such as `only step 3` or `the first two steps`, do those and no others. Then stop, and tell the user what is now ticked and which item comes next.
 4. With no such instruction, start on the first unticked item, and only that item. Go on to the next when it is finished and checked.
 5. When an item is finished and checked, tick it in the file of the document it belongs to: change its `- [ ]` to `- [x]`. Do it at once, before you start the next item, commit, or tell the user it is done. This holds for work the user asks for in their own words too, when it finishes an item. Your own task list in the session is not the document. When it changed what a person sees, add a picture of the result, as step 5 says.

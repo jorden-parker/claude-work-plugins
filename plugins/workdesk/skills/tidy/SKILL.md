@@ -84,8 +84,8 @@ Never make a plan here: only `/workdesk:plan` does, when the user asks for one.
 
 For each selected handoff that links no plan, look for a saved plan of the same work (`workdesk list plan` prints them):
 
-- **One is saved.** Link it. Its reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`. Item 1 of `## Next steps` becomes `- [ ] Continue #plan:<id> at its first unticked step.` (plain text, not in backticks). Keep each next step the plan does not cover.
-- **None is saved.** Leave the next steps as they are. When the remaining work is more than about half a day, or a next step cannot be started until someone decides how to do it, say so in the report.
+- **One is saved.** Link it. Its reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`. Item 1 of `## Next steps` becomes `- [ ] Continue #plan:<id> by typing /workdesk:build` (plain text, not in backticks). Keep each next step the plan does not cover.
+- **None is saved.** Leave the next steps as they are.
 
 Next, check whether the handoff needs tidying against `${CLAUDE_PLUGIN_ROOT}/skills/handoff/SKILL.md`—either because it gained or updated a plan link (including a plan replaced in step 3), or because its layout/prose is not yet tidy:
 
@@ -115,6 +115,5 @@ Tell the user, with one concise line for each document you looked at:
 
 - its title
 - what changed (the new file and the earlier version kept as history, or the linked plan), or why it was left as is
-- for a handoff that needs a plan and has none: that `/workdesk:plan` makes one
 
-Then say that `/workdesk:pickup` loads a handoff together with its plan, and that a step can be named, such as `/workdesk:pickup plan only step 3`.
+Then say that `/workdesk:pickup` carries on a handoff, and that `/workdesk:build` carries on a plan.

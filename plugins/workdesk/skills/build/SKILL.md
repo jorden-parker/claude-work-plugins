@@ -26,6 +26,8 @@ workdesk show plan <part of the id>
 - When nothing is saved, tell the user that `/workdesk:plan` makes a plan, and stop. Never make a plan here, and never add, reword, reorder or remove a step: only `/workdesk:plan` does.
 - When every step is ticked, say that the plan is finished, and stop.
 
+When this session loaded a handoff before, its `## User instructions and constraints` and its dead ends hold for this work too.
+
 Then run `git status --short --branch`. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
 
 Tell the user in two lines which plan this is, how many steps are left, and which of them go to Opus.

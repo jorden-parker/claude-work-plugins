@@ -23,7 +23,8 @@ Type a command in Claude Code, inside the project you are working on. You can al
 | Stop now and carry on in a new session            | `/workdesk:handoff`                              |
 | Carry on from where I stopped                     | `/workdesk:pickup`                               |
 | Break a piece of work into steps                  | `/workdesk:plan add discount codes to checkout`  |
-| Do one step of a plan                             | `/workdesk:pickup plan only step 3`              |
+| Have a plan carried out                           | `/workdesk:build`                                |
+| Do one step of a plan                             | `/workdesk:build only step 3`                    |
 | Write down what this session did                  | `/workdesk:log`                                  |
 | Draft a Shortcut ticket                           | `/workdesk:ticket reset email is never sent`     |
 | Understand a pull request before I review it      | `/workdesk:pr-guide 123`                         |
@@ -39,8 +40,8 @@ Type a command in Claude Code, inside the project you are working on. You can al
 
 1. Run `/workdesk:plan <the work>`. Read the plan in the browser, and tell Claude what to change.
 2. Type `/clear`, then `/workdesk:build`. Claude carries out the plan by itself on Sonnet, ticks each step as it finishes it, and puts screenshots of the result in the plan. Review the work from the plan's page.
-3. When you want to stop, run `/workdesk:handoff`. It ticks what is done and links the plan. With no plan and a lot of work left, it offers one: say "plan it".
-4. Open a new session in the same project and run `/workdesk:pickup`. Claude reads the handoff and the plan back to you, and starts on the first step that is not ticked.
+3. When you want to stop, run `/workdesk:handoff`. It ticks what is done, and names the plan in its first next step.
+4. Open a new session in the same project and run `/workdesk:pickup`. Claude reads the handoff back to you and starts on its first step that is not ticked. When that step is the plan, it tells you to type `/workdesk:build`.
 
 If you find something new on the way, say so: "add to the handoff that checkout breaks on an empty basket". Claude puts it where the work needs it. For work people can see, ask "update the handoff with evidence", and the screenshots go in.
 
@@ -101,7 +102,7 @@ With no number, both use the pull request of the branch you are on.
 - `/workdesk:pickup <kind> list` prints the documents instead.
 - The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document that is not finished is loaded, or the newest one when all are.
 
-A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Claude ticks each item in the document's file as it finishes it, as "Ticking off what is done" below says. Any other kind is loaded as reference.
+A handoff or a work log is checked against the repository, read back to you, and continued from its first unticked item. A plan is checked and read back, and `/workdesk:build` carries it out. Claude ticks each item in the document's file as it finishes it, as "Ticking off what is done" below says. Any other kind is loaded as reference.
 
 ### Ticking off what is done
 
@@ -116,15 +117,21 @@ Workdesk checks this when Claude finishes its turn. If Claude opened a document 
 
 ### A handoff and its plan
 
-A handoff does not carry a plan inside it. Each command has one job: `/workdesk:plan` decides the steps, and `/workdesk:handoff` records where you stopped. When a plan of the work is saved, the handoff's first next step names it: `Continue #plan:<id> at its first unticked step`.
+Each command has one job, and none does the job of another:
 
-- The handoff ticks the plan's finished steps. Only `/workdesk:plan` adds, rewrites or reorders them.
-- When no plan is saved, the unfinished steps go in the handoff itself. If the work needs a plan, Claude offers one after saving: say "plan it", answer its questions, and the handoff is saved again with the link.
-- The work needs a plan when the session made one it did not save, when more than about half a day is left, or when a next step cannot be started until someone decides how to do it.
-- `/workdesk:pickup` loads the plan with the handoff and works from the plan's steps. It never makes a plan.
-- `/workdesk:plan` only plans. What you say about the plan changes the plan, and "looks good" does not start the work. You start it with `/workdesk:build`.
-- To do part of a plan, say which steps: `/workdesk:pickup plan only step 3` does that step, ticks it and stops.
-- `/workdesk:tidy` links a saved plan to a handoff that names none, and says when a handoff needs a plan and has none. It never makes one. It also tidies already-created handoffs and plans into the current scannable layout—saving each replacement with `--replaces` so the earlier version stays intact. Pass no arguments (the newest handoff and its linked plan), `plan [id]`, `handoff [id]`, `<id>`, or `all`. It runs `workdesk tidy` first.
+| Command | Its one job |
+| :- | :- |
+| `/workdesk:plan` | Decides the steps. It never does them. |
+| `/workdesk:build` | Does the steps of a plan. It never changes them. |
+| `/workdesk:handoff` | Records where you stopped. |
+| `/workdesk:pickup` | Carries on a handoff. It never loads the plan. |
+
+- When a plan of the work is saved, the handoff names it in one line, its first next step: `Continue #plan:<id> by typing /workdesk:build`. It holds nothing else of the plan.
+- The handoff ticks the plan's finished steps, so that build does not do them again.
+- When no plan is saved, the unfinished steps go in the handoff itself. No command but `/workdesk:plan` makes or offers a plan.
+- When a handoff's next step is the plan, pickup stops and tells you to type `/workdesk:build <id>`. Type it in the same session, so that what the handoff says still counts.
+- What you say about a plan changes the plan, and "looks good" does not start the work. You start it with `/workdesk:build`.
+- `/workdesk:tidy` links a saved plan to a handoff that names none. It never makes one. It also tidies already-created handoffs and plans into the current scannable layout—saving each replacement with `--replaces` so the earlier version stays intact. Pass no arguments (the newest handoff and its linked plan), `plan [id]`, `handoff [id]`, `<id>`, or `all`. It runs `workdesk tidy` first.
 - In the web app, the reference in the handoff is a link to the plan.
 
 ### Carrying out a plan at a lower cost

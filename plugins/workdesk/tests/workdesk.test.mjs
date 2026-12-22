@@ -1303,27 +1303,28 @@ test('the pickup skill loads a document of any kind with the show command', () =
   assert.match(skill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
 })
 
-test('only the plan skill decides steps: a handoff links a saved plan or offers one, and pickup only loads it', () => {
-  const handoffSkill = readFileSync(SKILL_FILES.handoff, 'utf8')
-  const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
-  const pickupSkill = readFileSync(PICKUP_SKILL_FILE, 'utf8')
-  const tidySkill = readFileSync(join(PLUGIN_DIR, 'skills', 'tidy', 'SKILL.md'), 'utf8')
+test('each command has one job: plan decides, build does, handoff records, pickup carries a handoff on', () => {
+  const skillText = name => readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
+  const [handoffSkill, planSkill, pickupSkill, tidySkill, buildSkill] = ['handoff', 'plan', 'pickup', 'tidy', 'build'].map(skillText)
 
-  assert.ok(handoffSkill.includes('Continue #plan:<id> at its first unticked step'), 'the handoff names a saved plan')
-  assert.ok(handoffSkill.includes('Never make a plan here'), 'the handoff skill makes no plan')
+  assert.ok(handoffSkill.includes('- [ ] Continue #plan:<id> by typing /workdesk:build'), 'the handoff names a saved plan in one line')
   assert.ok(handoffSkill.includes("Never add, reword, reorder or remove a plan's step here"), 'the handoff skill only ticks a plan')
-  assert.ok(handoffSkill.includes('Say "plan it"'), 'the handoff skill offers a plan when the work needs one')
-  assert.ok(!planSkill.includes('sent you here'), 'the plan skill works the same whoever asks for a plan')
-  assert.ok(pickupSkill.includes('#<kind>:<id>'), 'the pickup skill loads what the handoff names')
-  assert.ok(!pickupSkill.includes('run `/workdesk:plan`'), 'the pickup skill never makes a plan')
-  assert.ok(pickupSkill.includes('`/workdesk:plan` makes one'), 'the pickup skill says which command makes a missing plan')
+  assert.ok(pickupSkill.includes('Never load a plan that a handoff names'), 'picking up a handoff brings in no plan')
+  assert.ok(pickupSkill.includes('`/workdesk:build <id>`'), 'the pickup skill hands the plan to the build command')
+  assert.ok(pickupSkill.includes('A plan is not carried out here'), 'only the build skill carries out a plan')
   assert.ok(pickupSkill.includes('only step 3'), 'the pickup skill does only the steps the user names')
   assert.ok(pickupSkill.includes('`- [x]`'), 'the pickup skill ticks what it finishes')
   assert.match(tidySkill, /^name: tidy$/m)
   assert.match(tidySkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
   assert.match(tidySkill, /^workdesk tidy$/m)
-  assert.ok(tidySkill.includes('Never make a plan here'), 'the tidy skill makes no plan')
-  assert.ok(tidySkill.includes('Continue #plan:<id> at its first unticked step'), 'the tidy skill links a saved plan')
+  assert.ok(tidySkill.includes('- [ ] Continue #plan:<id> by typing /workdesk:build'), 'the tidy skill links a saved plan the same way')
+  for (const skill of [handoffSkill, tidySkill, buildSkill]) {
+    assert.ok(skill.includes('Never make a plan here'), 'only the plan skill makes a plan')
+  }
+  for (const skill of [handoffSkill, pickupSkill, tidySkill]) {
+    assert.doesNotMatch(skill, /plan it"|needs a plan|`\/workdesk:plan` makes one|half a day of work/, 'no command but plan offers one')
+  }
+  assert.ok(!planSkill.includes('sent you here'), 'the plan skill works the same whoever asks for a plan')
 })
 
 test('the plan skill only plans: feedback and approval change the plan and never start the work', () => {
