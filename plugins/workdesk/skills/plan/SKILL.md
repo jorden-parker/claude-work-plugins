@@ -100,10 +100,17 @@ Rules the command checks:
 **Steps.** The work as a checklist in the order to do it, one `- [ ] ` line per step. Start the section with one line giving the total of the estimates, such as `About 3 hours in all.`, so the reader sees the size before the list.
 
 - Keep each `- [ ] ` line short and scannable, such as `- [ ] **Action** in \`path\` (about 30 minutes)`.
-- Each step is one bounded piece of work that can be finished in one sitting: half a day at most. Split anything larger.
+- Each step is one change with one check, about an hour at most. Split anything larger. A step may be done by a smaller model that sees only the step, so it must be clear without the rest of the plan.
 - Time estimates use concrete units, such as "about 30 minutes" or "half a day". Never "some work" or "a while".
 - The first step can be started right away, without a question, and takes under 15 minutes.
-- Put `Done when:` (a command to run or a thing to see), `Depends on:` (which steps must come first) and other details in indented `- ` detail bullets underneath, not as `- [ ] ` subtasks.
+- Put the details in indented `- ` detail bullets underneath, not as `- [ ] ` subtasks:
+  - `Read:` the files, and the function or lines in them, that show how to do it.
+  - `Test:` the test to write first and what it proves, for a step that changes how code behaves.
+  - `Change:` the one change: the names, the signature, an example of input and result, and what to leave alone. Describe it, and never write the code itself.
+  - `Done when:` the command to run and the line to expect, or the thing to see. Every step has one.
+  - `Depends on:` which steps must come first.
+- Leave out a detail that would only repeat the step's own line.
+- Add `Needs judgement:` and the reason to a step that a smaller model should not do: a design choice, a bug whose cause is not known, security, moving or deleting data, or a change that touches many parts at once. Decide in the plan whatever can be decided now, so that few steps need it.
 - Use the fewest steps that still do the work.
 - Put them in the order under "The order of the steps" below.
 
@@ -125,7 +132,10 @@ Example of the rhythm for `Scope`, `Steps` and `Risks`:
 ## Steps
 About 1 hour in all.
 - [ ] **Add session middleware** in `src/gateway/auth.ts` (about 15 minutes)
-  - Done when: `npm test` passes with valid and expired tokens
+  - Read: `checkSession` in `src/routes/session.ts`, which does this today
+  - Test: `auth.test.ts` gets a `401` for an expired token and a `200` for a valid one
+  - Change: export `requireSession(request, response, next)`; leave `/api/health` open
+  - Done when: `npm test -- auth` ends with `0 failed`
 - [ ] **Remove old check** in `src/routes/session.ts` (about 45 minutes)
   - Depends on: step 1; done when: `rg checkSession src/` returns no matches
 
@@ -215,7 +225,7 @@ When the command rejects the plan, it lists each problem. Fix exactly those and 
 
 When it is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
 
-Then tell the user the file, the goal, the first step and the total estimate, in three or four lines. Ask whether to change anything before the work starts.
+Then tell the user the file, the goal, the first step and the total estimate, in three or four lines. Ask whether to change anything before the work starts. Then say how to start it: `/workdesk:build` carries the plan out and gives the routine steps to a cheaper model. It costs least after `/clear`, because the plan holds everything the work needs.
 
 ### Tick each item when it is done
 

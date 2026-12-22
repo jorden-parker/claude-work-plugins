@@ -81,6 +81,7 @@ Before changing anything, tell the user in a few lines:
 - for a handoff, a plan or a work log: the current state as you just confirmed it, the first item still unticked, and every difference you found between the document and the repository
 - for a handoff that links a plan: the plan's title, how many of its steps are ticked, and its first unticked step
 - for a handoff that links no plan and has more than about half a day of work left: one line saying that `/workdesk:plan` makes one. Never make a plan here
+- for a plan, or a handoff that links one, with two or more steps left: one line saying that `/workdesk:build` does the rest and gives the routine steps to a cheaper model
 - the open questions it lists
 
 ## 4. Continue

@@ -38,7 +38,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 ### Work that takes more than one session
 
 1. Run `/workdesk:plan <the work>`. Read the plan in the browser, and tell Claude what to change.
-2. Say "go ahead". Claude ticks each step in the plan as it finishes it.
+2. Type `/clear`, then `/workdesk:build`. Claude carries out the plan by itself, gives the routine steps to Sonnet, and ticks each step as it finishes it.
 3. When you want to stop, run `/workdesk:handoff`. It ticks what is done and links the plan. With no plan and a lot of work left, it offers one: say "plan it".
 4. Open a new session in the same project and run `/workdesk:pickup`. Claude reads the handoff and the plan back to you, and starts on the first step that is not ticked.
 
@@ -80,6 +80,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:tidy [kind] [id \| all]` | Bring older documents up to date mechanically, link saved plans on handoffs that name none, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept |
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
+| `/workdesk:build [id] [only step 3]` | Carry out a saved plan: routine steps on Sonnet, hard steps and checking in your session  |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
 | `/workdesk:review [pr]`        | Draft a pull request review in [Conventional Comments](https://conventionalcomments.org/). Nothing is posted |
 | `/workdesk:pr-guide [pr]`      | Explain a pull request and the order to read it in. Nothing is posted                          |
@@ -124,6 +125,24 @@ A handoff does not carry a plan inside it. Each command has one job: `/workdesk:
 - To do part of a plan, say which steps: `/workdesk:pickup plan only step 3` does that step, ticks it and stops.
 - `/workdesk:tidy` links a saved plan to a handoff that names none, and says when a handoff needs a plan and has none. It never makes one. It also tidies already-created handoffs and plans into the current scannable layout—saving each replacement with `--replaces` so the earlier version stays intact. Pass no arguments (the newest handoff and its linked plan), `plan [id]`, `handoff [id]`, `<id>`, or `all`. It runs `workdesk tidy` first.
 - In the web app, the reference in the handoff is a link to the plan.
+
+### Carrying out a plan at a lower cost
+
+`/workdesk:build` works through a saved plan from its first unticked step. You type it once: it does not wait for you between steps.
+
+- **Routine steps** go to a subagent on Sonnet, one at a time. Each starts with an empty conversation, so it does not pay to read the whole session again on every request.
+- **Hard steps** stay in your session, on the model you chose. `/workdesk:plan` marks them `Needs judgement:` with the reason.
+- **Every result is checked.** Your session runs the step's check itself before it ticks the step.
+- **A step that goes wrong** comes back to your session after its check has failed twice. Your session finishes it.
+- **At the end** your session reviews the whole change against the plan's goal and runs the plan's checks.
+
+It stops for you when a step deploys, sends, posts, deletes data or needs an answer. Claude Code's usual permission questions still appear.
+
+- Type `/clear` first. The plan holds what the work needs, and a short session costs less on every request.
+- To do part of a plan, say which steps: `/workdesk:build only step 3`.
+- To carry on later, type `/workdesk:build` again. The ticks say where it stopped.
+- A plan saved before version 1.9.0 works too. Its steps are larger, so Sonnet may get stuck more often.
+- The subagent uses the `sonnet` model name, whatever `CLAUDE_CODE_SUBAGENT_MODEL` says. In loco that name is the local model, so there it saves nothing.
 
 ### One current handoff, and its earlier versions
 

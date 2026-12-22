@@ -1326,6 +1326,33 @@ test('only the plan skill decides steps: a handoff links a saved plan or offers 
   assert.ok(tidySkill.includes('Continue #plan:<id> at its first unticked step'), 'the tidy skill links a saved plan')
 })
 
+test('the build skill hands routine steps to the step builder one at a time, and keeps the hard ones and the ticks', () => {
+  const buildSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md'), 'utf8')
+  const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
+
+  assert.match(buildSkill, /^name: build$/m)
+  assert.match(buildSkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
+  assert.ok(buildSkill.includes('workdesk show plan'), 'it loads a saved plan')
+  assert.ok(buildSkill.includes('`workdesk:step-builder`'), 'it names the subagent that does a step')
+  assert.ok(buildSkill.includes('one at a time'), 'steps build on each other')
+  assert.ok(buildSkill.includes('Run the check yourself'), 'a report is not proof')
+  assert.ok(buildSkill.includes('Never make a plan here'), 'only the plan skill decides steps')
+  assert.ok(planSkill.includes('`/workdesk:build`'), 'the plan skill says how to carry the plan out')
+  for (const skill of [planSkill, buildSkill]) {
+    assert.ok(skill.includes('`Needs judgement:`'), 'both skills use the same mark for a hard step')
+  }
+})
+
+test('the step builder runs on Sonnet, does one step, and stops after a check fails twice', () => {
+  const agent = readFileSync(join(PLUGIN_DIR, 'agents', 'step-builder.md'), 'utf8')
+
+  assert.match(agent, /^name: step-builder$/m)
+  assert.match(agent, /^model: sonnet$/m)
+  assert.match(agent, /^disallowedTools: Agent$/m)
+  assert.ok(agent.includes('fails a second time'))
+  assert.ok(agent.includes('Never change the plan'))
+})
+
 test('the day skill lists replaced documents too, so work replaced on a later day still counts', () => {
   const skill = readFileSync(SKILL_FILES.day, 'utf8')
 
