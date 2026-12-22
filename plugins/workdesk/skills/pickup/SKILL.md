@@ -87,20 +87,28 @@ Before changing anything, tell the user in a few lines:
 2. For a handoff, a plan or a work log, work from its checklist: `## Next steps`, `## Steps` or `## To do`. When a handoff links a plan, the checklist is the plan's `## Steps`, and the handoff's other next steps come after the plan is finished.
 3. When the user's extra instructions say which items to do, such as `only step 3` or `the first two steps`, do those and no others. Then stop, and tell the user what is now ticked and which item comes next.
 4. With no such instruction, start on the first unticked item, and only that item. Go on to the next when it is finished and checked.
-5. When an item is finished and checked, tick it in the file of the document it belongs to: change its `- [ ]` to `- [x]`.
+5. When an item is finished and checked, tick it in the file of the document it belongs to: change its `- [ ]` to `- [x]`. When it changed what a person sees, add a picture of the result, as step 5 says.
 6. For any other kind, do what the user's extra instructions ask. With none, say that it is loaded and stop.
 7. Follow a handoff's `## User instructions and constraints` as if the user had just said them.
 8. Do not reopen a choice recorded under `## Decisions and dead ends` or `## Decisions`, and do not retry an approach listed as dropped, unless you have evidence the earlier session did not have. Say so when you do.
 
 ## 5. What you may change in the document
 
-The document records the state when it was saved. While you work from it, change it in two ways only.
+The document records the state when it was saved. While you work from it, change it in three ways only.
 
 - **Tick.** A tick is the only change you make to an item of the checklist. Never add an item, and never reword, reorder or remove one.
 - **Subtasks.** When an item has work left, because you stop before it is finished or because doing it showed more to do, leave the item unticked. Write what is left under it as subtasks, one indented line each, written `  - [ ] `. Tick the item once every subtask under it is ticked.
+- **Picture.** Under an item you tick that changed what a person sees, such as a page, a design or the data on it, put a screenshot of the result. It is the evidence that the item is done. Naming the file is not enough:
+  - Take the screenshot into a file with the browser tool this session has, and look at it.
+  - Write it under the item, on a line of its own with a blank line above it, indented by two spaces: `![What the screenshot shows](/full/path/to/screenshot.png)`.
+  - Run `workdesk check --no-open "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json" "<file>"`. It copies the picture beside the document.
+  - When you cannot take one, write a detail line under the item that starts with `No screenshot:` and says why.
 
 Everything else waits for the next handoff:
 
 - Work you find that belongs to no item is not added to the document. Tell the user about it when you stop.
+- When the user asks you to add something, such as a problem that was found, do not squeeze it in as a subtask of a step it is not part of:
+  - For a handoff, run `/workdesk:handoff`. It saves a new handoff with the step in its right place, or adds the step to the linked plan.
+  - For a plan, change the saved plan with `/workdesk:plan`. It puts the step in its right place and corrects the step numbers.
 - Change no other section, even when it is out of date. That includes a handoff's `## Current state` and `## Done`.
 - When you stop with work left, tell the user in one line that `/workdesk:handoff` saves a new handoff, which replaces this one and keeps it as an earlier version.

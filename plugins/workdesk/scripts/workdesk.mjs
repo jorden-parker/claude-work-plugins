@@ -47,6 +47,8 @@ const INSTALLED_VERSIONS_DIR = dirname(PLUGIN_DIR)
 const MARKETPLACE = basename(dirname(INSTALLED_VERSIONS_DIR))
 const LAUNCHER_MARK = 'scripts/workdesk.mjs'
 const SERVER_COMMAND_MARK = 'workdesk.mjs serve'
+const INSTALLER_COMMAND =
+  'curl -fsSL https://raw.githubusercontent.com/jorden-parker/claude-work-plugins/main/install.sh | sh'
 const HOST = '127.0.0.1'
 const DEFAULT_PORT = 4747
 const HEALTH_TIMEOUT_MS = 1000
@@ -795,6 +797,9 @@ const restartWithNewestCopy = async launcher => {
   process.stdout.write('Restarted the web app with the new version. Reload the page to see it.\n')
 }
 
+const isCommandOnPath = command =>
+  (process.env.PATH ?? '').split(':').some(dir => dir !== '' && existsSync(join(dir, command)))
+
 const update = async () => {
   if (IS_PLUGIN_CACHE_COPY) {
     runOrStopUpdating('claude', ['plugin', 'marketplace', 'update', MARKETPLACE])
@@ -809,6 +814,10 @@ const update = async () => {
     runOrStopUpdating(launcher, ['install'])
   }
   await restartWithNewestCopy(launcher)
+  process.stdout.write('Restart Claude Code: a session that is already open keeps the old version.\n')
+  if (isCommandOnPath('loco')) {
+    process.stdout.write(`loco keeps its own copy, which this did not update. Run the installer:\n  ${INSTALLER_COMMAND}\n`)
+  }
 }
 
 const uninstall = async () => {

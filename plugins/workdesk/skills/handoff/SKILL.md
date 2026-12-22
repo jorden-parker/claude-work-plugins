@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Save a handoff of this session so a new session can pick the work up. Use when the user asks to hand off, to wrap up for later, or to save context for another session.
+description: Save a handoff of this session so a new session can pick the work up. Use when the user asks to hand off, to wrap up for later, to save context for another session, or to add something to a saved handoff.
 argument-hint: "[focus]"
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 ---
@@ -14,6 +14,8 @@ A handoff is a briefing for the remaining work, not a record of the session. The
 No arguments are needed: you work out what to record from this session yourself. Do not ask the user what to include.
 
 The user's focus, if they gave one: $ARGUMENTS
+
+When the user asks to change a saved handoff or to add something to it, go to step 8.
 
 When there is a focus, write the handoff around it and keep the rest brief.
 
@@ -50,7 +52,7 @@ What passes the test is mostly what exists only in this conversation: what the u
 
 - **What the next session is given anyway.** It loads the user's and the project's instruction files (`CLAUDE.md`, `AGENTS.md` and the like) itself, and it can read the code and `git log`. Point to a file or a commit in a few words instead of copying what it says.
 - **The story of the session.** The order things happened in, requests that were carried out and leave nothing more to follow, problems that were fixed, and how a finished item was arrived at.
-- **Finished work the remaining steps do not touch.**
+- **Finished work the remaining steps do not touch**, except work that changed what a person sees and work the user wants evidence of. Those stay under Done, with the evidence.
 - **Files that were read for background** and that no next step opens.
 - **Slips nobody would repeat**, such as a mistyped command or a tool that failed once and then worked.
 - **Anything already said in another section.** Say each fact once, in the section it belongs to, and refer to it from the others: "the first open question", "the build command below". The usual repeats are a question for the user written as a next step and again as an open question, the user's request quoted under Goal and again under User instructions, and a command written out in a step and again in the list of commands.
@@ -146,9 +148,9 @@ Rules the command checks:
 
 Then add anything outside the repository that the next steps depend on, such as a server left running or files kept in another folder. A reader should know from this section alone whether the repository is safe to build on.
 
-**Done.** List only the finished items that a next step builds on, or that the next session would do again if it were not told. Give each one line: what now exists, and the check that proved it, or the words "not verified" for an item you wrote and did not run. Name the check and give its command once, under Files, commands and checks. Leave out the request that led to the item and the way it was reached. When no finished item passes the test, write `None.`
+**Done.** List only the finished items that a next step builds on, or that the next session would do again if it were not told. Give each one line: what now exists, and the check that proved it, or the words "not verified" for an item you wrote and did not run. Name the check and give its command once, under Files, commands and checks. Leave out the request that led to the item and the way it was reached. A finished item that changed what a person sees is always listed, with its picture on the line under it: see "Front-end work needs a screenshot" below. When there is no such item and no finished item passes the test, write `None.`
 
-**Next steps.** A checklist in the order to do them, one `- [ ] ` line each. Item 1 must be startable without a question: name the file, the command, and the result to expect. Give every unfinished plan item a place here, so that none is lost and none already done comes back, unless step 3 saved the plan: then item 1 links it and its items stay in the plan. Write out only the work that comes next. A later item is one line that names the work and does not say how to do it: the next session plans that item when it reaches it, against the repository as it is then. Items that will be done together can share a line. Add to a later item only a fact that exists nowhere but this conversation, such as a value that was worked out or an answer the user gave. Where a step has a known risk, add what to do about it: "If the migration fails on the `users` table, restore from `backup.sql` and stop."
+**Next steps.** A checklist, one `- [ ] ` line each, in the order under "The order of the steps" below. Item 1 must be startable without a question: name the file, the command, and the result to expect. Give every unfinished plan item a place here, so that none is lost and none already done comes back, unless step 3 saved the plan: then item 1 links it and its items stay in the plan. Write out only the work that comes next. A later item is one line that names the work and does not say how to do it: the next session plans that item when it reaches it, against the repository as it is then. Items that will be done together can share a line. Add to a later item only a fact that exists nowhere but this conversation, such as a value that was worked out or an answer the user gave. Where a step has a known risk, add what to do about it: "If the migration fails on the `users` table, restore from `backup.sql` and stop."
 
 **User instructions and constraints.** Quote, word for word and with quotation marks, the user's corrections, preferences and standing rules that still apply to the remaining work. These exist only in the conversation, so this section is the only place the next session can learn them. Leave out a request that was carried out and leaves nothing more to follow, and every rule that comes from an instruction file. Keep your own inferences out of it.
 
@@ -196,6 +198,36 @@ Example of the rhythm for `Current state`, `Next steps` and `Files, commands and
 - Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
 - Do not add the date, branch, commit or folder. The command records them.
 - Before you save, read the handoff once as the next session would, and remove each line that fails the test in step 2. When it runs past about 800 words, look for the three usual causes: later steps written out in detail, one fact in several sections, and finished work listed for the record. A handoff that is still long after that is long because the remaining work is large, and it stays as it is.
+
+### The order of the steps
+
+The checklist is worked from top to bottom, so it is written in the order to do it.
+
+- **Each step can be finished when only the steps above it are finished.** Read the list from the top once and check this for every step.
+- What other steps build on comes first: a fix to shared code goes above the code that uses it, and code goes above the tests of it.
+- What needs another person, such as a key, an access or an answer, is asked for early. The step that asks goes near the top. The step that uses the answer stays where the work needs it.
+- Documentation, then deploying, then telling people come last.
+
+When you add a step that was found later, the place where it was found, and the end of the list, are not its place:
+
+- Put it directly above the first unticked step that needs it. When no step needs it, place it by the rules above.
+- Make it a step of its own. It is a subtask only when it is part of finishing that one step.
+- Leave ticked steps where they are.
+- Then correct everything that counts steps: each `Depends on:`, each step number in another section, and the total of the estimates.
+
+The command rejects a step whose `Depends on:` names itself or a step below it.
+
+### Front-end work needs a screenshot
+
+When the work changes something a person sees, such as a page, a component, a design or the data shown on a page, put a screenshot in the document as evidence. Take it without being asked.
+
+- **Current state** shows the page as it is at the stop.
+- **Done** shows the result of each finished item listed there that changed what a person sees. When that is the same picture, show it once.
+- **Naming a screenshot is not showing it.** A path, a file name or a sentence such as "checked in the browser" is not evidence. Put the picture itself in, as "Screenshots" below shows. The command rejects a document that names a picture file it does not show.
+- Open the running app with the browser tool this session has, and save the picture to a file. Start the app the way the project does when it is not running.
+- Show the part the work is about, with its data loaded. A loading state, a sign-in page or an error of the tool is not evidence.
+- Use a picture this session already took when the page has not changed since.
+- When you cannot take one, because the app does not start, a sign-in is needed or there is no browser tool, write a line that starts with `No screenshot:` and says why, in the place the picture would have.
 
 ### Screenshots
 
@@ -254,12 +286,24 @@ Then tell the user the file, and that `/workdesk:pickup` in a new session loads 
 
 ## 8. Change a saved handoff
 
-A saved handoff records the state when it was saved. Only two changes are made in its file:
+A saved handoff records the state when it was saved. Only these changes are made in its file:
 
 - a tick, or a subtask under a next step that has work left, as `/workdesk:pickup` makes them
+- a picture of the result under a next step that was ticked, as `/workdesk:pickup` adds it
 - a correction the user asks for, such as a wrong path or a constraint to add
 
 When work has been done since the handoff was saved and the user asks to update it, do not add steps to it and do not rewrite its sections. Save a new handoff that replaces it: start again at step 1.
+
+When the user asks to add something to a handoff, such as a problem that was found, add it as a step, in the place "The order of the steps" gives it:
+
+- When the handoff links a plan and the new step is part of that work, add it to the plan's `## Steps` in the plan's file, check the plan, and leave the handoff as it is.
+- Otherwise save a new handoff that replaces this one: start again at step 1. Carry over what still applies, with the new step in its place. Do this even when nothing else has changed.
+
+When the user asks for evidence that work is done, or for the handoff to be updated with it, save a new handoff that replaces this one: start again at step 1.
+
+- List every item the evidence is for under `## Done`, even when no next step builds on it.
+- For what a person sees, the evidence is the picture itself, under its item. Take one now for each item that has none.
+- For anything else, the evidence is the command that was run and the result it printed.
 
 For a correction, edit the file in place and keep the layout. `workdesk list handoff` prints the files. Then check the file. The check opens its page again:
 

@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Plan a piece of work and lay it out in one fixed format, with the goal, scope, approach, a checklist of steps with time estimates, risks and checks. Use when the user asks to plan work, break work down, scope a task or a project, or write a plan document.
+description: Plan a piece of work and lay it out in one fixed format, with the goal, scope, approach, a checklist of steps with time estimates, risks and checks. Use when the user asks to plan work, break work down, scope a task or a project, write a plan document, or add something to a saved plan.
 argument-hint: "[the work to plan]"
 allowed-tools: Bash(workdesk *)
 ---
@@ -12,6 +12,8 @@ Plan a piece of work with the user, write the plan in one fixed layout, save it 
 The work to plan: $ARGUMENTS
 
 The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Plans/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
+
+When the user asks to change a saved plan or to add something to it, go to step 7.
 
 When no work is named, plan the work this session has been about. When the session has none either, ask the user what to plan and stop.
 
@@ -103,6 +105,7 @@ Rules the command checks:
 - The first step can be started right away, without a question, and takes under 15 minutes.
 - Put `Done when:` (a command to run or a thing to see), `Depends on:` (which steps must come first) and other details in indented `- ` detail bullets underneath, not as `- [ ] ` subtasks.
 - Use the fewest steps that still do the work.
+- Put them in the order under "The order of the steps" below.
 
 **Risks.** What could go wrong, how it would show, and what to do then, including the step where each risk bites. When there are two or more risks, use a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`).
 
@@ -148,6 +151,36 @@ About 1 hour in all.
 - Each checklist item starts with a verb, is one bounded action, and ends with its time estimate in concrete units, such as `(about 20 minutes)`.
 - Do not add the date, branch, commit or folder. The command records them.
 
+### The order of the steps
+
+The checklist is worked from top to bottom, so it is written in the order to do it.
+
+- **Each step can be finished when only the steps above it are finished.** Read the list from the top once and check this for every step.
+- What other steps build on comes first: a fix to shared code goes above the code that uses it, and code goes above the tests of it.
+- What needs another person, such as a key, an access or an answer, is asked for early. The step that asks goes near the top. The step that uses the answer stays where the work needs it.
+- Documentation, then deploying, then telling people come last.
+
+When you add a step that was found later, the place where it was found, and the end of the list, are not its place:
+
+- Put it directly above the first unticked step that needs it. When no step needs it, place it by the rules above.
+- Make it a step of its own. It is a subtask only when it is part of finishing that one step.
+- Leave ticked steps where they are.
+- Then correct everything that counts steps: each `Depends on:`, each step number in another section, and the total of the estimates.
+
+The command rejects a step whose `Depends on:` names itself or a step below it.
+
+### Front-end work needs a screenshot
+
+When the work changes something a person sees, such as a page, a component, a design or the data shown on a page, put a screenshot in the document as evidence. Take it without being asked.
+
+- **Background** shows the page as it is now, before the work. When the user gave a picture of the design to match, put it there too.
+- **A ticked step** that changed what a person sees has a picture of the result under it, indented by two spaces.
+- **Naming a screenshot is not showing it.** A path, a file name or a sentence such as "checked in the browser" is not evidence. Put the picture itself in, as "Screenshots" below shows. The command rejects a document that names a picture file it does not show.
+- Open the running app with the browser tool this session has, and save the picture to a file. Start the app the way the project does when it is not running.
+- Show the part the work is about, with its data loaded. A loading state, a sign-in page or an error of the tool is not evidence.
+- Use a picture this session already took when the page has not changed since.
+- When you cannot take one, because the app does not start, a sign-in is needed or there is no browser tool, write a line that starts with `No screenshot:` and says why, in the place the picture would have.
+
 ### Screenshots
 
 Put a screenshot in the document when it shows the reader something they need and words would not, such as a page before and after a change, or an error on screen. Write it in the section it belongs to, on a line of its own:
@@ -186,7 +219,7 @@ Then tell the user the file, the goal, the first step and the total estimate, in
 
 ## 7. Change a saved plan
 
-When the user asks to change a plan that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files. Then check the file. The check opens its page again:
+When the user asks to change a plan that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files. A step the user asks to add goes where "The order of the steps" puts it. Then check the file. The check opens its page again:
 
 ```bash
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<file>"

@@ -2500,3 +2500,146 @@ test('every skill that writes a document says how to put a screenshot in it', ()
   }
   assert.ok(readFileSync(PICKUP_SKILL_FILE, 'utf8').includes('`Image:`'), 'the pickup skill opens them')
 })
+
+const planWithSteps = (...stepLines) =>
+  VALID_PLAN.replace(/## Steps\n[\s\S]*?\n## Risks/, `## Steps\n\nAbout 1 hour in all.\n${stepLines.join('\n')}\n\n## Risks`)
+
+test('save and check refuse a step that depends on itself, on a later step or on one that is not there', () => {
+  const rejected = save(
+    'plan',
+    planWithSteps(
+      '- [x] Agree the format',
+      '- [ ] Deploy to staging',
+      '  - Depends on: steps 1 and 3; done when: step 9 of the runbook passes',
+      '- [ ] Write the tests',
+      '  - depends on: step 3',
+      '- [ ] Tell the team',
+      '  - **Depends on:** steps 2, 7',
+    ),
+  )
+
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /step 2 in ## Steps depends on step 3, which does not come before it: put the steps in the order to do them/)
+  assert.match(rejected.stderr, /step 3 in ## Steps depends on step 3,/)
+  assert.match(rejected.stderr, /step 4 in ## Steps depends on step 7,/)
+  assert.doesNotMatch(rejected.stderr, /depends on step (1|2|9),/)
+
+  const path = savedFileOf(save('plan', planWithSteps('- [ ] Write the tests', '- [ ] Deploy', '  - Depends on: step 1')))
+  writeFileSync(path, readFileSync(path, 'utf8').replace('Depends on: step 1', 'Depends on: step 2'))
+  const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, path])
+  assert.equal(checked.status, 1)
+  assert.match(checked.stderr, /step 2 in ## Steps depends on step 2,/)
+})
+
+test('steps in order are saved, and so is one that depends on a step of another document or on words', () => {
+  const saved = save(
+    'plan',
+    planWithSteps(
+      '- [ ] Write the tests',
+      '  - Depends on: step 4 of #plan:2026-12-21-112315-gateway-plan',
+      '- [ ] Fix what they find',
+      '  - Depends on: the answer to the first open question',
+      '- [ ] Deploy',
+      '  - Depends on: steps 1 to 2; done when: step 8 of the runbook passes',
+    ),
+  )
+
+  assert.equal(saved.status, 0, saved.stderr)
+})
+
+test('the order rule holds for the checklist of every kind', () => {
+  const rejected = save('handoff', VALID_HANDOFF.replace('- [ ] Tell the team.', '- [ ] Tell the team.\n  - Depends on: step 3'))
+
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /step 2 in ## Next steps depends on step 3,/)
+})
+
+test('the handoff and plan skills say where a step found later goes, and pickup sends it there', () => {
+  const sectionOf = (skill, heading) => skill.split(`### ${heading}\n`)[1]?.split(/\n##+ /)[0]
+  const handoffSkill = readFileSync(SKILL_FILES.handoff, 'utf8')
+  const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
+  const pickupSkill = readFileSync(PICKUP_SKILL_FILE, 'utf8')
+
+  assert.ok(sectionOf(planSkill, 'The order of the steps')?.includes('first unticked step that needs it'))
+  assert.equal(sectionOf(handoffSkill, 'The order of the steps'), sectionOf(planSkill, 'The order of the steps'))
+  assert.ok(pickupSkill.includes('When the user asks you to add something'))
+})
+
+test('the handoff and plan skills ask for a screenshot of front-end work, or a line saying why there is none', () => {
+  for (const kind of ['handoff', 'plan']) {
+    const skill = readFileSync(SKILL_FILES[kind], 'utf8')
+
+    assert.ok(skill.includes('### Front-end work needs a screenshot'), kind)
+    assert.ok(skill.includes('`No screenshot:`'), kind)
+  }
+})
+
+test('save refuses a document that names a screenshot without showing it, however it is written', () => {
+  const cited = takeScreenshot('after fix.png')
+  const linked = takeScreenshot('linked.png')
+  const bare = takeScreenshot('bare.png')
+  mkdirSync(join(sandbox.repositoryDir, 'shots'))
+  writeFileSync(join(sandbox.repositoryDir, 'shots', 'local.png'), OTHER_PICTURE)
+  const rejected = save(
+    'handoff',
+    VALID_HANDOFF.replace(
+      '## Done\n\nNone.',
+      `## Done\n\n- The button is green, see \`${cited}\`.\n- The total is right: [screenshot](${linked})\n- Prices line up (${bare}).\n- The header fits: \`shots/local.png\`.`,
+    ),
+  )
+
+  assert.equal(rejected.status, 1)
+  for (const path of [cited, linked, bare, 'shots/local.png']) {
+    assert.ok(rejected.stderr.includes(`## Done names the picture ${path} and does not show it`), `${path}\n${rejected.stderr}`)
+  }
+  assert.ok(rejected.stderr.includes(`![What the screenshot shows](${linked})`))
+})
+
+test('a screenshot that is shown may be named too, in the saved file as well', () => {
+  const screenshot = takeScreenshot('after.png')
+  const saved = save('plan', picturedPlan(`![After](${screenshot})`, '', `Taken with \`agent-browser screenshot ${screenshot}\`, kept at ${screenshot}.`))
+
+  assert.equal(saved.status, 0, saved.stderr)
+  const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, savedFileOf(saved)])
+  assert.equal(checked.status, 0, checked.stderr)
+})
+
+test('a picture that belongs to the project, one that is not there and one inside a code fence may be named', () => {
+  writeFileSync(join(sandbox.repositoryDir, 'logo.png'), ONE_PIXEL_PNG)
+  runGit(sandbox.repositoryDir, 'add', 'logo.png')
+  runGit(sandbox.repositoryDir, 'commit', '-q', '-m', 'logo')
+  const fenced = takeScreenshot('fenced.png')
+  const saved = save(
+    'plan',
+    picturedPlan('- Replace `logo.png`.', '- Write the result to `/nowhere/after.png`.', '', '```bash', `agent-browser screenshot ${fenced}`, '```'),
+  )
+
+  assert.equal(saved.status, 0, saved.stderr)
+})
+
+test('the skills say that evidence of front-end work is the picture itself', () => {
+  const handoffSkill = readFileSync(SKILL_FILES.handoff, 'utf8')
+  const pickupSkill = readFileSync(PICKUP_SKILL_FILE, 'utf8')
+
+  for (const kind of ['handoff', 'plan']) {
+    assert.ok(readFileSync(SKILL_FILES[kind], 'utf8').includes('Naming a screenshot is not showing it'), kind)
+  }
+  assert.ok(handoffSkill.includes('When the user asks for evidence'))
+  assert.ok(pickupSkill.includes('- **Picture.**'))
+})
+
+test('update says to restart Claude Code, and how to update loco when loco is on the PATH', () => {
+  const claude = fakeCommand('claude')
+  const homeEnvironment = homeEnv()
+  const env = { ...homeEnvironment, PATH: `${claude.binDir}:/usr/bin:/bin` }
+  const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
+
+  const withoutLoco = runWorkdesk(['update'], { script: installedScript, env })
+  assert.equal(withoutLoco.status, 0, withoutLoco.stderr)
+  assert.match(withoutLoco.stdout, /Restart Claude Code: a session that is already open keeps the old version\./)
+  assert.doesNotMatch(withoutLoco.stdout, /loco/)
+
+  const loco = fakeCommand('loco')
+  const withLoco = runWorkdesk(['update'], { script: installedScript, env: { ...env, PATH: `${loco.binDir}:${env.PATH}` } })
+  assert.match(withLoco.stdout, /loco keeps its own copy, which this did not update\. Run the installer:\n {2}curl -fsSL https:\/\/raw\.githubusercontent\.com\/jorden-parker\/claude-work-plugins\/main\/install\.sh \| sh\n/)
+})

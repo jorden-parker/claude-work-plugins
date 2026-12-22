@@ -90,10 +90,20 @@ Type `#` in a message and the typeahead lists this project's saved documents of 
 - Like the picker, references need a Claude Code version that loads hooks modules.
 - A reference written inside a saved document is a link to that document in the web app. It must give the whole id of a document in the same project, and not be in backticks.
 
+### Adding a step to a saved handoff or plan
+
+Ask Claude to add what you found, such as "add to the handoff that checkout breaks on an empty basket". The steps are kept in the order to do them, so the new step goes where the work needs it, not at the end.
+
+- A plan is changed in its file. The step numbers in `Depends on:` lines and in other sections, and the total of the estimates, are corrected with it.
+- A handoff is saved again as a new version with the step in its place, or the step goes into the plan the handoff links.
+- What needs another person, such as a key or an answer, becomes an early step, so the wait does not hold up the end.
+
 ### Screenshots in a document
 
 Every kind of document can hold screenshots that Claude took. Ask for one, such as "put a screenshot of the login page in the plan", or let Claude add one where the reader needs it.
 
+- When a handoff or a plan is about something you can see, such as a page, a design or the data on it, Claude takes the screenshot without being asked. It shows the page as it is now, and the result under each finished item. When it cannot take one, the document says `No screenshot:` and why.
+- A document that only names a screenshot is not saved: the picture itself has to be in it.
 - Claude writes `![What it shows](/full/path/to/screenshot.png)` in a section. Saving copies the file beside the document, so the original can be deleted.
 - The web app shows the picture in its section. Click it to open it in full size.
 - A session that picks the document up, or is given it with `#`, is told the path of each picture and can open it.
@@ -241,11 +251,13 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - An empty section: a section with nothing to record must hold the single line `None.`
 - `None.` written as a bullet, or beside other content
 - A section the layout marks as a checklist, such as `## Next steps` in a handoff, `## To do` in a work log, `## Steps` in a plan, `## Reading order` in a PR guide or `## Tasks` in a ticket, with an item not written `- [ ] `, or with no item. A line of text before the items is allowed, such as the total of a plan's estimates
+- A step in a checklist whose `Depends on:` names itself, a later step or a step that is not there. Steps of another document, written with its `#<kind>:<id>`, are not checked
 - A section the layout marks as numbered that is not a numbered list starting with `1.`
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
 - A placeholder from the template left in place
 - A code fence that is never closed
 - An image whose file is not there, that is not a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file, or that says nothing between its square brackets about what it shows. Images on the web, and images written as code, are not checked
+- A picture file that is named in the text and not shown anywhere in the document. Files the project keeps in git, files that are not there and names inside a code fence are left alone
 
 Headings inside code fences are ignored, and `###` headings are allowed inside a section.
 
@@ -276,7 +288,7 @@ workdesk help
 - `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
 - `show` prints the file of this project's newest document of a kind, then its text. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file. An `Image: <path>` line follows for each screenshot in the document.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
-- `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version.
+- `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version. A Claude Code session that is already open keeps the old version until you restart it. `update` does not touch the copy that loco keeps: when `loco` is on your PATH it prints the installer's line, which updates both.
 - `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
 - From a checkout, the same commands are `plugins/workdesk/bin/workdesk <command>`.
 

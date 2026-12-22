@@ -31,6 +31,14 @@ const IMAGE_OR_INLINE_CODE_PATTERN =
 const IMAGE_TITLE_PATTERN = /\s+"[^"]*"$/
 const ANGLE_BRACKETED_PATTERN = /^<(.*)>$/
 const WEB_IMAGE_PATTERN = /^(https?:|data:|\/\/)/i
+const NAMED_IMAGE_PATTERNS = [
+  /`([^`\n]+)`/g,
+  /\]\(<?([^)>\n]+)>?\)/g,
+  /([^\s`()[\]<>"'|]+\.(?:png|jpe?g|gif|webp))\b/gi,
+]
+const DEPENDS_ON_PATTERN = /\bdepends on:\**\s*([^;.]*)/i
+const NAMES_ANOTHER_DOCUMENT_PATTERN = /#[a-z]/
+const STEP_NUMBERS_PATTERN = /\bsteps?\s+\d+(?:(?:\s*(?:,|and|&|to|-|–)\s*)+\d+)*/gi
 const SECTION_EMPHASES = ['lead', 'attention', 'reference']
 const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
@@ -219,6 +227,29 @@ export const parseDocument = markdown => {
   }
 }
 
+const findStepOrderProblems = ({ name, contentLines }) => {
+  let stepNumber = 0
+
+  return contentLines.flatMap(line => {
+    if (CHECKLIST_ITEM_PATTERN.test(line)) {
+      stepNumber += 1
+    }
+    const [, dependencies = ''] = DEPENDS_ON_PATTERN.exec(line) ?? []
+
+    if (stepNumber === 0 || NAMES_ANOTHER_DOCUMENT_PATTERN.test(dependencies)) {
+      return []
+    }
+
+    return (dependencies.match(STEP_NUMBERS_PATTERN) ?? [])
+      .flatMap(steps => steps.match(/\d+/g).map(Number))
+      .filter(neededStep => neededStep >= stepNumber)
+      .map(
+        neededStep =>
+          `step ${stepNumber} in ## ${name} depends on step ${neededStep}, which does not come before it: put the steps in the order to do them, and correct the step numbers`,
+      )
+  })
+}
+
 const findSectionProblems = (section, sectionLayout) => {
   const { name, contentLines, body } = section
   const [firstContentLine] = contentLines
@@ -249,6 +280,7 @@ const findSectionProblems = (section, sectionLayout) => {
     !(topLevelItems.length > 0 && topLevelItems.every(line => CHECKLIST_ITEM_PATTERN.test(line)))
       ? [`## ${name} must be a checklist: write each item as - [ ] (or ${NOTHING_TO_RECORD})`]
       : []),
+    ...(sectionLayout?.isChecklist ? findStepOrderProblems(section) : []),
     ...(placeholder !== undefined ? [`placeholder left in ## ${name}: ${placeholder}`] : []),
     ...(sectionLayout?.allowed !== undefined &&
     placeholder === undefined &&
@@ -478,6 +510,7 @@ const collectImages = (markdown, searchDirs, savedImagesDir) => {
   )
   const problems = new Set()
   const newImages = new Map()
+  const shownPictures = []
 
   rewriteImages(markdown, ({ written, altText, target }) => {
     if (altText.trim() === '') {
@@ -503,7 +536,10 @@ const collectImages = (markdown, searchDirs, savedImagesDir) => {
       problems.add(
         `there is no image file at ${target}. Give the full path of a file that can be read, inside < > when the path has brackets in it`,
       )
-    } else if (dirname(found.path) !== savedImagesDir) {
+      return written
+    }
+    shownPictures.push(found.bytes)
+    if (dirname(found.path) !== savedImagesDir) {
       const name = chooseImageName(found.path, takenNames)
       takenNames.add(name)
       newImages.set(target, { name, bytes: found.bytes })
@@ -515,11 +551,42 @@ const collectImages = (markdown, searchDirs, savedImagesDir) => {
   return {
     problems: [...problems],
     newImages: [...newImages.values()],
+    shownPictures,
     linkFrom: id =>
       rewriteImages(markdown, ({ written, altText, target }) =>
         newImages.has(target) ? `![${altText}](${id}/${newImages.get(target).name})` : written,
       ),
   }
+}
+
+const isKeptInGit = path => runGit('-C', dirname(path), 'ls-files', '--error-unmatch', basename(path)) !== ''
+
+const findCitedImageProblems = (sections, shownPictures) => {
+  const isShown = path => {
+    const bytes = readFileOrNothing(path)
+
+    return bytes === undefined || shownPictures.some(picture => picture.equals(bytes))
+  }
+
+  return sections.flatMap(({ name, body }) => {
+    const text = rewriteImages(nonFencedBody(body), () => '')
+    const namedImages = new Set(
+      NAMED_IMAGE_PATTERNS.flatMap(pattern => Array.from(text.matchAll(pattern), ([, named]) => named.trim())).filter(
+        isImageName,
+      ),
+    )
+
+    return [...namedImages]
+      .filter(named => {
+        const path = resolve(named.replace(/^~(?=\/)/, homedir()))
+
+        return !isShown(path) && !isKeptInGit(path)
+      })
+      .map(
+        named =>
+          `## ${name} names the picture ${named} and does not show it. Put it in on a line of its own: ![What the screenshot shows](${named})`,
+      )
+  })
 }
 
 const writeImages = (imagesDir, images) => {
@@ -568,6 +635,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
     ...findLayoutProblems(layout, parsed),
     ...findBacktickedReferenceProblems(parsed.sections, project),
     ...images.problems,
+    ...findCitedImageProblems(parsed.sections, images.shownPictures),
     ...(replacedId !== undefined && replaced === undefined
       ? [`--replaces names no ${layout.kind} saved for ${project}: ${replacedId}. Give the whole id, which is the name of its file without .md`]
       : []),
@@ -803,6 +871,7 @@ export const findProblemsInFile = (layout, filePath) => {
     ...findLayoutProblems(layout, parsed),
     ...findBacktickedReferenceProblems(parsed.sections, project),
     ...images.problems,
+    ...findCitedImageProblems(parsed.sections, images.shownPictures),
   ]
 }
 
