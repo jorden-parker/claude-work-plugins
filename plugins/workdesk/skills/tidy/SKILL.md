@@ -70,7 +70,7 @@ Check each selected plan against the writing and structure rules in `${CLAUDE_PL
 
 If the plan already follows these rules, leave it untouched.
 
-Otherwise, rewrite it **without losing any fact, file path, command, decision, assumption or `- [x]` tick**, and save it as a replacement so the original is kept untouched as history:
+Otherwise, rewrite it **without losing any fact, file path, command, decision, assumption, screenshot or `- [x]` tick**, and save it as a replacement so the original is kept untouched as history:
 
 ```bash
 workdesk save --no-open --replaces <plan-id> "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'
@@ -105,7 +105,7 @@ Next, check whether the handoff needs tidying against `${CLAUDE_PLUGIN_ROOT}/ski
 
 If the handoff already has any needed plan link and follows all of these rules, leave it untouched.
 
-Otherwise, rewrite it **preserving every fact, exact path, command, error message, `- [x]` tick, and every line of `## User instructions and constraints` word for word**, and save it as a replacement so the earlier handoff is kept untouched under Earlier versions:
+Otherwise, rewrite it **preserving every fact, exact path, command, error message, screenshot, `- [x]` tick, and every line of `## User instructions and constraints` word for word**, and save it as a replacement so the earlier handoff is kept untouched under Earlier versions:
 
 ```bash
 workdesk save --no-open --replaces <handoff-id> "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'

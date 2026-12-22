@@ -256,3 +256,26 @@ test('fenced code blocks render a copy button that copies the code text', async 
   await userEvent.click(screen.getByRole('button', { name: 'Copy code block' }))
   expect(writeText).toHaveBeenCalledWith('const answer = 42')
 })
+
+test('a saved screenshot is drawn from its address and opens in full size', () => {
+  render(
+    <Markdown
+      text={'![The login page](2026-12-22-101500-login/login.png)'}
+      images={{ '2026-12-22-101500-login/login.png': '/api/doc/plan/acme/2026-12-22-101500-login/images/login.png' }}
+    />,
+  )
+
+  const address = '/api/doc/plan/acme/2026-12-22-101500-login/images/login.png'
+  expect(screen.getByRole('img', { name: 'The login page' })).toHaveAttribute('src', address)
+  expect(screen.getByRole('link', { name: 'The login page' })).toHaveAttribute('href', address)
+})
+
+test('clicking a screenshot in a checklist item does not tick the item', async () => {
+  const onTick = vi.fn()
+  render(
+    <Markdown text={'- [ ] Fix this ![The bug](a/bug.png)'} images={{ 'a/bug.png': '/api/bug.png' }} onTick={onTick} />,
+  )
+
+  await userEvent.click(screen.getByRole('img', { name: 'The bug' }))
+  expect(onTick).not.toHaveBeenCalled()
+})

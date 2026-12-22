@@ -197,6 +197,20 @@ Example of the rhythm for `Current state`, `Next steps` and `Files, commands and
 - Do not add the date, branch, commit or folder. The command records them.
 - Before you save, read the handoff once as the next session would, and remove each line that fails the test in step 2. When it runs past about 800 words, look for the three usual causes: later steps written out in detail, one fact in several sections, and finished work listed for the record. A handoff that is still long after that is long because the remaining work is large, and it stays as it is.
 
+### Screenshots
+
+Put a screenshot in the document when it shows the reader something they need and words would not, such as a page before and after a change, or an error on screen. Write it in the section it belongs to, on a line of its own:
+
+```markdown
+![What the screenshot shows](/full/path/to/screenshot.png)
+```
+
+- **It must be a file.** A picture you only saw in the conversation has no path. Take it again with a tool that writes a file.
+- `workdesk save` and `workdesk check` copy the file beside the document and change the path to the copy, so the original can be deleted.
+- Say between the square brackets what the screenshot shows. A session that reads the document later sees those words before it opens the picture.
+- Look at the picture before you add it. Leave it out when it shows a password, a token or someone's personal details.
+- To carry over a screenshot from an earlier document of the same kind, keep its line as it is. From another kind, give the full path of the picture.
+
 ## 7. Save it and show it
 
 Pipe the handoff to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:

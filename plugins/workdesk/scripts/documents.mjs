@@ -1,10 +1,17 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const NOTHING_TO_RECORD = 'None.'
+export const IMAGE_CONTENT_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+}
 const LAYOUT_FILE_NAME = 'layout.json'
 const MAX_TITLE_LENGTH = 100
 const MAX_SLUG_LENGTH = 50
@@ -19,6 +26,11 @@ const TOP_LEVEL_LIST_ITEM_PATTERN = /^([-*+]|\d+[.)])\s+(.*)$/
 const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
 const UNORDERED_LIST_MARKER_PATTERN = /^( *)[*+](\s+)/
 const BACKTICKED_REFERENCE_PATTERN = /(?<!`)`(#([a-z][a-z0-9-]*):([a-z0-9-]+))`(?!`)/g
+const IMAGE_OR_INLINE_CODE_PATTERN =
+  /(`+)[^\n]*?\1|!\[((?:\[[^\]\n]*\]|[^[\]\n])*)\]\((<[^>\n]+>(?:\s+"[^"\n]*")?|[^)\n]+)\)/g
+const IMAGE_TITLE_PATTERN = /\s+"[^"]*"$/
+const ANGLE_BRACKETED_PATTERN = /^<(.*)>$/
+const WEB_IMAGE_PATTERN = /^(https?:|data:|\/\/)/i
 const SECTION_EMPHASES = ['lead', 'attention', 'reference']
 const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
@@ -329,12 +341,12 @@ const describeMoment = moment => {
   }
 }
 
-const writeToUnusedPath = (pathWithoutExtension, fileText) => {
+const writeToUnusedPath = (pathWithoutExtension, fileTextFor) => {
   for (let copyNumber = 1; ; copyNumber += 1) {
     const candidatePath = `${pathWithoutExtension}${copyNumber === 1 ? '' : `-${copyNumber}`}.md`
 
     try {
-      writeFileSync(candidatePath, fileText, { flag: 'wx' })
+      writeFileSync(candidatePath, fileTextFor(basename(candidatePath, '.md')), { flag: 'wx' })
 
       return candidatePath
     } catch (failure) {
@@ -414,15 +426,148 @@ const findBacktickedReferenceProblems = (sections, project) => {
   ]
 }
 
+const rewriteImages = (markdown, rewriteImage) => {
+  let isInCodeFence = false
+
+  return markdown
+    .split('\n')
+    .map(line => {
+      if (CODE_FENCE_PATTERN.test(line)) {
+        isInCodeFence = !isInCodeFence
+        return line
+      }
+      return isInCodeFence
+        ? line
+        : line.replace(IMAGE_OR_INLINE_CODE_PATTERN, (written, backticks, altText, writtenTarget) => {
+            if (backticks !== undefined) {
+              return written
+            }
+            const target = writtenTarget.trim().replace(IMAGE_TITLE_PATTERN, '').replace(ANGLE_BRACKETED_PATTERN, '$1')
+
+            return WEB_IMAGE_PATTERN.test(target) ? written : rewriteImage({ written, altText, target })
+          })
+    })
+    .join('\n')
+}
+
+const isImageName = name => Object.hasOwn(IMAGE_CONTENT_TYPES, extname(name).toLowerCase())
+
+const readFileOrNothing = path => {
+  try {
+    return readFileSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+const chooseImageName = (path, takenNames) => {
+  const extension = extname(path).toLowerCase()
+  const stem = slugify(basename(path, extname(path)), 'image')
+  let name = `${stem}${extension}`
+
+  for (let copyNumber = 2; takenNames.has(name); copyNumber += 1) {
+    name = `${stem}-${copyNumber}${extension}`
+  }
+
+  return name
+}
+
+const collectImages = (markdown, searchDirs, savedImagesDir) => {
+  const takenNames = new Set(
+    savedImagesDir !== undefined && existsSync(savedImagesDir) ? readdirSync(savedImagesDir) : [],
+  )
+  const problems = new Set()
+  const newImages = new Map()
+
+  rewriteImages(markdown, ({ written, altText, target }) => {
+    if (altText.trim() === '') {
+      problems.add(`say what the image shows between the square brackets: ${written}`)
+    }
+    if (!isImageName(target)) {
+      problems.add(`${target} is not an image Workdesk shows (${Object.keys(IMAGE_CONTENT_TYPES).join(', ')})`)
+      return written
+    }
+    if (newImages.has(target)) {
+      return written
+    }
+
+    const [found] = searchDirs
+      .map(dir => resolve(dir, target))
+      .flatMap(path => {
+        const bytes = readFileOrNothing(path)
+
+        return bytes === undefined ? [] : [{ path, bytes }]
+      })
+
+    if (found === undefined) {
+      problems.add(
+        `there is no image file at ${target}. Give the full path of a file that can be read, inside < > when the path has brackets in it`,
+      )
+    } else if (dirname(found.path) !== savedImagesDir) {
+      const name = chooseImageName(found.path, takenNames)
+      takenNames.add(name)
+      newImages.set(target, { name, bytes: found.bytes })
+    }
+
+    return written
+  })
+
+  return {
+    problems: [...problems],
+    newImages: [...newImages.values()],
+    linkFrom: id =>
+      rewriteImages(markdown, ({ written, altText, target }) =>
+        newImages.has(target) ? `![${altText}](${id}/${newImages.get(target).name})` : written,
+      ),
+  }
+}
+
+const writeImages = (imagesDir, images) => {
+  if (images.length === 0) {
+    return
+  }
+  mkdirSync(imagesDir, { recursive: true })
+  images.forEach(({ name, bytes }) => writeFileSync(join(imagesDir, name), bytes))
+}
+
+const imagesDirOf = documentPath => documentPath.replace(/\.md$/, '')
+
+export const findSavedImage = (document, name) => {
+  const path = join(imagesDirOf(document.path), name)
+
+  return isSafeName(name) && isImageName(name) && existsSync(path) ? path : undefined
+}
+
+export const listSavedImages = (document, markdown) => {
+  const images = new Map()
+
+  rewriteImages(markdown, ({ written, target }) => {
+    const [folderName, name, ...deeper] = target.split('/')
+    const path = folderName === document.id && name && deeper.length === 0 ? findSavedImage(document, name) : undefined
+
+    if (path !== undefined) {
+      images.set(target, { target, name, path })
+    }
+
+    return written
+  })
+
+  return [...images.values()]
+}
+
 export const saveDocument = (layout, markdown, replacedIdOrFile) => {
   const body = normalizeMarkdown(markdown)
   const parsed = parseDocument(body)
   const project = resolveProjectName()
+  const kindDir = kindDirFor(layout)
+  const projectDir = join(kindDir, project)
+  const images = collectImages(body, [projectDir, process.cwd()])
   const replacedId = replacedIdOrFile === undefined ? undefined : basename(replacedIdOrFile, '.md')
   const replaced = replacedId === undefined ? undefined : readDocument(layout.kind, project, replacedId)
   const problems = [
     ...findLayoutProblems(layout, parsed),
     ...findBacktickedReferenceProblems(parsed.sections, project),
+    ...images.problems,
     ...(replacedId !== undefined && replaced === undefined
       ? [`--replaces names no ${layout.kind} saved for ${project}: ${replacedId}. Give the whole id, which is the name of its file without .md`]
       : []),
@@ -432,8 +577,6 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
     return { problems }
   }
 
-  const kindDir = kindDirFor(layout)
-  const projectDir = join(kindDir, project)
   const { createdAt, fileTimestamp } = describeMoment(new Date())
   const frontMatter = [
     '---',
@@ -451,8 +594,9 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
   writeFileSync(join(kindDir, LAYOUT_FILE_NAME), `${JSON.stringify(layout, null, 2)}\n`)
   const path = writeToUnusedPath(
     join(projectDir, `${fileTimestamp}-${slugify(parsed.title, layout.kind)}`),
-    `${frontMatter}\n\n${body}`,
+    id => `${frontMatter}\n\n${images.linkFrom(id)}`,
   )
+  writeImages(imagesDirOf(path), images.newImages)
 
   return { problems, path, project, id: basename(path, '.md'), replacedPath: replaced?.path }
 }
@@ -629,14 +773,36 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
   return undefined
 }
 
+const readForChecking = filePath => {
+  const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
+  const { fields, body } = splitFrontMatter(fileText)
+
+  return {
+    fields,
+    body,
+    frontMatter: fileText.slice(0, fileText.length - body.length),
+    images: collectImages(body, [dirname(resolve(filePath))], imagesDirOf(resolve(filePath))),
+  }
+}
+
+export const bringInImages = filePath => {
+  const { frontMatter, images } = readForChecking(filePath)
+
+  if (images.newImages.length > 0) {
+    writeImages(imagesDirOf(filePath), images.newImages)
+    writeFileSync(filePath, frontMatter + images.linkFrom(basename(filePath, '.md')))
+  }
+}
+
 export const findProblemsInFile = (layout, filePath) => {
-  const { fields, body } = splitFrontMatter(readFileSync(filePath, 'utf8').replace(/\r/g, ''))
+  const { fields, body, images } = readForChecking(filePath)
   const parsed = parseDocument(body)
   const project = fields.project ?? basename(dirname(filePath))
 
   return [
     ...findLayoutProblems(layout, parsed),
     ...findBacktickedReferenceProblems(parsed.sections, project),
+    ...images.problems,
   ]
 }
 

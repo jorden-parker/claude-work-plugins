@@ -2339,3 +2339,164 @@ test('workdesk list prints [done/total] for documents with checklists and omits 
   assert.match(listed.stdout, /^plan {2}\S+ {2}Move sign-in to the gateway {2}\[1\/2\]$/m)
   assert.match(listed.stdout, /^review {2}\S+ {2}Review of #42: Retry failed webhook deliveries$/m)
 })
+
+const ONE_PIXEL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+const OTHER_PICTURE = Buffer.concat([ONE_PIXEL_PNG, Buffer.from('another picture')])
+
+const takeScreenshot = (name, bytes = ONE_PIXEL_PNG) => {
+  const path = join(sandbox.dir, 'shots', name)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, bytes)
+
+  return path
+}
+
+const picturedPlan = (...pictureLines) =>
+  VALID_PLAN.replace('- `src/auth.ts` checks sessions today.', ['- `src/auth.ts` checks sessions today.', '', ...pictureLines].join('\n'))
+
+const savedFileOf = saved => /^Saved [a-z-]+: (.+)$/m.exec(saved.stdout)?.[1]
+
+test('save keeps a copy of each screenshot beside the document, for every kind', () => {
+  const screenshot = takeScreenshot('Login page.png')
+  const documents = {
+    plan: picturedPlan(`![The login page](${screenshot})`),
+    handoff: VALID_HANDOFF.replace('- The build passes.', `- The build passes.\n\n![The login page](<${screenshot}>)`),
+    log: VALID_LOG.replace('- Renamed the queue', `![The login page](${screenshot} "Login")\n\n- Renamed the queue`),
+  }
+
+  for (const [kind, document] of Object.entries(documents)) {
+    const saved = save(kind, document)
+    assert.equal(saved.status, 0, saved.stderr)
+    const path = savedFileOf(saved)
+    const id = path.split('/').at(-1).replace(/\.md$/, '')
+
+    assert.ok(readFileSync(path, 'utf8').includes(`![The login page](${id}/login-page.png)`), kind)
+    assert.deepEqual(readFileSync(join(dirname(path), id, 'login-page.png')), ONE_PIXEL_PNG)
+  }
+  rmSync(screenshot)
+  assert.equal(runWorkdesk(['list', 'plan']).stdout.trim().split('\n').length, 1, 'the folder of pictures is no document')
+})
+
+test('two screenshots with one name are both kept, and one used twice is kept once', () => {
+  const before = takeScreenshot('before/login.png')
+  const after = takeScreenshot('after/login.png', OTHER_PICTURE)
+  const path = savedFileOf(save('plan', picturedPlan(`![Before](${before})`, `![After](${after})`, `![Before again](${before})`)))
+  const id = path.split('/').at(-1).replace(/\.md$/, '')
+  const text = readFileSync(path, 'utf8')
+
+  assert.ok(text.includes(`![Before](${id}/login.png)`))
+  assert.ok(text.includes(`![After](${id}/login-2.png)`))
+  assert.ok(text.includes(`![Before again](${id}/login.png)`))
+  assert.deepEqual(readdirSync(join(dirname(path), id)).sort(), ['login-2.png', 'login.png'])
+  assert.deepEqual(readFileSync(join(dirname(path), id, 'login-2.png')), OTHER_PICTURE)
+})
+
+test('save refuses a screenshot that is missing, is no picture or says nothing about what it shows', () => {
+  const notAPicture = takeScreenshot('notes.txt')
+  const screenshot = takeScreenshot('login.png')
+  const rejected = save(
+    'plan',
+    picturedPlan('![Gone](/nowhere/gone.png)', `![Notes](${notAPicture})`, `![](${screenshot})`),
+  )
+
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /no image file at \/nowhere\/gone\.png/)
+  assert.match(rejected.stderr, /notes\.txt is not an image Workdesk shows \(\.png, \.jpg, \.jpeg, \.gif, \.webp\)/)
+  assert.match(rejected.stderr, /say what the image shows between the square brackets: !\[\]\(/)
+  assert.deepEqual(savedIdsOf('plan'), [])
+})
+
+test('images on the web and images written as code are left as they were', () => {
+  const lines = [
+    '![Badge](https://example.com/badge.png)',
+    '',
+    'Write `![Name](/nowhere/shot.png)` for a picture.',
+    '',
+    '```markdown',
+    '![Name](/nowhere/shot.png)',
+    '```',
+  ]
+  const saved = save('plan', picturedPlan(...lines))
+
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.ok(readFileSync(savedFileOf(saved), 'utf8').includes(lines.join('\n')))
+})
+
+test('a document that replaces another keeps its own copy of the screenshots it carries over', () => {
+  const firstPath = savedFileOf(save('plan', picturedPlan(`![The login page](${takeScreenshot('login.png')})`)))
+  const firstId = firstPath.split('/').at(-1).replace(/\.md$/, '')
+  const replaced = runWorkdesk(['save', '--no-open', '--replaces', firstId, LAYOUT_FILES.plan], {
+    input: picturedPlan(`![The login page](${firstId}/login.png)`),
+  })
+  assert.equal(replaced.status, 0, replaced.stderr)
+  const secondPath = savedFileOf(replaced)
+  const secondId = secondPath.split('/').at(-1).replace(/\.md$/, '')
+
+  assert.ok(readFileSync(secondPath, 'utf8').includes(`![The login page](${secondId}/login.png)`))
+  assert.ok(existsSync(join(dirname(secondPath), secondId, 'login.png')))
+  assert.ok(existsSync(join(dirname(firstPath), firstId, 'login.png')))
+})
+
+test('check brings in a screenshot added to a saved file, and changes nothing the second time', () => {
+  const path = savedFileOf(save('plan', picturedPlan(`![Before](${takeScreenshot('before/login.png')})`)))
+  const id = path.split('/').at(-1).replace(/\.md$/, '')
+  const after = takeScreenshot('after/login.png', OTHER_PICTURE)
+  const checkFile = () => runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, path])
+  writeFileSync(path, readFileSync(path, 'utf8').replace('## Scope', `![After](${after})\n\n## Scope`))
+
+  assert.equal(checkFile().status, 0)
+  const text = readFileSync(path, 'utf8')
+  assert.ok(text.includes(`![Before](${id}/login.png)`))
+  assert.ok(text.includes(`![After](${id}/login-2.png)`))
+  assert.deepEqual(readFileSync(join(dirname(path), id, 'login-2.png')), OTHER_PICTURE)
+
+  assert.equal(checkFile().status, 0)
+  assert.equal(readFileSync(path, 'utf8'), text)
+  assert.equal(readdirSync(join(dirname(path), id)).length, 2)
+
+  rmSync(join(dirname(path), id, 'login.png'))
+  const broken = checkFile()
+  assert.equal(broken.status, 1)
+  assert.match(broken.stderr, /no image file at .*login\.png/)
+})
+
+test('show prints the whole path of each screenshot, so a session can open it', () => {
+  const path = savedFileOf(save('plan', picturedPlan(`![The login page](${takeScreenshot('login.png')})`)))
+
+  assert.ok(runWorkdesk(['show', 'plan']).stdout.startsWith(`File: ${path}\nImage: ${path.replace(/\.md$/, '')}/login.png\n\n`))
+})
+
+test('the web app is given the address of each screenshot, and serves only pictures of saved documents', async t => {
+  const path = savedFileOf(save('plan', picturedPlan(`![The login page](${takeScreenshot('login.png')})`)))
+  const id = path.split('/').at(-1).replace(/\.md$/, '')
+  writeFileSync(join(dirname(path), id, 'notes.txt'), 'private')
+  const baseUrl = await startServer(t)
+  const { body } = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${id}`)
+  const address = `/api/doc/plan/acme-api/${id}/images/login.png`
+  const background = body.sections.find(section => section.name === 'Background')
+
+  assert.deepEqual(background.images, { [`${id}/login.png`]: address })
+  assert.equal(body.sections.find(section => section.name === 'Goal').images, undefined)
+
+  const picture = await fetch(`${baseUrl}${address}`)
+  assert.equal(picture.status, 200)
+  assert.equal(picture.headers.get('content-type'), 'image/png')
+  assert.deepEqual(Buffer.from(await picture.arrayBuffer()), ONE_PIXEL_PNG)
+
+  for (const name of ['missing.png', 'notes.txt', '..%2F..%2Fsecret.png', `..%2F${id}.md`]) {
+    assert.equal((await fetch(`${baseUrl}/api/doc/plan/acme-api/${id}/images/${name}`)).status, 404, name)
+  }
+  assert.equal((await fetch(`${baseUrl}/api/doc/plan/acme-api/2020-01-01-000000-missing/images/login.png`)).status, 404)
+})
+
+test('every skill that writes a document says how to put a screenshot in it', () => {
+  for (const kind of KINDS) {
+    const skill = readFileSync(SKILL_FILES[kind], 'utf8')
+
+    assert.ok(skill.includes('![What the screenshot shows](/full/path/to/screenshot.png)'), kind)
+  }
+  assert.ok(readFileSync(PICKUP_SKILL_FILE, 'utf8').includes('`Image:`'), 'the pickup skill opens them')
+})

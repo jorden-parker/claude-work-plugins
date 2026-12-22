@@ -90,6 +90,15 @@ Type `#` in a message and the typeahead lists this project's saved documents of 
 - Like the picker, references need a Claude Code version that loads hooks modules.
 - A reference written inside a saved document is a link to that document in the web app. It must give the whole id of a document in the same project, and not be in backticks.
 
+### Screenshots in a document
+
+Every kind of document can hold screenshots that Claude took. Ask for one, such as "put a screenshot of the login page in the plan", or let Claude add one where the reader needs it.
+
+- Claude writes `![What it shows](/full/path/to/screenshot.png)` in a section. Saving copies the file beside the document, so the original can be deleted.
+- The web app shows the picture in its section. Click it to open it in full size.
+- A session that picks the document up, or is given it with `#`, is told the path of each picture and can open it.
+- The screenshot must be a file. A picture that Claude only saw in the conversation cannot be added until it is taken again into a file.
+
 ### When something is not working
 
 | What is wrong                                   | What happens                                                                                      |
@@ -199,6 +208,7 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 
 ```
 ~/Documents/Workdesk/<Folder>/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
+~/Documents/Workdesk/<Folder>/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>/<picture>.png
 ~/Documents/Workdesk/<Folder>/layout.json
 ```
 
@@ -207,7 +217,8 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 - `save` adds front matter to each file: the title, project, branch, commit, time and folder, and `replaces` with the id of the earlier document when it was saved with `--replaces`.
 - The folder is outside `~/.claude`, so resetting Claude Code keeps every document.
 - Documents are never written inside a repository.
-- To delete a document, delete its file.
+- A document with screenshots has a folder of the same name beside it that holds them. The document names each one by a path relative to its own file, so other markdown viewers show them too.
+- To delete a document, delete its file, and its folder of screenshots when it has one.
 - Day records, goals and progress reports are filed under the project the command was run from, and are found from every project.
 - Versions before 0.4.0 saved into `~/.claude/workdesk/<kind>` and `~/.claude/handoffs`. Move those folders into `~/Documents/Workdesk`, naming them as above, to keep seeing them.
 
@@ -234,6 +245,7 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
 - A placeholder from the template left in place
 - A code fence that is never closed
+- An image whose file is not there, that is not a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file, or that says nothing between its square brackets about what it shows. Images on the web, and images written as code, are not checked
 
 Headings inside code fences are ignored, and `###` headings are allowed inside a section.
 
@@ -259,9 +271,10 @@ workdesk help
 ```
 
 - `save` and `check` open the document's page when they succeed. When the page cannot be opened they still succeed, and say `Not opened in the app:` and why. `--no-open` leaves the app alone.
+- `save` and `check` copy each image file a document names into the document's own folder, and change its path to the copy. An image already in that folder is left as it is. `save` looks for a relative path in the project's folder of saved documents, then in the current folder. `check` looks beside the file.
 - `save --replaces <id>` saves the document in place of an earlier one of the same kind and project. `<id>` is the earlier file's name without `.md`, or the file itself. The earlier file is not changed. It is refused, and nothing is saved, when no such document exists. This works for every kind. To undo it, delete the `replaces` line from the new file's front matter.
 - `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
-- `show` prints the file of this project's newest document of a kind, then its text. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file.
+- `show` prints the file of this project's newest document of a kind, then its text. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file. An `Image: <path>` line follows for each screenshot in the document.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version.
 - `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
@@ -319,6 +332,8 @@ Until version 1.0.0 these commands lived in five more plugins. The documents and
 ## Limits
 
 - The web app draws all markdown, with GitHub's additions (tables, checklists, strikethrough, bare links), using shadcn components. Raw HTML in a document is shown as text, not run.
+- The Copy buttons copy text only. A screenshot has to be added by hand where the text is pasted, such as in Shortcut or GitHub.
+- An image on the web is not shown, because the app loads nothing from the internet.
 - It has no search. Apart from ticking a box, it cannot edit or delete a document.
 - `open` knows how to start a browser on macOS and Linux. Elsewhere, set `WORKDESK_BROWSER`.
 - A web app left running keeps the server code it started with. After changing `scripts/` in a checkout, run `workdesk stop` and open it again. A rebuilt `web/` shows on the next reload.

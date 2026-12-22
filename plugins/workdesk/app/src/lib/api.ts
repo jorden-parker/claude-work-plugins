@@ -61,6 +61,7 @@ export type Section = {
   progress?: Progress
   links?: Record<string, string>
   linkDetails?: Record<string, LinkDetail>
+  images?: Record<string, string>
 }
 
 export type VersionSummary = { id: string; title: string }

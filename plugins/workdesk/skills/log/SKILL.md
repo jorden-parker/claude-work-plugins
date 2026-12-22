@@ -100,6 +100,20 @@ Rules the command checks:
 - Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
 - Do not add the date, branch, commit or folder. The command records them.
 
+### Screenshots
+
+Put a screenshot in the document when it shows the reader something they need and words would not, such as a page before and after a change, or an error on screen. Write it in the section it belongs to, on a line of its own:
+
+```markdown
+![What the screenshot shows](/full/path/to/screenshot.png)
+```
+
+- **It must be a file.** A picture you only saw in the conversation has no path. Take it again with a tool that writes a file.
+- `workdesk save` and `workdesk check` copy the file beside the document and change the path to the copy, so the original can be deleted.
+- Say between the square brackets what the screenshot shows. A session that reads the document later sees those words before it opens the picture.
+- Look at the picture before you add it. Leave it out when it shows a password, a token or someone's personal details.
+- To carry over a screenshot from an earlier document of the same kind, keep its line as it is. From another kind, give the full path of the picture.
+
 ## 5. Save it and show it
 
 Pipe the work log to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:

@@ -117,6 +117,7 @@ const SectionCard = ({ section, anchor, onTick }: SectionCardProps) => {
               text={section.body}
               links={section.links}
               linkDetails={section.linkDetails}
+              images={section.images}
               onTick={onTick}
               highlightFirstUnticked={section.progress !== undefined && section.progress.done < section.progress.total}
               hideCompleted={hideCompleted && hasPartialProgress}
@@ -139,7 +140,7 @@ const AttributeField = ({ section, anchor }: { section: Section; anchor: string 
       )}
     </div>
     <div className="text-sm">
-      <Markdown text={section.body} links={section.links} linkDetails={section.linkDetails} />
+      <Markdown text={section.body} links={section.links} linkDetails={section.linkDetails} images={section.images} />
     </div>
   </section>
 )

@@ -1,4 +1,12 @@
-import { NOTHING_TO_RECORD, allKinds, documentProgress, listDocuments, progressOf, readDocument } from './documents.mjs'
+import {
+  NOTHING_TO_RECORD,
+  allKinds,
+  documentProgress,
+  listDocuments,
+  listSavedImages,
+  progressOf,
+  readDocument,
+} from './documents.mjs'
 
 const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
 const TASK_PATTERN = /^\[([ xX])\]\s+(.*)$/
@@ -102,6 +110,21 @@ const describeSectionLinks = (body, project, kinds) => {
   }
 }
 
+const describeSectionImages = (document, body) => {
+  const images = listSavedImages(document, body)
+
+  return images.length === 0
+    ? {}
+    : {
+        images: Object.fromEntries(
+          images.map(({ target, name }) => [
+            target,
+            `/api/doc/${[document.kind, document.project, document.id, 'images', name].map(encodeURIComponent).join('/')}`,
+          ]),
+        ),
+      }
+}
+
 const findBacklinks = ({ kind, project, id }, kinds) => {
   const backlinks = listDocuments({ project })
     .filter(other => other.replacedBy === undefined && !(other.kind === kind && other.id === id))
@@ -177,6 +200,7 @@ export const describeDocument = document => {
         copyText: isUnset ? undefined : copyTextOf(section, sectionLayout),
         progress: sectionLayout?.isChecklist && !isUnset ? progressOf(section.body) : undefined,
         ...describeSectionLinks(section.body, project, kinds),
+        ...describeSectionImages(document, section.body),
       }
     }),
   }

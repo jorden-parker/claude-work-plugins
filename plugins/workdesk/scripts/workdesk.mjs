@@ -19,11 +19,15 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 import {
+  IMAGE_CONTENT_TYPES,
   allKinds,
+  bringInImages,
   documentProgress,
   findProblemsInFile,
+  findSavedImage,
   isKind,
   listDocuments,
+  listSavedImages,
   readDocument,
   readLayout,
   renderTemplate,
@@ -79,8 +83,8 @@ const COMMAND_GUIDE = [
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
-  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it and open its page (--replaces <id>: in place of that earlier one, --no-open: only save)' },
-  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, and open its page (--no-open: only check)' },
+  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and open its page (--replaces <id>: in place of that earlier one, --no-open: only save)' },
+  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, copy in the images added to it, and open its page (--no-open: only check)' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
@@ -281,6 +285,7 @@ const check = (...checkArguments) => {
       `${documentFile} does not follow the ${layout.kind} layout. Fix these in the file:\n${listProblems(problems)}\n`,
     )
   }
+  bringInImages(documentFile)
   process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeOpening(checkArguments, documentFile)}`)
 }
 
@@ -346,10 +351,14 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
     )
   }
 
-  const [{ path, replacedBy }] = matching
+  const [document] = matching
+  const { path, replacedBy } = document
+  const imagePaths = new Set(
+    document.sections.flatMap(section => listSavedImages(document, section.body)).map(image => image.path),
+  )
 
   process.stdout.write(
-    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}\n${readFileSync(path, 'utf8')}`,
+    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${readFileSync(path, 'utf8')}`,
   )
 }
 
@@ -464,6 +473,14 @@ const routeRead = ({ pathname, searchParams, segments }) => {
     const document = readDocument(...rest.slice(1))
 
     return document === undefined ? undefined : asJson(200, describeDocument(document))
+  }
+  if (area === 'api' && rest[0] === 'doc' && rest[4] === 'images' && rest.length === 6) {
+    const document = readDocument(...rest.slice(1, 4))
+    const imagePath = document === undefined ? undefined : findSavedImage(document, rest[5])
+
+    return imagePath === undefined
+      ? undefined
+      : { status: 200, contentType: IMAGE_CONTENT_TYPES[extname(imagePath).toLowerCase()], body: readFileSync(imagePath) }
   }
 
   return webFileOf(segments)

@@ -137,6 +137,7 @@ type MarkdownProps = {
   text: string
   links?: Record<string, string>
   linkDetails?: Record<string, LinkDetail>
+  images?: Record<string, string>
   onTick?: (taskNumber: number, isDone: boolean) => void
   highlightFirstUnticked?: boolean
   hideCompleted?: boolean
@@ -146,6 +147,7 @@ export const Markdown = ({
   text,
   links = {},
   linkDetails = {},
+  images = {},
   onTick,
   highlightFirstUnticked = false,
   hideCompleted = false,
@@ -201,7 +203,25 @@ export const Markdown = ({
         </a>
       )
     },
-    img: ({ node: _node, ...props }) => <img className="max-w-full rounded-md border" {...props} />,
+    img: ({ node: _node, src, alt, ...props }) => {
+      const address = typeof src === 'string' && Object.hasOwn(images, src) ? images[src] : undefined
+      const image = <img className="max-h-[36rem] max-w-full rounded-md border" src={address ?? src} alt={alt} {...props} />
+
+      return address === undefined ? (
+        image
+      ) : (
+        <a
+          href={address}
+          target="_blank"
+          rel="noreferrer"
+          title="Open in full size"
+          className="inline-block"
+          onClick={event => event.stopPropagation()}
+        >
+          {image}
+        </a>
+      )
+    },
     hr: () => <Separator />,
     blockquote: ({ node: _node, ...props }) => <blockquote className="border-l-2 pl-4 text-muted-foreground italic" {...props} />,
     pre: ({ node: _node, children, ...props }) => {
