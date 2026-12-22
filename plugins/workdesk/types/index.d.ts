@@ -1,4 +1,4 @@
-export type SavedDocument = { id: string; title: string }
+export type SavedDocument = { id: string; title: string; progress?: string }
 
 declare module 'claude-code' {
   interface PluginState {

@@ -8,9 +8,21 @@ import { Button } from '@/components/ui/button'
 const OUTCOME_SHOWN_MS = 1600
 const OUTCOME_LABELS = { copied: 'Copied', failed: 'Not copied' }
 
-type CopyButtonProps = { text: string; label?: string; spokenLabel?: string }
+type CopyButtonProps = {
+  text: string
+  label?: string
+  spokenLabel?: string
+  variant?: 'outline' | 'ghost'
+  className?: string
+}
 
-export const CopyButton = ({ text, label = 'Copy', spokenLabel = label }: CopyButtonProps) => {
+export const CopyButton = ({
+  text,
+  label = 'Copy',
+  spokenLabel = label,
+  variant = 'outline',
+  className,
+}: CopyButtonProps) => {
   const [outcome, setOutcome] = useState<'copied' | 'failed'>()
   const restoreTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
@@ -31,7 +43,7 @@ export const CopyButton = ({ text, label = 'Copy', spokenLabel = label }: CopyBu
 
   return (
     <>
-      <Button type="button" variant="outline" size="sm" onClick={copy} aria-label={spokenLabel}>
+      <Button type="button" variant={variant} size="sm" className={className} onClick={copy} aria-label={spokenLabel}>
         <Icon key={outcome ?? 'idle'} data-icon="inline-start" className={outcome === undefined ? undefined : 'pop-in'} />
         {outcome === undefined ? label : OUTCOME_LABELS[outcome]}
       </Button>

@@ -113,3 +113,123 @@ test('a page links the earlier versions it replaces, and the newer one that repl
   )
   expect(screen.queryByText('Earlier versions')).toBeNull()
 })
+
+test('unset body sections are collapsed into a single quiet line', () => {
+  const doc = plan('- [ ] Add the middleware.', 0)
+  doc.sections.push({ name: 'Alternatives', body: 'None.', isUnset: true, isAttribute: false })
+
+  render(<DocumentPage initialDocument={doc} />)
+
+  expect(screen.getByText('Nothing recorded: Risks · Alternatives')).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'Risks' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Copy Alternatives' })).toBeNull()
+})
+
+test('rail shows On this page outline with progress and attention indicators', () => {
+  const doc = plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)
+  doc.sections = [
+    { ...doc.sections[0], emphasis: 'lead' },
+    doc.sections[1],
+    { name: 'Blockers', body: 'Waiting on key rotation.', isUnset: false, isAttribute: false, emphasis: 'attention' },
+  ]
+
+  render(<DocumentPage initialDocument={doc} />)
+
+  const outline = screen.getByRole('navigation', { name: 'On this page' })
+  expect(within(outline).getByRole('link', { name: 'Goal' })).toHaveAttribute('href', '#section-1')
+  expect(within(outline).getByRole('link', { name: /Steps/ })).toHaveTextContent('1/2')
+  expect(within(outline).getByRole('link', { name: 'Blockers' })).toHaveAttribute('href', '#section-3')
+})
+
+test('rail shows outgoing linked documents and incoming backlinks', () => {
+  const doc = plan('Continue #plan:2026-12-21-090000-gateway.', 0)
+  doc.sections[0].linkDetails = {
+    '#plan:2026-12-21-090000-gateway': {
+      href: '/doc?kind=plan&project=acme-api&id=2026-12-21-090000-gateway',
+      kind: 'plan',
+      label: 'Plan',
+      tone: 'violet',
+      title: 'Gateway plan',
+    },
+  }
+  doc.backlinks = [
+    {
+      kind: 'handoff',
+      label: 'Handoff',
+      tone: 'amber',
+      project: 'acme-api',
+      id: '2026-12-18-100000-session',
+      title: 'Friday handoff',
+    },
+  ]
+
+  render(<DocumentPage initialDocument={doc} />)
+
+  expect(screen.getByRole('heading', { name: 'Links to' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /Gateway plan.*Plan/ })).toHaveAttribute(
+    'href',
+    '/doc?kind=plan&project=acme-api&id=2026-12-21-090000-gateway',
+  )
+  expect(screen.getByRole('heading', { name: 'Referenced by' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /Friday handoff.*Handoff/ })).toHaveAttribute(
+    'href',
+    '/doc?kind=handoff&project=acme-api&id=2026-12-18-100000-session',
+  )
+})
+
+test('checklist section can hide and show completed items while preserving task numbers', async () => {
+  const saved = plan('- [x] Add the middleware.\n- [x] Remove the old check.', 2)
+  const fetchMock = respondWith(200, saved)
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)} />)
+  const steps = screen.getByRole('region', { name: 'Steps' })
+
+  await userEvent.click(within(steps).getByRole('button', { name: 'Hide done' }))
+  expect(within(steps).queryByText('Add the middleware.')).toBeNull()
+  expect(within(steps).getByRole('button', { name: 'Show done (1)' })).toBeInTheDocument()
+
+  await userEvent.click(within(steps).getByRole('checkbox', { name: 'Remove the old check.' }))
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/sections/1/tasks/1',
+    expect.objectContaining({ method: 'PUT', body: JSON.stringify({ isDone: true }) }),
+  )
+})
+
+test('reference sections can be collapsed and expanded', async () => {
+  const doc = plan('- [ ] Add the middleware.', 0)
+  doc.sections.push({
+    name: 'Transcript',
+    body: 'Detailed logs here.',
+    isUnset: false,
+    isAttribute: false,
+    emphasis: 'reference',
+  })
+
+  render(<DocumentPage initialDocument={doc} />)
+  const transcript = screen.getByRole('region', { name: 'Transcript' })
+
+  expect(within(transcript).getByText('Detailed logs here.')).toBeInTheDocument()
+  await userEvent.click(within(transcript).getByRole('button', { name: 'Hide' }))
+  expect(within(transcript).queryByText('Detailed logs here.')).toBeNull()
+
+  await userEvent.click(within(transcript).getByRole('button', { name: 'Show' }))
+  expect(within(transcript).getByText('Detailed logs here.')).toBeInTheDocument()
+})
+
+test('unset attributes are tucked under Not set in the attributes card', () => {
+  const doc = plan('- [ ] Add the middleware.', 0)
+  doc.sections.push(
+    { name: 'Team', body: 'Platform', isUnset: false, isAttribute: true, copyText: 'Platform' },
+    { name: 'Priority', body: 'None.', isUnset: true, isAttribute: true },
+    { name: 'Assignee', body: 'None.', isUnset: true, isAttribute: true },
+  )
+
+  render(<DocumentPage initialDocument={doc} />)
+  const aside = screen.getByRole('complementary', { name: 'Fields' })
+
+  expect(within(aside).getByRole('heading', { name: 'Team' })).toBeInTheDocument()
+  expect(within(aside).getByRole('button', { name: 'Copy Team' })).toBeInTheDocument()
+  expect(within(aside).getByText('Not set: Priority, Assignee')).toBeInTheDocument()
+  expect(within(aside).queryByRole('heading', { name: 'Priority' })).toBeNull()
+})

@@ -75,11 +75,11 @@ Rules the command checks:
 
 **Done.** One bullet per finished item, each with its evidence: the commit, the pull request, or the command that showed it works and what the command printed. An item you wrote and did not run is marked "not verified". Leave out anything you cannot point to evidence for, or move it to To do.
 
-**To do.** A checklist of the work that remains, in the order to do it, one `- [ ] ` line per piece of work. Say for each item what done looks like. The first item is the thing to pick up next: make it small enough to start right away, under 15 minutes. Split anything bigger than half a day.
+**To do.** A checklist of the work that remains, in the order to do it, one concise `- [ ] ` line per piece of work (the action and its time estimate). Put what done looks like and any details in indented `- ` bullets underneath, not nested checkboxes. The first item is the thing to pick up next: make it small enough to start right away, under 15 minutes. Split anything bigger than half a day.
 
 **Decisions.** For each decision: what was chosen, why, what was rejected, and whether the user or you decided.
 
-**Blockers and open questions.** What the work is waiting on, and who can unblock it. Separate what needs an answer from the user from what needs someone else.
+**Blockers and open questions.** What the work is waiting on, and who can unblock it. Split into `### Waiting on you` and `### Waiting on others` when both exist.
 
 **References.** The commits, pull requests, tickets, files and links a reader may want to open. Write each URL in full. Give file paths from the repository root.
 

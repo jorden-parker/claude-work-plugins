@@ -91,24 +91,47 @@ Rules the command checks:
 
 **Background.** What exists today and each fact or constraint the plan rests on, with where it was read: the file, the command or the person. A reader should be able to check every line.
 
-**Scope.** What is in, and what is deliberately left out. Name the things a reader would expect to be included and are not.
+**Scope.** What is in, and what is deliberately left out. Use `### In scope` and `### Out of scope` when both are present, naming the things a reader would expect to be included and are not.
 
 **Approach.** The chosen way in a few sentences. Then each alternative that was set aside, with the reason. This is what stops the next reader from reopening a settled choice.
 
 **Steps.** The work as a checklist in the order to do it, one `- [ ] ` line per step. Start the section with one line giving the total of the estimates, such as `About 3 hours in all.`, so the reader sees the size before the list.
 
+- Keep each `- [ ] ` line short and scannable, such as `- [ ] **Action** in \`path\` (about 30 minutes)`.
 - Each step is one bounded piece of work that can be finished in one sitting: half a day at most. Split anything larger.
-- Each step says what to change and where, what done looks like (a command to run or a thing to see), and a time estimate in concrete units, such as "about 30 minutes" or "half a day". Never "some work" or "a while".
+- Time estimates use concrete units, such as "about 30 minutes" or "half a day". Never "some work" or "a while".
 - The first step can be started right away, without a question, and takes under 15 minutes.
-- Say which steps depend on which, and which can be done in any order.
-- Put details of a step in indented bullets under it, not in a new checklist item.
+- Put `Done when:` (a command to run or a thing to see), `Depends on:` (which steps must come first) and other details in indented `- ` detail bullets underneath, not as `- [ ] ` subtasks.
 - Use the fewest steps that still do the work.
 
-**Risks.** What could go wrong, how it would show, and what to do then. Include the step where each risk bites.
+**Risks.** What could go wrong, how it would show, and what to do then, including the step where each risk bites. When there are two or more risks, use a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`).
 
 **Checks.** How the finished work is verified: each command or test exactly as it is run, and the result to expect.
 
-**Open questions.** What needs an answer, who can give it, and the assumption the plan makes until then. Say which steps change if the assumption is wrong.
+**Open questions.** What needs an answer, who can give it, and the assumption the plan makes until then. Split into `### Needs an answer` and `### Assumptions` when both are present, and say which steps change if an assumption is wrong.
+
+Example of the rhythm for `Scope`, `Steps` and `Risks`:
+
+```markdown
+## Scope
+### In scope
+- **Gateway session check** for all `/api/*` routes
+### Out of scope
+- Login page UI and password reset flow
+
+## Steps
+About 1 hour in all.
+- [ ] **Add session middleware** in `src/gateway/auth.ts` (about 15 minutes)
+  - Done when: `npm test` passes with valid and expired tokens
+- [ ] **Remove old check** in `src/routes/session.ts` (about 45 minutes)
+  - Depends on: step 1; done when: `rg checkSession src/` returns no matches
+
+## Risks
+| Risk | Step | Signal | Mitigation |
+| --- | --- | --- | --- |
+| Missing cookie header | Step 1 | `401` on `/api/health` | Exempt health route before middleware |
+| Stale route import | Step 2 | TypeScript build fails | Run `npm run typecheck` after removal |
+```
 
 ## 5. How to write it
 

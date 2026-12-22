@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 
 import type { IndexData } from '@/lib/api'
 import { IndexPage } from '@/components/index-page'
@@ -10,8 +11,8 @@ const index: IndexData = {
     'release-notes': { label: 'Release notes', pluralLabel: 'Release notes', titleLabel: 'title', attributesLabel: 'Fields' },
   },
   documents: [
-    { kind: 'plan', project: 'acme-api', id: '2026-12-16-090000-move-sign-in', title: 'Move sign-in to the gateway', branch: 'main' },
-    { kind: 'handoff', project: 'billing', id: '2020-01-01-090000-old-billing-work', title: 'Old billing work' },
+    { kind: 'plan', project: 'acme-api', id: '2026-12-16-090000-move-sign-in', title: 'Move sign-in to the gateway', branch: 'main', progress: { done: 2, total: 5 } },
+    { kind: 'handoff', project: 'billing', id: '2020-01-01-090000-old-billing-work', title: 'Old billing work', progress: { done: 3, total: 3 } },
   ],
 }
 
@@ -52,4 +53,47 @@ test('an empty kind with no command says only that nothing is saved', () => {
 
   expect(screen.getByText('No release notes are saved yet.')).toBeInTheDocument()
   expect(screen.queryByText(/In Claude Code/)).toBeNull()
+})
+
+test('rows show progress badges for documents with checklists', () => {
+  render(<IndexPage index={index} selection={{}} now={now} />)
+
+  expect(screen.getByText('2/5')).toBeInTheDocument()
+  expect(screen.getByText('All done')).toBeInTheDocument()
+})
+
+test('search filters documents by title, project, or branch and offers clear filters when empty', async () => {
+  render(<IndexPage index={index} selection={{}} now={now} />)
+
+  const input = screen.getByRole('searchbox', { name: 'Filter documents' })
+  await userEvent.type(input, 'billing')
+
+  expect(screen.getByText('Old billing work')).toBeInTheDocument()
+  expect(screen.queryByText('Move sign-in to the gateway')).toBeNull()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Clear filter' }))
+  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+
+  await userEvent.type(input, 'main')
+  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  expect(screen.queryByText('Old billing work')).toBeNull()
+
+  await userEvent.clear(input)
+  await userEvent.type(input, 'nonexistent')
+  expect(screen.getByText('No matching documents.')).toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  expect(screen.getByText('Old billing work')).toBeInTheDocument()
+})
+
+test('hide all done toggle hides completed documents and can show them again', async () => {
+  render(<IndexPage index={index} selection={{}} now={now} />)
+
+  await userEvent.click(screen.getByRole('button', { name: 'Hide all done' }))
+  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  expect(screen.queryByText('Old billing work')).toBeNull()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Show all done' }))
+  expect(screen.getByText('Old billing work')).toBeInTheDocument()
 })

@@ -99,12 +99,14 @@
     {
       "name": "Story links",
       "guidance": "<Bullets: one on each line, as blocks, is blocked by, duplicates or relates to, then the story.>",
-      "isPlainList": true
+      "isPlainList": true,
+      "emphasis": "reference"
     },
     {
       "name": "External links",
       "guidance": "<Bullets: one URL on each line.>",
-      "isPlainList": true
+      "isPlainList": true,
+      "emphasis": "reference"
     }
   ]
 }

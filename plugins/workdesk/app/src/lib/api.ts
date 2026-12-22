@@ -4,6 +4,28 @@ import type { DocumentIdentity } from '@/lib/addresses'
 
 export type Tone = 'amber' | 'blue' | 'violet' | 'red'
 
+export type Progress = { done: number; total: number }
+
+export type Emphasis = 'lead' | 'attention' | 'reference'
+
+export type LinkDetail = {
+  href: string
+  kind: string
+  label: string
+  tone?: string
+  title: string
+  progress?: Progress
+}
+
+export type BacklinkSummary = {
+  kind: string
+  label: string
+  tone?: string
+  project: string
+  id: string
+  title: string
+}
+
 export type KindInfo = {
   label: string
   pluralLabel: string
@@ -21,6 +43,7 @@ export type DocumentSummary = {
   id: string
   title: string
   branch?: string
+  progress?: Progress
 }
 
 export type IndexData = {
@@ -33,9 +56,11 @@ export type Section = {
   body: string
   isUnset: boolean
   isAttribute: boolean
+  emphasis?: Emphasis
   copyText?: string
-  progress?: { done: number; total: number }
+  progress?: Progress
   links?: Record<string, string>
+  linkDetails?: Record<string, LinkDetail>
 }
 
 export type VersionSummary = { id: string; title: string }
@@ -49,6 +74,7 @@ export type DocumentData = {
   fields: Record<string, string>
   earlierVersions?: VersionSummary[]
   replacedBy?: VersionSummary
+  backlinks?: BacklinkSummary[]
   kindInfo: KindInfo
   copyAll: string
   sections: Section[]

@@ -8,7 +8,7 @@ const PICKER_PANE = 'workdesk-picker'
 const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
 const NOTHING_PICKED_TEXT = 'Nothing picked.'
 const KIND_PICKED_WITH_NO_ARGUMENTS = 'handoff'
-const LISTED_DOCUMENT_PATTERN = /^(\S+) {2}.+?\/([^/]+)\.md {2}(.*)$/
+const LISTED_DOCUMENT_PATTERN = /^(\S+) {2}.+?\/([^/]+)\.md {2}(.*?)(?: {2}\[(\d+\/\d+)\])?$/
 const REFERENCE_PATTERN = /(?<![\w/])#([a-z][a-z0-9-]*):([a-z0-9-]+)/g
 const REFERENCE_TYPED_SO_FAR_PATTERN = /^#(?:([a-z][a-z0-9-]*)(?::([a-z0-9-]*))?)?$/
 const EXIT_CODE_WHEN_NOT_A_KIND = 2
@@ -25,9 +25,11 @@ type ListedDocument = SavedDocument & { kind: string }
 
 const parseListedDocuments = (listOutput: string): ListedDocument[] =>
   listOutput.split('\n').flatMap(line => {
-    const [, kind, id, title] = LISTED_DOCUMENT_PATTERN.exec(line) ?? []
+    const [, kind, id, title, progress] = LISTED_DOCUMENT_PATTERN.exec(line) ?? []
 
-    return kind !== undefined && id !== undefined && title !== undefined ? [{ kind, id, title }] : []
+    return kind !== undefined && id !== undefined && title !== undefined
+      ? [{ kind, id, title, ...(progress === undefined ? {} : { progress }) }]
+      : []
   })
 
 const describeSavedAt = (documentId: string): string =>
@@ -83,7 +85,7 @@ export const register: Register = on => {
         ...documents.filter(isNamedBy(kindTyped, idPartTyped)).map(document => ({
           text: `#${document.kind}:${document.id}`,
           label: document.title,
-          description: `${document.kind} ${describeSavedAt(document.id)}`,
+          description: `${document.kind}${document.progress === undefined ? '' : ` ${document.progress}`} ${describeSavedAt(document.id)}`,
         })),
         ...beneath.suggestions,
       ],
@@ -142,7 +144,7 @@ export const register: Register = on => {
               {...(position < HOTKEYS.length ? { hotkey: HOTKEYS.charAt(position) } : {})}
               onPress={() => $.ui.close({ id: PICKER_PANE, value: document.id })}
             >
-              {document.title} <Text dimColor>{describeSavedAt(document.id)}</Text>
+              {document.title}{document.progress === undefined ? '' : ' '}{document.progress === undefined ? null : <Text dimColor>[{document.progress}]</Text>} <Text dimColor>{describeSavedAt(document.id)}</Text>
             </Button>
           ))}
         </Box>

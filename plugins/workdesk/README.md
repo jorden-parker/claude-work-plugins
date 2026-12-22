@@ -19,7 +19,7 @@ It needs Node 18 or later and `git`. The web app has no dependencies to install.
 | `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work. It replaces the handoff the session carried on from |
 | `/workdesk:pickup`             | Load this project's newest handoff, check it against the repository, and continue              |
 | `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest, or the one whose id contains `[id]`             |
-| `/workdesk:tidy [id \| all]`   | Bring older documents up to date with their layout, and give a handoff that needs a plan a saved plan it links to |
+| `/workdesk:tidy [kind] [id \| all]` | Bring older documents up to date mechanically, link missing plans on handoffs, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept |
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
@@ -36,7 +36,7 @@ It needs Node 18 or later and `git`. The web app has no dependencies to install.
 
 ### The picker
 
-`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more. `/workdesk:pickup plan` does the same for plans, and so on for every kind. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels.
+`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels.
 
 - With one document of the kind, it loads that one.
 - `/workdesk:pickup <kind> list` prints the documents instead.
@@ -52,7 +52,7 @@ A handoff does not carry a plan inside it. When the remaining work needs a plan,
 - When a plan of the work is already saved, the handoff brings that one up to date and links it. It does not save a second.
 - `/workdesk:pickup` loads the plan with the handoff and works from the plan's steps. It never makes a plan.
 - To do part of a plan, say which steps: `/workdesk:pickup plan only step 3` does that step, ticks it and stops.
-- `/workdesk:tidy` makes the plan for a handoff that needs one and links none, such as one saved before version 1.1.0, and writes the link into the handoff. It looks at the newest handoff, at the one whose id you give, or with `all` at every handoff of the project. It runs `workdesk tidy` first.
+- `/workdesk:tidy` makes and links the plan for a handoff that needs one, and tidies already-created handoffs and plans into the current scannable layout—saving each replacement with `--replaces` so the earlier version stays intact. Pass no arguments (the newest handoff and its linked plan), `plan [id]`, `handoff [id]`, `<id>`, or `all`. It runs `workdesk tidy` first.
 - In the web app, the reference in the handoff is a link to the plan.
 
 ### One current handoff, and its earlier versions
@@ -175,9 +175,9 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 http://127.0.0.1:4747/
 ```
 
-- **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind and by project. A document that a newer one replaced is left out.
-- **A document page** shows the title, when it was saved, the branch and commit, the file, and each section. When the document replaced earlier ones, it lists them under Earlier versions, and an earlier version links to the newer one. Every section has a Copy button that copies it as the markdown it was written in. `Copy all` copies the whole document.
-- **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. Indented `- [ ]` subtasks under an item are boxes too, and count towards the progress. When a tick cannot be saved, the box goes back and the page says why.
+- **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind and by project, narrow it with the quick filter, and see checklist progress on each row. A document that a newer one replaced is left out.
+- **A document page** shows the title, when it was saved, the branch and commit, the file, and each section in a constrained reading column beside a section outline rail. Sections set to `None.` are collapsed and quiet. When the document replaced earlier ones, it lists them under Earlier versions, and an earlier version links to the newer one. Inline `#kind:id` references render as rich links to those saved documents, with backlinks shown where other documents link here. Every section and fenced code block has a Copy button that copies it as written, and `Copy all` copies the whole document.
+- **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section highlights the next unticked item ("Next up"), has a toggle to hide completed items, shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. Indented `- [ ]` subtasks under an item are boxes too, and count towards the progress. When a tick cannot be saved, the box goes back and the page says why.
 - **Text size** is set with the A↓ and A↑ buttons at the top right, from 80% to 200% in steps of 10%. The page remembers it for the next visit, and the reset button puts it back to 100%.
 - **A page with fields**, such as a ticket draft, is laid out like a Shortcut story: the description, tasks and links on the left, the other fields in a panel on the right. Every field that is set has its own Copy button. The description copies as markdown, ready to paste. Tasks, labels, owners and links copy as plain lines, one on each line, without list marks.
 
@@ -260,11 +260,11 @@ workdesk help
 
 - `save` and `check` open the document's page when they succeed. When the page cannot be opened they still succeed, and say `Not opened in the app:` and why. `--no-open` leaves the app alone.
 - `save --replaces <id>` saves the document in place of an earlier one of the same kind and project. `<id>` is the earlier file's name without `.md`, or the file itself. The earlier file is not changed. It is refused, and nothing is saved, when no such document exists. This works for every kind. To undo it, delete the `replaces` line from the new file's front matter.
-- `list` prints one line per document: its kind, its file and its title. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
+- `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
 - `show` prints the file of this project's newest document of a kind, then its text. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version.
-- `tidy` reads the plugin's layout files, and in every saved document of those kinds rewrites list items in a checklist section as `- [ ] ` items, and in any section turns a `-`, `*` or `+` bullet nested under a `- [ ]` item into a `- [ ]` subtask. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
+- `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
 - From a checkout, the same commands are `plugins/workdesk/bin/workdesk <command>`.
 
 ## Adding a kind of document
@@ -287,7 +287,7 @@ A layout file:
 | `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
 | `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |
 
-A section can also set `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
+A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
 
 `save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw documents whose layout came from another plugin.
 

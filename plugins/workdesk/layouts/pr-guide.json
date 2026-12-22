@@ -15,7 +15,8 @@
     },
     {
       "name": "In short",
-      "guidance": "<What the change does and why, in a few plain sentences, for someone who has not seen the code.>"
+      "guidance": "<What the change does and why, in a few plain sentences, for someone who has not seen the code.>",
+      "emphasis": "lead"
     },
     {
       "name": "Reading order",
@@ -32,7 +33,8 @@
     },
     {
       "name": "Where to look closely",
-      "guidance": "<Bullets: the places a reviewer should spend time on, with `path:line` and why.>"
+      "guidance": "<Bullets: the places a reviewer should spend time on, with `path:line` and why.>",
+      "emphasis": "attention"
     }
   ]
 }

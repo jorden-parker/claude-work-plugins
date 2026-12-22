@@ -427,3 +427,34 @@ test('saved documents come before rows another plugin adds for #', async ($, on)
     '#other',
   ])
 })
+
+const LISTED_WITH_PROGRESS = [
+  `plan  /store/Plans/acme-api/${PLAN_ID}.md  Gateway plan  [1/3]`,
+  `plan  /store/Plans/acme-api/${OLDER_ID}.md  Older plan  with two spaces  [2/4]`,
+  `handoff  /store/Handoffs/acme-api/${NEWER_ID}.md  Newer work`,
+  '',
+].join('\n')
+
+test('listed documents with [done/total] show progress in autocomplete and picker without polluting label', async ($, on) => {
+  on('process.run', listedBy(LISTED_WITH_PROGRESS))
+  on('prompt.autocomplete', () => ({ suggestions: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+  on('command.run', () => ({ text: 'skill ran' }))
+
+  const suggestions = await suggestionsWhileTyping($, '#')
+
+  expect(suggestions).toEqual([
+    { text: `#plan:${PLAN_ID}`, label: 'Gateway plan', description: 'plan 1/3 2026-02-02 12:00' },
+    { text: `#plan:${OLDER_ID}`, label: 'Older plan  with two spaces', description: 'plan 2/4 2026-01-01 09:00' },
+    { text: `#handoff:${NEWER_ID}`, label: 'Newer work', description: 'handoff 2026-03-05 10:15' },
+  ])
+
+  await $.command.run(typedPickup('plan'))
+  const ui = await $.ui.mount({ ...pickerPane('plan'), surface: 'terminal' })
+  const planRow = await ui.find({ key: PLAN_ID })
+  const olderPlanRow = await ui.find({ key: OLDER_ID })
+
+  expect(planRow?.text).toContain('Gateway plan [1/3] 2026-02-02 12:00')
+  expect(olderPlanRow?.text).toContain('Older plan  with two spaces [2/4] 2026-01-01 09:00')
+  await ui.unmount()
+})

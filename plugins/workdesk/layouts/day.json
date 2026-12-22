@@ -9,7 +9,8 @@
   "sections": [
     {
       "name": "Summary",
-      "guidance": "<One to three sentences, the result that mattered most first.>"
+      "guidance": "<One to three sentences, the result that mattered most first.>",
+      "emphasis": "lead"
     },
     {
       "name": "Work by goal",
@@ -21,7 +22,8 @@
     },
     {
       "name": "Not checked",
-      "guidance": "<Bullets: each source of evidence that could not be read, and why.>"
+      "guidance": "<Bullets: each source of evidence that could not be read, and why.>",
+      "emphasis": "reference"
     }
   ]
 }

@@ -9,7 +9,8 @@
   "sections": [
     {
       "name": "Goal",
-      "guidance": "<The user's request in their own words and what done looks like, in two or three sentences.>"
+      "guidance": "<The user's request in their own words and what done looks like, in two or three sentences.>",
+      "emphasis": "lead"
     },
     {
       "name": "Current state",
@@ -34,11 +35,13 @@
     },
     {
       "name": "Files, commands and checks",
-      "guidance": "<Bullets: each file a next step opens or changes with its role, and each command that builds, runs or tests the work, exactly as run, with the result to expect.>"
+      "guidance": "<Bullets: each file a next step opens or changes with its role, and each command that builds, runs or tests the work, exactly as run, with the result to expect.>",
+      "emphasis": "reference"
     },
     {
       "name": "Open questions",
-      "guidance": "<Bullets: what is blocked on the user, and each assumption made in place of an answer.>"
+      "guidance": "<Bullets: what is blocked on the user, and each assumption made in place of an answer.>",
+      "emphasis": "attention"
     }
   ]
 }

@@ -9,11 +9,13 @@
   "sections": [
     {
       "name": "Goal",
-      "guidance": "<What is wanted and why, and what done looks like.>"
+      "guidance": "<What is wanted and why, and what done looks like.>",
+      "emphasis": "lead"
     },
     {
       "name": "Background",
-      "guidance": "<Bullets: what exists today and each fact or constraint the plan rests on, with where it was read.>"
+      "guidance": "<Bullets: what exists today and each fact or constraint the plan rests on, with where it was read.>",
+      "emphasis": "reference"
     },
     {
       "name": "Scope",
@@ -30,7 +32,8 @@
     },
     {
       "name": "Risks",
-      "guidance": "<Bullets: what could go wrong, how it would show, and what to do then.>"
+      "guidance": "<Bullets: what could go wrong, how it would show, and what to do then.>",
+      "emphasis": "attention"
     },
     {
       "name": "Checks",
@@ -38,7 +41,8 @@
     },
     {
       "name": "Open questions",
-      "guidance": "<Bullets: what needs an answer, who can give it, and the assumption made until then.>"
+      "guidance": "<Bullets: what needs an answer, who can give it, and the assumption made until then.>",
+      "emphasis": "attention"
     }
   ]
 }

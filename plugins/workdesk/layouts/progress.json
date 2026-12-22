@@ -18,7 +18,8 @@
     },
     {
       "name": "Summary",
-      "guidance": "<Three to five bullets: the strongest results of the period, each with its day and its evidence.>"
+      "guidance": "<Three to five bullets: the strongest results of the period, each with its day and its evidence.>",
+      "emphasis": "lead"
     },
     {
       "name": "By goal",
@@ -35,7 +36,8 @@
     },
     {
       "name": "Sources",
-      "guidance": "<Bullets: how many day records were read, the first and last day they cover, and the goals document used.>"
+      "guidance": "<Bullets: how many day records were read, the first and last day they cover, and the goals document used.>",
+      "emphasis": "reference"
     }
   ]
 }

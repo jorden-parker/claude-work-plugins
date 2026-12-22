@@ -138,7 +138,13 @@ Rules the command checks:
 
 **Goal.** Quote the user's request and say what "done" means for this work, in two or three sentences. Add why it matters if they said so. What has happened since the request belongs in the other sections.
 
-**Current state.** Say where things stand right now: whether the code builds and the checks pass, what was half-finished when the session stopped, and what the uncommitted changes are. Include anything outside the repository that the next steps depend on, such as a server left running or files kept in another folder. A reader should know from this section alone whether the repository is safe to build on.
+**Current state.** Start with compact labelled status lines so repository health scans in seconds:
+
+- `- **Checks:** passing / failing / not run` (name the command if failing or partial)
+- `- **Tree:** clean / uncommitted changes` (name the branch and modified files)
+- `- **In flight:** ...` (what was half-finished when the session stopped)
+
+Then add anything outside the repository that the next steps depend on, such as a server left running or files kept in another folder. A reader should know from this section alone whether the repository is safe to build on.
 
 **Done.** List only the finished items that a next step builds on, or that the next session would do again if it were not told. Give each one line: what now exists, and the check that proved it, or the words "not verified" for an item you wrote and did not run. Name the check and give its command once, under Files, commands and checks. Leave out the request that led to the item and the way it was reached. When no finished item passes the test, write `None.`
 
@@ -148,13 +154,42 @@ Rules the command checks:
 
 **Decisions and dead ends.** Record a decision only when the next session could reopen it, and a dead end only when the next session could try it again. For a decision, give one line: what was chosen, why, and whether the user or you decided. For a dead end: what was tried and what went wrong.
 
-**Files, commands and checks.** List the files a next step opens or changes, each with its role in a few words and whether its changes are committed. Give each command that builds, runs or tests the work, exactly as it is run, with the result to expect. A command that only one step uses is written in that step and not again here. When several files share a folder, name the folder once and list the files under it.
+**Files, commands and checks.** When both files and commands are present, split them into `### Files` and `### Commands and checks`. Under `### Files`, use a compact Markdown table (`File | Role | Status`) listing each file a next step opens or changes, its role in a few words, and whether its changes are committed. Under `### Commands and checks`, use fenced commands or crisp bullets giving the exact command as run and the result to expect. A command that only one step uses is written in that step and not again here.
 
-**Open questions.** List what is blocked on an answer from the user. List separately each assumption you made in place of an answer, so the next session can confirm it. A question for the user is written here; a next step that depends on it refers to it and does not ask it again.
+**Open questions.** List what is blocked on an answer from the user and each assumption you made in place of an answer. When both are present, split them into `### Blocked on you` and `### Assumptions` so blockers stand out from working assumptions. A question for the user is written here; a next step that depends on it refers to it and does not ask it again.
+
+Example of the rhythm for `Current state`, `Next steps` and `Files, commands and checks`:
+
+```markdown
+## Current state
+- **Checks:** **2 tests failing** in `tests/auth.test.mjs`
+- **Tree:** 2 modified files, uncommitted on `fix/login-loop`
+- **In flight:** Session check moved to `src/auth.ts`; callback not updated yet
+
+## Next steps
+- [ ] **Update the callback handler** in `src/routes/callback.ts`, then run `npm test` (expect 14 passing)
+  - If `SESSION_SECRET` is missing in `.env`, copy it from `.env.example`
+- [ ] **Remove the legacy redirect guard** in `src/middleware.ts`
+
+## Files, commands and checks
+### Files
+| File | Role | Status |
+| --- | --- | --- |
+| `src/auth.ts` | Shared session helper | Modified, uncommitted |
+| `src/routes/callback.ts` | OAuth callback handler | Next to edit |
+### Commands and checks
+- `npm test` — full test suite (expect 14 passing after step 1)
+```
 
 ## 6. How to write it
 
 - Write for a reader who saw none of this session. Use full sentences, and no names or labels that were coined during the session without saying what they mean.
+- Write for a reader with ADHD: someone who skims, loses their place, and acts on the first clear thing they see.
+  - Put the most important line first in every section.
+  - One idea per bullet, at most about 20 words. Put details in indented `- ` bullets under it.
+  - Bold only the one phrase in a bullet that a skimming reader must not miss, and nothing else.
+  - No paragraph longer than three sentences.
+  - Plain words. Say what a term means the first time it appears.
 - Record what was observed as fact and what you suspect as a suspicion, and say which is which.
 - Take the content from this conversation and the working directory only. When something is unknown, say that it is unknown.
 - Give file paths in full from the repository root, absolute paths for files outside the repository, and error messages word for word. Put file names, paths, commands and code names in backticks.

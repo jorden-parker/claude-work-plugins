@@ -139,6 +139,13 @@ Write it for someone who saw none of this session and may not know the code.
 
 Leave out passwords, tokens and keys.
 
+Keep the description and lists easy to scan:
+
+- Put the most important item first in `## Description` and in each subsection.
+- One idea per bullet, at most about 20 words. Put details in indented `- ` bullets under it.
+- Bold only the one phrase a skimming reader must not miss.
+- Keep paragraphs to at most three sentences, and use plain words (say what a term means the first time it appears).
+
 ## 4. Save it and show it
 
 Pipe each ticket to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:

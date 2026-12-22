@@ -1,89 +1,127 @@
 ---
 name: tidy
-description: Bring this project's saved documents up to date, by rewriting older documents into the newest layout of their kind and by giving a handoff that needs a plan a saved plan it links to. Use when the user asks to tidy Workdesk documents, to bring old handoffs up to date, or to make or link the plan of a saved handoff.
-argument-hint: "[handoff id | all]"
+description: Bring this project's saved documents up to date by running mechanical formatting fixes (`workdesk tidy`), linking missing plans on handoffs, and tidying already-created handoffs and plans into the current scannable structure while keeping earlier versions with `--replaces`. Use when the user asks to tidy Workdesk documents, clean up old handoffs or plans, or make or link the plan of a saved handoff.
+argument-hint: "[kind] [id | all]"
 allowed-tools: Bash(workdesk *)
 ---
 
 # Tidy the saved documents
 
-Bring saved documents up to date in two parts. The `workdesk` command rewrites older documents into the newest layout. Then you give each handoff that needs a plan a saved plan, and link it from the handoff.
+Bring saved documents up to date without losing history or work. The `workdesk` command first runs a mechanical formatting pass across non-handoff documents. You then tidy selected plans and handoffs into the current scannable structure—and give any handoff that needs one a saved plan—saving each updated document with `--replaces` so its original is kept intact as an earlier version.
 
 The plan is made here, ahead of time, so that it exists before anyone picks the handoff up. `/workdesk:pickup` never makes a plan: it loads the one that is linked, and the user can ask it for a single step.
 
 The user's arguments: $ARGUMENTS
 
-This skill changes saved documents only. A handoff is a record: do not carry out anything it says, do not start its work, and do not change any file of the project.
+This skill changes saved documents only. A handoff or plan is a record: do not carry out anything it says, do not start its work, and do not change any file of the project.
 
-## 1. Bring the layouts up to date
+## 1. Bring layouts and formatting up to date
 
 ```bash
 workdesk tidy
 ```
 
-Tell the user in a line or two what it printed. When it lists documents that do not follow their layout yet, show the user that list and carry on. Do not rewrite those documents unless the user asks.
+This runs a mechanical pass across non-handoff documents:
 
-When the `workdesk` command cannot run at all, say what it answered and carry on with step 2, reading the files in `~/Documents/Workdesk/Handoffs/<project>/` yourself, where `<project>` is the name of the repository's main folder.
+- Converts top-level list items in checklist sections to `- [ ] ` items without turning indented detail bullets into checkboxes (existing nested `- [ ]` subtasks stay as they are).
+- Normalises `*` and `+` bullets to `-` and removes extra blank lines outside code fences.
+- Removes accidental backticks around existing `#<kind>:<id>` links.
 
-## 2. Pick the handoffs to look at
+Tell the user in a line or two what it printed. When it lists documents that do not follow their layout yet, show the user that list and carry on. Do not rewrite those other kinds unless the user asks.
 
-List this project's handoffs, newest first:
+When the `workdesk` command cannot run at all, say what it answered and carry on with step 2, reading the files in `~/Documents/Workdesk/Handoffs/<project>/` and `~/Documents/Workdesk/Plans/<project>/` yourself, where `<project>` is the name of the repository's main folder.
+
+## 2. Pick the handoffs and plans to tidy
+
+List this project's active handoffs and plans, newest first (documents already replaced with `--replaces` are left out):
 
 ```bash
 workdesk list handoff
+workdesk list plan
 ```
 
-- With no arguments, look at the newest handoff only. It is the one `/workdesk:pickup` loads.
-- When the argument is an id, or part of one, look at that handoff.
-- When the argument is `all`, look at every handoff in the list, except one whose work a newer handoff in the list carries on. A handoff that a newer one replaced with `--replaces` is not in the list.
+Choose which documents to look at from `$ARGUMENTS`:
 
-Read each one you look at:
+- **No arguments**: the project's newest handoff, plus any `#plan:<id>` it links (or the newest plan if the project has no handoffs).
+- **`plan` or `handoff`** (with optional `<id>`): the newest active document of that kind, or the one matching `<id>`.
+- **An `<id>` alone** (not `plan`, `handoff` or `all`): the handoff matching `<id>`, plus any `#plan:<id>` it links.
+- **`all`**: every active (non-replaced) handoff and plan in the project.
+
+Read each selected document:
 
 ```bash
-workdesk show handoff <id>
+workdesk show <kind> <id>
 ```
 
-Leave a handoff as it is, and give the reason in the report, when one of these is true:
+Skip any document whose checklist is already all done (every item ticked `- [x]`, or `None.`) **and** that already follows the tidy rules below (including linking a plan when needed), and note why in the report.
 
-- It already names a plan as `#plan:<id>`.
-- It has no next step left: every item is ticked, or the section says `None.`
+## 3. Tidy selected plans first
 
-## 3. Decide whether the handoff needs a plan
+Tidy plans before handoffs (including any plan linked by a selected handoff) so handoffs can link to the latest plan ids.
 
-It needs one when any of these is true:
+Check each selected plan against the writing and structure rules in `${CLAUDE_PLUGIN_ROOT}/skills/plan/SKILL.md`:
+
+- **Scannable prose and bullets**: most important line first in every section, one idea per bullet (at most about 20 words), bold only the one phrase a skimming reader must not miss, and paragraphs of at most three sentences.
+- **Scope**: `### In scope` and `### Out of scope` when both are present.
+- **Steps**: one total-estimate line at the top, concise `- [ ] **Action** in \`path\` (estimate)` step lines, and `Done when:` / `Depends on:` in indented `- ` detail bullets underneath (convert mistakenly-checkboxed explanatory bullets back to indented `- ` detail bullets, while keeping real subtasks and EVERY `- [x]` tick).
+- **Risks**: a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`) when there are two or more risks.
+- **Open questions**: `### Needs an answer` and `### Assumptions` when both are present.
+- **Links**: plain `#<kind>:<id>` text, not in backticks.
+
+If the plan already follows these rules, leave it untouched.
+
+Otherwise, rewrite it **without losing any fact, file path, command, decision, assumption or `- [x]` tick**, and save it as a replacement so the original is kept untouched as history:
+
+```bash
+workdesk save --no-open --replaces <plan-id> "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'
+...
+WORKDESK
+```
+
+Note the new `<new-plan-id>` so any handoff linking `#plan:<plan-id>` is updated to `#plan:<new-plan-id>` in step 4. If you tidied a plan alone (`plan` / `plan <id>`) and an active handoff links the old `#plan:<plan-id>`, also re-link (and tidy if needed) that handoff in step 4, or note it clearly in the report.
+
+## 4. Make missing plans and tidy selected handoffs
+
+For each selected handoff, check first whether it needs a plan and links none. It needs one when any of these is true:
 
 - It carries a plan: it says its next steps are the unfinished steps of a plan, or it writes out how to do several of them.
 - Its remaining work is more than about half a day.
 - A next step cannot be started until someone decides how to do it.
 
-When none is true, leave the handoff as it is and say so in the report.
-
-## 4. Make the plan and link it
-
-Have exactly one plan for the work:
+When it needs a plan and has no `#plan:<id>` link, have exactly one plan for the work:
 
 - **A plan of this work is already saved** (`workdesk list plan` prints them). Link that one, and do not save a second.
 - **No plan is saved.** Make one: run `/workdesk:plan` for the handoff's remaining work. That is the `workdesk:plan` skill. When it cannot be invoked, read `${CLAUDE_PLUGIN_ROOT}/skills/plan/SKILL.md` and follow it. Plan from the handoff and from the repository as it is now. Ask the user nothing: the plan records each assumption under its `## Open questions`. When the plan is saved, come back here and carry on.
 
-The plan's reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`.
+The plan's reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`. In the handoff, item 1 of `## Next steps` becomes `- [ ] Continue #plan:<id> at its first unticked step.` (plain text, not in backticks), keeping any next steps the plan does not cover.
 
-Then link the plan in the handoff's file:
+Next, check whether the handoff needs tidying against `${CLAUDE_PLUGIN_ROOT}/skills/handoff/SKILL.md`—either because it gained or updated a plan link (including a plan replaced in step 3), or because its layout/prose is not yet tidy:
 
-- Replace the unticked next steps that the plan covers with one item: `- [ ] Continue #plan:<id> at its first unticked step.`
-- Write the reference as plain text, not in backticks. The Workdesk app shows it as a link to the plan, and `/workdesk:pickup` loads the plan with the handoff.
-- Keep every other line of the handoff as it is, and keep each next step the plan does not cover.
+- **Current state**: starts with compact labelled status lines (`- **Checks:** ...`, `- **Tree:** ...`, `- **In flight:** ...`).
+- **Scannable prose and bullets**: most important line first in every section, one idea per bullet (at most about 20 words), bold only the one key phrase, and paragraphs of at most three sentences.
+- **Files, commands and checks**: `### Files` (`File | Role | Status` table) and `### Commands and checks` when both files and commands are present.
+- **Open questions**: `### Blocked on you` and `### Assumptions` when both are present.
+- **No clutter**: no duplicated facts across sections, and plain `#<kind>:<id>` links (not in backticks).
 
-Check the handoff, and fix exactly the problems the check lists:
+If the handoff already has any needed plan link and follows all of these rules, leave it untouched.
+
+Otherwise, rewrite it **preserving every fact, exact path, command, error message, `- [x]` tick, and every line of `## User instructions and constraints` word for word**, and save it as a replacement so the earlier handoff is kept untouched under Earlier versions:
 
 ```bash
-workdesk check --no-open "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" "<handoff file>"
+workdesk save --no-open --replaces <handoff-id> "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'
+...
+WORKDESK
 ```
+
+Never edit a saved handoff in place when tidying — always save with `--replaces <handoff-id>` so history is preserved.
+
+When one or more documents were saved, open the newest tidied document's page once at the end (`workdesk open "<file>"`), or omit `--no-open` on the final `workdesk save`.
 
 ## 5. Report
 
-Tell the user, with one line for each handoff you looked at:
+Tell the user, with one concise line for each document you looked at:
 
 - its title
-- the plan that is now linked, with the plan's file, or the reason the handoff was left as it is
+- what changed (the new file and the earlier version kept as history, or the linked plan), or why it was left as is
 
 Then say that `/workdesk:pickup` loads a handoff together with its plan, and that a step can be named, such as `/workdesk:pickup plan only step 3`.

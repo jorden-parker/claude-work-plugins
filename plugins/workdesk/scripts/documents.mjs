@@ -16,8 +16,10 @@ const PLACEHOLDER_PATTERN = /^<.*>$/
 const FIRST_NUMBERED_ITEM_PATTERN = /^1\.\s/
 const CHECKLIST_ITEM_PATTERN = /^[-*+]\s+\[[ xX]\]\s/
 const TOP_LEVEL_LIST_ITEM_PATTERN = /^([-*+]|\d+[.)])\s+(.*)$/
-const ANY_LIST_ITEM_PATTERN = /^( *)([-*+]|\d+[.)])\s+(.*)$/
-const NESTED_CHECKLIST_ITEM_PATTERN = /^ *[-*+]\s+\[[ xX]\]\s/
+const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
+const UNORDERED_LIST_MARKER_PATTERN = /^( *)[*+](\s+)/
+const BACKTICKED_REFERENCE_PATTERN = /(?<!`)`(#([a-z][a-z0-9-]*):([a-z0-9-]+))`(?!`)/g
+const SECTION_EMPHASES = ['lead', 'attention', 'reference']
 const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
 const FRONT_MATTER_FIELD_PATTERN = /^([a-z_]+): (.*)$/
@@ -64,6 +66,7 @@ export const readLayout = layoutPath => {
       section =>
         isFilledText(section?.name) &&
         isFilledText(section.guidance) &&
+        (section.emphasis === undefined || SECTION_EMPHASES.includes(section.emphasis)) &&
         (section.allowed === undefined ||
           (isFilledText(section.allowed?.description) && isPattern(section.allowed.pattern))),
     )
@@ -342,14 +345,84 @@ const writeToUnusedPath = (pathWithoutExtension, fileText) => {
   }
 }
 
+export const normalizeMarkdown = markdown => {
+  const stripped = markdown.replace(/\r/g, '').replace(/^(?:[ \t]*\n)+/, '')
+  let isInCodeFence = false
+  let blankRun = 0
+  const lines = []
+
+  for (const line of stripped.split('\n')) {
+    if (CODE_FENCE_PATTERN.test(line)) {
+      isInCodeFence = !isInCodeFence
+      blankRun = 0
+      lines.push(line)
+      continue
+    }
+    if (isInCodeFence) {
+      lines.push(line)
+      continue
+    }
+    if (line.trim() === '') {
+      blankRun += 1
+      if (blankRun === 1) {
+        lines.push('')
+      }
+      continue
+    }
+    blankRun = 0
+    lines.push(line.replace(UNORDERED_LIST_MARKER_PATTERN, '$1-$2'))
+  }
+
+  while (lines.at(-1) === '') {
+    lines.pop()
+  }
+
+  return lines.length === 0 ? '' : `${lines.join('\n')}\n`
+}
+
+const nonFencedBody = body => {
+  let isInCodeFence = false
+
+  return body
+    .split('\n')
+    .filter(line => {
+      if (CODE_FENCE_PATTERN.test(line)) {
+        isInCodeFence = !isInCodeFence
+        return false
+      }
+      return !isInCodeFence
+    })
+    .join('\n')
+}
+
+const findBacktickedReferenceProblems = (sections, project) => {
+  if (!isSafeName(project ?? '')) {
+    return []
+  }
+
+  return [
+    ...new Set(
+      sections.flatMap(section =>
+        Array.from(nonFencedBody(section.body).matchAll(BACKTICKED_REFERENCE_PATTERN)).flatMap(
+          ([, reference, kind, id]) =>
+            readDocument(kind, project, id) === undefined
+              ? []
+              : [`remove backticks around \`${reference}\` in ## ${section.name} so it links to the saved document`],
+        ),
+      ),
+    ),
+  ]
+}
+
 export const saveDocument = (layout, markdown, replacedIdOrFile) => {
-  const body = markdown.replace(/\r/g, '').replace(/^\s*\n/, '')
+  const body = normalizeMarkdown(markdown)
   const parsed = parseDocument(body)
   const project = resolveProjectName()
   const replacedId = replacedIdOrFile === undefined ? undefined : basename(replacedIdOrFile, '.md')
   const replaced = replacedId === undefined ? undefined : readDocument(layout.kind, project, replacedId)
   const problems = [
     ...findLayoutProblems(layout, parsed),
+    ...findBacktickedReferenceProblems(parsed.sections, project),
     ...(replacedId !== undefined && replaced === undefined
       ? [`--replaces names no ${layout.kind} saved for ${project}: ${replacedId}. Give the whole id, which is the name of its file without .md`]
       : []),
@@ -418,69 +491,48 @@ const toChecklistItem = line => {
   return itemText === undefined || CHECKLIST_ITEM_PATTERN.test(line) ? line : `- [ ] ${itemText}`
 }
 
-const withSubtaskChecklists = lines => {
-  const openItems = []
-
-  return lines.map(line => {
-    const [, indent, marker, itemText] = ANY_LIST_ITEM_PATTERN.exec(line) ?? []
-
-    if (indent === undefined) {
-      if (line.trim() !== '' && !line.startsWith(' ')) {
-        openItems.length = 0
-      }
-      return line
-    }
-    while (openItems.length > 0 && openItems.at(-1).indent >= indent.length) {
-      openItems.pop()
-    }
-    const isUnderCheckbox = openItems.at(-1)?.isChecklist === true
-    const tidiedLine =
-      isUnderCheckbox && /[-*+]/.test(marker) && !NESTED_CHECKLIST_ITEM_PATTERN.test(line)
-        ? `${indent}- [ ] ${itemText}`
-        : line
-    openItems.push({ indent: indent.length, isChecklist: NESTED_CHECKLIST_ITEM_PATTERN.test(tidiedLine) })
-
-    return tidiedLine
-  })
-}
+const stripBacktickedReferences = (line, project) =>
+  isSafeName(project ?? '')
+    ? line.replace(BACKTICKED_REFERENCE_PATTERN, (match, reference, kind, id) =>
+        readDocument(kind, project, id) === undefined ? match : reference,
+      )
+    : line
 
 const tidyFile = (layout, filePath) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
-  const { body } = splitFrontMatter(fileText)
+  const { fields, body } = splitFrontMatter(fileText)
+  const prefix = fileText.slice(0, fileText.length - body.length)
+  const project = fields.project ?? basename(dirname(filePath))
   const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name)
   let isInChecklist = false
   let isInCodeFence = false
-  const tidiedLines = []
-  let proseLines = []
-  const keepProse = () => {
-    tidiedLines.push(...withSubtaskChecklists(proseLines))
-    proseLines = []
-  }
-
-  for (const line of body.split('\n')) {
+  const tidiedLines = body.split('\n').map(line => {
     if (CODE_FENCE_PATTERN.test(line)) {
       isInCodeFence = !isInCodeFence
+      return line
     }
-    if (isInCodeFence || CODE_FENCE_PATTERN.test(line)) {
-      keepProse()
-      tidiedLines.push(line)
-      continue
+    if (isInCodeFence) {
+      return line
     }
 
     const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
 
     if (sectionName !== undefined) {
-      keepProse()
       isInChecklist = checklistNames.includes(sectionName)
+      return line
     }
-    proseLines.push(isInChecklist ? toChecklistItem(line) : line)
-  }
-  keepProse()
-  const tidiedBody = tidiedLines.join('\n')
+
+    const withChecklist = isInChecklist ? toChecklistItem(line) : line
+
+    return stripBacktickedReferences(withChecklist, project)
+  })
+  const normalizedBody = normalizeMarkdown(tidiedLines.join('\n'))
+  const leadingGap = prefix === '' ? '' : prefix.endsWith('\n') ? '\n' : '\n\n'
+  const tidiedBody = `${leadingGap}${normalizedBody}`
   const isChanged = tidiedBody !== body
 
   if (isChanged) {
-    writeFileSync(filePath, fileText.slice(0, fileText.length - body.length) + tidiedBody)
+    writeFileSync(filePath, prefix + tidiedBody)
   }
 
   return { isChanged, problems: findLayoutProblems(layout, parseDocument(tidiedBody)) }
@@ -495,7 +547,33 @@ export const tidyDocuments = layout => {
     .map(path => ({ path, ...tidyFile(layout, path) }))
 }
 
-const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
+export const progressOf = body => {
+  let isInCodeFence = false
+  const marks = body.split('\n').flatMap(line => {
+    if (CODE_FENCE_PATTERN.test(line)) {
+      isInCodeFence = !isInCodeFence
+      return []
+    }
+    const mark = TASK_LINE_PATTERN.exec(line)?.[2]
+
+    return isInCodeFence || mark === undefined ? [] : [mark]
+  })
+
+  return { done: marks.filter(mark => mark !== ' ').length, total: marks.length }
+}
+
+export const documentProgress = (document, kinds = allKinds()) => {
+  const checklistNames = new Set(
+    (kinds[document.kind]?.sections ?? []).filter(section => section.isChecklist).map(section => section.name),
+  )
+  const counts = document.sections
+    .filter(section => checklistNames.has(section.name) && section.body !== NOTHING_TO_RECORD)
+    .map(section => progressOf(section.body))
+  const done = counts.reduce((sum, item) => sum + item.done, 0)
+  const total = counts.reduce((sum, item) => sum + item.total, 0)
+
+  return total === 0 ? undefined : { done, total }
+}
 
 export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDone }) => {
   const document = readDocument(kind, project, id)
@@ -551,8 +629,16 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
   return undefined
 }
 
-export const findProblemsInFile = (layout, filePath) =>
-  findLayoutProblems(layout, parseDocument(splitFrontMatter(readFileSync(filePath, 'utf8').replace(/\r/g, '')).body))
+export const findProblemsInFile = (layout, filePath) => {
+  const { fields, body } = splitFrontMatter(readFileSync(filePath, 'utf8').replace(/\r/g, ''))
+  const parsed = parseDocument(body)
+  const project = fields.project ?? basename(dirname(filePath))
+
+  return [
+    ...findLayoutProblems(layout, parsed),
+    ...findBacktickedReferenceProblems(parsed.sections, project),
+  ]
+}
 
 const listFolderNames = (folderDir, namePattern = SAFE_NAME_PATTERN) =>
   existsSync(folderDir)

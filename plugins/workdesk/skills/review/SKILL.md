@@ -52,6 +52,13 @@ Order the comments by weight: blocking issues first, then other issues and sugge
 
 Do not invent problems. A comment says what the code does, with the line, and why it matters. When unsure, write a `question`, not an `issue`.
 
+Keep the review easy to scan:
+
+- Put the most important item first in `## Summary` and in each comment.
+- One idea per bullet, at most about 20 words. Put details in indented `- ` bullets under it.
+- Bold only the one phrase a skimming reader must not miss (besides the Conventional Comments label).
+- Keep paragraphs to at most three sentences, and use plain words (say what a term means the first time it appears).
+
 ## 3. Write it in this layout
 
 ```markdown

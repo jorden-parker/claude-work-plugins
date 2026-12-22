@@ -20,6 +20,7 @@ import { parseArgs } from 'node:util'
 
 import {
   allKinds,
+  documentProgress,
   findProblemsInFile,
   isKind,
   listDocuments,
@@ -365,6 +366,7 @@ const list = (...listArguments) => {
     exitWith(2, `list takes one of: ${Object.keys(allKinds()).join(', ')}.\n`)
   }
 
+  const kinds = allKinds()
   const project = isEveryProject ? undefined : resolveProjectName()
   const documents = listDocuments({ kind, project }).filter(
     document =>
@@ -376,12 +378,13 @@ const list = (...listArguments) => {
     documents.length === 0
       ? `No documents saved${project === undefined ? '' : ` for ${project}`}${since === undefined ? '' : ` since ${since}`}.\n`
       : documents
-          .map(
-            document =>
-              `${document.kind}  ${document.path}  ${document.title}${
-                document.replacedBy === undefined ? '' : `  (replaced by ${document.replacedBy})`
-              }\n`,
-          )
+          .map(document => {
+            const progress = documentProgress(document, kinds)
+
+            return `${document.kind}  ${document.path}  ${document.title}${
+              progress === undefined ? '' : `  [${progress.done}/${progress.total}]`
+            }${document.replacedBy === undefined ? '' : `  (replaced by ${document.replacedBy})`}\n`
+          })
           .join(''),
   )
 }

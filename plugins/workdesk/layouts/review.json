@@ -25,7 +25,8 @@
     },
     {
       "name": "Summary",
-      "guidance": "<The review's top comment, as it will be pasted into GitHub: what the change does, what was checked and the reason for the verdict.>"
+      "guidance": "<The review's top comment, as it will be pasted into GitHub: what the change does, what was checked and the reason for the verdict.>",
+      "emphasis": "lead"
     },
     {
       "name": "Comments",
@@ -33,7 +34,8 @@
     },
     {
       "name": "Not checked",
-      "guidance": "<Bullets: what this review did not look at or run.>"
+      "guidance": "<Bullets: what this review did not look at or run.>",
+      "emphasis": "reference"
     }
   ]
 }

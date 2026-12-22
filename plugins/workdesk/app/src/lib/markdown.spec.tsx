@@ -144,3 +144,115 @@ test('a saved document named in the text is a link to its page, and any other # 
   expect(screen.getAllByRole('link')).toHaveLength(1)
   expect(screen.getByText(/Not saved: #plan:2026-12-21-090000-gateway-2 and #red:500\./)).toBeInTheDocument()
 })
+
+test('rich linkDetails render inline document chips with title and progress', () => {
+  const planHref = '/doc?kind=plan&project=acme-api&id=2026-12-21-090000-gateway'
+  const reviewHref = '/doc?kind=review&project=acme-api&id=2026-12-21-100000-auth-review'
+
+  render(
+    <Markdown
+      text="See #plan:2026-12-21-090000-gateway and #review:2026-12-21-100000-auth-review."
+      linkDetails={{
+        '#plan:2026-12-21-090000-gateway': {
+          href: planHref,
+          kind: 'plan',
+          label: 'Plan',
+          tone: 'violet',
+          title: 'Move sign-in to gateway',
+          progress: { done: 2, total: 5 },
+        },
+        '#review:2026-12-21-100000-auth-review': {
+          href: reviewHref,
+          kind: 'review',
+          label: 'Review',
+          tone: 'blue',
+          title: 'Auth hardening',
+          progress: { done: 3, total: 3 },
+        },
+      }}
+    />,
+  )
+
+  const planChip = screen.getByRole('link', { name: /Move sign-in to gateway/ })
+  expect(planChip).toHaveAttribute('href', planHref)
+  expect(planChip).toHaveAttribute('title', '#plan:2026-12-21-090000-gateway')
+  expect(planChip).toHaveTextContent('2/5')
+
+  const reviewChip = screen.getByRole('link', { name: /Auth hardening/ })
+  expect(reviewChip).toHaveAttribute('href', reviewHref)
+  expect(reviewChip).toHaveTextContent('All done')
+})
+
+test('clicking a link inside a checklist item does not toggle the checkbox', async () => {
+  const onTick = vi.fn()
+  const planHref = '/doc?kind=plan&project=acme-api&id=2026-12-21-090000-gateway'
+
+  render(
+    <Markdown
+      text="- [ ] Continue #plan:2026-12-21-090000-gateway at its first step."
+      linkDetails={{
+        '#plan:2026-12-21-090000-gateway': {
+          href: planHref,
+          kind: 'plan',
+          label: 'Plan',
+          tone: 'violet',
+          title: 'Move sign-in to gateway',
+        },
+      }}
+      onTick={onTick}
+    />,
+  )
+
+  await userEvent.click(screen.getByRole('link', { name: /Move sign-in to gateway/ }))
+  expect(onTick).not.toHaveBeenCalled()
+  expect(screen.getByRole('checkbox')).not.toBeChecked()
+
+  await userEvent.click(screen.getByRole('checkbox'))
+  expect(onTick).toHaveBeenCalledWith(0, true)
+})
+
+test('highlightFirstUnticked marks only the first unticked top-level task', () => {
+  const { container } = render(
+    <Markdown
+      text={'- [x] Done\n  - [ ] Nested under done\n- [ ] Next top\n- [ ] Later top'}
+      highlightFirstUnticked
+    />,
+  )
+
+  const highlighted = container.querySelectorAll('[data-next-up="true"]')
+  expect(highlighted).toHaveLength(1)
+  expect(highlighted[0]).toHaveTextContent('Next top')
+})
+
+test('hideCompleted hides checked top-level tasks while keeping exact original task numbers', async () => {
+  const onTick = vi.fn()
+  render(
+    <Markdown
+      text={'- [x] Done zero\n- [ ] Open one\n  - [x] Done nested\n- [x] Done three\n- [ ] Open four'}
+      hideCompleted
+      onTick={onTick}
+    />,
+  )
+
+  expect(screen.queryByText('Done zero')).toBeNull()
+  expect(screen.queryByText('Done three')).toBeNull()
+  expect(screen.getByText('Done nested')).toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Open one' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Open four' }))
+
+  expect(onTick.mock.calls).toEqual([
+    [1, true],
+    [4, true],
+  ])
+})
+
+test('fenced code blocks render a copy button that copies the code text', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+  render(<Markdown text={'```ts\nconst answer = 42\n```'} />)
+
+  await userEvent.click(screen.getByRole('button', { name: 'Copy code block' }))
+  expect(writeText).toHaveBeenCalledWith('const answer = 42')
+})

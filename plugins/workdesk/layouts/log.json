@@ -9,7 +9,8 @@
   "sections": [
     {
       "name": "Summary",
-      "guidance": "<Two to four sentences: what was asked for, what came of it, and where it stands now.>"
+      "guidance": "<Two to four sentences: what was asked for, what came of it, and where it stands now.>",
+      "emphasis": "lead"
     },
     {
       "name": "Done",
@@ -26,11 +27,13 @@
     },
     {
       "name": "Blockers and open questions",
-      "guidance": "<Bullets: what the work waits on, and who can unblock it.>"
+      "guidance": "<Bullets: what the work waits on, and who can unblock it.>",
+      "emphasis": "attention"
     },
     {
       "name": "References",
-      "guidance": "<Bullets: the commits, pull requests, tickets, files and links a reader may want to open.>"
+      "guidance": "<Bullets: the commits, pull requests, tickets, files and links a reader may want to open.>",
+      "emphasis": "reference"
     }
   ]
 }

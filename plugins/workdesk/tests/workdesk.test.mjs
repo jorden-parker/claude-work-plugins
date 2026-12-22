@@ -726,8 +726,8 @@ test('list prints this project\'s documents of every kind, and of one kind when 
   const ticketsOnly = runWorkdesk(['list', 'ticket'])
 
   assert.equal(everything.status, 0)
-  assert.match(everything.stdout, /^plan {2}\S+\/Plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway$/m)
-  assert.match(everything.stdout, /^ticket {2}\S+ {2}Reset password email is never sent$/m)
+  assert.match(everything.stdout, /^plan {2}\S+\/Plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway {2}\[0\/2\]$/m)
+  assert.match(everything.stdout, /^ticket {2}\S+ {2}Reset password email is never sent {2}\[0\/2\]$/m)
   assert.match(everything.stdout, /^handoff {2}\S+ {2}Login work$/m)
   assert.doesNotMatch(everything.stdout, /Fixed the reset email queue/)
   assert.match(ticketsOnly.stdout, /^ticket {2}/)
@@ -751,8 +751,8 @@ test('list --all prints the documents of every project, and of one kind when ask
   const logsOnly = runWorkdesk(['list', 'log', '--all'])
 
   assert.equal(everything.status, 0, everything.stderr)
-  assert.match(everything.stdout, /^plan {2}\S+\/Plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway$/m)
-  assert.match(everything.stdout, /^log {2}\S+\/Work Logs\/billing\/\S+\.md {2}Fixed the reset email queue$/m)
+  assert.match(everything.stdout, /^plan {2}\S+\/Plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway {2}\[0\/2\]$/m)
+  assert.match(everything.stdout, /^log {2}\S+\/Work Logs\/billing\/\S+\.md {2}Fixed the reset email queue {2}\[0\/1\]$/m)
   assert.equal(logsOnly.stdout.trim().split('\n').length, 1)
   assert.match(logsOnly.stdout, /^log {2}/)
 })
@@ -949,7 +949,7 @@ test('ticking is refused from another site, without JSON, or for a box that is n
 
 const OLD_PLAN = VALID_PLAN.replace(
   '- [ ] Add the middleware. Done when `npm test` passes. About 30 minutes.\n- [ ] Remove the old check.',
-  '1. Add the middleware. Done when `npm test` passes. About 30 minutes.\n   1. A nested step stays as it is.\n      - A bullet under a numbered step stays.\n   - A bullet under a step.\n     * A bullet under that.\n2) Remove the old check.',
+  '1. Add the middleware. Done when `npm test` passes. About 30 minutes.\n   1. A nested step stays as it is.\n      - A bullet under a numbered step stays.\n   - A bullet under a step.\n     * A bullet under that.\n2) Remove the old check.\n  - [ ] Existing subtask stays.\n  - [x] Done subtask stays.',
 ).replace('- `npm test` passes.', '```\n1. not a step\n```')
 
 const writeSavedFile = (folder, fileName, body) => {
@@ -973,10 +973,14 @@ test('tidy turns the numbered lists of documents saved before checklists into ch
   assert.ok(oldPlan.includes('- [ ] Add the middleware.'), oldPlan)
   assert.ok(oldPlan.includes('   1. A nested step stays as it is.'), oldPlan)
   assert.ok(oldPlan.includes('      - A bullet under a numbered step stays.'), oldPlan)
-  assert.ok(oldPlan.includes('   - [ ] A bullet under a step.'), oldPlan)
-  assert.ok(oldPlan.includes('     - [ ] A bullet under that.'), oldPlan)
+  assert.ok(oldPlan.includes('   - A bullet under a step.'), oldPlan)
+  assert.ok(oldPlan.includes('     - A bullet under that.'), oldPlan)
+  assert.ok(!oldPlan.includes('   - [ ] A bullet under a step.'), oldPlan)
+  assert.ok(!oldPlan.includes('     - [ ] A bullet under that.'), oldPlan)
   assert.ok(oldPlan.includes('- In: the session check.'), 'bullets with no checkbox parent stay')
   assert.ok(oldPlan.includes('- [ ] Remove the old check.'), oldPlan)
+  assert.ok(oldPlan.includes('  - [ ] Existing subtask stays.'), oldPlan)
+  assert.ok(oldPlan.includes('  - [x] Done subtask stays.'), oldPlan)
   assert.ok(oldPlan.includes('```\n1. not a step\n```'), 'code is left alone')
   assert.ok(oldPlan.startsWith('---\ntitle: "Old"'), 'front matter is kept')
   assert.equal(runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, oldPlanFile]).status, 0)
@@ -992,6 +996,30 @@ test('tidy says so when every document already follows its layout', () => {
 
   assert.equal(tidied.status, 0, tidied.stderr)
   assert.equal(tidied.stdout, 'Every document already follows its layout.\n')
+})
+
+test('tidy normalizes markdown formatting and strips backticks around existing refs idempotently', () => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const messyLogBody = VALID_LOG
+    .replace('- Renamed the queue in `src/mail.ts`: `npm test` passed.', `* Renamed the queue in \`src/mail.ts\` matching \`#plan:${planId}\` and \`#plan:2020-01-01-000000-missing\`.\n  + With *italic* and **bold** notes.`)
+    .replace('## Decisions\n\nNone.', '## Decisions\n\n\n\nNone.')
+    .replace('- https://example.com/pull/12', `\`\`\`\n* fenced bullet\n\n\n\`#plan:${planId}\`\n\`\`\``)
+  const logFile = writeSavedFile('Work Logs', '2026-01-05-090000-messy-log.md', `${messyLogBody}\n\n`)
+
+  const firstRun = runWorkdesk(['tidy'])
+  const tidiedLog = readFileSync(logFile, 'utf8')
+  const secondRun = runWorkdesk(['tidy'])
+
+  assert.equal(firstRun.status, 0, firstRun.stderr)
+  assert.match(firstRun.stdout, new RegExp(`Tidied 1 document:\\n  ${logFile}`))
+  assert.ok(tidiedLog.includes(`- Renamed the queue in \`src/mail.ts\` matching #plan:${planId} and \`#plan:2020-01-01-000000-missing\`.\n  - With *italic* and **bold** notes.`))
+  assert.ok(tidiedLog.includes('## Decisions\n\nNone.'))
+  assert.ok(!tidiedLog.includes('## Decisions\n\n\n'))
+  assert.ok(tidiedLog.includes(`\`\`\`\n* fenced bullet\n\n\n\`#plan:${planId}\`\n\`\`\``))
+  assert.ok(tidiedLog.endsWith('```\n') && !tidiedLog.endsWith('\n\n'))
+  assert.equal(secondRun.status, 0, secondRun.stderr)
+  assert.equal(secondRun.stdout, 'Every document already follows its layout.\n')
 })
 
 test('a handoff saved by an earlier version still shows its sections', async t => {
@@ -2106,4 +2134,208 @@ test('the zsh completions are a completion function for the command that zsh can
 
   assert.match(readFileSync(completionsFile, 'utf8'), /^#compdef workdesk\n/)
   assert.equal(spawnSync('zsh', ['-n', completionsFile]).status, 0)
+})
+
+test('save normalizes * and + bullets to - and collapses 3+ blank lines outside code fences', () => {
+  const unnormalized = `\r\n\r\n${VALID_PLAN
+    .replace('- `src/auth.ts` checks sessions today.', '* `src/auth.ts` checks sessions today.\n  + With *italic* and **bold** details.')
+    .replace('## Approach\n\n', '## Approach\n\n\n\n')
+    .replace('- `npm test` passes.', '```markdown\n* kept in fence\n\n\n+ also kept in fence\n```')}\n\n\n`
+
+  const saved = save('plan', unnormalized)
+
+  assert.equal(saved.status, 0, saved.stderr)
+  const [planId] = savedIdsOf('plan')
+  const savedText = readFileSync(join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`), 'utf8')
+  assert.ok(!savedText.includes('\r'))
+  assert.ok(savedText.includes('- `src/auth.ts` checks sessions today.\n  - With *italic* and **bold** details.'))
+  assert.ok(savedText.includes('## Approach\n\nMove the check behind'))
+  assert.ok(!savedText.includes('## Approach\n\n\n'))
+  assert.ok(savedText.includes('```markdown\n* kept in fence\n\n\n+ also kept in fence\n```'))
+  assert.ok(savedText.endsWith('None.\n') && !savedText.endsWith('\n\n'))
+})
+
+test('save and check reject backticked #kind:id for a saved document, while allowing missing, placeholder, or fenced refs', () => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+
+  const rejected = save(
+    'handoff',
+    VALID_HANDOFF.replace('- [ ] Tell the team.', `- [ ] Continue \`#plan:${planId}\` next.`),
+  )
+  const allowedMissingAndPlaceholder = save(
+    'handoff',
+    VALID_HANDOFF.replace(
+      '- [ ] Tell the team.',
+      '- [ ] See `#plan:2020-01-01-000000-missing` and `#plan:<id>`.',
+    ).replace('- `npm test` runs the checks.', `\`\`\`\n\`#plan:${planId}\`\n\`\`\``),
+  )
+
+  assert.equal(rejected.status, 1)
+  assert.ok(
+    rejected.stderr.includes(`remove backticks around \`#plan:${planId}\` in ## Next steps so it links to the saved document`),
+    rejected.stderr,
+  )
+  assert.equal(allowedMissingAndPlaceholder.status, 0, allowedMissingAndPlaceholder.stderr)
+
+  const [handoffFile] = readdirSync(join(sandbox.handoffsDir, 'acme-api'))
+  const handoffPath = join(sandbox.handoffsDir, 'acme-api', handoffFile)
+  writeFileSync(
+    handoffPath,
+    readFileSync(handoffPath, 'utf8').replace('`#plan:2020-01-01-000000-missing`', `\`#plan:${planId}\``),
+  )
+  const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.handoff, handoffPath])
+
+  assert.equal(checked.status, 1)
+  assert.ok(
+    checked.stderr.includes(`remove backticks around \`#plan:${planId}\` in ## Next steps so it links to the saved document`),
+    checked.stderr,
+  )
+})
+
+test('readLayout accepts valid section emphasis and rejects invalid emphasis', () => {
+  for (const emphasis of ['lead', 'attention', 'reference']) {
+    const layoutFile = writeLayoutFile(
+      `emphasis-${emphasis}.json`,
+      changePlanLayout({
+        kind: `memo-${emphasis}`,
+        sections: [{ name: 'Goal', guidance: '<Goal>', emphasis }],
+      }),
+    )
+    const printed = runWorkdesk(['template', layoutFile])
+
+    assert.equal(printed.status, 0, printed.stderr)
+  }
+
+  const invalidLayoutFile = writeLayoutFile(
+    'emphasis-invalid.json',
+    changePlanLayout({
+      sections: [{ name: 'Goal', guidance: '<Goal>', emphasis: 'urgent' }],
+    }),
+  )
+  const refused = runWorkdesk(['template', invalidLayoutFile])
+
+  assert.equal(refused.status, 2)
+  assert.match(refused.stderr, /^template needs the layout file of a kind of document/)
+})
+
+test('/api/index returns progress for checklist documents and omits it when absent', async t => {
+  save('plan', VALID_PLAN.replace('- [ ] Add the middleware.', '- [x] Add the middleware.'))
+  saveHandoff('acme-api', '2026-03-05-101500-login-work', 'Login work')
+  const [planId] = savedIdsOf('plan')
+  const baseUrl = await startServer(t)
+
+  const { status, body: index } = await fetchJson(`${baseUrl}/api/index`)
+  const planEntry = index.documents.find(document => document.id === planId)
+  const handoffEntry = index.documents.find(document => document.id === '2026-03-05-101500-login-work')
+
+  assert.equal(status, 200)
+  assert.deepEqual(planEntry.progress, { done: 1, total: 2 })
+  assert.equal('progress' in handoffEntry, false)
+})
+
+test('/api/doc returns section emphasis, linkDetails, and backlinks from active documents', async t => {
+  const customLayoutFile = writeLayoutFile(
+    'brief.json',
+    JSON.stringify({
+      kind: 'brief',
+      label: 'Brief',
+      pluralLabel: 'Briefs',
+      tone: 'blue',
+      titleGuidance: '<Title>',
+      sections: [
+        { name: 'Summary', guidance: '<Summary>', emphasis: 'lead' },
+        { name: 'Notes', guidance: '<Notes>', emphasis: 'reference' },
+      ],
+    }),
+  )
+  save('plan', VALID_PLAN.replace('- [ ] Add the middleware.', '- [x] Add the middleware.'))
+  const [planId] = savedIdsOf('plan')
+  const briefRes = runWorkdesk(['save', '--no-open', customLayoutFile], {
+    input: `# Gateway brief\n\n## Summary\n\nCovers #plan:${planId}.\n\n## Notes\n\nNone.\n`,
+  })
+  assert.equal(briefRes.status, 0, briefRes.stderr)
+  const [briefId] = readdirSync(join(sandbox.storeDir, 'Briefs', 'acme-api')).map(fileName => fileName.replace(/\.md$/, ''))
+
+  save(
+    'handoff',
+    VALID_HANDOFF.replace('- [ ] Tell the team.', `- [ ] Follow #plan:${planId} and #brief:${briefId}.`),
+  )
+  const [handoffFile] = readdirSync(join(sandbox.handoffsDir, 'acme-api'))
+  const handoffId = handoffFile.replace(/\.md$/, '')
+
+  const replacedHandoffId = '2020-01-01-090000-replaced-handoff'
+  mkdirSync(join(sandbox.handoffsDir, 'acme-api'), { recursive: true })
+  writeFileSync(
+    join(sandbox.handoffsDir, 'acme-api', `${replacedHandoffId}.md`),
+    `---\ntitle: "Replaced handoff"\nproject: acme-api\nbranch: main\n---\n\n${VALID_HANDOFF.replace('Fix login redirect loop', 'Replaced handoff').replace('- [ ] Tell the team.', `- [ ] Superseded ref to #plan:${planId}.`)}`,
+  )
+  const newestHandoffRes = runWorkdesk(['save', '--no-open', '--replaces', replacedHandoffId, LAYOUT_FILES.handoff], {
+    input: VALID_HANDOFF.replace('Fix login redirect loop', 'Newest handoff').replace(
+      '- `npm test` runs the checks.',
+      `\`\`\`\n#plan:${planId}\n\`\`\``,
+    ),
+  })
+  assert.equal(newestHandoffRes.status, 0, newestHandoffRes.stderr)
+  save('log', VALID_LOG)
+  const [logId] = savedIdsOf('log')
+  const logPath = join(sandbox.storeDir, 'Work Logs', 'acme-api', `${logId}.md`)
+  writeFileSync(
+    logPath,
+    readFileSync(logPath, 'utf8').replace('## Decisions\n\nNone.', `## Decisions\n\nBackticked \`#plan:${planId}\` only.`),
+  )
+
+  const baseUrl = await startServer(t)
+  const { body: plan } = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
+  const { body: handoff } = await fetchJson(`${baseUrl}/api/doc/handoff/acme-api/${handoffId}`)
+  const { body: brief } = await fetchJson(`${baseUrl}/api/doc/brief/acme-api/${briefId}`)
+
+  assert.equal(sectionOf(handoff, 'Goal').emphasis, 'lead')
+  assert.equal(sectionOf(handoff, 'Open questions').emphasis, 'attention')
+  assert.equal(sectionOf(brief, 'Summary').emphasis, 'lead')
+  assert.equal(sectionOf(brief, 'Notes').emphasis, 'reference')
+  assert.equal(sectionOf(plan, 'Goal').emphasis, 'lead')
+  assert.equal('emphasis' in sectionOf(plan, 'Scope'), false)
+
+  assert.deepEqual(sectionOf(handoff, 'Next steps').links, {
+    [`#plan:${planId}`]: `/doc?kind=plan&project=acme-api&id=${planId}`,
+    [`#brief:${briefId}`]: `/doc?kind=brief&project=acme-api&id=${briefId}`,
+  })
+  assert.deepEqual(sectionOf(handoff, 'Next steps').linkDetails, {
+    [`#plan:${planId}`]: {
+      href: `/doc?kind=plan&project=acme-api&id=${planId}`,
+      kind: 'plan',
+      label: 'Plan',
+      tone: 'violet',
+      title: 'Move sign-in to the gateway',
+      progress: { done: 1, total: 2 },
+    },
+    [`#brief:${briefId}`]: {
+      href: `/doc?kind=brief&project=acme-api&id=${briefId}`,
+      kind: 'brief',
+      label: 'Brief',
+      tone: 'blue',
+      title: 'Gateway brief',
+    },
+  })
+
+  assert.deepEqual(
+    plan.backlinks.map(entry => ({ kind: entry.kind, id: entry.id, title: entry.title, label: entry.label, tone: entry.tone })),
+    [
+      { kind: 'handoff', id: handoffId, title: 'Fix login redirect loop', label: 'Handoff', tone: 'amber' },
+      { kind: 'brief', id: briefId, title: 'Gateway brief', label: 'Brief', tone: 'blue' },
+    ].sort((a, b) => b.id.localeCompare(a.id)),
+  )
+  assert.equal('backlinks' in handoff, false)
+})
+
+test('workdesk list prints [done/total] for documents with checklists and omits it when there are none', () => {
+  save('plan', VALID_PLAN.replace('- [ ] Add the middleware.', '- [x] Add the middleware.'))
+  save('review', VALID_REVIEW)
+
+  const listed = runWorkdesk(['list'])
+
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.match(listed.stdout, /^plan {2}\S+ {2}Move sign-in to the gateway {2}\[1\/2\]$/m)
+  assert.match(listed.stdout, /^review {2}\S+ {2}Review of #42: Retry failed webhook deliveries$/m)
 })
