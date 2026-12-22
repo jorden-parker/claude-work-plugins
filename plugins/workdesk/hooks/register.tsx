@@ -1,17 +1,22 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, ToolCallInput } from 'claude-code'
 
-import type { SavedDocument } from '../types'
+import type { OpenChecklist, SavedDocument } from '../types'
 
 const PICKUP_COMMAND = 'workdesk:pickup'
 const PICKER_PANE = 'workdesk-picker'
 const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
 const NOTHING_PICKED_TEXT = 'Nothing picked.'
 const KIND_PICKED_WITH_NO_ARGUMENTS = 'handoff'
-const LISTED_DOCUMENT_PATTERN = /^(\S+) {2}.+?\/([^/]+)\.md {2}(.*?)(?: {2}\[(\d+\/\d+)\])?$/
+const LISTED_DOCUMENT_PATTERN = /^(\S+) {2}(.+?\/([^/]+)\.md) {2}(.*?)(?: {2}\[(\d+\/\d+)\])?$/
 const REFERENCE_PATTERN = /(?<![\w/])#([a-z][a-z0-9-]*):([a-z0-9-]+)/g
 const REFERENCE_TYPED_SO_FAR_PATTERN = /^#(?:([a-z][a-z0-9-]*)(?::([a-z0-9-]*))?)?$/
 const EXIT_CODE_WHEN_NOT_A_KIND = 2
+const DOCUMENT_PATH_PATTERN = /\/(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md/g
+const OPENED_LINE_PATTERN = /^(?:File|Saved [a-z-]+): .*\/([^/]+)\.md$/gm
+const OPENING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:show|save)\b/
+const RECORD_KEEPING_COMMAND_PATTERN = /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push)\b/
+const FILE_CHANGING_TOOLS = ['Edit', 'Write', 'NotebookEdit']
 const HOTKEYS = '123456789'
 const MAX_PICKER_ROWS = 14
 
@@ -21,14 +26,20 @@ const savedDocuments = atom(
   { shape: 'saved-documents-1' },
 )
 
-type ListedDocument = SavedDocument & { kind: string }
+const openChecklists = atom(
+  { plugin: 'workdesk', key: 'openChecklists' } as const,
+  [],
+  { shape: 'open-checklists-1' },
+)
+
+type ListedDocument = SavedDocument & { kind: string; path: string }
 
 const parseListedDocuments = (listOutput: string): ListedDocument[] =>
   listOutput.split('\n').flatMap(line => {
-    const [, kind, id, title, progress] = LISTED_DOCUMENT_PATTERN.exec(line) ?? []
+    const [, kind, path, id, title, progress] = LISTED_DOCUMENT_PATTERN.exec(line) ?? []
 
-    return kind !== undefined && id !== undefined && title !== undefined
-      ? [{ kind, id, title, ...(progress === undefined ? {} : { progress }) }]
+    return kind !== undefined && path !== undefined && id !== undefined && title !== undefined
+      ? [{ kind, path, id, title, ...(progress === undefined ? {} : { progress }) }]
       : []
   })
 
@@ -41,6 +52,87 @@ const listSavedDocuments = async ($: EngineInterface, ...onlyOfKind: string[]): 
   return listed.exitCode === 0 ? parseListedDocuments(listed.stdout) : []
 }
 
+const idsNamedIn = (text: string, pattern: RegExp): string[] =>
+  Array.from(text.matchAll(pattern), ([, id]) => id).filter(id => id !== undefined)
+
+const pathOrCommandOf = (e: ToolCallInput): string => {
+  if (e.tool === 'Bash') {
+    return e.command.split('<<')[0] ?? ''
+  }
+
+  return e.tool === 'Read' || e.tool === 'Edit' || e.tool === 'Write' ? e.file_path : ''
+}
+
+const documentsOpenedBy = (e: ToolCallInput, output: string): string[] => {
+  const pathOrCommand = pathOrCommandOf(e)
+
+  return [
+    ...idsNamedIn(pathOrCommand, DOCUMENT_PATH_PATTERN),
+    ...(e.tool === 'Bash' && OPENING_COMMAND_PATTERN.test(pathOrCommand) ? idsNamedIn(output, OPENED_LINE_PATTERN) : []),
+  ]
+}
+
+const isWork = (e: ToolCallInput, isReadOnly: boolean): boolean =>
+  e.tool === 'Bash'
+    ? !isReadOnly && !RECORD_KEEPING_COMMAND_PATTERN.test(e.command)
+    : FILE_CHANGING_TOOLS.includes(e.tool) && idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length === 0
+
+const hasItemsLeft = (progress: string): boolean => {
+  const [done, total] = progress.split('/')
+
+  return done !== total
+}
+
+const rememberOpened = async ($: EngineInterface, ids: string[]): Promise<void> => {
+  if (ids.length === 0) {
+    return
+  }
+
+  const alreadyOpen = await read($, openChecklists)
+  const newlyOpened = ids.filter(id => !alreadyOpen.some(checklist => checklist.id === id))
+
+  if (newlyOpened.length === 0) {
+    return
+  }
+
+  const opened = (await listSavedDocuments($)).flatMap(({ id, progress }): OpenChecklist[] =>
+    newlyOpened.includes(id) && progress !== undefined && hasItemsLeft(progress)
+      ? [{ id, progress, isWorkedOn: false }]
+      : [],
+  )
+
+  await update(
+    $,
+    openChecklists,
+    checklists => [...checklists, ...opened.filter(({ id }) => !checklists.some(checklist => checklist.id === id))],
+    { lasts: 'transcript' },
+  )
+}
+
+const rememberWork = async ($: EngineInterface): Promise<void> => {
+  if ((await read($, openChecklists)).some(checklist => !checklist.isWorkedOn)) {
+    await update(
+      $,
+      openChecklists,
+      checklists => checklists.map(checklist => ({ ...checklist, isWorkedOn: true })),
+      { lasts: 'transcript' },
+    )
+  }
+}
+
+const askToTick = (documents: ListedDocument[]): string =>
+  [
+    'You did work after opening a saved Workdesk checklist, and ticked nothing in it:',
+    ...documents.map(({ kind, id, path, progress }) => `- #${kind}:${id} (${progress} ticked): ${path}`),
+    '',
+    'Look at its items again now.',
+    '- For each item that is finished and checked, change its `- [ ]` to `- [x]` in that file.',
+    '- For an item that has work left, leave it unticked and write what is left under it as `  - [ ] ` subtasks.',
+    '- When this work belongs to none of its items, change nothing.',
+    '',
+    'Then give the user your last answer again, whole, with what you ticked. They may see only your final message.',
+  ].join('\n')
+
 const loadAsReference = async ($: EngineInterface, reference: string): Promise<string[]> => {
   const [kind = '', idPart = ''] = reference.slice(1).split(':')
   const shown = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'show', kind, idPart])
@@ -51,7 +143,7 @@ const loadAsReference = async ($: EngineInterface, reference: string): Promise<s
 
   return [
     shown.exitCode === 0
-      ? `The user's message names this saved ${kind} as ${reference}. It is reference only: answer from it, and do not pick it up or continue its work unless the user asks. It records the state when it was saved.\n\n${shown.stdout}`
+      ? `The user's message names this saved ${kind} as ${reference}. It is reference only: answer from it, and do not pick it up or continue its work unless the user asks. When the user does ask for work that is an item of its checklist, change its \`- [ ]\` to \`- [x]\` in the file as soon as the item is finished and checked. It records the state when it was saved.\n\n${shown.stdout}`
       : `${reference} could not be loaded. Tell the user what the workdesk command said:\n${shown.stderr}`,
   ]
 }
@@ -62,10 +154,54 @@ const isNamedBy = (kindTyped: string, idPartTyped: string | undefined) => (docum
     : document.kind === kindTyped && document.id.includes(idPartTyped)
 
 export const register: Register = on => {
+  on('tool.call', async ($, e, next) => {
+    const answer = await next(e)
+
+    if (answer.deny === undefined) {
+      if (isWork(e, answer.isReadOnly === true)) {
+        await rememberWork($)
+      }
+
+      await rememberOpened($, documentsOpenedBy(e, answer.text ?? ''))
+    }
+
+    return answer
+  }).catch(($, e, next) => next(e))
+
+  on('classic.Stop', async ($, e, next) => {
+    const answer = await next(e)
+    const checklists = await read($, openChecklists)
+
+    if (answer.block !== undefined || !checklists.some(checklist => checklist.isWorkedOn)) {
+      return answer
+    }
+
+    const listed = await listSavedDocuments($)
+    const stillOpen = checklists.flatMap(checklist => {
+      const document = listed.find(({ id }) => id === checklist.id)
+
+      return document?.progress === undefined ? [] : [{ ...checklist, document, progressNow: document.progress }]
+    })
+    const isChanged = stillOpen.some(({ progress, progressNow }) => progress !== progressNow)
+    const leftUnticked = stillOpen.filter(({ isWorkedOn }) => isWorkedOn && !isChanged)
+
+    if (leftUnticked.length > 0 && !e.stop_hook_active) {
+      return { ...answer, block: askToTick(leftUnticked.map(({ document }) => document)) }
+    }
+
+    const settled = stillOpen
+      .filter(checklist => !leftUnticked.includes(checklist) && hasItemsLeft(checklist.progressNow))
+      .map(({ id, progressNow }) => ({ id, progress: progressNow, isWorkedOn: false }))
+    await update($, openChecklists, () => settled, { lasts: 'transcript' })
+
+    return answer
+  }).catch(($, e, next) => next(e))
+
   on('prompt.submit', async ($, e, next) => {
     const referencesNamed = [...new Set(Array.from(e.text.matchAll(REFERENCE_PATTERN), ([reference]) => reference))]
     const loaded = await Promise.all(referencesNamed.map(reference => loadAsReference($, reference)))
     const references = loaded.flat()
+    await rememberOpened($, idsNamedIn(references.join('\n'), OPENED_LINE_PATTERN))
 
     return references.length === 0 ? next(e) : next({ ...e, context: [...(e.context ?? []), ...references] })
   }).catch(($, e, next) => next(e))

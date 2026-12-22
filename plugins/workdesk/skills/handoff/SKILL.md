@@ -284,6 +284,16 @@ The one time to write the file yourself is when the `workdesk` command cannot ru
 
 Then tell the user the file, and that `/workdesk:pickup` in a new session loads it. When the handoff replaces an earlier one, say which, and that the earlier one is kept. When the handoff links a plan, name the plan's file too, and say that pickup loads both. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.
 
+### Tick each item when it is done
+
+This session, or one that opens the document later, may go on to do its items. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
+
+- When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
+- Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.
+- When an item has work left, leave it unticked and write what is left under it as subtasks, one line each, indented by two spaces and written `  - [ ] `.
+- Your own task list in the session is not the document. Ticking one does not tick the other.
+- When a turn did work and ticked nothing, Workdesk sends you back once to look at the items again.
+
 ## 8. Change a saved handoff
 
 A saved handoff records the state when it was saved. Only these changes are made in its file:

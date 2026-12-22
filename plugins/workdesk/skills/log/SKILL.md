@@ -136,6 +136,16 @@ When it is saved, the command prints the file and opens its page in the Workdesk
 
 Then tell the user the file, the state, and the first item still to do, in two or three lines.
 
+### Tick each item when it is done
+
+This session, or one that opens the document later, may go on to do its items. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
+
+- When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
+- Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.
+- When an item has work left, leave it unticked and write what is left under it as subtasks, one line each, indented by two spaces and written `  - [ ] `.
+- Your own task list in the session is not the document. Ticking one does not tick the other.
+- When a turn did work and ticked nothing, Workdesk sends you back once to look at the items again.
+
 ## 6. Change a saved work log
 
 When the user asks to change a work log that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files. Then check the file. The check opens its page again:

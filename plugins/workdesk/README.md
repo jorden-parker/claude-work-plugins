@@ -12,6 +12,64 @@ Saving never needs the web app. A document is saved first, and the app is only w
 
 It needs Node 18 or later and `git`. The web app has no dependencies to install.
 
+## How to use it
+
+Type a command in Claude Code, inside the project you are working on. You can also ask in your own words, such as "write a handoff". Claude saves the document and opens its page in the browser.
+
+### Which command do I need?
+
+| I want to…                                        | Type                                             |
+| ------------------------------------------------- | ------------------------------------------------ |
+| Stop now and carry on in a new session            | `/workdesk:handoff`                              |
+| Carry on from where I stopped                     | `/workdesk:pickup`                               |
+| Break a piece of work into steps                  | `/workdesk:plan add discount codes to checkout`  |
+| Do one step of a plan                             | `/workdesk:pickup plan only step 3`              |
+| Write down what this session did                  | `/workdesk:log`                                  |
+| Draft a Shortcut ticket                           | `/workdesk:ticket reset email is never sent`     |
+| Understand a pull request before I review it      | `/workdesk:pr-guide 123`                         |
+| Draft my review of a pull request                 | `/workdesk:review 123`                           |
+| Save the goals I am measured on                   | `/workdesk:goals <paste your goals>`             |
+| Record my day                                     | `/workdesk:day`                                  |
+| Get ready for a performance review                | `/workdesk:progress this quarter`                |
+| Tidy up documents saved by an older version       | `/workdesk:tidy all`                             |
+| Ask about a saved document                        | Type `#` and pick it, then ask                   |
+| Read everything I have saved                      | `workdesk` in a terminal                         |
+
+### Work that takes more than one session
+
+1. Run `/workdesk:plan <the work>`. Read the plan in the browser, and tell Claude what to change.
+2. Say "go ahead". Claude ticks each step in the plan as it finishes it.
+3. When you want to stop, run `/workdesk:handoff`. It links the plan.
+4. Open a new session in the same project and run `/workdesk:pickup`. Claude reads the handoff and the plan back to you, and starts on the first step that is not ticked.
+
+If you find something new on the way, say so: "add to the handoff that checkout breaks on an empty basket". Claude puts it where the work needs it. For work people can see, ask "update the handoff with evidence", and the screenshots go in.
+
+### A pull request
+
+1. Run `/workdesk:pr-guide 123`. Read the files in the order it gives, and tick each one off.
+2. Run `/workdesk:review 123`. Claude drafts the comments.
+3. Use the Copy buttons on the page to paste each part into GitHub. Nothing is posted for you.
+
+With no number, both use the pull request of the branch you are on.
+
+### A ticket
+
+1. Run `/workdesk:ticket <what is wrong or wanted>`. To turn a plan into tickets, say "draft tickets from the plan".
+2. Use the Copy buttons on the page to paste each field into Shortcut. Nothing is sent for you.
+
+### Your days and your performance review
+
+1. Once per review period, run `/workdesk:goals <paste your goals>`.
+2. At the end of each day, run `/workdesk:day`. It asks one question afterwards: what did you do that left no trace? You can also say it straight away: `/workdesk:day helped Sam with the release`. For a day you missed, `/workdesk:day yesterday`.
+3. Before a review, run `/workdesk:progress`. It covers the whole period, or the one you name, such as `last month`.
+
+### Good to know
+
+- **To change a saved document**, tell Claude what to change.
+- **To pick an older document**, run `/workdesk:pickup plan` and choose from the list. It works for every kind.
+- **To load a document without starting its work**, type `#` and pick it.
+- **To see what is saved**, run `/workdesk:pickup list`.
+
 ## Commands
 
 | Command                        | What it does                                                                                   |
@@ -42,7 +100,18 @@ It needs Node 18 or later and `git`. The web app has no dependencies to install.
 - `/workdesk:pickup <kind> list` prints the documents instead.
 - The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document is loaded.
 
-A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Claude ticks each item in the document's file as it finishes it, and changes nothing else in it. Any other kind is loaded as reference.
+A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Claude ticks each item in the document's file as it finishes it, as "Ticking off what is done" below says. Any other kind is loaded as reference.
+
+### Ticking off what is done
+
+Claude ticks an item in the document's file as soon as it is finished and checked. This holds for a document it picked up, one it saved in the same session, and one you named with `#` and asked it to work on.
+
+Workdesk checks this when Claude finishes its turn. If Claude opened a document with items left, then did work, and no item in it changed, Workdesk sends it back once to look again. Claude then ticks what is done, writes what is left as subtasks, or says that nothing in the document was finished.
+
+- It asks once. After Claude answers that nothing was finished, it does not ask about that document again until the document is opened again.
+- It sees that something was ticked, not that everything was. When Claude finishes three items and ticks two, it does not notice.
+- Reading, `git add`, `git commit`, `git push` and `workdesk` commands do not count as work.
+- Like the picker, it needs a Claude Code version that loads hooks modules.
 
 ### A handoff and its plan
 
@@ -59,9 +128,10 @@ A handoff does not carry a plan inside it. When the remaining work needs a plan,
 
 A saved handoff records the state when it was saved, and it is not brought up to date in place.
 
-While Claude works from a handoff, a plan or a work log, it changes the checklist in two ways only:
+While Claude works from a handoff, a plan or a work log, it changes the checklist in three ways only:
 
 - It ticks an item that is finished and checked.
+- It puts a screenshot of the result under a ticked item, when the item changed something you can see.
 - It writes what is left of an item under it as indented `- [ ]` subtasks, and leaves the item unticked. It never adds, rewords or reorders an item.
 
 Work that belongs to no item is not written into the document. Claude tells you about it when it stops.
@@ -85,7 +155,7 @@ Type `#` in a message and the typeahead lists this project's saved documents of 
 
 - `#pl` narrows the list to plans. `#handoff:cache` narrows it to the handoffs whose id contains `cache`.
 - A row writes the whole id, so the reference names one document. Typed by hand, part of an id is enough when only one document has it: `#plan:gateway`. When several have it, nothing is loaded and Claude tells you which ids matched.
-- A reference is for reading. Claude answers from the document and does not continue its work. To continue it, use `/workdesk:pickup`.
+- A reference is for reading. Claude answers from the document and does not continue its work unless you ask it to, such as `do step 2 of #plan:gateway`. Then it ticks the step. To continue the whole of it, use `/workdesk:pickup`.
 - Several references in one message each load. A `#` word whose first part is not a kind with saved documents, such as `#red:500`, is left alone.
 - Like the picker, references need a Claude Code version that loads hooks modules.
 - A reference written inside a saved document is a link to that document in the web app. It must give the whole id of a document in the same project, and not be in backticks.
@@ -140,10 +210,6 @@ A section with nothing to record holds the line `None.` The file `layouts/<kind>
 - **A review or a guide** is read with `gh pr view` and `gh pr diff`, or `git diff` without a pull request.
 
 ### The journal: goals, days and progress
-
-1. Once per review period, run `/workdesk:goals` and paste your goals.
-2. At the end of each day, run `/workdesk:day`, and answer its one question: what did you do that left no trace?
-3. Before a review, run `/workdesk:progress`.
 
 `/workdesk:day` reads, for the one day: every document saved in Workdesk that day in every project, your commits, your pull requests and reviews on GitHub through `gh`, the session it runs in, and what you tell it. It saves the record from the evidence first and asks its question afterwards. Running it again for the same day adds to that day's record.
 
@@ -360,7 +426,7 @@ node --test tests/workdesk.test.mjs
 claude plugin test .
 ```
 
-The first covers the command, the server and its JSON API, ticking, every layout, and that each skill shows the layout it saves with. The second covers the picker and the `#` references in `hooks/register.tsx`.
+The first covers the command, the server and its JSON API, ticking, every layout, and that each skill shows the layout it saves with. The second covers the picker, the `#` references and the check that finished items are ticked, in `hooks/register.tsx`.
 
 ## Changing the web app
 

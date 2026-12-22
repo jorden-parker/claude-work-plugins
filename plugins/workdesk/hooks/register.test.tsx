@@ -1,4 +1,4 @@
-import type { PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
+import type { On, PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
@@ -313,7 +313,7 @@ test('a message that names saved documents carries each as reference, its text a
 
   await $.prompt.submit(typedPrompt(typed))
 
-  expect(commandArguments).toEqual([
+  expect(commandArguments.filter(([command]) => command === 'show')).toEqual([
     ['show', 'handoff', 'older'],
     ['show', 'plan', 'gateway-plan'],
   ])
@@ -457,4 +457,136 @@ test('listed documents with [done/total] show progress in autocomplete and picke
   expect(planRow?.text).toContain('Gateway plan [1/3] 2026-02-02 12:00')
   expect(olderPlanRow?.text).toContain('Older plan  with two spaces [2/4] 2026-01-01 09:00')
   await ui.unmount()
+})
+
+const PLAN_PATH = `/store/Plans/acme-api/${PLAN_ID}.md`
+const planListedAt = (progress: string) => `plan  ${PLAN_PATH}  Gateway plan  [${progress}]\n`
+const planShownBy = (command: string) => ({ tool: 'Bash', command }) as const
+const SHOW_PLAN = planShownBy('workdesk show plan')
+const EDIT_CODE = { tool: 'Edit', file_path: '/code/cart.js', old_string: 'a', new_string: 'b' } as const
+const RUN_SCRIPT = { tool: 'Bash', command: 'node change-the-code.mjs' } as const
+
+const sessionWithPlan = (on: On) => {
+  const plan = { listed: planListedAt('1/3') }
+  on('process.run', (_, e) => exitedWith(0, e.argv[1] === 'list' ? plan.listed : `File: ${PLAN_PATH}\n\n# Gateway plan\n`))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('classic.Stop', () => ({}))
+  on('tool.call', (_, e) => {
+    const command = e.tool === 'Bash' ? e.command : ''
+    const text = command.startsWith('workdesk show')
+      ? `File: ${PLAN_PATH}\n\n# Gateway plan\n`
+      : command.startsWith('workdesk save')
+        ? `Saved plan: ${PLAN_PATH}\nPage: http://127.0.0.1:4747/doc/plan/acme-api/${PLAN_ID}\n`
+        : 'ok'
+
+    return { result: text, text, isReadOnly: command.startsWith('ls') } as never
+  })
+
+  return plan
+}
+
+test('work that ticks nothing in an opened plan is sent back once, naming the plan', async ($, on) => {
+  sessionWithPlan(on)
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+
+  const sentBack = await $.classic.Stop({ stop_hook_active: false })
+  const afterThat = await $.classic.Stop({ stop_hook_active: true })
+
+  expect(sentBack.block).toContain(`#plan:${PLAN_ID}`)
+  expect(sentBack.block).toContain(PLAN_PATH)
+  expect(sentBack.block).toContain('1/3')
+  expect(sentBack.block).toContain('- [x]')
+  expect(afterThat.block).toBeUndefined()
+})
+
+test('work through Bash counts, and so does a plan opened by a # reference, a save or a read of its file', async ($, on) => {
+  const plan = sessionWithPlan(on)
+  const waysToOpen = [
+    () => $.prompt.submit(typedPrompt('Do step 2 of #plan:gateway-plan')),
+    () => $.tool.call(planShownBy("workdesk save layouts/plan.json <<'WORKDESK'\n# Gateway plan\nWORKDESK")),
+    () => $.tool.call({ tool: 'Read', file_path: PLAN_PATH }),
+    () => $.tool.call(planShownBy(`cat "${PLAN_PATH}"`)),
+  ]
+
+  for (const open of waysToOpen) {
+    await open()
+    await $.tool.call(RUN_SCRIPT)
+    expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain(PLAN_ID)
+    await $.classic.Stop({ stop_hook_active: true })
+  }
+
+  expect(plan.listed).toBe(planListedAt('1/3'))
+})
+
+test('a plan ticked or given subtasks during the work ends the turn, and the next turn is watched too', async ($, on) => {
+  const plan = sessionWithPlan(on)
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+  plan.listed = planListedAt('2/3')
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  await $.tool.call(EDIT_CODE)
+  plan.listed = planListedAt('2/5')
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  await $.tool.call(EDIT_CODE)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain('2/5')
+})
+
+test('a turn that did no work on an opened plan ends as it is', async ($, on) => {
+  sessionWithPlan(on)
+  await $.tool.call(EDIT_CODE)
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call({ tool: 'Bash', command: 'ls src' })
+  await $.tool.call({ tool: 'Bash', command: 'cd app && git add -A && git commit -m "feat: x"' })
+  await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: 'a', new_string: 'b' })
+
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+})
+
+test('a plan with every item ticked, a replaced one, and a session with none are left alone', async ($, on) => {
+  const plan = sessionWithPlan(on)
+  await $.tool.call(EDIT_CODE)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  plan.listed = planListedAt('3/3')
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  plan.listed = planListedAt('1/3')
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+  plan.listed = 'No documents saved for acme-api.\n'
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+})
+
+test('after an answer that nothing was finished, the plan is not raised again until it is opened again', async ($, on) => {
+  sessionWithPlan(on)
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+  await $.classic.Stop({ stop_hook_active: false })
+  await $.classic.Stop({ stop_hook_active: true })
+
+  await $.tool.call(EDIT_CODE)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain(PLAN_ID)
+})
+
+test('a document loaded by a # reference says to tick what the user asks to be done from it', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  on('process.run', () => exitedWith(0, PLAN_SHOWN))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.prompt.submit(typedPrompt('Do step 2 of #plan:gateway-plan'))
+
+  expect(promptThatEntered?.context?.[0]).toContain('change its `- [ ]` to `- [x]` in the file')
 })

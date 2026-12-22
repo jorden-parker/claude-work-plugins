@@ -2643,3 +2643,14 @@ test('update says to restart Claude Code, and how to update loco when loco is on
   const withLoco = runWorkdesk(['update'], { script: installedScript, env: { ...env, PATH: `${loco.binDir}:${env.PATH}` } })
   assert.match(withLoco.stdout, /loco keeps its own copy, which this did not update\. Run the installer:\n {2}curl -fsSL https:\/\/raw\.githubusercontent\.com\/jorden-parker\/claude-work-plugins\/main\/install\.sh \| sh\n/)
 })
+
+test('the handoff, plan, log and pickup skills say to tick each item as soon as it is finished', () => {
+  const skillText = kind => readFileSync(join(PLUGIN_DIR, 'skills', kind, 'SKILL.md'), 'utf8')
+  const sectionOf = kind => /### Tick each item when it is done\n[\s\S]*?(?=\n#{2,3} )/.exec(skillText(kind))?.[0]
+
+  assert.ok(sectionOf('plan'), 'the plan skill has the section')
+  assert.equal(sectionOf('handoff'), sectionOf('plan'))
+  assert.equal(sectionOf('log'), sectionOf('plan'))
+  assert.match(sectionOf('plan'), /before you start the next one/)
+  assert.match(skillText('pickup'), /before you start the next item, commit, or tell the user it is done/)
+})

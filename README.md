@@ -35,6 +35,14 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [workdesk](plugins/workdesk/) | Writes up work in fixed layouts and shows it in one local web app, with a Copy button on every field and checklists that can be ticked. Run the app with `workdesk` in a terminal |
 
+### Start here
+
+1. In a project, run `/workdesk:plan <the work>` in Claude Code, and say "go ahead" when the plan is right.
+2. When you want to stop, run `/workdesk:handoff`.
+3. In a new session, run `/workdesk:pickup` to carry on.
+
+The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type for everything else: tickets, pull requests, your days and performance reviews.
+
 ### The commands of workdesk
 
 | Command               | What it writes or does                                                    |
@@ -64,7 +72,7 @@ plugins/workdesk/
   .claude-plugin/plugin.json
   skills/<kind>/SKILL.md           one command for each kind of document, pickup and tidy
   layouts/<kind>.json              the layout of each kind of document
-  hooks/                           the picker and the # references, and their tests
+  hooks/                           the picker, the # references and the check for ticks, and their tests
   scripts/                         the workdesk command and the web app's server
   bin/                             commands Claude can run by name
   app/                             the web app's source (Next.js, shadcn)

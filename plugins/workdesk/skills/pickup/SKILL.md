@@ -87,7 +87,7 @@ Before changing anything, tell the user in a few lines:
 2. For a handoff, a plan or a work log, work from its checklist: `## Next steps`, `## Steps` or `## To do`. When a handoff links a plan, the checklist is the plan's `## Steps`, and the handoff's other next steps come after the plan is finished.
 3. When the user's extra instructions say which items to do, such as `only step 3` or `the first two steps`, do those and no others. Then stop, and tell the user what is now ticked and which item comes next.
 4. With no such instruction, start on the first unticked item, and only that item. Go on to the next when it is finished and checked.
-5. When an item is finished and checked, tick it in the file of the document it belongs to: change its `- [ ]` to `- [x]`. When it changed what a person sees, add a picture of the result, as step 5 says.
+5. When an item is finished and checked, tick it in the file of the document it belongs to: change its `- [ ]` to `- [x]`. Do it at once, before you start the next item, commit, or tell the user it is done. This holds for work the user asks for in their own words too, when it finishes an item. Your own task list in the session is not the document. When it changed what a person sees, add a picture of the result, as step 5 says.
 6. For any other kind, do what the user's extra instructions ask. With none, say that it is loaded and stop.
 7. Follow a handoff's `## User instructions and constraints` as if the user had just said them.
 8. Do not reopen a choice recorded under `## Decisions and dead ends` or `## Decisions`, and do not retry an approach listed as dropped, unless you have evidence the earlier session did not have. Say so when you do.
