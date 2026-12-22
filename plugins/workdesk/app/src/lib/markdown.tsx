@@ -7,6 +7,7 @@ import remarkGfm from 'remark-gfm'
 
 import { CopyButton } from '@/components/copy-button'
 import { ToneDot } from '@/components/kind-badge'
+import { Screenshot } from '@/components/screenshot'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -203,25 +204,12 @@ export const Markdown = ({
         </a>
       )
     },
-    img: ({ node: _node, src, alt, ...props }) => {
-      const address = typeof src === 'string' && Object.hasOwn(images, src) ? images[src] : undefined
-      const image = <img className="max-h-[36rem] max-w-full rounded-md border" src={address ?? src} alt={alt} {...props} />
-
-      return address === undefined ? (
-        image
+    img: ({ node: _node, src, alt, ...props }) =>
+      typeof src === 'string' && Object.hasOwn(images, src) ? (
+        <Screenshot address={images[src]} description={alt ?? ''} />
       ) : (
-        <a
-          href={address}
-          target="_blank"
-          rel="noreferrer"
-          title="Open in full size"
-          className="inline-block"
-          onClick={event => event.stopPropagation()}
-        >
-          {image}
-        </a>
-      )
-    },
+        <img className="max-w-full rounded-md border" src={src} alt={alt} {...props} />
+      ),
     hr: () => <Separator />,
     blockquote: ({ node: _node, ...props }) => <blockquote className="border-l-2 pl-4 text-muted-foreground italic" {...props} />,
     pre: ({ node: _node, children, ...props }) => {

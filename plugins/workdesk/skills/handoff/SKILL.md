@@ -297,7 +297,7 @@ When step 3 found that the remaining work needs a plan and none is saved, end yo
 
 ### Tick each item when it is done
 
-This session, or one that opens the document later, may go on to do its items. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
+Whoever does the items ticks them, in this session or in a later one. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
 
 - When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
 - Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.

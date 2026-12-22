@@ -1326,14 +1326,30 @@ test('only the plan skill decides steps: a handoff links a saved plan or offers 
   assert.ok(tidySkill.includes('Continue #plan:<id> at its first unticked step'), 'the tidy skill links a saved plan')
 })
 
-test('the build skill hands routine steps to the step builder one at a time, and keeps the hard ones and the ticks', () => {
+test('the plan skill only plans: feedback and approval change the plan and never start the work', () => {
+  const skill = readFileSync(SKILL_FILES.plan, 'utf8')
+  const rule = /## This command only plans\n[\s\S]*?(?=\n## )/.exec(skill)?.[0]
+
+  assert.ok(rule, 'the rule has a section of its own')
+  assert.ok(skill.indexOf(rule) < skill.indexOf('## 1. '), 'it comes before the steps')
+  assert.ok(rule.includes('every later message'), 'it holds after the first reply')
+  assert.ok(rule.includes('changes the plan'), 'feedback goes into the plan')
+  assert.ok(rule.includes('"Looks good"'), 'approval is not a start')
+  assert.ok(rule.includes('`/workdesk:build`'), 'it names what starts the work')
+  assert.ok(!skill.includes('before the work starts'), 'no question whose answer reads as a start')
+  assert.ok(!skill.includes('may go on to do its items'))
+})
+
+test('the build skill runs on Sonnet when typed, sends only hard steps to Opus, and keeps the checks and the ticks', () => {
   const buildSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md'), 'utf8')
   const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
 
   assert.match(buildSkill, /^name: build$/m)
+  assert.match(buildSkill, /^model: sonnet$/m)
+  assert.match(buildSkill, /^disable-model-invocation: true$/m)
   assert.match(buildSkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
   assert.ok(buildSkill.includes('workdesk show plan'), 'it loads a saved plan')
-  assert.ok(buildSkill.includes('`workdesk:step-builder`'), 'it names the subagent that does a step')
+  assert.ok(buildSkill.includes('`workdesk:hard-step`'), 'it names the subagent that does a hard step')
   assert.ok(buildSkill.includes('one at a time'), 'steps build on each other')
   assert.ok(buildSkill.includes('Run the check yourself'), 'a report is not proof')
   assert.ok(buildSkill.includes('Never make a plan here'), 'only the plan skill decides steps')
@@ -1343,13 +1359,24 @@ test('the build skill hands routine steps to the step builder one at a time, and
   }
 })
 
-test('the step builder runs on Sonnet, does one step, and stops after a check fails twice', () => {
-  const agent = readFileSync(join(PLUGIN_DIR, 'agents', 'step-builder.md'), 'utf8')
+test('the build skill puts an after screenshot in the plan, so the plan can be reviewed', () => {
+  const buildSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md'), 'utf8')
+  const section = /### The after screenshots\n[\s\S]*?(?=\n## )/.exec(buildSkill)?.[0]
 
-  assert.match(agent, /^name: step-builder$/m)
-  assert.match(agent, /^model: sonnet$/m)
+  assert.ok(section, 'the rule has a section of its own')
+  assert.ok(section.includes('![After: what the screenshot shows](/full/path/to/screenshot.png)'))
+  assert.ok(section.includes('`No screenshot:`'), 'a missing picture is explained')
+  assert.ok(section.includes('`## Background`'), 'it matches the picture from before the work')
+  assert.ok(section.includes('before you tick'), 'the picture comes before the tick')
+})
+
+test('the hard-step subagent runs on Opus and never touches the plan', () => {
+  const agent = readFileSync(join(PLUGIN_DIR, 'agents', 'hard-step.md'), 'utf8')
+
+  assert.match(agent, /^name: hard-step$/m)
+  assert.match(agent, /^model: opus$/m)
   assert.match(agent, /^disallowedTools: Agent$/m)
-  assert.ok(agent.includes('fails a second time'))
+  assert.ok(agent.includes('`workdesk show plan <id>`'), 'the plan is outside the repository, where the Read tool may be refused')
   assert.ok(agent.includes('Never change the plan'))
 })
 

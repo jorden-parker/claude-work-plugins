@@ -1,13 +1,15 @@
 ---
 name: build
-description: Carry out a saved plan at a lower cost. Each routine step goes to a fresh subagent on a cheaper model, and this session does the hard steps, checks every result and ticks the plan. Use when the user asks to build, carry out or run a saved plan, or to do the steps of a plan cheaply.
-argument-hint: "[part of the plan's id] [only step 3]"
+description: Carry out a saved plan at a lower cost. It runs on Sonnet, sends the hard steps to Opus, and puts screenshots of the result in the plan.
+argument-hint: "[part of the plan's id] [only step 3] [your answer]"
+disable-model-invocation: true
+model: sonnet
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log *)
 ---
 
 # Carry out a saved plan
 
-Carry out a saved plan from its first unticked step to its last, without waiting for the user between steps. Routine steps go to the `workdesk:step-builder` subagent, which runs on Sonnet and starts with an empty conversation each time. This session does what needs judgement: the hard steps, the checking and the final review.
+Carry out a saved plan from its first unticked step to its last, without waiting for the user between steps. Do the routine steps in this session. The `workdesk:hard-step` subagent runs on Opus and does the steps that need judgement. The finished plan is also the document the user reviews the work from.
 
 The user's arguments: $ARGUMENTS
 
@@ -20,48 +22,65 @@ workdesk show plan <part of the id>
 
 - With no arguments, load the newest plan that is not finished. A word that reads as an id picks another one.
 - Words such as `only step 3` or `the first two steps` say which steps to do. Do those and no others.
+- Anything else is an instruction, or an answer to what the last run asked. Follow it.
 - When nothing is saved, tell the user that `/workdesk:plan` makes a plan, and stop. Never make a plan here, and never add, reword, reorder or remove a step: only `/workdesk:plan` does.
 - When every step is ticked, say that the plan is finished, and stop.
 
-Then check the plan against the repository: run `git status --short --branch`, and confirm that the files the next steps name exist. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
+Then run `git status --short --branch`. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
 
-Tell the user in two lines which plan this is, how many steps are left, and which of them you will do yourself.
+Tell the user in two lines which plan this is, how many steps are left, and which of them go to Opus.
 
 ## 2. Do each step in order
 
-Do the steps one at a time, because each one builds on the ones above it. Never start two subagents at once.
+Do the steps one at a time, because each one builds on the ones above it.
 
-**Who does it.** Do the step in this session when it has a `Needs judgement:` line, when it has no check that can be run or seen, or when it is so small that explaining it takes longer than doing it. Give every other step to the subagent.
+**A routine step** is yours:
 
-**Give it to the subagent.** Call the Agent tool with `workdesk:step-builder` as the type, and wait for its report. Do not set a model: the subagent has its own. Do not open the step's files first: reading them here is the cost this saves. Its message holds:
+1. Read what the step names, and only the part you need.
+2. When it names a test, write the test first, run it, and see it fail for the expected reason.
+3. Make the change the step describes and nothing else, in the way the code around it is written.
+4. Run its `Done when:` check. Keep long output out of this conversation: show only its last lines. When it fails, find the cause, fix it and run it again.
 
-- the step, word for word, with every line under it
-- the plan's goal in one sentence
-- the lines of the plan's `## Background`, `## Approach` and `## Risks` that this step needs, and no others
-- what an earlier step reported that this one needs
-- the plan's own rules or the user's instructions that apply to the step
+**A hard step** goes to the subagent. A step is hard in any of these cases, and you never guess at one:
 
-**Check the result.** Its report is a claim, not proof.
+- It has a `Needs judgement:` line.
+- Its check has failed twice for you.
+- It does not match the code, or it needs a choice the plan does not make.
 
-1. Run the check yourself, as the step's `Done when:` gives it. Keep long output out of this conversation: show only its last lines.
-2. Look at `git diff --stat` for a file the step should not have touched, and read the difference where something looks wrong.
-3. When both are right, change the step's `- [ ]` to `- [x]` in the plan's file at once, before the next step. When the step changed what a person sees, put a screenshot of the result under it, indented by two spaces: `![What the screenshot shows](/full/path/to/screenshot.png)`.
+Call the Agent tool with `workdesk:hard-step` as the type, do not set a model, and wait for its report. Its message holds only the plan's id, the step's number, what you tried and the exact error if you tried, and any instruction of the user that the plan does not hold. Each call has a cost of its own, so never use it for a routine step. Its report is a claim, not proof. Run the check yourself.
 
-**When it is stuck, or the check fails for you,** do the step yourself from where it stopped. Never send the same step to the subagent again. When you cannot finish it either, write what is left under the step as `  - [ ] ` subtasks, tell the user what is in the way, and stop.
+**When the check passes,** take the picture described below if the step changed what a person sees. Then change the step's `- [ ]` to `- [x]` in the plan's file at once, before the next step.
 
-**Stop and ask the user** before a step that deploys, sends, posts, deletes data or needs another person, unless the user already said to do it. Commit when the project's instructions or the user say so, and not otherwise.
+**When Opus is stuck too,** write what is left under the step as `  - [ ] ` subtasks, tell the user what is in the way, and stop.
 
-When the subagent cannot be started, do the steps in this session and tell the user that they were not done on the cheaper model.
+**Stop and ask the user** before a step that deploys, sends, posts, deletes data or needs another person, unless the user already said to do it. Commit when the project's instructions or the user say so, and not otherwise. Ask the user to answer with `/workdesk:build <answer>`, because a plain reply is not on the cheaper model.
+
+When the subagent cannot be started, do the hard step here and tell the user that it was not done on Opus.
+
+### The after screenshots
+
+The user reviews the work from the plan, so the plan must show the result. This holds for every step that changed what a person sees, such as a page, a component, a design or the data on it. Do it before you tick the step:
+
+1. Open the running app with the browser tool this session has. Start the app the way the project does when it is not running.
+2. Show the part the step changed, with its data loaded. When `## Background` has a picture from before the work, show the same page at the same width, so the two can be compared.
+3. Save the picture to a file and look at it. When it shows something wrong, the step is not finished.
+4. Write it under the step, on a line of its own with a blank line above it, indented by two spaces:
+
+   ```markdown
+     ![After: what the screenshot shows](/full/path/to/screenshot.png)
+   ```
+
+When you cannot take one, write a line there that starts with `No screenshot:` and says why. Leave out a picture that shows a password, a token or someone's personal details.
 
 ## 3. Review the whole change
 
 When the last step is ticked, and you did more than one step:
 
-1. Read the whole difference the plan made against its `## Goal` and `## Scope`. Look for what a single step cannot see: two steps that disagree, the same code written twice, a case nobody handled.
-2. Fix what you find.
-3. Run every command under the plan's `## Checks`, and compare each result with the one it expects.
+1. Read the whole difference against the plan's `## Goal` and `## Scope`. Look for what a single step cannot see: two steps that disagree, a case nobody handled, a test that proves nothing. Fix what you find, and take a picture again when the fix changed it.
+2. Run every command under the plan's `## Checks`, and compare each result with the one it expects.
+3. Go down the ticked steps once more. Each one that changed what a person sees has its picture, or its `No screenshot:` line.
 
-Then check the plan's file. The check opens its page:
+Then check the plan's file. The check copies the pictures beside it and opens its page:
 
 ```bash
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
@@ -69,4 +88,4 @@ workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
 
 ## 4. Tell the user
 
-In a few lines: what now works, each check with its result, which steps the subagent did and which you did, and anything left. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.
+In a few lines: what now works, each check with its result, which steps Opus did and each choice it made, and anything left. Say that the plan's page is open for review, with the screenshots in it. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.

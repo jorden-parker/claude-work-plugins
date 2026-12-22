@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { Markdown } from '@/lib/markdown'
@@ -278,4 +278,29 @@ test('clicking a screenshot in a checklist item does not tick the item', async (
 
   await userEvent.click(screen.getByRole('img', { name: 'The bug' }))
   expect(onTick).not.toHaveBeenCalled()
+})
+
+test('clicking a screenshot opens it large on the page, and closing it does not tick the item it is in', async () => {
+  const onTick = vi.fn()
+  render(
+    <Markdown text={'- [ ] Fix this ![The bug](a/bug.png)'} images={{ 'a/bug.png': '/api/bug.png' }} onTick={onTick} />,
+  )
+
+  await userEvent.click(screen.getByRole('img', { name: 'The bug' }))
+
+  const viewer = screen.getByRole('dialog', { name: 'The bug' })
+  expect(within(viewer).getByRole('img', { name: 'The bug' })).toHaveAttribute('src', '/api/bug.png')
+  expect(within(viewer).getByRole('link', { name: 'Open in a new tab' })).toHaveAttribute('href', '/api/bug.png')
+
+  await userEvent.click(within(viewer).getByRole('img', { name: 'The bug' }))
+  await userEvent.click(within(viewer).getByRole('button', { name: 'Close' }))
+
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(onTick).not.toHaveBeenCalled()
+})
+
+test('a tall screenshot is never shrunk to fit a height, which made it too small to read', () => {
+  render(<Markdown text={'![The whole page](a/page.png)'} images={{ 'a/page.png': '/api/page.png' }} />)
+
+  expect(screen.getByRole('img', { name: 'The whole page' }).className).not.toMatch(/max-h-/)
 })

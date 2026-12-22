@@ -38,7 +38,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 ### Work that takes more than one session
 
 1. Run `/workdesk:plan <the work>`. Read the plan in the browser, and tell Claude what to change.
-2. Type `/clear`, then `/workdesk:build`. Claude carries out the plan by itself, gives the routine steps to Sonnet, and ticks each step as it finishes it.
+2. Type `/clear`, then `/workdesk:build`. Claude carries out the plan by itself on Sonnet, ticks each step as it finishes it, and puts screenshots of the result in the plan. Review the work from the plan's page.
 3. When you want to stop, run `/workdesk:handoff`. It ticks what is done and links the plan. With no plan and a lot of work left, it offers one: say "plan it".
 4. Open a new session in the same project and run `/workdesk:pickup`. Claude reads the handoff and the plan back to you, and starts on the first step that is not ticked.
 
@@ -80,7 +80,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:tidy [kind] [id \| all]` | Bring older documents up to date mechanically, link saved plans on handoffs that name none, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept |
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
-| `/workdesk:build [id] [only step 3]` | Carry out a saved plan: routine steps on Sonnet, hard steps and checking in your session  |
+| `/workdesk:build [id] [only step 3]` | Carry out a saved plan on Sonnet, with hard steps on Opus and screenshots of the result in the plan |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
 | `/workdesk:review [pr]`        | Draft a pull request review in [Conventional Comments](https://conventionalcomments.org/). Nothing is posted |
 | `/workdesk:pr-guide [pr]`      | Explain a pull request and the order to read it in. Nothing is posted                          |
@@ -122,6 +122,7 @@ A handoff does not carry a plan inside it. Each command has one job: `/workdesk:
 - When no plan is saved, the unfinished steps go in the handoff itself. If the work needs a plan, Claude offers one after saving: say "plan it", answer its questions, and the handoff is saved again with the link.
 - The work needs a plan when the session made one it did not save, when more than about half a day is left, or when a next step cannot be started until someone decides how to do it.
 - `/workdesk:pickup` loads the plan with the handoff and works from the plan's steps. It never makes a plan.
+- `/workdesk:plan` only plans. What you say about the plan changes the plan, and "looks good" does not start the work. You start it with `/workdesk:build`.
 - To do part of a plan, say which steps: `/workdesk:pickup plan only step 3` does that step, ticks it and stops.
 - `/workdesk:tidy` links a saved plan to a handoff that names none, and says when a handoff needs a plan and has none. It never makes one. It also tidies already-created handoffs and plans into the current scannable layout—saving each replacement with `--replaces` so the earlier version stays intact. Pass no arguments (the newest handoff and its linked plan), `plan [id]`, `handoff [id]`, `<id>`, or `all`. It runs `workdesk tidy` first.
 - In the web app, the reference in the handoff is a link to the plan.
@@ -130,19 +131,20 @@ A handoff does not carry a plan inside it. Each command has one job: `/workdesk:
 
 `/workdesk:build` works through a saved plan from its first unticked step. You type it once: it does not wait for you between steps.
 
-- **Routine steps** go to a subagent on Sonnet, one at a time. Each starts with an empty conversation, so it does not pay to read the whole session again on every request.
-- **Hard steps** stay in your session, on the model you chose. `/workdesk:plan` marks them `Needs judgement:` with the reason.
-- **Every result is checked.** Your session runs the step's check itself before it ticks the step.
-- **A step that goes wrong** comes back to your session after its check has failed twice. Your session finishes it.
-- **At the end** your session reviews the whole change against the plan's goal and runs the plan's checks.
+- **It runs on Sonnet**, whatever model your session is on. Your own model is back with your next message.
+- **Hard steps go to Opus**, in a subagent. `/workdesk:plan` marks them `Needs judgement:` with the reason. A step whose check fails twice goes there too.
+- **Every step is checked** before it is ticked: the build runs the step's `Done when:` itself, also after Opus.
+- **The plan becomes the document to review.** Under each step that changed something you can see, it puts a screenshot of the result. When the plan's Background has a picture from before the work, the two show the same page at the same width.
+- **At the end** it reads the whole change against the plan's goal, runs the plan's checks and opens the plan's page.
 
 It stops for you when a step deploys, sends, posts, deletes data or needs an answer. Claude Code's usual permission questions still appear.
 
 - Type `/clear` first. The plan holds what the work needs, and a short session costs less on every request.
+- Type the command yourself. Claude never starts it, and only a typed command runs on Sonnet.
+- Answer a question it asks with `/workdesk:build <your answer>`. A plain reply goes to your session's own model.
 - To do part of a plan, say which steps: `/workdesk:build only step 3`.
 - To carry on later, type `/workdesk:build` again. The ticks say where it stopped.
-- A plan saved before version 1.9.0 works too. Its steps are larger, so Sonnet may get stuck more often.
-- The subagent uses the `sonnet` model name, whatever `CLAUDE_CODE_SUBAGENT_MODEL` says. In loco that name is the local model, so there it saves nothing.
+- In auto mode, or where your organisation limits the models, Claude Code can keep the session's own model. In loco, `sonnet` and `opus` are the same local model.
 
 ### One current handoff, and its earlier versions
 
@@ -195,7 +197,7 @@ Every kind of document can hold screenshots that Claude took. Ask for one, such 
 - When a handoff or a plan is about something you can see, such as a page, a design or the data on it, Claude takes the screenshot without being asked. It shows the page as it is now, and the result under each finished item. When it cannot take one, the document says `No screenshot:` and why.
 - A document that only names a screenshot is not saved: the picture itself has to be in it.
 - Claude writes `![What it shows](/full/path/to/screenshot.png)` in a section. Saving copies the file beside the document, so the original can be deleted.
-- The web app shows the picture in its section. Click it to open it in full size.
+- The web app shows the picture in its section, as wide as the section. A tall picture scrolls in its own frame. Click it to see it at the size of the window, and press Escape to close it.
 - A session that picks the document up, or is given it with `#`, is told the path of each picture and can open it.
 - The screenshot must be a file. A picture that Claude only saw in the conversation cannot be added until it is taken again into a file.
 

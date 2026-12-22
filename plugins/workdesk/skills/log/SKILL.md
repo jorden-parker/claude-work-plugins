@@ -138,7 +138,7 @@ Then tell the user the file, the state, and the first item still to do, in two o
 
 ### Tick each item when it is done
 
-This session, or one that opens the document later, may go on to do its items. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
+Whoever does the items ticks them, in this session or in a later one. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
 
 - When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
 - Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.

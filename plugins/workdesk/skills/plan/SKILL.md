@@ -17,9 +17,18 @@ When the user asks to change a saved plan or to add something to it, go to step 
 
 When no work is named, plan the work this session has been about. When the session has none either, ask the user what to plan and stop.
 
-This skill plans. Do not start the work itself, and do not change any file of the project.
-
 When some of the work is already done, tick each finished step as `- [x] `.
+
+## This command only plans
+
+Never do the work in the plan, not even a small part of it. This holds for this reply and for every later message about the plan, until the user starts the work.
+
+- **Feedback changes the plan.** An answer, a correction, an opinion or a new idea goes into the plan, and nowhere else. This is so even when it reads like an order to build: "put it in `invoice.js`" and "add a test for that" say what the plan must hold. Change the saved plan as step 7 says, tell the user what changed, and stop.
+- **Approval is not a start.** "Looks good", "yes" and "that makes sense" mean that the plan is right. Say how to start the work, and stop.
+- **The user starts the work** by typing `/workdesk:build`. When they ask in words to start, tell them to type it, because it runs on a cheaper model only when they type it. Do the work here only when they say to do it in this session.
+- Until then, change no file but the plan. Write no code, no test and no fix, not even to try an idea. Reading and running what is there is fine.
+
+When you are not sure whether a message starts the work, it does not.
 
 ## 1. Find out what is true
 
@@ -225,11 +234,11 @@ When the command rejects the plan, it lists each problem. Fix exactly those and 
 
 When it is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
 
-Then tell the user the file, the goal, the first step and the total estimate, in three or four lines. Ask whether to change anything before the work starts. Then say how to start it: `/workdesk:build` carries the plan out and gives the routine steps to a cheaper model. It costs least after `/clear`, because the plan holds everything the work needs.
+Then tell the user the file, the goal, the first step and the total estimate, in three or four lines. End with the two things the user can do: say what to change in the plan, or start the work by typing `/clear` and then `/workdesk:build`. The plan holds everything the work needs, so clearing the conversation loses nothing and costs less. Then stop.
 
 ### Tick each item when it is done
 
-This session, or one that opens the document later, may go on to do its items. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
+Whoever does the items ticks them, in this session or in a later one. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
 
 - When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
 - Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.
