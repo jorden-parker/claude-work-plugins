@@ -1,6 +1,6 @@
 'use client'
 
-import { FileTextIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ChevronDownIcon, FileTextIcon, SearchIcon, XIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useState, ViewTransition, type ReactNode } from 'react'
 
@@ -18,23 +18,26 @@ const isAllDone = (progress?: Progress) => progress !== undefined && progress.to
 
 type FilterLink = { href: string; label: ReactNode; count: number; isCurrent: boolean }
 
-const FilterGroup = ({ heading, links }: { heading: string; links: FilterLink[] }) => (
-  <section className="grid gap-1">
+type FilterGroupProps = { heading: string; links: FilterLink[]; onPick: () => void }
+
+const FilterGroup = ({ heading, links, onPick }: FilterGroupProps) => (
+  <section className="grid grid-cols-1 gap-1">
     <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{heading}</h2>
-    <ul className="grid gap-0.5">
+    <ul className="grid grid-cols-1 gap-0.5">
       {links.map(({ href, label, count, isCurrent }) => (
         <li key={href}>
           <Link
             href={href}
             scroll={false}
+            onClick={onPick}
             aria-current={isCurrent ? 'true' : undefined}
             className={cn(
-              'flex h-8 items-center justify-between gap-2 rounded-md px-2 text-sm transition-colors hover:bg-accent active:bg-accent/60',
+              'flex min-h-8 items-baseline justify-between gap-3 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5 transition-colors hover:bg-accent active:bg-accent/60',
               isCurrent && 'bg-accent font-medium',
             )}
           >
-            <span className="truncate">{label}</span>
-            <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
+            <span className="min-w-0">{label}</span>
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{count}</span>
           </Link>
         </li>
       ))}
@@ -54,11 +57,17 @@ const DocumentRow = ({ document, index }: { document: DocumentSummary; index: In
         transitionTypes={NAV_FORWARD}
         onPointerEnter={() => fetchDocumentAhead(document)}
         onFocus={() => fetchDocumentAhead(document)}
-        className="grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 transition-colors hover:bg-accent active:bg-accent/60 sm:grid-cols-[3rem_minmax(0,1fr)_auto_12rem]"
+        className="grid grid-cols-1 items-baseline gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-accent active:bg-accent/60 @[14rem]:grid-cols-[3rem_minmax(0,1fr)] @lg:grid-cols-[3rem_minmax(0,1fr)_auto]"
       >
         <span className="font-mono text-xs text-muted-foreground tabular-nums">{describeSavedAt(document.id).time}</span>
-        <span className="truncate font-medium">{document.title}</span>
-        <div className="flex items-center gap-2">
+        <div className="grid grid-cols-1 gap-0.5">
+          <span className="font-medium">{document.title}</span>
+          <span className="text-muted-foreground">
+            {document.project}
+            {document.branch === undefined ? null : <span className="font-mono text-xs"> · {document.branch}</span>}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 @[14rem]:col-start-2 @lg:col-start-3">
           {showProgress ? (
             isAllDone(progress) ? (
               <Badge variant="secondary" className="bg-ds-green-100 text-ds-green-900">
@@ -72,10 +81,6 @@ const DocumentRow = ({ document, index }: { document: DocumentSummary; index: In
           ) : null}
           <KindBadge tone={kindInfo?.tone} label={kindInfo?.label ?? document.kind} />
         </div>
-        <span className="hidden truncate text-sm text-muted-foreground sm:block">
-          {document.project}
-          {document.branch === undefined ? null : <span className="font-mono text-xs"> · {document.branch}</span>}
-        </span>
       </Link>
     </li>
   )
@@ -91,7 +96,7 @@ const EmptyState = ({ index, selection }: { index: IndexData; selection: Selecti
 
   return (
     <Card>
-      <CardContent className="grid gap-4">
+      <CardContent className="grid grid-cols-1 gap-4">
         <p className="flex items-center gap-2 font-medium">
           <FileTextIcon className="size-4 text-muted-foreground" />
           {what} saved{where} yet.
@@ -101,7 +106,7 @@ const EmptyState = ({ index, selection }: { index: IndexData; selection: Selecti
             <p className="text-muted-foreground">In Claude Code, inside the project, run one of these:</p>
             <ul className="grid gap-1.5">
               {kindsWithCommand.map(([listedKind, kindInfo]) => (
-                <li key={listedKind} className="flex items-center gap-2">
+                <li key={listedKind} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs">{kindInfo.command}</code>
                   <span className="text-muted-foreground">{kindInfo.commandPurpose}</span>
                 </li>
@@ -125,6 +130,8 @@ type IndexPageProps = { index: IndexData; selection: Selection; now: Date }
 export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const [search, setSearch] = useState('')
   const [hideAllDone, setHideAllDone] = useState(false)
+  const [areFiltersOpen, setAreFiltersOpen] = useState(false)
+  const closeFilters = () => setAreFiltersOpen(false)
 
   const kind = selection.kind !== undefined && Object.hasOwn(index.kinds, selection.kind) ? selection.kind : undefined
   const { project } = selection
@@ -153,10 +160,29 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const title = describeSelection({ kind, project }, index)
 
   return (
-    <div className="grid gap-8 md:grid-cols-[14rem_minmax(0,1fr)]">
-      <nav aria-label="Filters" className="grid content-start gap-6 md:sticky md:top-22">
+    <div className="grid grid-cols-1 gap-6 md:grid-cols-[min(16rem,32%)_minmax(0,1fr)] md:gap-8">
+      <Button
+        type="button"
+        variant="outline"
+        className="justify-between md:hidden"
+        aria-expanded={areFiltersOpen}
+        aria-controls="filters"
+        onClick={() => setAreFiltersOpen(was => !was)}
+      >
+        Filters
+        <ChevronDownIcon data-icon="inline-end" className={cn('transition-transform', areFiltersOpen && 'rotate-180')} />
+      </Button>
+      <nav
+        id="filters"
+        aria-label="Filters"
+        className={cn(
+          'grid-cols-1 content-start gap-6 md:sticky md:top-22 md:grid md:max-h-[calc(100dvh-7rem)] md:self-start md:overflow-y-auto',
+          areFiltersOpen ? 'grid' : 'hidden',
+        )}
+      >
         <FilterGroup
           heading="Kind"
+          onPick={closeFilters}
           links={[
             { href: indexAddress({ project }), label: 'All kinds', count: ofProject.length, isCurrent: kind === undefined },
             ...Object.entries(index.kinds).map(([listedKind, kindInfo]) => ({
@@ -169,6 +195,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
         />
         <FilterGroup
           heading="Project"
+          onPick={closeFilters}
           links={[
             { href: indexAddress({ kind }), label: 'All projects', count: ofKind.length, isCurrent: project === undefined },
             ...projects.map(listedProject => ({
@@ -181,16 +208,16 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
         />
       </nav>
       <ViewTransition key={indexAddress({ kind, project })} name="index-list" share="auto" enter="auto" default="none">
-        <div className="grid content-start gap-6">
-          <h1 className="flex items-center gap-3 text-2xl font-semibold tracking-tight">
-            {title}
+        <div className="grid grid-cols-1 content-start gap-6">
+          <h1 className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xl font-semibold tracking-tight">
+            <span className="min-w-0">{title}</span>
             <Badge variant="secondary" className="tabular-nums">
               {visible.length}
             </Badge>
           </h1>
           {shown.length > 0 || search !== '' ? (
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-56 flex-1">
+              <div className="relative min-w-0 flex-1 basis-56">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <input
                   type="search"
@@ -198,14 +225,14 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   onChange={event => setSearch(event.target.value)}
                   aria-label="Filter documents"
                   placeholder="Filter by title, project or branch…"
-                  className="h-8 w-full rounded-lg border border-input bg-background pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                  className="h-8 w-full rounded-lg border border-input bg-background pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
                 />
                 {search === '' ? null : (
                   <button
                     type="button"
                     onClick={() => setSearch('')}
                     aria-label="Clear filter"
-                    className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <XIcon className="size-3.5" />
                   </button>
@@ -250,7 +277,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                     <h2 className="text-sm font-medium text-muted-foreground">{describeDay(day, now)}</h2>
                   </CardTitle>
                 </CardHeader>
-                <ul className="divide-y">
+                <ul className="@container divide-y">
                   {visible
                     .filter(document => describeSavedAt(document.id).day === day)
                     .map(document => (

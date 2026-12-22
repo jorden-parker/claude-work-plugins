@@ -45,7 +45,7 @@ const withTaskMarked = (section: Section, taskNumber: number, isDone: boolean): 
 
 const ChecklistProgress = ({ done, total }: { done: number; total: number }) =>
   total === 0 ? null : (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <Progress value={(done / total) * 100} className="w-24" aria-label={`${done} of ${total} done`} />
       <span className="text-xs text-muted-foreground tabular-nums">
         {done} of {total} done
@@ -88,7 +88,7 @@ const SectionCard = ({ section, anchor, onTick }: SectionCardProps) => {
             </h2>
             {section.progress === undefined ? null : <ChecklistProgress {...section.progress} />}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
             {hasPartialProgress && section.progress !== undefined ? (
               <Button type="button" variant="ghost" size="sm" onClick={() => setHideCompleted(was => !was)}>
                 {hideCompleted ? `Show done (${section.progress.done})` : 'Hide done'}
@@ -130,7 +130,7 @@ const SectionCard = ({ section, anchor, onTick }: SectionCardProps) => {
 }
 
 const AttributeField = ({ section, anchor }: { section: Section; anchor: string }) => (
-  <section aria-labelledby={anchor} className="grid gap-1.5 py-3 first:pt-0 last:pb-0">
+  <section aria-labelledby={anchor} className="grid grid-cols-1 gap-1.5 py-3 first:pt-0 last:pb-0">
     <div className="flex items-center justify-between gap-2">
       <h2 id={anchor} className="text-xs font-medium text-muted-foreground">
         {section.name}
@@ -147,9 +147,9 @@ const AttributeField = ({ section, anchor }: { section: Section; anchor: string 
 
 const MetaEntry = ({ term, value, isCode = false }: { term: string; value?: string; isCode?: boolean }) =>
   value === undefined || value === '' || value === 'none' ? null : (
-    <div className="flex items-baseline gap-2">
-      <dt className="text-muted-foreground">{term}</dt>
-      <dd className={isCode ? 'font-mono text-xs' : undefined}>{value}</dd>
+    <div className="flex min-w-0 items-baseline gap-2">
+      <dt className="shrink-0 text-muted-foreground">{term}</dt>
+      <dd className={cn('min-w-0', isCode && 'font-mono text-xs')}>{value}</dd>
     </div>
   )
 
@@ -176,11 +176,11 @@ const LinkedDocumentRow = ({ href, tone, title, label }: { href: string; tone?: 
   <Link
     href={href}
     transitionTypes={NAV_FORWARD}
-    className="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-sm transition-colors hover:bg-accent"
+    className="flex items-baseline justify-between gap-3 rounded-md px-2 py-1 text-sm transition-colors hover:bg-accent pointer-coarse:py-2.5"
   >
-    <span className="flex min-w-0 items-center gap-2">
-      <ToneDot tone={tone} />
-      <span className="truncate font-medium">{title}</span>
+    <span className="flex min-w-0 items-baseline gap-2">
+      <ToneDot tone={tone} className="-translate-y-0.5" />
+      <span className="min-w-0 font-medium">{title}</span>
     </span>
     <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
   </Link>
@@ -238,14 +238,14 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   }
 
   return (
-    <article className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-8">
-      <header className="grid gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="grid gap-2">
+    <article className="grid grid-cols-1 gap-6 sm:gap-8">
+      <header className="grid grid-cols-1 gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4 md:flex-nowrap">
+          <div className="grid min-w-0 grid-cols-1 gap-2">
             <KindBadge tone={kindInfo.tone} label={kindInfo.label} />
-            <h1 className="text-3xl font-semibold tracking-tight text-balance">{title}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{title}</h1>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2 md:shrink-0">
             <CopyButton text={title} label={`Copy ${kindInfo.titleLabel}`} />
             <CopyButton text={document.copyAll} label="Copy all" spokenLabel="Copy all sections as markdown" />
           </div>
@@ -284,11 +284,11 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
       <div
         className={
           attributes.length > 0
-            ? 'grid gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]'
-            : 'grid gap-8 lg:grid-cols-[minmax(0,48rem)_17rem] lg:justify-between'
+            ? 'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_min(20rem,35%)] lg:gap-8'
+            : 'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,48rem)_min(18rem,32%)] lg:justify-between lg:gap-8'
         }
       >
-        <div className="grid content-start gap-4">
+        <div className="grid grid-cols-1 content-start gap-4">
           {setBody.map(({ section, sectionNumber }) => (
             <SectionCard
               key={section.name}
@@ -305,7 +305,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
         </div>
         <aside
           aria-label={attributes.length > 0 ? kindInfo.attributesLabel : 'Document details'}
-          className="grid content-start gap-4 lg:sticky lg:top-22 lg:self-start"
+          className="contents lg:sticky lg:top-21 lg:-m-1 lg:grid lg:max-h-[calc(100dvh-6rem)] lg:grid-cols-1 lg:content-start lg:gap-4 lg:self-start lg:overflow-y-auto lg:p-1"
         >
           {attributes.length === 0 ? null : (
             <Card>
@@ -330,24 +330,24 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             </Card>
           )}
           {setBody.length < 2 ? null : (
-            <Card size="sm" className="gap-2">
+            <Card size="sm" className="gap-2 max-lg:order-first">
               <CardHeader>
                 <CardTitle className="text-xs font-medium text-muted-foreground">On this page</CardTitle>
               </CardHeader>
               <CardContent>
                 <nav aria-label="On this page">
-                  <ul className="grid gap-1 text-sm">
+                  <ul className="flex flex-wrap gap-1 text-sm lg:grid lg:grid-cols-1">
                     {setBody.map(({ section, sectionNumber }) => (
                       <li key={section.name}>
                         <a
                           href={`#section-${sectionNumber + 1}`}
-                          className="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          className="flex items-baseline justify-between gap-2 rounded-md px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:py-2.5"
                         >
-                          <span className="flex min-w-0 items-center gap-2">
+                          <span className="flex min-w-0 items-baseline gap-2">
                             {section.emphasis === 'attention' ? (
-                              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ds-amber-700" />
+                              <span aria-hidden className="size-1.5 shrink-0 -translate-y-0.5 rounded-full bg-ds-amber-700" />
                             ) : null}
-                            <span className="truncate">{section.name}</span>
+                            <span className="min-w-0">{section.name}</span>
                           </span>
                           {section.progress === undefined || section.progress.total === 0 ? null : (
                             <span className="shrink-0 text-xs tabular-nums">
@@ -367,11 +367,11 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
               <CardHeader>
                 <CardTitle className="text-xs font-medium text-muted-foreground">Linked documents</CardTitle>
               </CardHeader>
-              <CardContent className="grid gap-3">
+              <CardContent className="grid grid-cols-1 gap-3">
                 {outgoingLinks.length === 0 ? null : (
-                  <div className="grid gap-1.5">
+                  <div className="grid grid-cols-1 gap-1.5">
                     <h3 className="text-xs font-medium text-muted-foreground">Links to</h3>
-                    <ul className="grid gap-1">
+                    <ul className="grid grid-cols-1 gap-1">
                       {outgoingLinks.map(detail => (
                         <li key={detail.href}>
                           <LinkedDocumentRow href={detail.href} tone={detail.tone} title={detail.title} label={detail.label} />
@@ -381,9 +381,9 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                   </div>
                 )}
                 {backlinks.length === 0 ? null : (
-                  <div className="grid gap-1.5">
+                  <div className="grid grid-cols-1 gap-1.5">
                     <h3 className="text-xs font-medium text-muted-foreground">Referenced by</h3>
-                    <ul className="grid gap-1">
+                    <ul className="grid grid-cols-1 gap-1">
                       {backlinks.map(backlink => {
                         const href = documentAddress(backlink)
 
@@ -403,18 +403,18 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             <CardHeader>
               <CardTitle className="text-xs font-medium text-muted-foreground">Details</CardTitle>
             </CardHeader>
-            <CardContent className="grid gap-3 text-sm">
+            <CardContent className="grid grid-cols-1 gap-3 text-sm">
               <div className="grid gap-1">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-muted-foreground">File</span>
                   <CopyButton text={document.path} label="Copy path" spokenLabel="Copy file path" variant="ghost" />
                 </div>
                 <p className="font-mono text-xs break-all text-muted-foreground">{shortenHomeDir(document.path)}</p>
               </div>
               {earlierVersions.length === 0 ? null : (
-                <div className="grid gap-1.5 border-t pt-3">
+                <div className="grid grid-cols-1 gap-1.5 border-t pt-3">
                   <h3 className="text-xs font-medium text-muted-foreground">Earlier versions</h3>
-                  <ul className="grid gap-1">
+                  <ul className="grid grid-cols-1 gap-1">
                     {earlierVersions.map(version => (
                       <li key={version.id}>
                         <VersionLink document={document} version={version} />

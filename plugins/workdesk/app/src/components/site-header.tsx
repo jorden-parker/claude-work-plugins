@@ -8,6 +8,7 @@ import { TextSizeControls } from '@/components/text-size-controls'
 import { indexAddress, readDocumentIdentity } from '@/lib/addresses'
 import { fetchIndexAhead, useDocument } from '@/lib/api'
 import { NAV_BACK } from '@/lib/transitions'
+import { cn } from '@/lib/utils'
 
 const DocumentCrumbs = () => {
   const pathname = usePathname()
@@ -24,30 +25,37 @@ const DocumentCrumbs = () => {
     { href: indexAddress({ kind, project }), label: project },
   ]
 
-  return crumbs.map(crumb => (
-    <span key={crumb.href} className="reveal flex items-center gap-2 text-muted-foreground">
-      <span aria-hidden className="text-muted-foreground/50">/</span>
-      <Link
-        href={crumb.href}
-        transitionTypes={NAV_BACK}
-        onPointerEnter={fetchIndexAhead}
-        onFocus={fetchIndexAhead}
-        className="rounded-sm transition-colors hover:text-foreground">
-        {crumb.label}
-      </Link>
-    </span>
-  ))
+  return (
+    <div className="order-last flex min-w-0 basis-full flex-wrap items-center gap-x-2 sm:order-none sm:flex-1 sm:basis-0">
+      {crumbs.map((crumb, position) => (
+        <span key={crumb.href} className="reveal flex min-w-0 items-center gap-2 text-muted-foreground">
+          <span aria-hidden className={cn('text-muted-foreground/50', position === 0 && 'max-sm:hidden')}>
+            /
+          </span>
+          <Link
+            href={crumb.href}
+            transitionTypes={NAV_BACK}
+            onPointerEnter={fetchIndexAhead}
+            onFocus={fetchIndexAhead}
+            className="min-w-0 rounded-sm py-1 transition-colors hover:text-foreground"
+          >
+            {crumb.label}
+          </Link>
+        </span>
+      ))}
+    </div>
+  )
 }
 
 export const SiteHeader = () => (
   <header className="site-header sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
-    <nav aria-label="Breadcrumb" className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-6 text-sm">
+    <nav aria-label="Breadcrumb" className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-2 px-4 py-2 text-sm sm:px-6">
       <Link
         href="/"
         transitionTypes={NAV_BACK}
         onPointerEnter={fetchIndexAhead}
         onFocus={fetchIndexAhead}
-        className="flex items-center gap-2 rounded-sm font-semibold tracking-tight transition-opacity hover:opacity-80 active:opacity-60"
+        className="flex items-center gap-2 rounded-sm py-1 font-semibold tracking-tight transition-opacity hover:opacity-80 active:opacity-60"
       >
         <img src="/assets/icon.svg" alt="" className="size-5" />
         Workdesk

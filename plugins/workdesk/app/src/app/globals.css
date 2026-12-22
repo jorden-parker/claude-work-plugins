@@ -131,10 +131,10 @@
     @apply border-border outline-ring/50;
   }
   html {
-    @apply font-sans antialiased;
+    @apply scroll-pt-26 font-sans antialiased;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background wrap-break-word text-foreground;
   }
   button:not(:disabled),
   [role="button"]:not(:disabled) {

@@ -97,3 +97,23 @@ test('hide all done toggle hides completed documents and can show them again', a
   await userEvent.click(screen.getByRole('button', { name: 'Show all done' }))
   expect(screen.getByText('Old billing work')).toBeInTheDocument()
 })
+
+test('the filters open from one button on a narrow screen, and close once a filter is picked', async () => {
+  render(<IndexPage index={index} selection={{}} now={now} />)
+  const toggle = screen.getByRole('button', { name: 'Filters' })
+
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await userEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+  const plans = screen.getByRole('link', { name: /Plans/ })
+  plans.addEventListener('click', event => event.preventDefault())
+  await userEvent.click(plans)
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+})
+
+test('no title, project or filter in the list is cut short', () => {
+  const { container } = render(<IndexPage index={index} selection={{}} now={now} />)
+
+  expect(container.querySelectorAll('.truncate')).toHaveLength(0)
+})

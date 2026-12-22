@@ -118,7 +118,7 @@ const DocumentChip = ({ reference, detail }: { reference: string; detail: LinkDe
       className="inline-flex max-w-full items-center gap-1.5 rounded-md border bg-muted/60 px-2 py-0.5 align-baseline text-[0.8125rem] text-foreground no-underline transition-colors hover:bg-accent"
     >
       <ToneDot tone={detail.tone} />
-      <span className="font-medium">{detail.title}</span>
+      <span className="min-w-0 font-medium">{detail.title}</span>
       {detail.progress === undefined ? null : (
         <span
           className={cn(
@@ -240,7 +240,7 @@ export const Markdown = ({
             label="Copy"
             spokenLabel="Copy code block"
             variant="ghost"
-            className="absolute top-2 right-2 h-7 px-2 text-xs opacity-70 transition-opacity hover:opacity-100 focus-visible:opacity-100"
+            className="absolute top-px right-px h-10 bg-muted px-3 text-xs text-muted-foreground dark:hover:bg-muted"
           />
         </div>
       )
@@ -249,13 +249,13 @@ export const Markdown = ({
       <ul
         className={
           className?.includes('contains-task-list')
-            ? 'grid gap-2.5 [&_ul]:mt-1.5 [&_ul]:ml-6.5 [&_ul:not(.contains-task-list)]:text-[0.875rem] [&_ul:not(.contains-task-list)]:text-muted-foreground'
-            : 'ml-6 grid list-disc gap-1.5 [&_ul]:mt-1.5'
+            ? 'grid grid-cols-1 gap-2.5 [&_ul]:mt-1.5 [&_ul]:ml-6.5 [&_ul:not(.contains-task-list)]:text-[0.875rem] [&_ul:not(.contains-task-list)]:text-muted-foreground'
+            : 'ml-6 grid list-disc grid-cols-1 gap-1.5 [&_ul]:mt-1.5'
         }
         {...props}
       />
     ),
-    ol: ({ node: _node, ...props }) => <ol className="ml-6 grid list-decimal gap-1.5 marker:text-muted-foreground [&_ul]:mt-1.5" {...props} />,
+    ol: ({ node: _node, ...props }) => <ol className="ml-6 grid list-decimal grid-cols-1 gap-1.5 marker:text-muted-foreground [&_ul]:mt-1.5" {...props} />,
     li: ({ node, className, children, ...props }) => {
       const lineNumber = node?.position?.start.line ?? -1
       const task = taskByLine.get(lineNumber)
@@ -295,7 +295,7 @@ export const Markdown = ({
                 }
               }}
               className={cn(
-                'transition-colors duration-300',
+                'min-w-0 transition-colors duration-300',
                 onTick !== undefined && 'cursor-pointer',
                 task.isDone && 'text-muted-foreground line-through decoration-1',
               )}
@@ -321,7 +321,7 @@ export const Markdown = ({
   }
 
   return (
-    <div className="grid gap-3 text-[0.9375rem] leading-relaxed [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.85em]">
+    <div className="grid grid-cols-1 gap-3 text-[0.9375rem] leading-relaxed [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.85em]">
       <ReactMarkdown remarkPlugins={[remarkGfm, showHtmlAsText, linkSavedDocuments(pageByReference)]} components={components}>
         {text}
       </ReactMarkdown>

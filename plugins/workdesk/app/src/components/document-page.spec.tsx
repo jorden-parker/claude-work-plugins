@@ -233,3 +233,16 @@ test('unset attributes are tucked under Not set in the attributes card', () => {
   expect(within(aside).getByText('Not set: Priority, Assignee')).toBeInTheDocument()
   expect(within(aside).queryByRole('heading', { name: 'Priority' })).toBeNull()
 })
+
+test('no section name or linked title in the rail is cut short', () => {
+  const doc = plan('- [ ] Add the middleware.', 0)
+  doc.backlinks = [
+    { kind: 'handoff', label: 'Handoff', project: 'acme-api', id: '2026-12-18-100000-session', title: 'Friday handoff' },
+  ]
+
+  render(<DocumentPage initialDocument={doc} />)
+  const rail = screen.getByRole('complementary', { name: 'Document details' })
+
+  expect(within(rail).getByText('Friday handoff')).toBeInTheDocument()
+  expect(rail.querySelectorAll('.truncate')).toHaveLength(0)
+})
