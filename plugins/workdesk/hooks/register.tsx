@@ -148,6 +148,13 @@ const loadAsReference = async ($: EngineInterface, reference: string): Promise<s
   ]
 }
 
+const isFinished = ({ progress }: ListedDocument): boolean => progress !== undefined && !hasItemsLeft(progress)
+
+const unfinishedFirst = (documents: ListedDocument[]): ListedDocument[] => [
+  ...documents.filter(document => !isFinished(document)),
+  ...documents.filter(isFinished),
+]
+
 const isNamedBy = (kindTyped: string, idPartTyped: string | undefined) => (document: ListedDocument): boolean =>
   idPartTyped === undefined
     ? document.kind.startsWith(kindTyped)
@@ -236,7 +243,7 @@ export const register: Register = on => {
     }
 
     const [kind = KIND_PICKED_WITH_NO_ARGUMENTS] = words
-    const documents = await listSavedDocuments($, kind)
+    const documents = unfinishedFirst(await listSavedDocuments($, kind))
 
     if (documents.length < 2) {
       return next(e)

@@ -1303,25 +1303,33 @@ test('the pickup skill loads a document of any kind with the show command', () =
   assert.match(skill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
 })
 
-test('a handoff links its plan: the handoff and tidy skills save it with the plan command, and pickup only loads it', () => {
+test('only the plan skill decides steps: a handoff links a saved plan or offers one, and pickup only loads it', () => {
   const handoffSkill = readFileSync(SKILL_FILES.handoff, 'utf8')
   const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
   const pickupSkill = readFileSync(PICKUP_SKILL_FILE, 'utf8')
   const tidySkill = readFileSync(join(PLUGIN_DIR, 'skills', 'tidy', 'SKILL.md'), 'utf8')
 
-  assert.ok(handoffSkill.includes('run `/workdesk:plan`'), 'the handoff skill makes the plan with the plan command')
-  assert.ok(handoffSkill.includes('Continue #plan:<id> at its first unticked step'), 'the handoff names the plan')
-  assert.ok(planSkill.includes('`/workdesk:handoff` or `/workdesk:tidy` sent you here'), 'the plan skill asks nothing then')
+  assert.ok(handoffSkill.includes('Continue #plan:<id> at its first unticked step'), 'the handoff names a saved plan')
+  assert.ok(handoffSkill.includes('Never make a plan here'), 'the handoff skill makes no plan')
+  assert.ok(handoffSkill.includes("Never add, reword, reorder or remove a plan's step here"), 'the handoff skill only ticks a plan')
+  assert.ok(handoffSkill.includes('Say "plan it"'), 'the handoff skill offers a plan when the work needs one')
+  assert.ok(!planSkill.includes('sent you here'), 'the plan skill works the same whoever asks for a plan')
   assert.ok(pickupSkill.includes('#<kind>:<id>'), 'the pickup skill loads what the handoff names')
   assert.ok(!pickupSkill.includes('run `/workdesk:plan`'), 'the pickup skill never makes a plan')
-  assert.ok(pickupSkill.includes('`/workdesk:tidy`'), 'the pickup skill says which command makes a missing plan')
+  assert.ok(pickupSkill.includes('`/workdesk:plan` makes one'), 'the pickup skill says which command makes a missing plan')
   assert.ok(pickupSkill.includes('only step 3'), 'the pickup skill does only the steps the user names')
   assert.ok(pickupSkill.includes('`- [x]`'), 'the pickup skill ticks what it finishes')
   assert.match(tidySkill, /^name: tidy$/m)
   assert.match(tidySkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
   assert.match(tidySkill, /^workdesk tidy$/m)
-  assert.ok(tidySkill.includes('run `/workdesk:plan`'), 'the tidy skill makes the plan with the plan command')
-  assert.ok(tidySkill.includes('Continue #plan:<id> at its first unticked step'), 'the tidy skill links the plan')
+  assert.ok(tidySkill.includes('Never make a plan here'), 'the tidy skill makes no plan')
+  assert.ok(tidySkill.includes('Continue #plan:<id> at its first unticked step'), 'the tidy skill links a saved plan')
+})
+
+test('the day skill lists replaced documents too, so work replaced on a later day still counts', () => {
+  const skill = readFileSync(SKILL_FILES.day, 'utf8')
+
+  assert.match(skill, /^workdesk list --all --history --since <day>$/m)
 })
 
 const VALID_HANDOFF = `# Fix login redirect loop
@@ -1516,6 +1524,25 @@ test('show prints the newest document of a kind in this project, or the one an i
   )
   assert.match(named.stdout, new RegExp(`^File: ${fileOf('2026-03-05-101500-login-work')}\n\n---\ntitle: "Login work"`))
   assert.match(exact.stdout, /^title: "Login work again"$/m)
+})
+
+test('show with no id skips finished and replaced documents, and prints the newest when all are finished', () => {
+  const finished = VALID_HANDOFF.replaceAll('- [ ]', '- [x]')
+  const handoffWith = (id, document, replacedId) => {
+    saveHandoff('acme-api', id, id, replacedId)
+    const path = handoffFileOf(id)
+    const [frontMatter] = readFileSync(path, 'utf8').split('\n\n')
+    writeFileSync(path, `${frontMatter}\n\n${document}`)
+  }
+  const shownFile = () => runWorkdesk(['show', 'handoff']).stdout.split('\n')[0]
+
+  handoffWith('2020-03-01-090000-replaced', VALID_HANDOFF)
+  handoffWith('2020-03-02-090000-finished', finished, '2020-03-01-090000-replaced')
+  handoffWith('2020-03-03-090000-also-finished', finished)
+  assert.equal(shownFile(), `File: ${handoffFileOf('2020-03-03-090000-also-finished')}`)
+
+  handoffWith('2020-02-01-090000-unfinished', VALID_HANDOFF)
+  assert.equal(shownFile(), `File: ${handoffFileOf('2020-02-01-090000-unfinished')}`)
 })
 
 test('show says so when nothing is saved, nothing matches, several match, or the kind is unknown', () => {

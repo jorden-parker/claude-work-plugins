@@ -39,7 +39,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 
 1. Run `/workdesk:plan <the work>`. Read the plan in the browser, and tell Claude what to change.
 2. Say "go ahead". Claude ticks each step in the plan as it finishes it.
-3. When you want to stop, run `/workdesk:handoff`. It links the plan.
+3. When you want to stop, run `/workdesk:handoff`. It ticks what is done and links the plan. With no plan and a lot of work left, it offers one: say "plan it".
 4. Open a new session in the same project and run `/workdesk:pickup`. Claude reads the handoff and the plan back to you, and starts on the first step that is not ticked.
 
 If you find something new on the way, say so: "add to the handoff that checkout breaks on an empty basket". Claude puts it where the work needs it. For work people can see, ask "update the handoff with evidence", and the screenshots go in.
@@ -75,9 +75,9 @@ With no number, both use the pull request of the branch you are on.
 | Command                        | What it does                                                                                   |
 | ------------------------------ | ---------------------------------------------------------------------------------------------- |
 | `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work. It replaces the handoff the session carried on from |
-| `/workdesk:pickup`             | Load this project's newest handoff, check it against the repository, and continue              |
-| `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest, or the one whose id contains `[id]`             |
-| `/workdesk:tidy [kind] [id \| all]` | Bring older documents up to date mechanically, link missing plans on handoffs, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept |
+| `/workdesk:pickup`             | Load this project's newest unfinished handoff, check it against the repository, and continue              |
+| `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest unfinished one, or the one whose id contains `[id]`             |
+| `/workdesk:tidy [kind] [id \| all]` | Bring older documents up to date mechanically, link saved plans on handoffs that name none, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept |
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
@@ -94,11 +94,11 @@ With no number, both use the pull request of the branch you are on.
 
 ### The picker
 
-`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels.
+`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. Documents with every item ticked come last.
 
 - With one document of the kind, it loads that one.
 - `/workdesk:pickup <kind> list` prints the documents instead.
-- The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document is loaded.
+- The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document that is not finished is loaded, or the newest one when all are.
 
 A handoff, a plan or a work log is checked against the repository, read back to you, and continued from its first unticked item. Claude ticks each item in the document's file as it finishes it, as "Ticking off what is done" below says. Any other kind is loaded as reference.
 
@@ -115,13 +115,14 @@ Workdesk checks this when Claude finishes its turn. If Claude opened a document 
 
 ### A handoff and its plan
 
-A handoff does not carry a plan inside it. When the remaining work needs a plan, `/workdesk:handoff` saves one with `/workdesk:plan` first, and the handoff's first next step names it: `Continue #plan:<id> at its first unticked step`.
+A handoff does not carry a plan inside it. Each command has one job: `/workdesk:plan` decides the steps, and `/workdesk:handoff` records where you stopped. When a plan of the work is saved, the handoff's first next step names it: `Continue #plan:<id> at its first unticked step`.
 
-- The work needs a plan when the session made one that is unfinished, when more than about half a day is left, or when a next step cannot be started until someone decides how to do it.
-- When a plan of the work is already saved, the handoff brings that one up to date and links it. It does not save a second.
+- The handoff ticks the plan's finished steps. Only `/workdesk:plan` adds, rewrites or reorders them.
+- When no plan is saved, the unfinished steps go in the handoff itself. If the work needs a plan, Claude offers one after saving: say "plan it", answer its questions, and the handoff is saved again with the link.
+- The work needs a plan when the session made one it did not save, when more than about half a day is left, or when a next step cannot be started until someone decides how to do it.
 - `/workdesk:pickup` loads the plan with the handoff and works from the plan's steps. It never makes a plan.
 - To do part of a plan, say which steps: `/workdesk:pickup plan only step 3` does that step, ticks it and stops.
-- `/workdesk:tidy` makes and links the plan for a handoff that needs one, and tidies already-created handoffs and plans into the current scannable layout—saving each replacement with `--replaces` so the earlier version stays intact. Pass no arguments (the newest handoff and its linked plan), `plan [id]`, `handoff [id]`, `<id>`, or `all`. It runs `workdesk tidy` first.
+- `/workdesk:tidy` links a saved plan to a handoff that names none, and says when a handoff needs a plan and has none. It never makes one. It also tidies already-created handoffs and plans into the current scannable layout—saving each replacement with `--replaces` so the earlier version stays intact. Pass no arguments (the newest handoff and its linked plan), `plan [id]`, `handoff [id]`, `<id>`, or `all`. It runs `workdesk tidy` first.
 - In the web app, the reference in the handoff is a link to the plan.
 
 ### One current handoff, and its earlier versions
@@ -165,7 +166,7 @@ Type `#` in a message and the typeahead lists this project's saved documents of 
 Ask Claude to add what you found, such as "add to the handoff that checkout breaks on an empty basket". The steps are kept in the order to do them, so the new step goes where the work needs it, not at the end.
 
 - A plan is changed in its file. The step numbers in `Depends on:` lines and in other sections, and the total of the estimates, are corrected with it.
-- A handoff is saved again as a new version with the step in its place, or the step goes into the plan the handoff links.
+- A handoff is saved again as a new version with the step in its place, or `/workdesk:plan` puts the step into the plan the handoff links.
 - What needs another person, such as a key or an answer, becomes an early step, so the wait does not hold up the end.
 
 ### Screenshots in a document
@@ -185,7 +186,7 @@ Every kind of document can hold screenshots that Claude took. Ask for one, such 
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | The web app cannot start, or its port is taken  | The document is saved. The command says `Not opened in the app:` and why, and Claude carries on   |
 | The `workdesk` command cannot run at all        | Claude writes the file itself into the kind's folder, and says it was saved without the layout check |
-| The picker cannot be shown                      | `/workdesk:pickup` loads the newest document                                                      |
+| The picker cannot be shown                      | `/workdesk:pickup` loads the newest unfinished document                                           |
 
 A file Claude wrote itself still shows in the web app, and `workdesk check <layout> <file>` checks it later.
 
@@ -211,7 +212,7 @@ A section with nothing to record holds the line `None.` The file `layouts/<kind>
 
 ### The journal: goals, days and progress
 
-`/workdesk:day` reads, for the one day: every document saved in Workdesk that day in every project, your commits, your pull requests and reviews on GitHub through `gh`, the session it runs in, and what you tell it. It saves the record from the evidence first and asks its question afterwards. Running it again for the same day adds to that day's record.
+`/workdesk:day` reads, for the one day: every document saved in Workdesk that day in every project, including those a later one replaced, your commits, your pull requests and reviews on GitHub through `gh`, the session it runs in, and what you tell it. It saves the record from the evidence first and asks its question afterwards. Running it again for the same day adds to that day's record.
 
 - It does not read your calendar, chat or tickets. Tell it about those.
 - A day record's title must start with its day, such as `2026-12-16: …`. That is how a day's record is found again.
@@ -229,7 +230,7 @@ A section with nothing to record holds the line `None.` The file `layouts/<kind>
 | `workdesk stop`      | Stop the web app that `workdesk` started                              |
 | `workdesk list`      | List the documents of the project you are in, newest first            |
 | `workdesk list --all` | List the documents of every project                                  |
-| `workdesk show <kind>` | Print the newest document of a kind in the project you are in       |
+| `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout  |
 | `workdesk update`    | Update the plugin through Claude Code, install the command again, and restart the web app if it is running |
 | `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
@@ -353,7 +354,7 @@ workdesk help
 - `save` and `check` copy each image file a document names into the document's own folder, and change its path to the copy. An image already in that folder is left as it is. `save` looks for a relative path in the project's folder of saved documents, then in the current folder. `check` looks beside the file.
 - `save --replaces <id>` saves the document in place of an earlier one of the same kind and project. `<id>` is the earlier file's name without `.md`, or the file itself. The earlier file is not changed. It is refused, and nothing is saved, when no such document exists. This works for every kind. To undo it, delete the `replaces` line from the new file's front matter.
 - `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
-- `show` prints the file of this project's newest document of a kind, then its text. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file. An `Image: <path>` line follows for each screenshot in the document.
+- `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file. An `Image: <path>` line follows for each screenshot in the document.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version. A Claude Code session that is already open keeps the old version until you restart it. `update` does not touch the copy that loco keeps: when `loco` is on your PATH it prints the installer's line, which updates both.
 - `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.

@@ -459,6 +459,25 @@ test('listed documents with [done/total] show progress in autocomplete and picke
   await ui.unmount()
 })
 
+test('the picker puts finished documents last, and keeps the rest newest first', async ($, on) => {
+  const listed = [
+    `plan  /store/Plans/acme-api/${NEWER_ID}.md  Finished plan  [3/3]`,
+    `plan  /store/Plans/acme-api/${PLAN_ID}.md  Gateway plan  [1/3]`,
+    `plan  /store/Plans/acme-api/${OLDER_ID}.md  Older plan  [0/4]`,
+    '',
+  ].join('\n')
+  on('process.run', listedBy(listed))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+  on('command.run', () => ({ text: 'skill ran' }))
+
+  await $.command.run(typedPickup('plan'))
+  const ui = await $.ui.mount({ ...pickerPane('plan'), surface: 'terminal' })
+  const rows = await ui.findAll({ type: 'Button' })
+
+  expect(rows.map(row => row.key)).toEqual([PLAN_ID, OLDER_ID, NEWER_ID])
+  await ui.unmount()
+})
+
 const PLAN_PATH = `/store/Plans/acme-api/${PLAN_ID}.md`
 const planListedAt = (progress: string) => `plan  ${PLAN_PATH}  Gateway plan  [${progress}]\n`
 const planShownBy = (command: string) => ({ tool: 'Bash', command }) as const

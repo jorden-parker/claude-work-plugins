@@ -7,7 +7,7 @@ allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 
 # Pick up a saved document
 
-Load a document that an earlier session saved for this project, and work from it. With no arguments that is the newest handoff: check it against the repository as it is now, and continue the work.
+Load a document that an earlier session saved for this project, and work from it. With no arguments that is the newest handoff that is not finished: check it against the repository as it is now, and continue the work.
 
 The user's arguments: $ARGUMENTS
 
@@ -15,13 +15,13 @@ The user's arguments: $ARGUMENTS
 
 The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals` and `progress`.
 
-- With no arguments, load the newest handoff:
+- With no arguments, load the newest handoff that is not finished:
 
   ```bash
   workdesk show handoff
   ```
 
-- When the first word is a kind, load the newest document of that kind, or the one whose id contains the second word:
+- When the first word is a kind, load the newest document of that kind that is not finished, or the one whose id contains the second word:
 
   ```bash
   workdesk show <kind>
@@ -32,6 +32,8 @@ The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `
 - When the last word is `list`, run `workdesk list` or `workdesk list <kind>`, show the user its output, and stop.
 - Treat any words after these as extra instructions from the user.
 - Words that read as an instruction, such as `only step 3`, are never an id. They are extra instructions wherever they come: `/workdesk:pickup plan only step 3` loads the newest plan.
+
+The command skips a document whose checklist is all ticked, unless every one of the kind is. When the one it loads is all ticked, tell the user that the work it describes is finished, and stop.
 
 When the command reports that nothing is saved or that nothing matches, tell the user what it said and stop. When it answers `show takes a kind` for one of the kinds above, nothing of that kind has been saved yet: tell the user so and stop. When it reports several matches, show them and ask which one.
 
@@ -78,7 +80,7 @@ Before changing anything, tell the user in a few lines:
 - the title, and the goal or what the document is for
 - for a handoff, a plan or a work log: the current state as you just confirmed it, the first item still unticked, and every difference you found between the document and the repository
 - for a handoff that links a plan: the plan's title, how many of its steps are ticked, and its first unticked step
-- for a handoff that links no plan and has more than about half a day of work left: one line saying that `/workdesk:tidy` makes a plan for it and links it. Never make a plan here
+- for a handoff that links no plan and has more than about half a day of work left: one line saying that `/workdesk:plan` makes one. Never make a plan here
 - the open questions it lists
 
 ## 4. Continue
@@ -108,7 +110,7 @@ Everything else waits for the next handoff:
 
 - Work you find that belongs to no item is not added to the document. Tell the user about it when you stop.
 - When the user asks you to add something, such as a problem that was found, do not squeeze it in as a subtask of a step it is not part of:
-  - For a handoff, run `/workdesk:handoff`. It saves a new handoff with the step in its right place, or adds the step to the linked plan.
-  - For a plan, change the saved plan with `/workdesk:plan`. It puts the step in its right place and corrects the step numbers.
+  - For a handoff that links no plan, run `/workdesk:handoff`. It saves a new handoff with the step in its right place.
+  - For a plan, or work that is part of the plan a handoff links, change the saved plan with `/workdesk:plan`. It puts the step in its right place and corrects the step numbers.
 - Change no other section, even when it is out of date. That includes a handoff's `## Current state` and `## Done`.
 - When you stop with work left, tell the user in one line that `/workdesk:handoff` saves a new handoff, which replaces this one and keeps it as an earlier version.

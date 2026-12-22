@@ -19,7 +19,7 @@ When no work is named, plan the work this session has been about. When the sessi
 
 This skill plans. Do not start the work itself, and do not change any file of the project.
 
-When `/workdesk:handoff` or `/workdesk:tidy` sent you here, to save the plan a handoff will link, plan differently. Ask the user nothing, in step 2 or after saving: record each assumption under `## Open questions`. Tick each step that is already done as `- [x] `. From `/workdesk:handoff`, plan from what the session already knows, without reading the project again. Then go back to the skill that sent you.
+When some of the work is already done, tick each finished step as `- [x] `.
 
 ## 1. Find out what is true
 

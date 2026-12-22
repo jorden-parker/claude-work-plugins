@@ -59,34 +59,40 @@ What passes the test is mostly what exists only in this conversation: what the u
 
 Cut by leaving things out, never by shortening what stays. A detail the next session needs stays exact and complete: a path, a command, an error message, the user's words, an address, a value that was worked out.
 
-## 3. Save the plan first, when the remaining work needs one
+## 3. Link the plan, when one is saved
 
-The remaining work needs a plan when any of these is true:
+A plan decides the steps of the work. A handoff records where the work stopped, and points at the plan. Never make a plan here: only `/workdesk:plan` writes one or changes its steps.
 
-- The session made a plan and steps of it are unfinished: in plan mode, with `/workdesk:plan`, or as a list of steps the user agreed to.
-- The remaining work is more than about half a day.
-- A next step cannot be started until someone decides how to do it.
+Look for a saved plan of this work, from this session or an earlier one:
 
-When none is true, go to step 4.
+```bash
+workdesk list plan
+```
 
-Otherwise the plan is a document of its own, and the handoff links to it instead of repeating it. Have exactly one plan for this work:
+When the command answers `list takes one of`, no plan has been saved.
 
-- **A plan of this work is already saved**, by this session or one before it (`workdesk list plan` prints them). Bring its file up to date: tick each step that is done as `- [x] `, and rewrite the steps that changed. Then check it:
+**A plan of this work is saved.** Tick what is done in its file, and link it:
+
+- Tick each finished step as `- [x] `. Write what is left of a step that was started under it as `  - [ ] ` subtasks. Never add, reword, reorder or remove a plan's step here.
+- When the work showed that a step no longer holds, write which step and why under `## Open questions`, and that `/workdesk:plan` changes it.
+- Check the plan's file:
 
   ```bash
   workdesk check --no-open "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<plan file>"
   ```
 
-- **No plan is saved.** Make one now: run `/workdesk:plan` for the remaining work. That is the `workdesk:plan` skill. When it cannot be invoked, read `${CLAUDE_PLUGIN_ROOT}/skills/plan/SKILL.md` and follow it. Write the plan from what this session already knows, and ask the user nothing: the plan records each assumption under its `## Open questions`. When the plan is saved, come back here and carry on.
-
-The plan's reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`.
-
-In the handoff, link the plan and do not copy it:
-
-- Item 1 of `## Next steps` is `- [ ] Continue #plan:<id> at its first unticked step: ` and then that step, with its file, its command and the result to expect.
+- Item 1 of `## Next steps` is `- [ ] Continue #plan:<id> at its first unticked step: ` and then that step, with its file, its command and the result to expect. `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`.
 - Write the reference as plain text, not in backticks. The Workdesk app shows it as a link to the plan, and `/workdesk:pickup` loads the plan with the handoff.
 - The plan's other steps stay in the plan. After item 1, `## Next steps` lists only work the plan does not have.
 - What the plan says about its approach, risks, checks and open questions is not said again in the handoff.
+
+**No plan of this work is saved.** Write the unfinished work in `## Next steps` yourself. When the session made a plan it did not save, in plan mode or as a list of steps the user agreed to, every unfinished step of it goes there, so that none is lost. What was decided about how to do a step goes under it in indented `- ` bullets, because it exists nowhere else.
+
+Then note whether the remaining work needs a plan. It does when any of these is true, and step 7 then offers one:
+
+- The session made a plan that was not saved, and steps of it are unfinished.
+- The remaining work is more than about half a day.
+- A next step cannot be started until someone decides how to do it.
 
 ## 4. Write it in this layout
 
@@ -150,7 +156,7 @@ Then add anything outside the repository that the next steps depend on, such as 
 
 **Done.** List only the finished items that a next step builds on, or that the next session would do again if it were not told. Give each one line: what now exists, and the check that proved it, or the words "not verified" for an item you wrote and did not run. Name the check and give its command once, under Files, commands and checks. Leave out the request that led to the item and the way it was reached. A finished item that changed what a person sees is always listed, with its picture on the line under it: see "Front-end work needs a screenshot" below. When there is no such item and no finished item passes the test, write `None.`
 
-**Next steps.** A checklist, one `- [ ] ` line each, in the order under "The order of the steps" below. Item 1 must be startable without a question: name the file, the command, and the result to expect. Give every unfinished plan item a place here, so that none is lost and none already done comes back, unless step 3 saved the plan: then item 1 links it and its items stay in the plan. Write out only the work that comes next. A later item is one line that names the work and does not say how to do it: the next session plans that item when it reaches it, against the repository as it is then. Items that will be done together can share a line. Add to a later item only a fact that exists nowhere but this conversation, such as a value that was worked out or an answer the user gave. Where a step has a known risk, add what to do about it: "If the migration fails on the `users` table, restore from `backup.sql` and stop."
+**Next steps.** A checklist, one `- [ ] ` line each, in the order under "The order of the steps" below. Item 1 must be startable without a question: name the file, the command, and the result to expect. Give every unfinished plan item a place here, so that none is lost and none already done comes back, unless step 3 found a saved plan: then item 1 links it and its items stay in the plan. Write out only the work that comes next. A later item is one line that names the work and does not say how to do it: the next session plans that item when it reaches it, against the repository as it is then. Items that will be done together can share a line. Add to a later item only a fact that exists nowhere but this conversation, such as a value that was worked out or an answer the user gave. Where a step has a known risk, add what to do about it: "If the migration fails on the `users` table, restore from `backup.sql` and stop."
 
 **User instructions and constraints.** Quote, word for word and with quotation marks, the user's corrections, preferences and standing rules that still apply to the remaining work. These exist only in the conversation, so this section is the only place the next session can learn them. Leave out a request that was carried out and leaves nothing more to follow, and every rule that comes from an instruction file. Keep your own inferences out of it.
 
@@ -284,6 +290,11 @@ The one time to write the file yourself is when the `workdesk` command cannot ru
 
 Then tell the user the file, and that `/workdesk:pickup` in a new session loads it. When the handoff replaces an earlier one, say which, and that the earlier one is kept. When the handoff links a plan, name the plan's file too, and say that pickup loads both. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.
 
+When step 3 found that the remaining work needs a plan and none is saved, end your reply with this line: `This needs a plan. Say "plan it" and I will make one now.` Do not start on the plan until the user says so. When they do:
+
+1. Run `/workdesk:plan` for the remaining work. The user is there to answer its questions.
+2. When the plan is saved, save the handoff again with `--replaces`, with item 1 of `## Next steps` linking the plan as step 3 says.
+
 ### Tick each item when it is done
 
 This session, or one that opens the document later, may go on to do its items. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
@@ -306,7 +317,7 @@ When work has been done since the handoff was saved and the user asks to update 
 
 When the user asks to add something to a handoff, such as a problem that was found, add it as a step, in the place "The order of the steps" gives it:
 
-- When the handoff links a plan and the new step is part of that work, add it to the plan's `## Steps` in the plan's file, check the plan, and leave the handoff as it is.
+- When the handoff links a plan and the new step is part of that work, it belongs in the plan: add it with `/workdesk:plan`, and leave the handoff as it is.
 - Otherwise save a new handoff that replaces this one: start again at step 1. Carry over what still applies, with the new step in its place. Do this even when nothing else has changed.
 
 When the user asks for evidence that work is done, or for the handoff to be updated with it, save a new handoff that replaces this one: start again at step 1.

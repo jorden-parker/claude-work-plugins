@@ -27,7 +27,7 @@ Only read. Never post, comment on or change anything on GitHub or in a repositor
 ```bash
 date "+%F %A"
 workdesk list goals --all
-workdesk list --all --since <day>
+workdesk list --all --history --since <day>
 ```
 
 `<day>` is the day to record, written `YYYY-MM-DD`. Each line of a listing is a document: its kind, its file, its title.
@@ -35,7 +35,7 @@ workdesk list --all --since <day>
 - **The goals.** The first goals document listed is the newest: read its file. Each `###` heading under `## Goals` is a goal's name.
 - **No goals yet.** When the command answers `list takes one of`, no goals have been saved. That is not a failure: carry on, and every item goes under Other work.
 - **The period.** When the day is outside the goals' period, carry on and say so in your reply.
-- **The day's record.** The second listing holds every document saved on that day or later, in every project. A line of kind `day` whose title starts with `<day>` is that day's record. Read it, collect the evidence as below, then add to it as section 6 describes. Do not save a second record for the day.
+- **The day's record.** The second listing holds every document saved on that day or later, in every project. A line that ends with `(replaced by <id>)` is an earlier version: it is still evidence of the work of the day it was saved. A line of kind `day` whose title starts with `<day>` is that day's record. Read it, collect the evidence as below, then add to it as section 6 describes. Do not save a second record for the day.
 
 ## 2. Collect the evidence
 

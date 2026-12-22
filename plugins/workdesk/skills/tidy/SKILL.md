@@ -1,15 +1,13 @@
 ---
 name: tidy
-description: Bring this project's saved documents up to date by running mechanical formatting fixes (`workdesk tidy`), linking missing plans on handoffs, and tidying already-created handoffs and plans into the current scannable structure while keeping earlier versions with `--replaces`. Use when the user asks to tidy Workdesk documents, clean up old handoffs or plans, or make or link the plan of a saved handoff.
+description: Bring this project's saved documents up to date by running mechanical formatting fixes (`workdesk tidy`), linking saved plans on handoffs that name none, and tidying already-created handoffs and plans into the current scannable structure while keeping earlier versions with `--replaces`. Use when the user asks to tidy Workdesk documents, clean up old handoffs or plans, or link a saved plan to a handoff.
 argument-hint: "[kind] [id | all]"
 allowed-tools: Bash(workdesk *)
 ---
 
 # Tidy the saved documents
 
-Bring saved documents up to date without losing history or work. The `workdesk` command first runs a mechanical formatting pass across non-handoff documents. You then tidy selected plans and handoffs into the current scannable structure—and give any handoff that needs one a saved plan—saving each updated document with `--replaces` so its original is kept intact as an earlier version.
-
-The plan is made here, ahead of time, so that it exists before anyone picks the handoff up. `/workdesk:pickup` never makes a plan: it loads the one that is linked, and the user can ask it for a single step.
+Bring saved documents up to date without losing history or work. The `workdesk` command first runs a mechanical formatting pass across non-handoff documents. You then tidy selected plans and handoffs into the current scannable structure, and link a saved plan to a handoff that names none. Save each updated document with `--replaces` so its original is kept intact as an earlier version.
 
 The user's arguments: $ARGUMENTS
 
@@ -53,7 +51,7 @@ Read each selected document:
 workdesk show <kind> <id>
 ```
 
-Skip any document whose checklist is already all done (every item ticked `- [x]`, or `None.`) **and** that already follows the tidy rules below (including linking a plan when needed), and note why in the report.
+Skip any document whose checklist is already all done (every item ticked `- [x]`, or `None.`) **and** that already follows the tidy rules below (including linking a saved plan), and note why in the report.
 
 ## 3. Tidy selected plans first
 
@@ -80,20 +78,14 @@ WORKDESK
 
 Note the new `<new-plan-id>` so any handoff linking `#plan:<plan-id>` is updated to `#plan:<new-plan-id>` in step 4. If you tidied a plan alone (`plan` / `plan <id>`) and an active handoff links the old `#plan:<plan-id>`, also re-link (and tidy if needed) that handoff in step 4, or note it clearly in the report.
 
-## 4. Make missing plans and tidy selected handoffs
+## 4. Link saved plans and tidy selected handoffs
 
-For each selected handoff, check first whether it needs a plan and links none. It needs one when any of these is true:
+Never make a plan here: only `/workdesk:plan` does, when the user asks for one.
 
-- It carries a plan: it says its next steps are the unfinished steps of a plan, or it writes out how to do several of them.
-- Its remaining work is more than about half a day.
-- A next step cannot be started until someone decides how to do it.
+For each selected handoff that links no plan, look for a saved plan of the same work (`workdesk list plan` prints them):
 
-When it needs a plan and has no `#plan:<id>` link, have exactly one plan for the work:
-
-- **A plan of this work is already saved** (`workdesk list plan` prints them). Link that one, and do not save a second.
-- **No plan is saved.** Make one: run `/workdesk:plan` for the handoff's remaining work. That is the `workdesk:plan` skill. When it cannot be invoked, read `${CLAUDE_PLUGIN_ROOT}/skills/plan/SKILL.md` and follow it. Plan from the handoff and from the repository as it is now. Ask the user nothing: the plan records each assumption under its `## Open questions`. When the plan is saved, come back here and carry on.
-
-The plan's reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`. In the handoff, item 1 of `## Next steps` becomes `- [ ] Continue #plan:<id> at its first unticked step.` (plain text, not in backticks), keeping any next steps the plan does not cover.
+- **One is saved.** Link it. Its reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`. Item 1 of `## Next steps` becomes `- [ ] Continue #plan:<id> at its first unticked step.` (plain text, not in backticks). Keep each next step the plan does not cover.
+- **None is saved.** Leave the next steps as they are. When the remaining work is more than about half a day, or a next step cannot be started until someone decides how to do it, say so in the report.
 
 Next, check whether the handoff needs tidying against `${CLAUDE_PLUGIN_ROOT}/skills/handoff/SKILL.md`—either because it gained or updated a plan link (including a plan replaced in step 3), or because its layout/prose is not yet tidy:
 
@@ -123,5 +115,6 @@ Tell the user, with one concise line for each document you looked at:
 
 - its title
 - what changed (the new file and the earlier version kept as history, or the linked plan), or why it was left as is
+- for a handoff that needs a plan and has none: that `/workdesk:plan` makes one
 
 Then say that `/workdesk:pickup` loads a handoff together with its plan, and that a step can be named, such as `/workdesk:pickup plan only step 3`.

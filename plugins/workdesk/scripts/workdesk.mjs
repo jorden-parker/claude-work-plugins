@@ -83,7 +83,7 @@ const COMMAND_GUIDE = [
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
   { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first (--all: every project, --since <day>, --history: replaced ones too)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
-  { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest document of a kind, or the one whose id contains [id]" },
+  { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and open its page (--replaces <id>: in place of that earlier one, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, copy in the images added to it, and open its page (--no-open: only check)' },
@@ -330,6 +330,17 @@ const printKinds = () => {
   )
 }
 
+const pickNewestUnfinished = documents => {
+  const kinds = allKinds()
+  const isUnfinished = document => {
+    const progress = documentProgress(document, kinds)
+
+    return document.replacedBy === undefined && (progress === undefined || progress.done < progress.total)
+  }
+
+  return [documents.find(isUnfinished) ?? documents[0]].filter(document => document !== undefined)
+}
+
 const show = (kind, idPart = '', ...unexpectedArguments) => {
   if (!isKind(kind) || unexpectedArguments.length > 0) {
     exitWith(2, `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest.\n`)
@@ -338,7 +349,7 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
   const project = resolveProjectName()
   const documents = listDocuments({ kind, project })
   const namedExactly = documents.filter(document => document.id === idPart)
-  const matching = idPart === '' ? documents.slice(0, 1) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart))
+  const matching = idPart === '' ? pickNewestUnfinished(documents) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart))
 
   if (documents.length === 0) {
     exitWith(1, `No ${kind} is saved for ${project}.\n`)
