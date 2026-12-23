@@ -24,6 +24,7 @@ workdesk show plan <part of the id>
 - Words such as `only step 3` or `the first two steps` say which steps to do. Do those and no others.
 - Anything else is an instruction, or an answer to what the last run asked. Follow it.
 - When nothing is saved, tell the user that `/workdesk:plan` makes a plan, and stop. Never make a plan here, and never add, reword, reorder or remove a step: only `/workdesk:plan` does.
+- When the output has a line `Archived:` under its `File:` line, the user put the plan away. Say so, and ask whether to build it before you change anything.
 - When every step is ticked, say that the plan is finished, and stop.
 
 When this session loaded a handoff before, its `## User instructions and constraints` and its dead ends hold for this work too.

@@ -48,7 +48,7 @@ const KIND_FOLDER_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9 ._-]*$/
 const NOT_IN_KIND_FOLDER_NAME_PATTERN = /[^A-Za-z0-9 ._-]+/g
 const ONLY_DOTS_PATTERN = /^\.+$/
 
-const workdeskRootDir = () => process.env.CLAUDE_WORKDESK_DIR || join(homedir(), 'Documents', 'Workdesk')
+export const workdeskRootDir = () => process.env.CLAUDE_WORKDESK_DIR || join(homedir(), 'Documents', 'Workdesk')
 
 const HANDOFF_LAYOUT_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'layouts', 'handoff.json')
 
@@ -360,7 +360,7 @@ const slugify = (title, fallback) =>
     .slice(0, MAX_SLUG_LENGTH)
     .replace(/-$/, '') || fallback
 
-const describeMoment = moment => {
+export const describeMoment = moment => {
   const twoDigits = number => String(number).padStart(2, '0')
   const date = [moment.getFullYear(), twoDigits(moment.getMonth() + 1), twoDigits(moment.getDate())].join('-')
   const time = [moment.getHours(), moment.getMinutes(), moment.getSeconds()].map(twoDigits)
@@ -759,19 +759,32 @@ export const tidyDocuments = layout => {
     .map(path => ({ path, ...tidyFile(layout, path) }))
 }
 
-export const progressOf = body => {
+export const tasksOf = body => {
   let isInCodeFence = false
-  const marks = body.split('\n').flatMap(line => {
+
+  return body.split('\n').flatMap(line => {
     if (CODE_FENCE_PATTERN.test(line)) {
       isInCodeFence = !isInCodeFence
       return []
     }
-    const mark = TASK_LINE_PATTERN.exec(line)?.[2]
+    const [writtenMark, , mark] = TASK_LINE_PATTERN.exec(line) ?? []
 
-    return isInCodeFence || mark === undefined ? [] : [mark]
+    return isInCodeFence || mark === undefined
+      ? []
+      : [{ text: line.slice(writtenMark.length).trim(), isDone: mark !== ' ' }]
   })
+}
 
-  return { done: marks.filter(mark => mark !== ' ').length, total: marks.length }
+export const withoutTaskMarks = body =>
+  body
+    .split('\n')
+    .map(line => line.replace(TASK_LINE_PATTERN, '$1 $3'))
+    .join('\n')
+
+export const progressOf = body => {
+  const tasks = tasksOf(body)
+
+  return { done: tasks.filter(task => task.isDone).length, total: tasks.length }
 }
 
 export const documentProgress = (document, kinds = allKinds()) => {
@@ -839,6 +852,24 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
   }
 
   return undefined
+}
+
+export const setArchived = (kind, project, id, isArchived) => {
+  const document = readDocument(kind, project, id)
+
+  if (document === undefined || document.isArchived === isArchived) {
+    return document
+  }
+
+  const fileText = readFileSync(document.path, 'utf8').replace(/\r/g, '')
+  const [frontMatter, fieldLines] = FRONT_MATTER_PATTERN.exec(fileText) ?? ['']
+  const keptLines = (fieldLines?.split('\n') ?? []).filter(line => !line.startsWith('archived: '))
+  const lines = isArchived ? [...keptLines, `archived: ${describeMoment(new Date()).createdAt}`] : keptLines
+  const newFrontMatter = lines.length === 0 ? '' : `${['---', ...lines, '---'].join('\n')}\n`
+
+  writeFileSync(document.path, newFrontMatter + fileText.slice(frontMatter.length))
+
+  return readDocument(kind, project, id)
 }
 
 const readForChecking = filePath => {
@@ -911,11 +942,14 @@ export const readDocument = (kind, project, id, kinds = allKinds()) => {
     fields,
     title: fields.title ?? parsed.title ?? id,
     replaces: fields.replaces !== undefined && fields.replaces.localeCompare(id) < 0 ? fields.replaces : undefined,
+    isArchived: fields.archived !== undefined,
     sections: parsed.sections,
   }
 }
 
 const versionKeyOf = (kind, project, id) => [kind, project, id].join('/')
+
+export const isActive = ({ replacedBy, isArchived }) => replacedBy === undefined && !isArchived
 
 export const listDocuments = ({ kind, project } = {}) => {
   const kinds = allKinds()

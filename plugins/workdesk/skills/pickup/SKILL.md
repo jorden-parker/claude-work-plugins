@@ -37,7 +37,7 @@ The command skips a document whose checklist is all ticked, unless every one of 
 
 When the command reports that nothing is saved or that nothing matches, tell the user what it said and stop. When it answers `show takes a kind` for one of the kinds above, nothing of that kind has been saved yet: tell the user so and stop. When it reports several matches, show them and ask which one.
 
-When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals` and `Progress Reports`.
+When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. Skip a file with an `archived:` line in its front matter. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals` and `Progress Reports`.
 
 A handoff names another saved document as `#<kind>:<id>`. Load only the handoff:
 
@@ -45,6 +45,8 @@ A handoff names another saved document as `#<kind>:<id>`. Load only the handoff:
 - Load a document of another kind only when you reach a step that needs it, with `workdesk show <kind> <id>`. When the command says that nothing matches, carry on without it and tell the user.
 
 When the output has a line `Replaced by:` under its `File:` line, a newer document replaced the one you loaded. It is an earlier version, kept as history. Say so in step 3, and ask the user which of the two to continue before you change anything.
+
+When the output has a line `Archived:` under its `File:` line, the user put the document away in the web app. Say so in step 3, and ask the user whether to work from it before you change anything.
 
 When the output has `Image:` lines under its `File:` line, the document has screenshots in it. Each line is the full path of one. Open those the work needs with the Read tool. The words between the square brackets, where the document shows it, say what it is.
 

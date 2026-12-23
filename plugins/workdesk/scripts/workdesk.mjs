@@ -25,6 +25,7 @@ import {
   documentProgress,
   findProblemsInFile,
   findSavedImage,
+  isActive,
   isKind,
   listDocuments,
   listSavedImages,
@@ -33,10 +34,12 @@ import {
   renderTemplate,
   resolveProjectName,
   saveDocument,
+  setArchived,
   setTaskDone,
   tidyDocuments,
 } from './documents.mjs'
 import { describeDocument, describeIndex, pageAddressOf } from './api.mjs'
+import { recordChanges } from './changes.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -58,7 +61,7 @@ const PAGE_PATH_PATTERN = /^\/(?!\/)[A-Za-z0-9._~/?=&%-]*$/
 const WEB_DIR = join(PLUGIN_DIR, 'web')
 const WEB_FILE_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
 const INLINE_SCRIPT_PATTERN = /<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g
-const MAX_TICK_BODY_BYTES = 1024
+const MAX_CHANGE_BODY_BYTES = 1024
 const CONTENT_SECURITY_POLICY = "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 const SECURITY_HEADERS = {
   'Content-Security-Policy': CONTENT_SECURITY_POLICY,
@@ -81,7 +84,7 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first (--all: every project, --since <day>, --history: replaced ones too)" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first (--all: every project, --since <day>, --history: replaced and archived ones too)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
@@ -105,12 +108,12 @@ const SAVE_OPTIONS = {
 const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
-  history: { type: 'boolean', purpose: 'also list the documents a newer one replaces' },
+  history: { type: 'boolean', purpose: 'also list the documents that are archived or that a newer one replaces' },
   since: { type: 'string', purpose: 'only documents saved on or after this day, YYYY-MM-DD' },
 }
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
-  'list takes a kind, --all for every project, --history for the documents a newer one replaces, and --since <YYYY-MM-DD>.\n'
+  'list takes a kind, --all for every project, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const DATED_ID_PATTERN = /^\d{4}-\d{2}-\d{2}-/
 const SHELLS = ['fish', 'zsh', 'bash']
@@ -261,6 +264,7 @@ const save = (...saveArguments) => {
       )}\n\nEvery ${layout.kind} must follow this layout:\n\n${renderTemplate(layout)}`,
     )
   }
+  recordChanges(readDocument(layout.kind, saved.project, saved.id))
 
   process.stdout.write(
     `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeOpening(saveArguments, saved.path)}`,
@@ -335,10 +339,10 @@ const pickNewestUnfinished = documents => {
   const isUnfinished = document => {
     const progress = documentProgress(document, kinds)
 
-    return document.replacedBy === undefined && (progress === undefined || progress.done < progress.total)
+    return isActive(document) && (progress === undefined || progress.done < progress.total)
   }
 
-  return [documents.find(isUnfinished) ?? documents[0]].filter(document => document !== undefined)
+  return [documents.find(isUnfinished) ?? documents.find(isActive)].filter(document => document !== undefined)
 }
 
 const show = (kind, idPart = '', ...unexpectedArguments) => {
@@ -354,6 +358,9 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
   if (documents.length === 0) {
     exitWith(1, `No ${kind} is saved for ${project}.\n`)
   }
+  if (matching.length === 0 && idPart === '') {
+    exitWith(1, `Every ${kind} of ${project} is archived. workdesk list ${kind} --history prints them, and the web app can restore one.\n`)
+  }
   if (matching.length === 0) {
     exitWith(1, `No ${kind} of ${project} has an id containing ${idPart}. The list command prints the files.\n`)
   }
@@ -365,13 +372,13 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
   }
 
   const [document] = matching
-  const { path, replacedBy } = document
+  const { path, replacedBy, isArchived, fields } = document
   const imagePaths = new Set(
     document.sections.flatMap(section => listSavedImages(document, section.body)).map(image => image.path),
   )
 
   process.stdout.write(
-    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${readFileSync(path, 'utf8')}`,
+    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${readFileSync(path, 'utf8')}`,
   )
 }
 
@@ -390,9 +397,11 @@ const list = (...listArguments) => {
 
   const kinds = allKinds()
   const project = isEveryProject ? undefined : resolveProjectName()
-  const documents = listDocuments({ kind, project }).filter(
+  const saved = listDocuments({ kind, project })
+  saved.forEach(recordChanges)
+  const documents = saved.filter(
     document =>
-      (isWithHistory || document.replacedBy === undefined) &&
+      (isWithHistory || isActive(document)) &&
       (since === undefined || (DATED_ID_PATTERN.test(document.id) && document.id >= since)),
   )
 
@@ -405,7 +414,7 @@ const list = (...listArguments) => {
 
             return `${document.kind}  ${document.path}  ${document.title}${
               progress === undefined ? '' : `  [${progress.done}/${progress.total}]`
-            }${document.replacedBy === undefined ? '' : `  (replaced by ${document.replacedBy})`}\n`
+            }${document.replacedBy === undefined ? '' : `  (replaced by ${document.replacedBy})`}${document.isArchived ? '  (archived)' : ''}\n`
           })
           .join(''),
   )
@@ -501,21 +510,37 @@ const routeRead = ({ pathname, searchParams, segments }) => {
 
 const WHOLE_NUMBER_PATTERN = /^\d+$/
 
-const findTickTarget = segments => {
-  const [area, doc, kind, project, id, sectionsWord, sectionNumber, tasksWord, taskNumber] = segments
-  const isTickAddress =
-    segments.length === 9 && area === 'api' && doc === 'doc' && sectionsWord === 'sections' && tasksWord === 'tasks'
+const findChange = segments => {
+  const [area, doc, kind, project, id, part, sectionNumber, tasksWord, taskNumber] = segments
 
-  return isTickAddress
-    ? {
-        kind,
-        project,
-        id,
-        isNumbered: WHOLE_NUMBER_PATTERN.test(sectionNumber) && WHOLE_NUMBER_PATTERN.test(taskNumber),
-        sectionNumber: Number(sectionNumber),
-        taskNumber: Number(taskNumber),
-      }
-    : undefined
+  if (area !== 'api' || doc !== 'doc') {
+    return undefined
+  }
+  if (segments.length === 6 && part === 'archived') {
+    return {
+      document: [kind, project, id],
+      field: 'isArchived',
+      whenMissing: 'Nothing is saved at this address.',
+      apply: isArchived => setArchived(kind, project, id, isArchived),
+    }
+  }
+  if (segments.length === 9 && part === 'sections' && tasksWord === 'tasks') {
+    return {
+      document: [kind, project, id],
+      field: 'isDone',
+      whenMissing: 'There is no box to tick at this address.',
+      apply: isDone =>
+        WHOLE_NUMBER_PATTERN.test(sectionNumber) && WHOLE_NUMBER_PATTERN.test(taskNumber)
+          ? setTaskDone(kind, project, id, {
+              sectionNumber: Number(sectionNumber),
+              taskNumber: Number(taskNumber),
+              isDone,
+            })
+          : undefined,
+    }
+  }
+
+  return undefined
 }
 
 const readBody = request =>
@@ -525,7 +550,7 @@ const readBody = request =>
 
     request.on('data', chunk => {
       size += chunk.length
-      if (size > MAX_TICK_BODY_BYTES) {
+      if (size > MAX_CHANGE_BODY_BYTES) {
         reject(new Error('too large'))
         request.destroy()
       } else {
@@ -536,27 +561,24 @@ const readBody = request =>
     request.on('error', reject)
   })
 
-const parseTick = text => {
+const parseSwitch = (text, field) => {
   try {
-    const { isDone } = JSON.parse(text)
+    const { [field]: isOn } = JSON.parse(text)
 
-    return typeof isDone === 'boolean' ? isDone : undefined
+    return typeof isOn === 'boolean' ? isOn : undefined
   } catch {
     return undefined
   }
 }
 
-const routeTick = async (request, target) => {
-  if (!target.isNumbered) {
-    return asJson(404, { error: 'There is no box to tick at this address.' })
-  }
+const routeChange = async (request, { document, field, whenMissing, apply }) => {
   if (request.headers.origin !== `http://${request.headers.host}`) {
-    return asJson(403, { error: 'Boxes can be ticked only from the Workdesk page.' })
+    return asJson(403, { error: 'A document can be changed only from the Workdesk page.' })
   }
   if (!/^application\/json(;|$)/.test(request.headers['content-type'] ?? '')) {
     return asJson(415, { error: 'Send the change as JSON.' })
   }
-  if (Number(request.headers['content-length'] ?? 0) > MAX_TICK_BODY_BYTES) {
+  if (Number(request.headers['content-length'] ?? 0) > MAX_CHANGE_BODY_BYTES) {
     return asJson(413, { error: 'The change is too large.' })
   }
 
@@ -568,17 +590,23 @@ const routeTick = async (request, target) => {
     return asJson(413, { error: 'The change is too large.' })
   }
 
-  const isDone = parseTick(body)
+  const isOn = parseSwitch(body, field)
 
-  if (isDone === undefined) {
-    return asJson(400, { error: 'Send {"isDone": true} or {"isDone": false}.' })
+  if (isOn === undefined) {
+    return asJson(400, { error: `Send {"${field}": true} or {"${field}": false}.` })
   }
 
-  const document = setTaskDone(target.kind, target.project, target.id, { ...target, isDone })
+  const before = readDocument(...document)
 
-  return document === undefined
-    ? asJson(404, { error: 'There is no box to tick at this address.' })
-    : asJson(200, describeDocument(document))
+  if (before !== undefined) {
+    recordChanges(before)
+  }
+
+  const changed = apply(isOn)
+
+  return changed === undefined
+    ? asJson(404, { error: whenMissing })
+    : asJson(200, describeDocument(changed))
 }
 
 const answerRequest = async (request, response) => {
@@ -590,11 +618,11 @@ const answerRequest = async (request, response) => {
 
   try {
     const address = parseAddress(request.url, port)
-    const tickTarget = address === undefined ? undefined : findTickTarget(address.segments)
+    const change = address === undefined ? undefined : findChange(address.segments)
     const isReading = request.method === 'GET' || request.method === 'HEAD'
 
-    if (request.method === 'PUT' && tickTarget !== undefined) {
-      const answer = await routeTick(request, tickTarget)
+    if (request.method === 'PUT' && change !== undefined) {
+      const answer = await routeChange(request, change)
 
       return send(request, response, answer.status, answer.contentType, answer.body, answer.headers)
     }

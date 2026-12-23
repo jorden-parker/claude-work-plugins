@@ -1,6 +1,6 @@
 'use client'
 
-import { ChevronDownIcon, ChevronUpIcon, CircleAlertIcon, InfoIcon, PartyPopperIcon } from 'lucide-react'
+import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, ChevronUpIcon, CircleAlertIcon, InfoIcon, PartyPopperIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useState } from 'react'
 
@@ -13,7 +13,7 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/componen
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { documentAddress } from '@/lib/addresses'
-import { saveTick, type DocumentData, type LinkDetail, type Section, type VersionSummary } from '@/lib/api'
+import { saveArchived, saveTick, type ChangeLogEntry, type DocumentData, type LinkDetail, type Section, type VersionSummary } from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
 import { Markdown, linkClass } from '@/lib/markdown'
 import { NAV_FORWARD } from '@/lib/transitions'
@@ -172,6 +172,44 @@ const VersionLink = ({ document, version }: { document: DocumentData; version: V
   )
 }
 
+const NEWEST_CHANGES_SHOWN = 5
+
+const ChangeLog = ({ entries }: { entries: ChangeLogEntry[] }) => {
+  const [showAll, setShowAll] = useState(false)
+  const newestFirst = entries.toReversed()
+
+  return (
+    <Card size="sm" className="gap-3">
+      <CardHeader>
+        <CardTitle id="change-log" className="text-xs font-medium text-muted-foreground">
+          Change log
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="grid grid-cols-1 gap-3 text-sm">
+        <ol aria-labelledby="change-log" className="grid grid-cols-1 gap-3">
+          {(showAll ? newestFirst : newestFirst.slice(0, NEWEST_CHANGES_SHOWN)).map(({ at, changes }, position) => (
+            <li key={entries.length - position} className="grid grid-cols-1 gap-0.5">
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                {at.slice(0, 10)} {at.slice(11, 16)}
+              </span>
+              {changes.map((change, changeNumber) => (
+                <span key={changeNumber} className="min-w-0 wrap-anywhere">
+                  {change}
+                </span>
+              ))}
+            </li>
+          ))}
+        </ol>
+        {entries.length <= NEWEST_CHANGES_SHOWN ? null : (
+          <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => setShowAll(was => !was)}>
+            {showAll ? 'Show fewer' : `Show all ${entries.length}`}
+          </Button>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 const LinkedDocumentRow = ({ href, tone, title, label }: { href: string; tone?: string; title: string; label: string }) => (
   <Link
     href={href}
@@ -188,11 +226,13 @@ const LinkedDocumentRow = ({ href, tone, title, label }: { href: string; tone?: 
 
 const shortenHomeDir = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
 
+const reasonOf = (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
+
 export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentData }) => {
   const [document, setDocument] = useState(initialDocument)
   const [syncedDocument, setSyncedDocument] = useState(initialDocument)
-  const [tickFailure, setTickFailure] = useState<string>()
-  const { title, fields, kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [] } = document
+  const [failure, setFailure] = useState<{ title: string; reason: string }>()
+  const { title, fields, isArchived = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [] } = document
   const savedAt = describeSavedAt(document.id)
   const numbered = sections.map((section, sectionNumber) => ({ section, sectionNumber }))
   const attributes = numbered.filter(({ section }) => section.isAttribute)
@@ -222,7 +262,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const tick = async (sectionNumber: number, taskNumber: number, isDone: boolean) => {
     const before = document
 
-    setTickFailure(undefined)
+    setFailure(undefined)
     setDocument({
       ...document,
       sections: sections.map((section, position) =>
@@ -231,11 +271,22 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
     })
     try {
       setDocument(await saveTick(before, sectionNumber, taskNumber, isDone))
-    } catch (failure) {
+    } catch (thrown) {
       setDocument(before)
-      setTickFailure(failure instanceof Error ? failure.message : String(failure))
+      setFailure({ title: 'The tick was not saved', reason: reasonOf(thrown) })
     }
   }
+
+  const archive = async () => {
+    setFailure(undefined)
+    try {
+      setDocument(await saveArchived(document, !isArchived))
+    } catch (thrown) {
+      setFailure({ title: `The ${kindInfo.label.toLowerCase()} was not ${isArchived ? 'restored' : 'archived'}`, reason: reasonOf(thrown) })
+    }
+  }
+
+  const ArchiveButtonIcon = isArchived ? ArchiveRestoreIcon : ArchiveIcon
 
   return (
     <article className="grid grid-cols-1 gap-6 sm:gap-8">
@@ -248,6 +299,10 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           <div className="flex flex-wrap gap-2 md:shrink-0">
             <CopyButton text={title} label={`Copy ${kindInfo.titleLabel}`} />
             <CopyButton text={document.copyAll} label="Copy all" spokenLabel="Copy all sections as markdown" />
+            <Button type="button" variant="outline" size="sm" onClick={archive}>
+              <ArchiveButtonIcon data-icon="inline-start" />
+              {isArchived ? 'Restore' : 'Archive'}
+            </Button>
           </div>
         </div>
         {kindInfo.notice === undefined ? null : (
@@ -256,6 +311,14 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             <AlertDescription>{kindInfo.notice}</AlertDescription>
           </Alert>
         )}
+        {isArchived ? (
+          <Alert role="status">
+            <ArchiveIcon />
+            <AlertDescription>
+              This {kindInfo.label.toLowerCase()} is archived. It is left out of the lists, and its file is kept.
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {replacedBy === undefined ? null : (
           <Alert>
             <InfoIcon />
@@ -274,11 +337,11 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
         </dl>
         <Separator />
       </header>
-      {tickFailure === undefined ? null : (
+      {failure === undefined ? null : (
         <Alert variant="destructive" role="alert" className="reveal">
           <CircleAlertIcon />
-          <AlertTitle>The tick was not saved</AlertTitle>
-          <AlertDescription>{tickFailure}</AlertDescription>
+          <AlertTitle>{failure.title}</AlertTitle>
+          <AlertDescription>{failure.reason}</AlertDescription>
         </Alert>
       )}
       <div
@@ -425,6 +488,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
               )}
             </CardContent>
           </Card>
+          {changeLog.length === 0 ? null : <ChangeLog entries={changeLog} />}
         </aside>
       </div>
     </article>

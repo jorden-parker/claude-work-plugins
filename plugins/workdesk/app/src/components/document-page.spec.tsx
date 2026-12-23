@@ -246,3 +246,68 @@ test('no section name or linked title in the rail is cut short', () => {
   expect(within(rail).getByText('Friday handoff')).toBeInTheDocument()
   expect(rail.querySelectorAll('.truncate')).toHaveLength(0)
 })
+
+test('a document is archived with one button, and the same button restores it', async () => {
+  const active = plan('- [ ] Add the middleware.', 0)
+  const archived = { ...active, isArchived: true }
+  const fetchMock = vi.fn(async (_address: string, options?: RequestInit) =>
+    new Response(JSON.stringify(options?.body === JSON.stringify({ isArchived: true }) ? archived : active), { status: 200 }),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  render(<DocumentPage initialDocument={active} />)
+
+  expect(screen.queryByText(/This plan is archived/)).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/archived',
+    expect.objectContaining({ method: 'PUT', body: JSON.stringify({ isArchived: true }) }),
+  )
+  expect(await screen.findByText(/This plan is archived/)).toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Restore' }))
+  expect(await screen.findByRole('button', { name: 'Archive' })).toBeInTheDocument()
+  expect(screen.queryByText(/This plan is archived/)).toBeNull()
+})
+
+test('a document that could not be archived stays as it was, and the page says why', async () => {
+  vi.stubGlobal('fetch', respondWith(500, { error: 'The disk is full.' }))
+  render(<DocumentPage initialDocument={plan('- [ ] Add the middleware.', 0)} />)
+
+  await userEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+  expect(await screen.findByText('The disk is full.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument()
+})
+
+test('the change log lists what changed and when, newest first', () => {
+  const doc = plan('- [x] Add the middleware.', 1)
+  doc.changeLog = [
+    { at: '2026-12-16T09:00:00+0000', changes: ['Saved'] },
+    { at: '2026-12-17T14:05:09+0000', changes: ['Ticked: Add the middleware.', 'Edited Goal'] },
+  ]
+
+  render(<DocumentPage initialDocument={doc} />)
+  const entries = within(screen.getByRole('list', { name: 'Change log' })).getAllByRole('listitem')
+
+  expect(entries).toHaveLength(2)
+  expect(entries[0]).toHaveTextContent('2026-12-17 14:05')
+  expect(entries[0]).toHaveTextContent('Ticked: Add the middleware.')
+  expect(entries[0]).toHaveTextContent('Edited Goal')
+  expect(entries[1]).toHaveTextContent('2026-12-16 09:00')
+  expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull()
+})
+
+test('a long change log shows its newest five entries until all are asked for', async () => {
+  const doc = plan('- [ ] Add the middleware.', 0)
+  doc.changeLog = Array.from({ length: 7 }, (_, day) => ({ at: `2026-12-1${day}T09:00:00+0000`, changes: [`Edited part ${day}`] }))
+
+  render(<DocumentPage initialDocument={doc} />)
+  const log = screen.getByRole('list', { name: 'Change log' })
+
+  expect(within(log).getAllByRole('listitem')).toHaveLength(5)
+  expect(within(log).queryByText('Edited part 1')).toBeNull()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Show all 7' }))
+  expect(within(log).getAllByRole('listitem')).toHaveLength(7)
+})

@@ -1,0 +1,102 @@
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import { describeMoment, tasksOf, withoutTaskMarks, workdeskRootDir } from './documents.mjs'
+
+const LOG_FOLDER_NAME = '.changes'
+const EMPHASIS_MARKS_PATTERN = /\*\*|`/g
+
+const logFileOf = ({ kind, project, id }) => join(workdeskRootDir(), LOG_FOLDER_NAME, kind, project, `${id}.json`)
+
+const readLog = logFile => {
+  try {
+    const { seen, entries } = JSON.parse(readFileSync(logFile, 'utf8'))
+
+    return Array.isArray(seen?.sections) && Array.isArray(entries) ? { seen, entries } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const writeLog = (logFile, log) => {
+  const unfinishedFile = `${logFile}.${process.pid}`
+
+  try {
+    mkdirSync(dirname(logFile), { recursive: true })
+    writeFileSync(unfinishedFile, JSON.stringify(log))
+    renameSync(unfinishedFile, logFile)
+  } catch {
+    return
+  }
+}
+
+const marksByTask = body => {
+  const marks = new Map()
+
+  for (const { text, isDone } of tasksOf(body)) {
+    marks.set(text, [...(marks.get(text) ?? []), isDone])
+  }
+
+  return marks
+}
+
+const describeTicks = (bodyBefore, bodyNow) => {
+  const marksBefore = marksByTask(bodyBefore)
+
+  return [...marksByTask(bodyNow)].flatMap(([text, marks]) =>
+    marks.flatMap((isDone, position) => {
+      const wasDone = marksBefore.get(text)?.[position]
+
+      return wasDone === undefined || wasDone === isDone
+        ? []
+        : [`${isDone ? 'Ticked' : 'Unticked'}: ${text.replace(EMPHASIS_MARKS_PATTERN, '')}`]
+    }),
+  )
+}
+
+const describeSectionChanges = (sectionsBefore, sectionsNow) => {
+  const bodiesBefore = new Map(sectionsBefore.map(({ name, body }) => [name, body]))
+  const namesNow = new Set(sectionsNow.map(({ name }) => name))
+
+  return [
+    ...sectionsBefore.filter(({ name }) => !namesNow.has(name)).map(({ name }) => `Removed ${name}`),
+    ...sectionsNow.flatMap(({ name, body }) => {
+      const bodyBefore = bodiesBefore.get(name)
+
+      if (bodyBefore === undefined) {
+        return [`Added ${name}`]
+      }
+
+      return [
+        ...(withoutTaskMarks(bodyBefore) === withoutTaskMarks(body) ? [] : [`Edited ${name}`]),
+        ...describeTicks(bodyBefore, body),
+      ]
+    }),
+  ]
+}
+
+const describeChanges = (before, now) => [
+  ...(before.title === now.title ? [] : [`Renamed from: ${before.title}`]),
+  ...(before.isArchived === now.isArchived ? [] : [now.isArchived ? 'Archived' : 'Restored']),
+  ...describeSectionChanges(before.sections, now.sections),
+]
+
+const lastEditedAt = path => describeMoment(statSync(path).mtime).createdAt
+
+export const recordChanges = document => {
+  const { path, title, isArchived, sections, fields } = document
+  const logFile = logFileOf(document)
+  const log = readLog(logFile)
+  const seen = { title, isArchived, sections: sections.map(({ name, body }) => ({ name, body })) }
+  const changes = log === undefined ? ['Saved'] : describeChanges(log.seen, seen)
+
+  if (changes.length === 0) {
+    return log.entries
+  }
+
+  const at = log === undefined && fields.created !== undefined ? fields.created : lastEditedAt(path)
+  const entries = [...(log?.entries ?? []), { at, changes }]
+  writeLog(logFile, { seen, entries })
+
+  return entries
+}

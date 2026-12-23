@@ -68,6 +68,7 @@ const DocumentRow = ({ document, index }: { document: DocumentSummary; index: In
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2 @[14rem]:col-start-2 @lg:col-start-3">
+          {document.isArchived ? <Badge variant="outline">Archived</Badge> : null}
           {showProgress ? (
             isAllDone(progress) ? (
               <Badge variant="secondary" className="bg-ds-green-100 text-ds-green-900">
@@ -130,6 +131,7 @@ type IndexPageProps = { index: IndexData; selection: Selection; now: Date }
 export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const [search, setSearch] = useState('')
   const [hideAllDone, setHideAllDone] = useState(false)
+  const [showArchived, setShowArchived] = useState(false)
   const [areFiltersOpen, setAreFiltersOpen] = useState(false)
   const closeFilters = () => setAreFiltersOpen(false)
 
@@ -137,8 +139,12 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const { project } = selection
   const isOfKind = (document: DocumentSummary) => kind === undefined || document.kind === kind
   const isOfProject = (document: DocumentSummary) => project === undefined || document.project === project
-  const ofProject = index.documents.filter(isOfProject)
-  const ofKind = index.documents.filter(isOfKind)
+  const documents = index.documents.filter(document => showArchived || !document.isArchived)
+  const archivedCount = index.documents.filter(
+    document => document.isArchived && isOfKind(document) && isOfProject(document),
+  ).length
+  const ofProject = documents.filter(isOfProject)
+  const ofKind = documents.filter(isOfKind)
   const shown = ofProject.filter(isOfKind)
   const hasAnyAllDone = shown.some(document => isAllDone(document.progress))
   const normalizedSearch = search.trim().toLowerCase()
@@ -215,7 +221,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
               {visible.length}
             </Badge>
           </h1>
-          {shown.length > 0 || search !== '' ? (
+          {shown.length > 0 || search !== '' || archivedCount > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-0 flex-1 basis-56">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -248,9 +254,25 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   {hideAllDone ? 'Show all done' : 'Hide all done'}
                 </Button>
               ) : null}
+              {archivedCount > 0 ? (
+                <Button
+                  type="button"
+                  variant={showArchived ? 'secondary' : 'outline'}
+                  size="sm"
+                  onClick={() => setShowArchived(was => !was)}
+                >
+                  {showArchived ? 'Hide archived' : `Show archived (${archivedCount})`}
+                </Button>
+              ) : null}
             </div>
           ) : null}
-          {shown.length === 0 ? (
+          {shown.length === 0 && archivedCount > 0 ? (
+            <Card>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">Everything here is archived.</p>
+              </CardContent>
+            </Card>
+          ) : shown.length === 0 ? (
             <EmptyState index={index} selection={{ kind, project }} />
           ) : visible.length === 0 ? (
             <Card>

@@ -1,7 +1,9 @@
+import { recordChanges } from './changes.mjs'
 import {
   NOTHING_TO_RECORD,
   allKinds,
   documentProgress,
+  isActive,
   listDocuments,
   listSavedImages,
   progressOf,
@@ -37,6 +39,7 @@ export const describeIndex = () => {
         project: document.project,
         id: document.id,
         title: document.title,
+        isArchived: document.isArchived,
         branch: document.fields.branch === 'none' ? undefined : document.fields.branch,
         progress: documentProgress(document, kinds),
       })),
@@ -127,7 +130,7 @@ const describeSectionImages = (document, body) => {
 
 const findBacklinks = ({ kind, project, id }, kinds) => {
   const backlinks = listDocuments({ project })
-    .filter(other => other.replacedBy === undefined && !(other.kind === kind && other.id === id))
+    .filter(other => isActive(other) && !(other.kind === kind && other.id === id))
     .filter(other =>
       other.sections.some(section =>
         Array.from(stripCodeAndBackticks(section.body).matchAll(REFERENCE_PATTERN)).some(
@@ -171,7 +174,7 @@ const describeVersions = ({ kind, project, id }) => {
 }
 
 export const describeDocument = document => {
-  const { kind, project, id, path, title, fields, sections } = document
+  const { kind, project, id, path, title, fields, isArchived, sections } = document
   const kinds = allKinds()
   const details = kinds[kind]
   const layoutOf = sectionName => details.sections?.find(sectionLayout => sectionLayout.name === sectionName)
@@ -183,6 +186,8 @@ export const describeDocument = document => {
     path,
     title,
     fields,
+    isArchived,
+    changeLog: recordChanges(document),
     ...describeVersions(document),
     kindInfo: describeKind(details),
     copyAll: [`# ${title}`, ...sections.map(section => `## ${section.name}\n\n${section.body}`)].join('\n\n'),

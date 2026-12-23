@@ -390,7 +390,7 @@ test('save names each folder after the kind in words', () => {
   save('ticket', VALID_TICKET)
   save('plan', VALID_PLAN)
 
-  assert.deepEqual(readdirSync(sandbox.storeDir).sort(), ['Plans', 'Tickets', 'Work Logs'])
+  assert.deepEqual(readdirSync(sandbox.storeDir).filter(name => !name.startsWith('.')).sort(), ['Plans', 'Tickets', 'Work Logs'])
 })
 
 test('save keeps using a folder an earlier version made for the kind', () => {
@@ -777,7 +777,7 @@ test('list refuses a day that is not written YYYY-MM-DD, and an option it does n
     assert.equal(refused.status, 2, listArguments.join(' '))
     assert.match(
       refused.stderr,
-      /^list takes a kind, --all for every project, --history for the documents a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
+      /^list takes a kind, --all for every project, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
     )
   }
 })
@@ -2735,4 +2735,205 @@ test('the handoff, plan, log and pickup skills say to tick each item as soon as 
   assert.equal(sectionOf('log'), sectionOf('plan'))
   assert.match(sectionOf('plan'), /before you start the next one/)
   assert.match(skillText('pickup'), /before you start the next item, commit, or tell the user it is done/)
+})
+
+const archiveUrl = (baseUrl, kind, id) => `${baseUrl}/api/doc/${kind}/acme-api/${id}/archived`
+
+const setArchived = (url, isArchived, { origin = new URL(url).origin, body } = {}) =>
+  fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: body ?? JSON.stringify({ isArchived }),
+  })
+
+test('archiving in the browser marks the file and changes nothing else, and restoring undoes it', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const before = readFileSync(planFile, 'utf8')
+  const baseUrl = await startServer(t)
+  const isArchivedInIndex = async () => (await fetchJson(`${baseUrl}/api/index`)).body.documents[0].isArchived
+
+  const archived = await setArchived(archiveUrl(baseUrl, 'plan', planId), true)
+
+  assert.equal(archived.status, 200)
+  assert.equal((await archived.json()).isArchived, true)
+  assert.match(readFileSync(planFile, 'utf8'), /^archived: \d{4}-\d{2}-\d{2}T\S+$/m)
+  assert.equal(readFileSync(planFile, 'utf8').replace(/^archived: .*\n/m, ''), before)
+  assert.equal(await isArchivedInIndex(), true)
+
+  const archivedFile = readFileSync(planFile, 'utf8')
+  assert.equal((await setArchived(archiveUrl(baseUrl, 'plan', planId), true)).status, 200)
+  assert.equal(readFileSync(planFile, 'utf8'), archivedFile, 'archiving twice keeps the first time')
+
+  const restored = await setArchived(archiveUrl(baseUrl, 'plan', planId), false)
+
+  assert.equal((await restored.json()).isArchived, false)
+  assert.equal(readFileSync(planFile, 'utf8'), before)
+  assert.equal(await isArchivedInIndex(), false)
+})
+
+test('a file with no front matter can be archived and restored', async t => {
+  const id = '2020-03-05-101500-by-hand'
+  const text = '# By hand\n\n## Goal\n\nFinish.\n\n---\n\nMore.\n'
+  mkdirSync(join(sandbox.handoffsDir, 'acme-api'), { recursive: true })
+  writeFileSync(handoffFileOf(id), text)
+  const baseUrl = await startServer(t)
+
+  const archived = await (await setArchived(archiveUrl(baseUrl, 'handoff', id), true)).json()
+  assert.equal(archived.isArchived, true)
+  assert.equal(archived.title, 'By hand')
+
+  await setArchived(archiveUrl(baseUrl, 'handoff', id), false)
+  assert.equal(readFileSync(handoffFileOf(id), 'utf8'), text)
+})
+
+test('archiving is refused from another site, with a wrong answer, or for a document that is not there', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const before = readFileSync(planFile, 'utf8')
+  const baseUrl = await startServer(t)
+  const url = archiveUrl(baseUrl, 'plan', planId)
+
+  assert.equal((await setArchived(url, true, { origin: 'http://evil.example' })).status, 403)
+  assert.equal((await setArchived(url, true, { body: '{"isArchived":"yes"}' })).status, 400)
+  assert.equal((await setArchived(url, true, { body: '{"isDone":true}' })).status, 400)
+  assert.equal((await setArchived(archiveUrl(baseUrl, 'plan', '2020-01-01-000000-missing'), true)).status, 404)
+  assert.equal(readFileSync(planFile, 'utf8'), before)
+})
+
+test('an archived document leaves list and is never picked by show, and its id still loads it', async t => {
+  saveHandoff('acme-api', EARLIER_HANDOFF_ID, 'Login work')
+  saveHandoff('acme-api', LATER_HANDOFF_ID, 'Login work, day two', EARLIER_HANDOFF_ID)
+  saveHandoff('acme-api', '2020-03-04-090000-billing-work', 'Billing work')
+  const baseUrl = await startServer(t)
+
+  await setArchived(archiveUrl(baseUrl, 'handoff', LATER_HANDOFF_ID), true)
+  const current = runWorkdesk(['list', 'handoff'])
+  const history = runWorkdesk(['list', 'handoff', '--history'])
+  const named = runWorkdesk(['show', 'handoff', LATER_HANDOFF_ID])
+
+  assert.match(current.stdout, /^handoff {2}\S+ {2}Billing work\n$/, 'the version it replaced stays hidden')
+  assert.match(history.stdout, /^handoff {2}\S+ {2}Login work, day two {2}\(archived\)$/m)
+  assert.match(runWorkdesk(['show', 'handoff']).stdout, /^title: "Billing work"$/m)
+  assert.match(named.stdout, /^File: .*\nArchived: \d{4}-\d{2}-\d{2}T\S+\n/)
+
+  await setArchived(archiveUrl(baseUrl, 'handoff', '2020-03-04-090000-billing-work'), true)
+  const noneLeft = runWorkdesk(['show', 'handoff'])
+
+  assert.equal(noneLeft.status, 1)
+  assert.match(noneLeft.stderr, /^Every handoff of acme-api is archived\./)
+})
+
+test('the pickup and build skills ask before they work from an archived document', () => {
+  for (const skillFile of [PICKUP_SKILL_FILE, join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md')]) {
+    assert.match(readFileSync(skillFile, 'utf8'), /line `Archived:`[^\n]*ask/)
+  }
+})
+
+const changesOf = async (baseUrl, kind, id) => {
+  const { body } = await fetchJson(`${baseUrl}/api/doc/${kind}/acme-api/${id}`)
+
+  return body.changeLog.map(entry => entry.changes)
+}
+
+test('the change log of a document of any kind starts when it was saved', async t => {
+  save('plan', VALID_PLAN)
+  save('ticket', VALID_TICKET)
+  const baseUrl = await startServer(t)
+
+  for (const kind of ['plan', 'ticket']) {
+    const { body } = await fetchJson(`${baseUrl}/api/doc/${kind}/acme-api/${savedIdsOf(kind)[0]}`)
+    assert.deepEqual(body.changeLog, [{ at: body.fields.created, changes: ['Saved'] }])
+  }
+})
+
+test('the change log records ticks, edits, archiving and restoring, oldest first, and nothing twice', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const baseUrl = await startServer(t)
+
+  const ticked = await (await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 0), true)).json()
+  await setArchived(archiveUrl(baseUrl, 'plan', planId), true)
+  await setArchived(archiveUrl(baseUrl, 'plan', planId), false)
+  writeFileSync(
+    planFile,
+    readFileSync(planFile, 'utf8')
+      .replace('- [x] Add', '- [ ] Add')
+      .replace('- [ ] Remove', '- [x] Remove')
+      .replace('Move the check behind', 'Put the check behind'),
+  )
+  await changesOf(baseUrl, 'plan', planId)
+
+  assert.match(ticked.changeLog[1].at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}$/)
+  assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [
+    ['Saved'],
+    ['Ticked: Add the middleware. Done when npm test passes. About 30 minutes.'],
+    ['Archived'],
+    ['Restored'],
+    [
+      'Edited Approach',
+      'Unticked: Add the middleware. Done when npm test passes. About 30 minutes.',
+      'Ticked: Remove the old check. About 10 minutes.',
+    ],
+  ])
+})
+
+test('an edit made before a tick is its own entry in the change log', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const baseUrl = await startServer(t)
+  writeFileSync(planFile, readFileSync(planFile, 'utf8').replace('Move the check behind', 'Put the check behind'))
+
+  await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 1), true)
+
+  assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [
+    ['Saved'],
+    ['Edited Approach'],
+    ['Ticked: Remove the old check. About 10 minutes.'],
+  ])
+})
+
+test('list notices an edit, so the change log is kept with the web app closed', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const original = readFileSync(planFile, 'utf8')
+
+  writeFileSync(planFile, original.replace('- [ ] Add', '- [x] Add'))
+  runWorkdesk(['list'])
+  writeFileSync(planFile, original)
+  runWorkdesk(['list'])
+  const baseUrl = await startServer(t)
+
+  assert.deepEqual((await changesOf(baseUrl, 'plan', planId)).map(([change]) => change.split(':')[0]), ['Saved', 'Ticked', 'Unticked'])
+})
+
+test('two items with the same words are told apart in the change log', async t => {
+  save('plan', VALID_PLAN.replace('- [ ] Remove the old check. About 10 minutes.', '- [x] Run it.\n- [ ] Run it.'))
+  const [planId] = savedIdsOf('plan')
+  const baseUrl = await startServer(t)
+
+  await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 2), true)
+
+  assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [['Saved'], ['Ticked: Run it.']])
+})
+
+test('a change log that is damaged or cannot be written never stops a document from being listed or read', async t => {
+  save('plan', VALID_PLAN)
+  const [planId] = savedIdsOf('plan')
+  const logFile = join(sandbox.storeDir, '.changes', 'plan', 'acme-api', `${planId}.json`)
+  const baseUrl = await startServer(t)
+
+  writeFileSync(logFile, '{"entries":')
+  assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [['Saved']])
+
+  rmSync(join(sandbox.storeDir, '.changes'), { recursive: true })
+  writeFileSync(join(sandbox.storeDir, '.changes'), 'in the way')
+  assert.equal(runWorkdesk(['list', 'plan']).status, 0)
+  assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [['Saved']])
+  assert.equal(save('plan', VALID_PLAN).status, 0)
 })

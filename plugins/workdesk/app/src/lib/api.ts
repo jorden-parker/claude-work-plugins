@@ -43,6 +43,7 @@ export type DocumentSummary = {
   id: string
   title: string
   branch?: string
+  isArchived?: boolean
   progress?: Progress
 }
 
@@ -66,6 +67,8 @@ export type Section = {
 
 export type VersionSummary = { id: string; title: string }
 
+export type ChangeLogEntry = { at: string; changes: string[] }
+
 export type DocumentData = {
   kind: string
   project: string
@@ -73,6 +76,8 @@ export type DocumentData = {
   path: string
   title: string
   fields: Record<string, string>
+  isArchived?: boolean
+  changeLog?: ChangeLogEntry[]
   earlierVersions?: VersionSummary[]
   replacedBy?: VersionSummary
   backlinks?: BacklinkSummary[]
@@ -113,16 +118,27 @@ export const useDocument = (identity?: DocumentIdentity) =>
 
 export const fetchDocumentAhead = (identity: DocumentIdentity) => fetchAhead(documentDataAddress(identity))
 
-export const saveTick = async (document: DocumentData, sectionNumber: number, taskNumber: number, isDone: boolean) => {
+const saveChange = async (document: DocumentData, part: string, change: Record<string, boolean>) => {
   const saved = await readJson<DocumentData>(
-    await fetch(`${documentDataAddress(document)}/sections/${sectionNumber}/tasks/${taskNumber}`, {
+    await fetch(`${documentDataAddress(document)}/${part}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ isDone }),
+      body: JSON.stringify(change),
     }),
   )
 
   await mutate(documentDataAddress(saved), saved, { revalidate: false })
+
+  return saved
+}
+
+export const saveTick = (document: DocumentData, sectionNumber: number, taskNumber: number, isDone: boolean) =>
+  saveChange(document, `sections/${sectionNumber}/tasks/${taskNumber}`, { isDone })
+
+export const saveArchived = async (document: DocumentData, isArchived: boolean) => {
+  const saved = await saveChange(document, 'archived', { isArchived })
+
+  fetchIndexAhead()
 
   return saved
 }

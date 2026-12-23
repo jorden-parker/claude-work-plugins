@@ -289,10 +289,12 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 http://127.0.0.1:4747/
 ```
 
-- **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind and by project, narrow it with the quick filter, and see checklist progress on each row. A document that a newer one replaced is left out.
+- **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind and by project, narrow it with the quick filter, and see checklist progress on each row. A document that a newer one replaced is left out, and so is an archived one until you press **Show archived**.
 - **Every width works**, from a phone to a wide screen. Titles, projects, branches and everything in the sidebars wrap instead of being cut short, and a sidebar taller than the window scrolls by itself. On a narrow screen the list's filters open from a **Filters** button, and a document's outline sits above its sections.
 - **A document page** shows the title, when it was saved, the branch and commit, the file, and each section in a constrained reading column beside a section outline rail. Sections set to `None.` are collapsed and quiet. When the document replaced earlier ones, it lists them under Earlier versions, and an earlier version links to the newer one. Inline `#kind:id` references render as rich links to those saved documents, with backlinks shown where other documents link here. Every section and fenced code block has a Copy button that copies it as written, and `Copy all` copies the whole document.
 - **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section highlights the next unticked item ("Next up"), has a toggle to hide completed items, shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. Indented `- [ ]` subtasks under an item are boxes too, and count towards the progress. When a tick cannot be saved, the box goes back and the page says why.
+- **Archive** puts a document away without deleting it. The button is at the top of every document's page, and becomes **Restore** once the document is archived. See [Archiving a document](#archiving-a-document).
+- **The change log** in the sidebar of every document's page lists what changed and when, newest first. See [The change log](#the-change-log).
 - **Text size** is set with the A↓ and A↑ buttons at the top right, from 80% to 200% in steps of 10%. The page remembers it for the next visit, and the reset button puts it back to 100%.
 - **A page with fields**, such as a ticket draft, is laid out like a Shortcut story: the description, tasks and links on the left, the other fields in a panel on the right. Every field that is set has its own Copy button. The description copies as markdown, ready to paste. Tasks, labels, owners and links copy as plain lines, one on each line, without list marks.
 
@@ -302,11 +304,30 @@ A document's page is at `/doc?kind=<kind>&project=<project>&id=<id>`. The shorte
 
 It is built with [Next.js](https://nextjs.org), [shadcn/ui](https://ui.shadcn.com) components and Vercel's [Geist](https://vercel.com/geist) colours and fonts. The fonts ship with the plugin, so nothing is loaded from the internet.
 
-It is local and changes only checkboxes:
+It is local, and changes only checkboxes and whether a document is archived:
 
 - It listens on `127.0.0.1` only and refuses requests addressed to any other host name.
-- It answers `GET` everywhere, and `PUT` only at a checkbox's address. A tick must be JSON sent from the Workdesk page itself (its `Origin` header must be the app's own address), so another website open in the browser cannot change a file. A tick changes the one `[ ]` or `[x]` mark and nothing else in the file.
+- It answers `GET` everywhere, and `PUT` only at the address of a checkbox or of a document's archived mark. A change must be JSON sent from the Workdesk page itself (its `Origin` header must be the app's own address), so another website open in the browser cannot change a file. A tick changes the one `[ ]` or `[x]` mark and nothing else in the file. Archiving adds one `archived:` line to the front matter, and restoring removes it.
 - Its security policy lets a page run only the app's own script files and the scripts built into that page, each named by its hash, and document text is drawn as text, never as markup.
+
+### Archiving a document
+
+Press **Archive** on a document's page when you no longer want it among the active ones, such as a plan you dropped. It works for every kind.
+
+- The file stays where it is, with its screenshots, links and earlier versions. Only an `archived: <time>` line is added to its front matter.
+- It leaves the web app's list, `workdesk list`, the picker and the `#` typeahead. `/workdesk:pickup` and `/workdesk:build` never choose it by themselves.
+- To see archived documents, press **Show archived** above the list, or run `workdesk list --history`.
+- `#<kind>:<id>` and `/workdesk:pickup <kind> <id>` still load it when you give its id. Claude says that it is archived, and asks before it works from it.
+- **Restore** on its page makes it active again.
+
+### The change log
+
+Every document of every kind has one. It records when the document was saved, each item that was ticked or unticked, each section that was edited, and when it was archived, restored or renamed.
+
+- It names what changed. It does not keep the earlier text, so it cannot undo an edit.
+- An edit made outside the web app is noticed the next time the page is opened or `workdesk list` runs, which also happens when a session that works from a checklist stops. Several edits made before then are one entry, at the time of the last one.
+- For a document saved before version 1.12.0 the log starts with its saved time. Changes made before the log first saw it are not in it.
+- When the log cannot be written, the document is still listed and shown.
 
 After the plugin updates, `workdesk` replaces a web app left running by the older version.
 
@@ -316,15 +337,17 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 ~/Documents/Workdesk/<Folder>/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
 ~/Documents/Workdesk/<Folder>/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>/<picture>.png
 ~/Documents/Workdesk/<Folder>/layout.json
+~/Documents/Workdesk/.changes/<kind>/<project>/<id>.json
 ```
 
 - `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals` or `Progress Reports`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
 - `<project>` is the name of the repository's main folder. A worktree files under its repository, and a bare repository kept in a hidden folder, such as `~/src/acme-api/.bare`, files under the folder that holds it. Outside a repository it is the name of the current folder.
-- `save` adds front matter to each file: the title, project, branch, commit, time and folder, and `replaces` with the id of the earlier document when it was saved with `--replaces`.
+- `save` adds front matter to each file: the title, project, branch, commit, time and folder, and `replaces` with the id of the earlier document when it was saved with `--replaces`. Archiving adds `archived` with the time.
+- `.changes` holds the change log of each document, with a copy of its text as it was last seen, to compare with the next time.
 - The folder is outside `~/.claude`, so resetting Claude Code keeps every document.
 - Documents are never written inside a repository.
 - A document with screenshots has a folder of the same name beside it that holds them. The document names each one by a path relative to its own file, so other markdown viewers show them too.
-- To delete a document, delete its file, and its folder of screenshots when it has one.
+- To delete a document, delete its file, its folder of screenshots when it has one, and its file in `.changes`, which holds a copy of its text.
 - Day records, goals and progress reports are filed under the project the command was run from, and are found from every project.
 - Versions before 0.4.0 saved into `~/.claude/workdesk/<kind>` and `~/.claude/handoffs`. Move those folders into `~/Documents/Workdesk`, naming them as above, to keep seeing them.
 
@@ -381,8 +404,8 @@ workdesk help
 - `save` and `check` open the document's page when they succeed. When the page cannot be opened they still succeed, and say `Not opened in the app:` and why. `--no-open` leaves the app alone.
 - `save` and `check` copy each image file a document names into the document's own folder, and change its path to the copy. An image already in that folder is left as it is. `save` looks for a relative path in the project's folder of saved documents, then in the current folder. `check` looks beside the file.
 - `save --replaces <id>` saves the document in place of an earlier one of the same kind and project. `<id>` is the earlier file's name without `.md`, or the file itself. The earlier file is not changed. It is refused, and nothing is saved, when no such document exists. This works for every kind. To undo it, delete the `replaces` line from the new file's front matter.
-- `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
-- `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file. An `Image: <path>` line follows for each screenshot in the document.
+- `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. An archived document is left out in the same way, and its line ends with `(archived)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
+- `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file, and for an archived one an `Archived: <time>` line does. With no id it never picks an archived document. An `Image: <path>` line follows for each screenshot in the document.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version. A Claude Code session that is already open keeps the old version until you restart it. `update` does not touch the copy that loco keeps: when `loco` is on your PATH it prints the installer's line, which updates both.
 - `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.

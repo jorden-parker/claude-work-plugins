@@ -117,3 +117,35 @@ test('no title, project or filter in the list is cut short', () => {
 
   expect(container.querySelectorAll('.truncate')).toHaveLength(0)
 })
+
+test('an archived document is left out of the list and its counts until it is asked for', async () => {
+  const [plan, handoff] = index.documents
+  render(<IndexPage index={{ ...index, documents: [plan, { ...handoff, isArchived: true }] }} selection={{}} now={now} />)
+
+  expect(screen.queryByText('Old billing work')).toBeNull()
+  expect(screen.getByRole('link', { name: /All kinds\s*1/ })).toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Show archived (1)' }))
+  expect(screen.getByText('Old billing work')).toBeInTheDocument()
+  expect(screen.getByText('Archived')).toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Hide archived' }))
+  expect(screen.queryByText('Old billing work')).toBeNull()
+})
+
+test('a list whose documents are all archived says so and can show them', async () => {
+  const documents = index.documents.map(document => ({ ...document, isArchived: true }))
+  render(<IndexPage index={{ ...index, documents }} selection={{ kind: 'plan' }} now={now} />)
+
+  expect(screen.getByText('Everything here is archived.')).toBeInTheDocument()
+  expect(screen.queryByText(/saved yet/)).toBeNull()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Show archived (1)' }))
+  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+})
+
+test('with nothing archived there is no button to show it', () => {
+  render(<IndexPage index={index} selection={{}} now={now} />)
+
+  expect(screen.queryByRole('button', { name: /archived/ })).toBeNull()
+})
