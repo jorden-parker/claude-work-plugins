@@ -1,5 +1,5 @@
 2:"$Sreact.fragment"
-3:"/_next/static/chunks/35z5ehj-0n4vb.js"
+3:"/_next/static/chunks/235c8valpg6b_.js"
 4:"/_next/static/chunks/1_2007s2zv7c4.js"
 5:I[39756,["$3","$4"],"default"]
 6:I[37457,["$3","$4"],"default"]

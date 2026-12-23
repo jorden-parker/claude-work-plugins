@@ -10,7 +10,7 @@ export const PalGaze = () => {
     const lookAt = ({ clientX, clientY }: PointerEvent) => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const watching = [...document.querySelectorAll<SVGElement>('[data-gaze]')].map(pal => ({ pal, box: pal.getBoundingClientRect() }))
+        const watching = [...document.querySelectorAll<SVGElement>('[data-gaze], .pal-perch:hover .pal')].map(pal => ({ pal, box: pal.getBoundingClientRect() }))
         for (const { pal, box } of watching) {
           const x = clientX - (box.left + box.width / 2)
           const y = clientY - (box.top + box.height / 2)

@@ -380,6 +380,79 @@
   border-radius: 1px;
   animation: paper-fall 2.4s cubic-bezier(0.3, 0.2, 0.6, 1) var(--fall-delay) both;
 }
+@utility row-glide {
+  position: relative;
+  isolation: isolate;
+  --row-tone: var(--ds-gray-600);
+  & > li {
+    --row-tone: var(--ds-gray-600);
+  }
+  & > li[data-tone="amber"],
+  &:has(> li[data-tone="amber"]:is(:hover, :has(:focus-visible))) {
+    --row-tone: var(--ds-amber-700);
+  }
+  & > li[data-tone="blue"],
+  &:has(> li[data-tone="blue"]:is(:hover, :has(:focus-visible))) {
+    --row-tone: var(--ds-blue-700);
+  }
+  & > li[data-tone="violet"],
+  &:has(> li[data-tone="violet"]:is(:hover, :has(:focus-visible))) {
+    --row-tone: var(--ds-purple-700);
+  }
+  & > li[data-tone="red"],
+  &:has(> li[data-tone="red"]:is(:hover, :has(:focus-visible))) {
+    --row-tone: var(--ds-red-700);
+  }
+  @supports not (anchor-name: --row) {
+    & > li:is(:hover, :has(:focus-visible)) {
+      background: color-mix(in oklab, var(--row-tone) 14%, transparent);
+    }
+  }
+  @supports (anchor-name: --row) {
+    & > li:is(:hover, :has(:focus-visible)) {
+      anchor-name: --row;
+    }
+    &:has(> li:is(:hover, :has(:focus-visible)))::before {
+      content: "";
+      position: absolute;
+      position-anchor: --row;
+      z-index: -1;
+      inset-inline: 0;
+      top: anchor(top);
+      height: anchor-size(height);
+      background: color-mix(in oklab, var(--row-tone) 14%, transparent);
+      transition:
+        top 260ms cubic-bezier(0.22, 1, 0.36, 1),
+        height 260ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 260ms ease-out,
+        opacity 160ms ease-out;
+      @starting-style {
+        opacity: 0;
+      }
+    }
+  }
+}
+@utility row-checkbox {
+  li:is(:hover, :has(:focus-visible)) > &[data-state="unchecked"] {
+    border-color: var(--row-tone);
+    background: color-mix(in oklab, var(--row-tone) 18%, var(--card));
+  }
+  &[data-state="unchecked"]::before {
+    content: "";
+    width: 0.3rem;
+    height: 0.55rem;
+    margin-top: -0.125rem;
+    border: solid var(--row-tone);
+    border-width: 0 2px 2px 0;
+    rotate: 45deg;
+    scale: 0;
+    opacity: 0.7;
+    transition: scale 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  &[data-state="unchecked"]:hover::before {
+    scale: 1;
+  }
+}
 @utility dog-ear {
   position: relative;
   &::after {

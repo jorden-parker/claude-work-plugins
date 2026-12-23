@@ -67,19 +67,19 @@ const DocumentRow = ({ document, index, isTicked, onTick }: DocumentRowProps) =>
   const showProgress = progress !== undefined && progress.total > 0
 
   return (
-    <li className={cn('flex items-start transition-colors', isTicked && 'bg-accent/50')}>
+    <li data-tone={kindInfo?.tone} className={cn('pal-perch flex items-start transition-colors', isTicked && 'bg-accent/50')}>
       <Checkbox
         aria-label={`Select ${document.title}`}
         checked={isTicked}
         onCheckedChange={isChecked => onTick(isChecked === true)}
-        className="mt-6 ml-4"
+        className="row-checkbox mt-6 ml-4 after:-inset-x-4 after:-inset-y-6"
       />
       <Link
         href={address}
         transitionTypes={NAV_FORWARD}
         onPointerEnter={() => fetchDocumentAhead(document)}
         onFocus={() => fetchDocumentAhead(document)}
-        className="pal-perch grid min-w-0 flex-1 grid-cols-1 items-center gap-x-4 gap-y-2 py-3 pr-4 pl-3 transition-colors hover:bg-accent/60 active:bg-accent @[14rem]:grid-cols-[2.25rem_minmax(0,1fr)] @lg:grid-cols-[2.25rem_minmax(0,1fr)_auto]"
+        className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-4 gap-y-2 py-3 pr-4 pl-3 @[14rem]:grid-cols-[2.25rem_minmax(0,1fr)] @lg:grid-cols-[2.25rem_minmax(0,1fr)_auto]"
       >
         <ViewTransition name={palTransitionName(address)} share="pal-move" default="none">
           <span className="justify-self-center">
@@ -384,7 +384,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                     <h2 className="text-sm font-medium">{describeDay(day, now)}</h2>
                   </CardTitle>
                 </CardHeader>
-                <ul className="@container divide-y">
+                <ul className="row-glide @container divide-y">
                   {visible
                     .filter(document => describeSavedAt(document.id).day === day)
                     .map(document => (
