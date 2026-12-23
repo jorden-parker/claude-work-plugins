@@ -75,7 +75,7 @@ Where the repository and the document disagree, the repository is right.
 Before changing anything, tell the user in a few lines:
 
 - the title, and the goal or what the document is for
-- for a handoff, a plan or a work log: the current state as you just confirmed it, the first item still unticked, and every difference you found between the document and the repository
+- for a handoff, a plan or a work log: the current state as you just confirmed it, the first unticked item that can start, and every difference you found between the document and the repository
 - for a plan: that typing `/workdesk:build <id>` carries it out
 - the open questions it lists
 
@@ -87,7 +87,7 @@ Before changing anything, tell the user in a few lines:
    - Do another item first only when the user asks for it. Tick the item that names the plan when every step of the plan is ticked.
    - The same holds for a plan the user loaded with `/workdesk:pickup plan`. Do a step of it here only when the user says to do it in this session.
 3. When the user's extra instructions say which items to do, such as `only step 3` or `the first two steps`, do those and no others. Then stop, and tell the user what is now ticked and which item comes next.
-4. With no such instruction, start on the first unticked item, and only that item. Go on to the next when it is finished and checked.
+4. With no such instruction, start on the first unticked item that can start, and only that item. An item with a `Depends on:` line can start once every item it names is ticked. Go on to the next when it is finished and checked.
 5. When an item is finished and checked, tick it in the file of the document it belongs to: change its `- [ ]` to `- [x]`. Do it at once, before you start the next item, commit, or tell the user it is done. This holds for work the user asks for in their own words too, when it finishes an item. Your own task list in the session is not the document. With the tick, correct what the document says about where the work stands. When the item changed what a person sees, add a picture of the result. Step 5 says how to do both.
 6. For any other kind, do what the user's extra instructions ask. With none, say that it is loaded and stop.
 7. Follow a handoff's `## User instructions and constraints` as if the user had just said them.

@@ -211,17 +211,36 @@ test('clicking a link inside a checklist item does not toggle the checkbox', asy
   expect(onTick).toHaveBeenCalledWith(0, true)
 })
 
-test('highlightFirstUnticked marks only the first unticked top-level task', () => {
+test('highlightNextStep marks only the first unticked top-level task', () => {
   const { container } = render(
     <Markdown
       text={'- [x] Done\n  - [ ] Nested under done\n- [ ] Next top\n- [ ] Later top'}
-      highlightFirstUnticked
+      highlightNextStep
     />,
   )
 
   const highlighted = container.querySelectorAll('[data-next-up="true"]')
   expect(highlighted).toHaveLength(1)
   expect(highlighted[0]).toHaveTextContent('Next top')
+})
+
+test('the next step to do is the first one whose needed steps are all ticked', () => {
+  const nextUpOf = (text: string) => {
+    const { container, unmount } = render(
+      <Markdown text={text} highlightNextStep stepDependencies={{ 1: [3] }} />,
+    )
+    const highlighted = [...container.querySelectorAll('[data-next-up="true"]')].map(item => item.textContent)
+    unmount()
+
+    return highlighted
+  }
+
+  expect(nextUpOf('- [ ] 1. Deploy\n- [ ] 2. Test\n  - [x] Subtask\n- [ ] 3. Get the key')).toEqual([
+    expect.stringContaining('2. Test'),
+  ])
+  expect(nextUpOf('- [ ] 1. Deploy\n- [ ] 2. Test\n  - [x] Subtask\n- [x] 3. Get the key')).toEqual([
+    expect.stringContaining('1. Deploy'),
+  ])
 })
 
 test('hideCompleted hides checked top-level tasks while keeping exact original task numbers', async () => {

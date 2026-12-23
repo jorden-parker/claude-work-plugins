@@ -54,9 +54,9 @@ const linkSavedDocuments = (pageByReference: Record<string, string>) => () => (t
 
 type TaskLineInfo = { number: number; isDone: boolean; isTopLevel: boolean }
 
-const numberTaskLines = (text: string) => {
+const numberTaskLines = (text: string, stepDependencies: Record<string, number[]>) => {
   const taskByLine = new Map<number, TaskLineInfo>()
-  let firstUntickedTopLevelLine: number | undefined
+  const steps: { lineNumber: number; isDone: boolean }[] = []
   let isInCodeFence = false
 
   text.split('\n').forEach((line, index) => {
@@ -69,14 +69,19 @@ const numberTaskLines = (text: string) => {
         const isDone = doneMark !== ' '
         const isTopLevel = LEADING_INDENT_PATTERN.test(line)
         taskByLine.set(lineNumber, { number: taskByLine.size, isDone, isTopLevel })
-        if (isTopLevel && !isDone && firstUntickedTopLevelLine === undefined) {
-          firstUntickedTopLevelLine = lineNumber
+        if (isTopLevel) {
+          steps.push({ lineNumber, isDone })
         }
       }
     }
   })
 
-  return { taskByLine, firstUntickedTopLevelLine }
+  const nextStep = steps.find(
+    ({ isDone }, position) =>
+      !isDone && (stepDependencies[position + 1] ?? []).every(neededStep => steps[neededStep - 1]?.isDone !== false),
+  )
+
+  return { taskByLine, nextStepLine: nextStep?.lineNumber }
 }
 
 const tagNameOf = (child: ReactNode) =>
@@ -140,7 +145,8 @@ type MarkdownProps = {
   linkDetails?: Record<string, LinkDetail>
   images?: Record<string, string>
   onTick?: (taskNumber: number, isDone: boolean) => void
-  highlightFirstUnticked?: boolean
+  highlightNextStep?: boolean
+  stepDependencies?: Record<string, number[]>
   hideCompleted?: boolean
 }
 
@@ -150,11 +156,12 @@ export const Markdown = ({
   linkDetails = {},
   images = {},
   onTick,
-  highlightFirstUnticked = false,
+  highlightNextStep = false,
+  stepDependencies = {},
   hideCompleted = false,
 }: MarkdownProps) => {
   const idPrefix = useId()
-  const { taskByLine, firstUntickedTopLevelLine } = numberTaskLines(text)
+  const { taskByLine, nextStepLine } = numberTaskLines(text, stepDependencies)
 
   const pageByReference: Record<string, string> = { ...links }
   for (const [reference, detail] of Object.entries(linkDetails)) {
@@ -258,7 +265,7 @@ export const Markdown = ({
       const isNestedList = (child: ReactNode) => ['ul', 'ol'].includes(tagNameOf(child) ?? '')
       const id = `${idPrefix}-task-${task.number}`
       const labelId = `${id}-label`
-      const isNextUp = highlightFirstUnticked && lineNumber === firstUntickedTopLevelLine
+      const isNextUp = highlightNextStep && lineNumber === nextStepLine
 
       return (
         <li

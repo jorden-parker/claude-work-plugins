@@ -22,6 +22,8 @@ const CODE_FENCE_PATTERN = /^(```|~~~)/
 const PLACEHOLDER_PATTERN = /^<.*>$/
 const FIRST_NUMBERED_ITEM_PATTERN = /^1\.\s/
 const CHECKLIST_ITEM_PATTERN = /^[-*+]\s+\[[ xX]\]\s/
+const NUMBERED_STEP_PATTERN = /^[-*+]\s+\[[ xX]\]\s+(\d+)[.)]\s/
+const TASK_NUMBER_PATTERN = /^\d+[.)]\s+/
 const TOP_LEVEL_LIST_ITEM_PATTERN = /^([-*+]|\d+[.)])\s+(.*)$/
 const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
 const UNORDERED_LIST_MARKER_PATTERN = /^( *)[*+](\s+)/
@@ -39,6 +41,7 @@ const NAMED_IMAGE_PATTERNS = [
 const DEPENDS_ON_PATTERN = /\bdepends on:\**\s*([^;.]*)/i
 const NAMES_ANOTHER_DOCUMENT_PATTERN = /#[a-z]/
 const STEP_NUMBERS_PATTERN = /\bsteps?\s+\d+(?:(?:\s*(?:,|and|&|to|-|–)\s*)+\d+)*/gi
+const STEP_RANGE_PATTERN = /(\d+)\s*(?:to|-|–)\s*(\d+)/gi
 const SECTION_EMPHASES = ['lead', 'attention', 'reference']
 const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
@@ -227,27 +230,142 @@ export const parseDocument = markdown => {
   }
 }
 
-const findStepOrderProblems = ({ name, contentLines }) => {
+const stepsNamedIn = (text, stepCount) => {
+  const namedSteps = text.match(STEP_NUMBERS_PATTERN) ?? []
+  const writtenSteps = namedSteps.flatMap(steps => steps.match(/\d+/g).map(Number))
+  const ranges = namedSteps.flatMap(steps =>
+    Array.from(steps.matchAll(STEP_RANGE_PATTERN), ([, first, last]) => [Number(first), Number(last)]),
+  )
+  const stepsInRanges = Array.from({ length: stepCount }, (_, position) => position + 1).filter(step =>
+    ranges.some(([first, last]) => first <= step && step <= last),
+  )
+
+  return [...new Set([...writtenSteps, ...stepsInRanges])].sort((one, other) => one - other)
+}
+
+export const stepDependenciesOf = ({ contentLines }) => {
+  const stepCount = contentLines.filter(line => CHECKLIST_ITEM_PATTERN.test(line)).length
+  const dependencies = {}
   let stepNumber = 0
 
-  return contentLines.flatMap(line => {
+  for (const line of contentLines) {
     if (CHECKLIST_ITEM_PATTERN.test(line)) {
       stepNumber += 1
     }
-    const [, dependencies = ''] = DEPENDS_ON_PATTERN.exec(line) ?? []
+    const [, dependencyText = ''] = DEPENDS_ON_PATTERN.exec(line) ?? []
+    const neededSteps = NAMES_ANOTHER_DOCUMENT_PATTERN.test(dependencyText) ? [] : stepsNamedIn(dependencyText, stepCount)
 
-    if (stepNumber === 0 || NAMES_ANOTHER_DOCUMENT_PATTERN.test(dependencies)) {
-      return []
+    if (stepNumber > 0 && neededSteps.length > 0) {
+      dependencies[stepNumber] = [...(dependencies[stepNumber] ?? []), ...neededSteps]
     }
+  }
 
-    return (dependencies.match(STEP_NUMBERS_PATTERN) ?? [])
-      .flatMap(steps => steps.match(/\d+/g).map(Number))
-      .filter(neededStep => neededStep >= stepNumber)
-      .map(
-        neededStep =>
-          `step ${stepNumber} in ## ${name} depends on step ${neededStep}, which does not come before it: put the steps in the order to do them, and correct the step numbers`,
-      )
-  })
+  return dependencies
+}
+
+const findDependencyLoop = dependencies => {
+  const stepsWithoutLoop = new Set()
+  const findLoopFrom = (step, stepsBefore) => {
+    if (stepsBefore.includes(step)) {
+      return [...stepsBefore.slice(stepsBefore.indexOf(step)), step]
+    }
+    if (stepsWithoutLoop.has(step)) {
+      return undefined
+    }
+    for (const neededStep of dependencies[step] ?? []) {
+      const loop = findLoopFrom(neededStep, [...stepsBefore, step])
+
+      if (loop !== undefined) {
+        return loop
+      }
+    }
+    stepsWithoutLoop.add(step)
+
+    return undefined
+  }
+
+  for (const step of Object.keys(dependencies).map(Number)) {
+    const loop = findLoopFrom(step, [])
+
+    if (loop !== undefined) {
+      return loop
+    }
+  }
+
+  return undefined
+}
+
+const findDependencyProblems = section => {
+  const { name, contentLines } = section
+  const stepCount = contentLines.filter(line => CHECKLIST_ITEM_PATTERN.test(line)).length
+  const dependencies = stepDependenciesOf(section)
+  const problems = Object.entries(dependencies).flatMap(([step, neededSteps]) =>
+    neededSteps.flatMap(neededStep => {
+      if (neededStep === Number(step)) {
+        return [`step ${step} in ## ${name} depends on itself: correct its Depends on:`]
+      }
+
+      return neededStep >= 1 && neededStep <= stepCount
+        ? []
+        : [`step ${step} in ## ${name} depends on step ${neededStep}, which is not there: correct its Depends on:`]
+    }),
+  )
+  const loop = problems.length === 0 ? findDependencyLoop(dependencies) : undefined
+
+  return loop === undefined
+    ? problems
+    : [`steps in ## ${name} wait for each other, so none of them can start: ${loop.join(' needs ')}. Correct their Depends on:`]
+}
+
+const findStepNumberProblems = ({ name, contentLines }) =>
+  contentLines
+    .filter(line => CHECKLIST_ITEM_PATTERN.test(line))
+    .flatMap((line, position) => {
+      const writtenNumber = NUMBERED_STEP_PATTERN.exec(line)?.[1]
+
+      return writtenNumber === undefined || Number(writtenNumber) === position + 1
+        ? []
+        : [
+            `step ${position + 1} in ## ${name} is numbered ${writtenNumber}: number the steps 1, 2, 3 from the top, and correct each Depends on: and each step number in another section`,
+          ]
+    })
+
+const isNumberedChecklist = sectionLayout => sectionLayout?.isChecklist === true && sectionLayout.isNumbered === true
+
+const numberSteps = (layout, markdown) => {
+  const numberedNames = layout.sections.filter(isNumberedChecklist).map(section => section.name)
+  let isInNumberedChecklist = false
+  let isInCodeFence = false
+  let stepNumber = 0
+
+  return markdown
+    .split('\n')
+    .map(line => {
+      if (CODE_FENCE_PATTERN.test(line)) {
+        isInCodeFence = !isInCodeFence
+        return line
+      }
+      if (isInCodeFence) {
+        return line
+      }
+
+      const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
+
+      if (sectionName !== undefined) {
+        isInNumberedChecklist = numberedNames.includes(sectionName)
+        stepNumber = 0
+        return line
+      }
+      if (!isInNumberedChecklist || !CHECKLIST_ITEM_PATTERN.test(line)) {
+        return line
+      }
+      stepNumber += 1
+
+      return NUMBERED_STEP_PATTERN.test(line)
+        ? line
+        : line.replace(CHECKLIST_ITEM_PATTERN, checkbox => `${checkbox}${stepNumber}. `)
+    })
+    .join('\n')
 }
 
 const findSectionProblems = (section, sectionLayout) => {
@@ -272,7 +390,10 @@ const findSectionProblems = (section, sectionLayout) => {
     ...(miswrittenNothingToRecord !== undefined
       ? [`write ${NOTHING_TO_RECORD} on a line of its own in ## ${name}, found: ${miswrittenNothingToRecord}`]
       : []),
-    ...(sectionLayout?.isNumbered && !startsWithNothingToRecord && !FIRST_NUMBERED_ITEM_PATTERN.test(firstContentLine)
+    ...(sectionLayout?.isNumbered &&
+    !sectionLayout.isChecklist &&
+    !startsWithNothingToRecord &&
+    !FIRST_NUMBERED_ITEM_PATTERN.test(firstContentLine)
       ? [`## ${name} must be a numbered list starting with 1. (or ${NOTHING_TO_RECORD})`]
       : []),
     ...(sectionLayout?.isChecklist &&
@@ -280,7 +401,8 @@ const findSectionProblems = (section, sectionLayout) => {
     !(topLevelItems.length > 0 && topLevelItems.every(line => CHECKLIST_ITEM_PATTERN.test(line)))
       ? [`## ${name} must be a checklist: write each item as - [ ] (or ${NOTHING_TO_RECORD})`]
       : []),
-    ...(sectionLayout?.isChecklist ? findStepOrderProblems(section) : []),
+    ...(isNumberedChecklist(sectionLayout) ? findStepNumberProblems(section) : []),
+    ...(sectionLayout?.isChecklist ? findDependencyProblems(section) : []),
     ...(placeholder !== undefined ? [`placeholder left in ## ${name}: ${placeholder}`] : []),
     ...(sectionLayout?.allowed !== undefined &&
     placeholder === undefined &&
@@ -623,7 +745,7 @@ export const listSavedImages = (document, markdown) => {
 }
 
 export const saveDocument = (layout, markdown, replacedIdOrFile) => {
-  const body = normalizeMarkdown(markdown)
+  const body = numberSteps(layout, normalizeMarkdown(markdown))
   const parsed = parseDocument(body)
   const project = resolveProjectName()
   const kindDir = kindDirFor(layout)
@@ -738,7 +860,7 @@ const tidyFile = (layout, filePath) => {
 
     return stripBacktickedReferences(withChecklist, project)
   })
-  const normalizedBody = normalizeMarkdown(tidiedLines.join('\n'))
+  const normalizedBody = numberSteps(layout, normalizeMarkdown(tidiedLines.join('\n')))
   const leadingGap = prefix === '' ? '' : prefix.endsWith('\n') ? '\n' : '\n\n'
   const tidiedBody = `${leadingGap}${normalizedBody}`
   const isChanged = tidiedBody !== body
@@ -774,6 +896,8 @@ export const tasksOf = body => {
       : [{ text: line.slice(writtenMark.length).trim(), isDone: mark !== ' ' }]
   })
 }
+
+export const withoutTaskNumber = text => text.replace(TASK_NUMBER_PATTERN, '')
 
 export const withoutTaskMarks = body =>
   body
@@ -872,29 +996,31 @@ export const setArchived = (kind, project, id, isArchived) => {
   return readDocument(kind, project, id)
 }
 
-const readForChecking = filePath => {
+const readForChecking = (layout, filePath) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
-  const { fields, body } = splitFrontMatter(fileText)
+  const { fields, body: writtenBody } = splitFrontMatter(fileText)
+  const body = numberSteps(layout, writtenBody)
 
   return {
     fields,
     body,
-    frontMatter: fileText.slice(0, fileText.length - body.length),
+    isRenumbered: body !== writtenBody,
+    frontMatter: fileText.slice(0, fileText.length - writtenBody.length),
     images: collectImages(body, [dirname(resolve(filePath))], imagesDirOf(resolve(filePath))),
   }
 }
 
-export const bringInImages = filePath => {
-  const { frontMatter, images } = readForChecking(filePath)
+export const addImagesAndStepNumbers = (layout, filePath) => {
+  const { frontMatter, images, isRenumbered } = readForChecking(layout, filePath)
 
-  if (images.newImages.length > 0) {
+  if (images.newImages.length > 0 || isRenumbered) {
     writeImages(imagesDirOf(filePath), images.newImages)
     writeFileSync(filePath, frontMatter + images.linkFrom(basename(filePath, '.md')))
   }
 }
 
 export const findProblemsInFile = (layout, filePath) => {
-  const { fields, body, images } = readForChecking(filePath)
+  const { fields, body, images } = readForChecking(layout, filePath)
   const parsed = parseDocument(body)
   const project = fields.project ?? basename(dirname(filePath))
 

@@ -27,8 +27,9 @@
     },
     {
       "name": "Steps",
-      "guidance": "<Checklist in the order to do it: one line per step, written - [ ] step, with what done looks like and a time estimate.>",
-      "isChecklist": true
+      "guidance": "<Checklist in the order to do it: one line per step, written - [ ] 1. step, with what done looks like and a time estimate.>",
+      "isChecklist": true,
+      "isNumbered": true
     },
     {
       "name": "Risks",

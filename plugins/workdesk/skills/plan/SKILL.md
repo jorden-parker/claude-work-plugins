@@ -73,7 +73,7 @@ Every plan follows this layout. The command rejects anything else.
 
 ## Steps
 
-<Checklist in the order to do it: one line per step, written - [ ] step, with what done looks like and a time estimate.>
+<Checklist in the order to do it: one line per step, written - [ ] 1. step, with what done looks like and a time estimate.>
 
 ## Risks
 
@@ -93,12 +93,12 @@ Rules the command checks:
 - The first line is the title: `# ` and at most 100 characters that name the work, such as `# Move sign-in to the gateway`.
 - The eight sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Goal`. Use `###` for a heading inside a section.
 - No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
-- `## Steps` is a checklist: every step is written `- [ ] ` (or `- [x] ` once it is done).
+- `## Steps` is a numbered checklist: the steps are written `- [ ] 1. `, `- [ ] 2. ` and so on from the top (or `- [x] 1. ` once done). Subtasks have no number.
 - No placeholder in angle brackets is left over.
 
 ## 4. What goes in each section
 
-**Goal.** What is wanted, in the user's words where they gave them, why it matters, and what done looks like: the thing a person could check to say the work is finished.
+**Goal.** What is wanted, why it matters, and what done looks like: the thing a person could check to say the work is finished.
 
 **Background.** What exists today and each fact or constraint the plan rests on, with where it was read: the file, the command or the person. A reader should be able to check every line.
 
@@ -106,9 +106,9 @@ Rules the command checks:
 
 **Approach.** The chosen way in a few sentences. Then each alternative that was set aside, with the reason. This is what stops the next reader from reopening a settled choice.
 
-**Steps.** The work as a checklist in the order to do it, one `- [ ] ` line per step. Start the section with one line giving the total of the estimates, such as `About 3 hours in all.`, so the reader sees the size before the list.
+**Steps.** The work as a checklist in the order to do it, one numbered `- [ ] 1. ` line per step. Start the section with one line giving the total of the estimates, such as `About 3 hours in all.`, so the reader sees the size before the list.
 
-- Keep each `- [ ] ` line short and scannable, such as `- [ ] **Action** in \`path\` (about 30 minutes)`.
+- Keep each `- [ ] ` line short and scannable, such as `- [ ] 1. **Action** in \`path\` (about 30 minutes)`.
 - Each step is one change with one check, about an hour at most. Split anything larger. A step may be done by a smaller model that sees only the step, so it must be clear without the rest of the plan.
 - Time estimates use concrete units, such as "about 30 minutes" or "half a day". Never "some work" or "a while".
 - The first step can be started right away, without a question, and takes under 15 minutes.
@@ -117,7 +117,7 @@ Rules the command checks:
   - `Test:` the test to write first and what it proves, for a step that changes how code behaves.
   - `Change:` the one change: the names, the signature, an example of input and result, and what to leave alone. Describe it, and never write the code itself.
   - `Done when:` the command to run and the line to expect, or the thing to see. Every step has one.
-  - `Depends on:` which steps must come first.
+  - `Depends on:` the numbers of the steps that must be ticked before this one can start, such as `Depends on: steps 1 and 3`.
 - Leave out a detail that would only repeat the step's own line.
 - Add `Needs judgement:` and the reason to a step that a smaller model should not do: a design choice, a bug whose cause is not known, security, moving or deleting data, or a change that touches many parts at once. Decide in the plan whatever can be decided now, so that few steps need it.
 - Use the fewest steps that still do the work.
@@ -140,12 +140,12 @@ Example of the rhythm for `Scope`, `Steps` and `Risks`:
 
 ## Steps
 About 1 hour in all.
-- [ ] **Add session middleware** in `src/gateway/auth.ts` (about 15 minutes)
+- [ ] 1. **Add session middleware** in `src/gateway/auth.ts` (about 15 minutes)
   - Read: `checkSession` in `src/routes/session.ts`, which does this today
   - Test: `auth.test.ts` gets a `401` for an expired token and a `200` for a valid one
   - Change: export `requireSession(request, response, next)`; leave `/api/health` open
   - Done when: `npm test -- auth` ends with `0 failed`
-- [ ] **Remove old check** in `src/routes/session.ts` (about 45 minutes)
+- [ ] 2. **Remove old check** in `src/routes/session.ts` (about 45 minutes)
   - Depends on: step 1; done when: `rg checkSession src/` returns no matches
 
 ## Risks
@@ -158,6 +158,7 @@ About 1 hour in all.
 ## 5. How to write it
 
 - Write for a reader who saw none of this session. Use full sentences, and no names or labels coined during the session without saying what they mean.
+- **Never quote the user.** Write what they asked for, corrected or decided as a plain statement or rule, with no quotation marks around their words and no "the user said". Keep every exact value they gave, such as a path, a name, a number or a limit, and every condition and exception.
 - Record what was read or run as fact and what you expect as an expectation, and say which is which.
 - Give file paths in full from the repository root. Put file names, paths, commands and code names in backticks.
 - Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
@@ -174,7 +175,8 @@ About 1 hour in all.
 
 The checklist is worked from top to bottom, so it is written in the order to do it.
 
-- **Each step can be finished when only the steps above it are finished.** Read the list from the top once and check this for every step.
+- **A step that needs other steps says so,** in a `Depends on:` line that gives their numbers, such as `Depends on: steps 1 and 3`. It can start once those are ticked.
+- **Put a step below the steps it needs** whenever you can. It may depend on a later step when another order reads better, such as steps grouped by part of the work. Read the list from the top once, and check that every step a step needs is either above it or named in its `Depends on:`.
 - What other steps build on comes first: a fix to shared code goes above the code that uses it, and code goes above the tests of it.
 - What needs another person, such as a key, an access or an answer, is asked for early. The step that asks goes near the top. The step that uses the answer stays where the work needs it.
 - Documentation, then deploying, then telling people come last.
@@ -184,9 +186,9 @@ When you add a step that was found later, the place where it was found, and the 
 - Put it directly above the first unticked step that needs it. When no step needs it, place it by the rules above.
 - Make it a step of its own. It is a subtask only when it is part of finishing that one step.
 - Leave ticked steps where they are.
-- Then correct everything that counts steps: each `Depends on:`, each step number in another section, and the total of the estimates.
+- Then number the steps again from the top, and correct everything that names or counts them: each `Depends on:`, each step number in another section, and the total of the estimates.
 
-The command rejects a step whose `Depends on:` names itself or a step below it.
+The command rejects a step whose `Depends on:` names itself or a step that is not there, and steps that wait for each other.
 
 ### Front-end work needs a screenshot
 

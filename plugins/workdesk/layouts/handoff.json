@@ -9,7 +9,7 @@
   "sections": [
     {
       "name": "Goal",
-      "guidance": "<The user's request in their own words and what done looks like, in two or three sentences.>",
+      "guidance": "<What the user asked for and what done looks like, in two or three sentences.>",
       "emphasis": "lead"
     },
     {
@@ -22,12 +22,13 @@
     },
     {
       "name": "Next steps",
-      "guidance": "<Checklist in order, each item written - [ ] step. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>",
-      "isChecklist": true
+      "guidance": "<Checklist in order, each item written - [ ] 1. step. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>",
+      "isChecklist": true,
+      "isNumbered": true
     },
     {
       "name": "User instructions and constraints",
-      "guidance": "<Bullets: the user's corrections, preferences and standing rules that still apply to the remaining work, quoted word for word.>"
+      "guidance": "<Bullets: the user's corrections, preferences and standing rules that still apply to the remaining work, each written as a plain rule.>"
     },
     {
       "name": "Decisions and dead ends",

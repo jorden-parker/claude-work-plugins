@@ -374,7 +374,7 @@ test('save files a valid plan under the project with front matter from the repos
   )
   const planFile = readFileSync(planPath, 'utf8')
   assert.match(planFile, /^---\ntitle: "Move sign-in to the gateway"\nproject: acme-api\nbranch: main\ncommit: [0-9a-f]{7,}\ncreated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}\ncwd: .*\/acme-api\n---\n\n# Move sign-in/)
-  assert.ok(planFile.endsWith(VALID_PLAN))
+  assert.ok(planFile.endsWith(VALID_PLAN.replace('- [ ] Add', '- [ ] 1. Add').replace('- [ ] Remove', '- [ ] 2. Remove')))
 })
 
 test('save files each kind in its own folder', () => {
@@ -919,10 +919,10 @@ test('ticking a box in the browser saves it in the file, and unticking undoes it
   const lastTask = await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 3), false)
 
   assert.equal(lastTask.status, 200)
-  assert.ok(readFileSync(planFile, 'utf8').includes('- [ ] Tell the team.'))
+  assert.ok(readFileSync(planFile, 'utf8').includes('- [ ] 3. Tell the team.'))
   assert.equal((await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 2), false)).status, 200)
   assert.equal((await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 3), true)).status, 200)
-  assert.equal(readFileSync(planFile, 'utf8'), before.replace('- [X] Tell', '- [x] Tell'))
+  assert.equal(readFileSync(planFile, 'utf8'), before.replace('- [X] 3. Tell', '- [x] 3. Tell'))
 })
 
 test('ticking is refused from another site, without JSON, or for a box that is not there', async t => {
@@ -963,14 +963,14 @@ const writeSavedFile = (folder, fileName, body) => {
 test('tidy turns the numbered lists of documents saved before checklists into checklists', () => {
   const oldPlanFile = writeSavedFile('Plans', '2026-01-01-090000-old.md', OLD_PLAN)
   const brokenPlanFile = writeSavedFile('Plans', '2026-01-02-090000-broken.md', OLD_PLAN.replace('## Risks\n\nNone.\n\n', ''))
-  const tidyPlanFile = writeSavedFile('Plans', '2026-01-03-090000-tidy.md', VALID_PLAN)
+  const tidyPlanFile = writeSavedFile('Plans', '2026-01-03-090000-tidy.md', planWithSteps('- [ ] 1. Deploy'))
   const tidyPlan = readFileSync(tidyPlanFile, 'utf8')
 
   const tidied = runWorkdesk(['tidy'])
   const oldPlan = readFileSync(oldPlanFile, 'utf8')
 
   assert.equal(tidied.status, 1, 'a document still breaking its layout is reported')
-  assert.ok(oldPlan.includes('- [ ] Add the middleware.'), oldPlan)
+  assert.ok(oldPlan.includes('- [ ] 1. Add the middleware.'), oldPlan)
   assert.ok(oldPlan.includes('   1. A nested step stays as it is.'), oldPlan)
   assert.ok(oldPlan.includes('      - A bullet under a numbered step stays.'), oldPlan)
   assert.ok(oldPlan.includes('   - A bullet under a step.'), oldPlan)
@@ -978,7 +978,7 @@ test('tidy turns the numbered lists of documents saved before checklists into ch
   assert.ok(!oldPlan.includes('   - [ ] A bullet under a step.'), oldPlan)
   assert.ok(!oldPlan.includes('     - [ ] A bullet under that.'), oldPlan)
   assert.ok(oldPlan.includes('- In: the session check.'), 'bullets with no checkbox parent stay')
-  assert.ok(oldPlan.includes('- [ ] Remove the old check.'), oldPlan)
+  assert.ok(oldPlan.includes('- [ ] 2. Remove the old check.'), oldPlan)
   assert.ok(oldPlan.includes('  - [ ] Existing subtask stays.'), oldPlan)
   assert.ok(oldPlan.includes('  - [x] Done subtask stays.'), oldPlan)
   assert.ok(oldPlan.includes('```\n1. not a step\n```'), 'code is left alone')
@@ -1307,7 +1307,7 @@ test('each command has one job: plan decides, build does, handoff records, picku
   const skillText = name => readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
   const [handoffSkill, planSkill, pickupSkill, tidySkill, buildSkill] = ['handoff', 'plan', 'pickup', 'tidy', 'build'].map(skillText)
 
-  assert.ok(handoffSkill.includes('- [ ] Continue #plan:<id> by typing /workdesk:build'), 'the handoff names a saved plan in one line')
+  assert.ok(handoffSkill.includes('- [ ] 1. Continue #plan:<id> by typing /workdesk:build'), 'the handoff names a saved plan in one line')
   assert.ok(handoffSkill.includes("Never add, reword, reorder or remove a plan's step here"), 'the handoff skill only ticks a plan')
   assert.ok(pickupSkill.includes('Never load a plan that a handoff names'), 'picking up a handoff brings in no plan')
   assert.ok(pickupSkill.includes('`/workdesk:build <id>`'), 'the pickup skill hands the plan to the build command')
@@ -1317,7 +1317,7 @@ test('each command has one job: plan decides, build does, handoff records, picku
   assert.match(tidySkill, /^name: tidy$/m)
   assert.match(tidySkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
   assert.match(tidySkill, /^workdesk tidy$/m)
-  assert.ok(tidySkill.includes('- [ ] Continue #plan:<id> by typing /workdesk:build'), 'the tidy skill links a saved plan the same way')
+  assert.ok(tidySkill.includes('- [ ] 1. Continue #plan:<id> by typing /workdesk:build'), 'the tidy skill links a saved plan the same way')
   for (const skill of [handoffSkill, tidySkill, buildSkill]) {
     assert.ok(skill.includes('Never make a plan here'), 'only the plan skill makes a plan')
   }
@@ -1740,7 +1740,7 @@ test('a session only ticks the checklist it works from, and a handoff saved afte
     'the handoff skill saves the handoff that replaces the one picked up',
   )
   assert.ok(handoffSkill.includes('do not add steps to it'), 'the handoff skill adds no steps to a saved handoff')
-  assert.ok(handoffSkill.includes('word for word'), 'the handoff skill carries the user instructions over')
+  assert.ok(handoffSkill.includes('Carry over each line of its `## User instructions and constraints`'), 'the handoff skill carries the user instructions over')
 })
 
 test('the workdesk command in the bin folder of the plugin runs the script', () => {
@@ -2586,54 +2586,166 @@ test('every skill that writes a document says how to put a screenshot in it', ()
 const planWithSteps = (...stepLines) =>
   VALID_PLAN.replace(/## Steps\n[\s\S]*?\n## Risks/, `## Steps\n\nAbout 1 hour in all.\n${stepLines.join('\n')}\n\n## Risks`)
 
-test('save and check refuse a step that depends on itself, on a later step or on one that is not there', () => {
-  const rejected = save(
-    'plan',
-    planWithSteps(
-      '- [x] Agree the format',
-      '- [ ] Deploy to staging',
-      '  - Depends on: steps 1 and 3; done when: step 9 of the runbook passes',
-      '- [ ] Write the tests',
-      '  - depends on: step 3',
-      '- [ ] Tell the team',
-      '  - **Depends on:** steps 2, 7',
-    ),
-  )
-
-  assert.equal(rejected.status, 1)
-  assert.match(rejected.stderr, /step 2 in ## Steps depends on step 3, which does not come before it: put the steps in the order to do them/)
-  assert.match(rejected.stderr, /step 3 in ## Steps depends on step 3,/)
-  assert.match(rejected.stderr, /step 4 in ## Steps depends on step 7,/)
-  assert.doesNotMatch(rejected.stderr, /depends on step (1|2|9),/)
-
-  const path = savedFileOf(save('plan', planWithSteps('- [ ] Write the tests', '- [ ] Deploy', '  - Depends on: step 1')))
-  writeFileSync(path, readFileSync(path, 'utf8').replace('Depends on: step 1', 'Depends on: step 2'))
-  const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, path])
-  assert.equal(checked.status, 1)
-  assert.match(checked.stderr, /step 2 in ## Steps depends on step 2,/)
-})
-
-test('steps in order are saved, and so is one that depends on a step of another document or on words', () => {
+test('a step may depend on a later step, on a step of another document or on words', () => {
   const saved = save(
     'plan',
     planWithSteps(
       '- [ ] Write the tests',
       '  - Depends on: step 4 of #plan:2026-12-21-112315-gateway-plan',
-      '- [ ] Fix what they find',
-      '  - Depends on: the answer to the first open question',
       '- [ ] Deploy',
-      '  - Depends on: steps 1 to 2; done when: step 8 of the runbook passes',
+      '  - Depends on: steps 3 to 4; done when: step 8 of the runbook passes',
+      '- [ ] Fix what they find',
+      '  - Depends on: step 1 and the answer to the first open question',
+      '- [ ] Get the key',
     ),
   )
 
   assert.equal(saved.status, 0, saved.stderr)
 })
 
-test('the order rule holds for the checklist of every kind', () => {
-  const rejected = save('handoff', VALID_HANDOFF.replace('- [ ] Tell the team.', '- [ ] Tell the team.\n  - Depends on: step 3'))
+test('save and check refuse a step that depends on itself or on one that is not there', () => {
+  const rejected = save(
+    'plan',
+    planWithSteps(
+      '- [x] Agree the format',
+      '- [ ] Write the tests',
+      '  - depends on: step 2',
+      '- [ ] Tell the team',
+      '  - **Depends on:** steps 2, 7; done when: step 9 of the runbook passes',
+    ),
+  )
 
   assert.equal(rejected.status, 1)
-  assert.match(rejected.stderr, /step 2 in ## Next steps depends on step 3,/)
+  assert.match(rejected.stderr, /step 2 in ## Steps depends on itself/)
+  assert.match(rejected.stderr, /step 3 in ## Steps depends on step 7, which is not there/)
+  assert.doesNotMatch(rejected.stderr, /depends on step (1|2|9)\b/)
+
+  const path = savedFileOf(save('plan', planWithSteps('- [ ] Write the tests', '- [ ] Deploy', '  - Depends on: step 1')))
+  writeFileSync(path, readFileSync(path, 'utf8').replace('Depends on: step 1', 'Depends on: step 2'))
+  const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, path])
+  assert.equal(checked.status, 1)
+  assert.match(checked.stderr, /step 2 in ## Steps depends on itself/)
+})
+
+test('steps that wait for each other are refused, also through a range, in the checklist of every kind', () => {
+  const rejected = save(
+    'plan',
+    planWithSteps(
+      '- [ ] Write the tests',
+      '- [ ] Deploy',
+      '  - Depends on: step 4',
+      '- [ ] Fix what they find',
+      '- [ ] Get the key',
+      '  - Depends on: steps 1 to 3',
+    ),
+  )
+
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /steps in ## Steps wait for each other, so none of them can start: 2 needs 4 needs 2/)
+
+  const handoff = save(
+    'handoff',
+    VALID_HANDOFF.replace('- [ ] Tell the team.', '- [ ] Tell the team.\n  - Depends on: step 3\n- [ ] Close it.\n  - Depends on: step 2'),
+  )
+  assert.equal(handoff.status, 1)
+  assert.match(handoff.stderr, /steps in ## Next steps wait for each other, so none of them can start: 2 needs 3 needs 2/)
+})
+
+test('save writes the number of each step in its line, and leaves subtasks, code and other checklists alone', () => {
+  const plan = readFileSync(savedFileOf(save('plan', PLAN_WITH_MORE_TASKS)), 'utf8')
+
+  assert.ok(plan.includes('- [ ] 1. Add the middleware.'), plan)
+  assert.ok(plan.includes('- [ ] 2. Remove the old check. About 10 minutes.\n  - [ ] Delete `src/auth.ts`.'), plan)
+  assert.ok(plan.includes('```\n- [ ] not a task\n```'), plan)
+  assert.ok(plan.includes('- [X] 3. Tell the team.'), plan)
+
+  assert.ok(readFileSync(savedFileOf(save('handoff', VALID_HANDOFF)), 'utf8').includes('- [ ] 2. Tell the team.'))
+  assert.ok(readFileSync(savedFileOf(save('log', VALID_LOG)), 'utf8').includes('- [ ] 1. Deploy to staging.'))
+  assert.ok(readFileSync(savedFileOf(save('ticket', VALID_TICKET)), 'utf8').includes('- [ ] Reproduce with a test'))
+})
+
+test('numbers already written are kept, and wrong ones are refused', () => {
+  const numbered = save('plan', planWithSteps('- [x] 1. Write the tests', '- [ ] 2. Deploy'))
+  assert.equal(numbered.status, 0, numbered.stderr)
+  assert.ok(readFileSync(savedFileOf(numbered), 'utf8').includes('- [x] 1. Write the tests\n- [ ] 2. Deploy'))
+
+  const rejected = save('plan', planWithSteps('- [ ] 1. Write the tests', '- [ ] Get the key', '- [ ] 2. Deploy'))
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /step 3 in ## Steps is numbered 2: number the steps 1, 2, 3 from the top, and correct each Depends on:/)
+})
+
+test('check and tidy number the steps of a plan saved before steps had numbers', () => {
+  const checkedFile = writeSavedFile('Plans', '2026-01-03-090000-checked.md', VALID_PLAN)
+  const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, checkedFile])
+
+  assert.equal(checked.status, 0, checked.stderr)
+  assert.ok(readFileSync(checkedFile, 'utf8').startsWith('---\ntitle: "Old"'))
+  assert.ok(readFileSync(checkedFile, 'utf8').includes('- [ ] 2. Remove the old check.'))
+
+  const tidiedFile = writeSavedFile('Plans', '2026-01-04-090000-tidied.md', VALID_PLAN)
+  assert.equal(runWorkdesk(['tidy']).status, 0)
+  assert.ok(readFileSync(tidiedFile, 'utf8').includes('- [ ] 2. Remove the old check.'))
+})
+
+test('a check that finds a problem leaves the file as it was', () => {
+  const file = writeSavedFile('Plans', '2026-01-03-090000-broken.md', VALID_PLAN.replace('## Risks\n\nNone.\n\n', ''))
+  const before = readFileSync(file, 'utf8')
+
+  assert.equal(runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, file]).status, 1)
+  assert.equal(readFileSync(file, 'utf8'), before)
+})
+
+test('the app is told which steps each step waits for', async t => {
+  save('plan', planWithSteps('- [ ] Deploy', '  - Depends on: steps 2 to 3', '- [ ] Write the tests', '- [ ] Get the key'))
+  save('log', VALID_LOG)
+  const [planId] = savedIdsOf('plan')
+  const [logId] = savedIdsOf('log')
+  const baseUrl = await startServer(t)
+
+  const { body: plan } = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
+  const { body: log } = await fetchJson(`${baseUrl}/api/doc/log/acme-api/${logId}`)
+
+  assert.deepEqual(sectionOf(plan, 'Steps').stepDependencies, { 1: [2, 3] })
+  assert.equal(sectionOf(log, 'To do').stepDependencies, undefined)
+})
+
+test('the change log still sees a tick when the step gets its number at the same time', () => {
+  const file = savedFileOf(save('plan', VALID_PLAN))
+  const [planId] = savedIdsOf('plan')
+  const numbered = readFileSync(file, 'utf8')
+  const withoutNumbers = numbered.replace('- [ ] 1. Add', '- [ ] Add').replace('- [ ] 2. Remove', '- [ ] Remove')
+  assert.notEqual(withoutNumbers, numbered)
+  writeFileSync(file, withoutNumbers)
+  runWorkdesk(['list'])
+
+  writeFileSync(file, withoutNumbers.replace('- [ ] Remove', '- [x] Remove'))
+  assert.equal(runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, file]).status, 0)
+  runWorkdesk(['list'])
+
+  const { entries } = JSON.parse(readFileSync(join(sandbox.storeDir, '.changes', 'plan', 'acme-api', `${planId}.json`), 'utf8'))
+  assert.deepEqual(entries.at(-1).changes, ['Edited Steps', 'Ticked: 2. Remove the old check. About 10 minutes.'])
+})
+
+test('handoffs and plans never quote the user, and tidy rewrites the ones that do', () => {
+  const quotingWords = /quoted word for word|in their own words|in the user's words|Quote, word for word|Quote the user's request/
+
+  for (const kind of ['handoff', 'plan']) {
+    const skill = readFileSync(SKILL_FILES[kind], 'utf8')
+
+    assert.ok(skill.includes('**Never quote the user.**'), kind)
+    assert.doesNotMatch(skill, quotingWords, kind)
+    assert.doesNotMatch(readFileSync(LAYOUT_FILES[kind], 'utf8'), quotingWords, kind)
+  }
+  const tidySkill = readFileSync(join(PLUGIN_DIR, 'skills', 'tidy', 'SKILL.md'), 'utf8')
+  assert.equal(tidySkill.split('**No quotes of the user**').length - 1, 2, 'one rule for plans and one for handoffs')
+})
+
+test('the plan, build and pickup skills wait for the steps a step depends on', () => {
+  for (const name of ['plan', 'build', 'pickup']) {
+    const skill = readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
+
+    assert.match(skill, /`Depends on:`[^\n]*ticked/, name)
+  }
 })
 
 test('the handoff and plan skills say where a step found later goes, and pickup sends it there', () => {
@@ -2876,8 +2988,8 @@ test('the change log records ticks, edits, archiving and restoring, oldest first
   writeFileSync(
     planFile,
     readFileSync(planFile, 'utf8')
-      .replace('- [x] Add', '- [ ] Add')
-      .replace('- [ ] Remove', '- [x] Remove')
+      .replace('- [x] 1. Add', '- [ ] 1. Add')
+      .replace('- [ ] 2. Remove', '- [x] 2. Remove')
       .replace('Move the check behind', 'Put the check behind'),
   )
   await changesOf(baseUrl, 'plan', planId)
@@ -2885,13 +2997,13 @@ test('the change log records ticks, edits, archiving and restoring, oldest first
   assert.match(ticked.changeLog[1].at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}$/)
   assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [
     ['Saved'],
-    ['Ticked: Add the middleware. Done when npm test passes. About 30 minutes.'],
+    ['Ticked: 1. Add the middleware. Done when npm test passes. About 30 minutes.'],
     ['Archived'],
     ['Restored'],
     [
       'Edited Approach',
-      'Unticked: Add the middleware. Done when npm test passes. About 30 minutes.',
-      'Ticked: Remove the old check. About 10 minutes.',
+      'Unticked: 1. Add the middleware. Done when npm test passes. About 30 minutes.',
+      'Ticked: 2. Remove the old check. About 10 minutes.',
     ],
   ])
 })
@@ -2908,7 +3020,7 @@ test('an edit made before a tick is its own entry in the change log', async t =>
   assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [
     ['Saved'],
     ['Edited Approach'],
-    ['Ticked: Remove the old check. About 10 minutes.'],
+    ['Ticked: 2. Remove the old check. About 10 minutes.'],
   ])
 })
 
@@ -2918,7 +3030,7 @@ test('list notices an edit, so the change log is kept with the web app closed', 
   const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
   const original = readFileSync(planFile, 'utf8')
 
-  writeFileSync(planFile, original.replace('- [ ] Add', '- [x] Add'))
+  writeFileSync(planFile, original.replace('- [ ] 1. Add', '- [x] 1. Add'))
   runWorkdesk(['list'])
   writeFileSync(planFile, original)
   runWorkdesk(['list'])
@@ -2934,7 +3046,7 @@ test('two items with the same words are told apart in the change log', async t =
 
   await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 2), true)
 
-  assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [['Saved'], ['Ticked: Run it.']])
+  assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [['Saved'], ['Ticked: 3. Run it.']])
 })
 
 test('a change log that is damaged or cannot be written never stops a document from being listed or read', async t => {

@@ -46,7 +46,7 @@ Every work log follows this layout. The command rejects anything else.
 
 ## To do
 
-<Checklist in the order to do it: one line per piece of work, written - [ ] task, ending with what done looks like and a time estimate.>
+<Checklist in the order to do it: one line per piece of work, written - [ ] 1. task, ending with what done looks like and a time estimate.>
 
 ## Decisions
 
@@ -66,7 +66,7 @@ Rules the command checks:
 - The first line is the title: `# ` and at most 100 characters that name the work, such as `# Fixed the reset email queue`.
 - The six sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Summary`. Use `###` for a heading inside a section.
 - No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
-- `## To do` is a checklist: every item is written `- [ ] ` (or `- [x] ` once it is done).
+- `## To do` is a numbered checklist: the items are written `- [ ] 1. `, `- [ ] 2. ` and so on from the top (or `- [x] 1. ` once done). Subtasks have no number.
 - No placeholder in angle brackets is left over.
 
 ## 3. What goes in each section
@@ -75,7 +75,7 @@ Rules the command checks:
 
 **Done.** One bullet per finished item, each with its evidence: the commit, the pull request, or the command that showed it works and what the command printed. An item you wrote and did not run is marked "not verified". Leave out anything you cannot point to evidence for, or move it to To do.
 
-**To do.** A checklist of the work that remains, in the order to do it, one concise `- [ ] ` line per piece of work (the action and its time estimate). Put what done looks like and any details in indented `- ` bullets underneath, not nested checkboxes. The first item is the thing to pick up next: make it small enough to start right away, under 15 minutes. Split anything bigger than half a day.
+**To do.** A checklist of the work that remains, in the order to do it, one concise numbered `- [ ] 1. ` line per piece of work (the action and its time estimate). Put what done looks like and any details in indented `- ` bullets underneath, not nested checkboxes. The first item is the thing to pick up next: make it small enough to start right away, under 15 minutes. Split anything bigger than half a day.
 
 **Decisions.** For each decision: what was chosen, why, what was rejected, and whether the user or you decided.
 

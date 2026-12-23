@@ -42,7 +42,7 @@ Note also whether this session carried on from a saved handoff: it picked one up
 
 - Note the earlier handoff's id, which is the name of its file without `.md`.
 - Write the new handoff whole, from the state as it is now. Do not copy the earlier one and add to it. A next step that is finished leaves `## Next steps`. Work that came up since takes its place among the next steps, in the order to do it.
-- Read the earlier handoff again. Carry over, word for word, each line of its `## User instructions and constraints` that still applies. Carry over each decision, dead end and open question that still applies too.
+- Read the earlier handoff again. Carry over each line of its `## User instructions and constraints` that still applies, with its full meaning. Write a line that quotes the user as a plain rule. Carry over each decision, dead end and open question that still applies too.
 
 ## 2. Keep only what the remaining work needs
 
@@ -55,9 +55,9 @@ What passes the test is mostly what exists only in this conversation: what the u
 - **Finished work the remaining steps do not touch**, except work that changed what a person sees and work the user wants evidence of. Those stay under Done, with the evidence.
 - **Files that were read for background** and that no next step opens.
 - **Slips nobody would repeat**, such as a mistyped command or a tool that failed once and then worked.
-- **Anything already said in another section.** Say each fact once, in the section it belongs to, and refer to it from the others: "the first open question", "the build command below". The usual repeats are a question for the user written as a next step and again as an open question, the user's request quoted under Goal and again under User instructions, and a command written out in a step and again in the list of commands.
+- **Anything already said in another section.** Say each fact once, in the section it belongs to, and refer to it from the others: "the first open question", "the build command below". The usual repeats are a question for the user written as a next step and again as an open question, the user's request written under Goal and again under User instructions, and a command written out in a step and again in the list of commands.
 
-Cut by leaving things out, never by shortening what stays. A detail the next session needs stays exact and complete: a path, a command, an error message, the user's words, an address, a value that was worked out.
+Cut by leaving things out, never by shortening what stays. A detail the next session needs stays exact and complete: a path, a command, an error message, a condition the user set, an address, a value that was worked out.
 
 ## 3. Link the plan, when one is saved
 
@@ -81,7 +81,7 @@ When the command answers `list takes one of`, no plan has been saved.
   workdesk check --no-open "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<plan file>"
   ```
 
-- Item 1 of `## Next steps` is `- [ ] Continue #plan:<id> by typing /workdesk:build`, and nothing more. `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`.
+- Item 1 of `## Next steps` is `- [ ] 1. Continue #plan:<id> by typing /workdesk:build`, and nothing more. `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`.
 - Write the reference as plain text, not in backticks. The Workdesk app shows it as a link to the plan.
 - The plan's other steps stay in the plan. After item 1, `## Next steps` lists only work the plan does not have.
 - What the plan says about its approach, risks, checks and open questions is not said again in the handoff.
@@ -97,7 +97,7 @@ Every handoff follows this layout. The command rejects anything else.
 
 ## Goal
 
-<The user's request in their own words and what done looks like, in two or three sentences.>
+<What the user asked for and what done looks like, in two or three sentences.>
 
 ## Current state
 
@@ -109,11 +109,11 @@ Every handoff follows this layout. The command rejects anything else.
 
 ## Next steps
 
-<Checklist in order, each item written - [ ] step. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>
+<Checklist in order, each item written - [ ] 1. step. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>
 
 ## User instructions and constraints
 
-<Bullets: the user's corrections, preferences and standing rules that still apply to the remaining work, quoted word for word.>
+<Bullets: the user's corrections, preferences and standing rules that still apply to the remaining work, each written as a plain rule.>
 
 ## Decisions and dead ends
 
@@ -133,12 +133,12 @@ Rules the command checks:
 - The first line is the title: `# ` and at most 100 characters that name the work, such as `# Fix login redirect loop`.
 - The eight sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Goal`.
 - No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
-- `## Next steps` is a checklist: every item is written `- [ ] ` (or `- [x] ` once it is done).
+- `## Next steps` is a numbered checklist: the items are written `- [ ] 1. `, `- [ ] 2. ` and so on from the top (or `- [x] 1. ` once done). Subtasks have no number.
 - No placeholder in angle brackets is left over.
 
 ## 5. What goes in each section
 
-**Goal.** Quote the user's request and say what "done" means for this work, in two or three sentences. Add why it matters if they said so. What has happened since the request belongs in the other sections.
+**Goal.** Say what the user asked for and what "done" means for this work, in two or three sentences. Add why it matters if they said so. What has happened since the request belongs in the other sections.
 
 **Current state.** Start with compact labelled status lines so repository health scans in seconds:
 
@@ -150,9 +150,9 @@ Then add anything outside the repository that the next steps depend on, such as 
 
 **Done.** List only the finished items that a next step builds on, or that the next session would do again if it were not told. Give each one line: what now exists, and the check that proved it, or the words "not verified" for an item you wrote and did not run. Name the check and give its command once, under Files, commands and checks. Leave out the request that led to the item and the way it was reached. A finished item that changed what a person sees is always listed, with its picture on the line under it: see "Front-end work needs a screenshot" below. When there is no such item and no finished item passes the test, write `None.`
 
-**Next steps.** A checklist, one `- [ ] ` line each, in the order under "The order of the steps" below. Item 1 must be startable without a question: name the file, the command, and the result to expect. When step 3 found a saved plan, item 1 only names the plan. Give every unfinished plan item a place here, so that none is lost and none already done comes back, unless step 3 found a saved plan: then item 1 links it and its items stay in the plan. Write out only the work that comes next. A later item is one line that names the work and does not say how to do it: the next session plans that item when it reaches it, against the repository as it is then. Items that will be done together can share a line. Add to a later item only a fact that exists nowhere but this conversation, such as a value that was worked out or an answer the user gave. Where a step has a known risk, add what to do about it: "If the migration fails on the `users` table, restore from `backup.sql` and stop."
+**Next steps.** A checklist, one numbered `- [ ] 1. ` line each, in the order under "The order of the steps" below. Item 1 must be startable without a question: name the file, the command, and the result to expect. When step 3 found a saved plan, item 1 only names the plan. Give every unfinished plan item a place here, so that none is lost and none already done comes back, unless step 3 found a saved plan: then item 1 links it and its items stay in the plan. Write out only the work that comes next. A later item is one line that names the work and does not say how to do it: the next session plans that item when it reaches it, against the repository as it is then. Items that will be done together can share a line. Add to a later item only a fact that exists nowhere but this conversation, such as a value that was worked out or an answer the user gave. Where a step has a known risk, add what to do about it: "If the migration fails on the `users` table, restore from `backup.sql` and stop."
 
-**User instructions and constraints.** Quote, word for word and with quotation marks, the user's corrections, preferences and standing rules that still apply to the remaining work. These exist only in the conversation, so this section is the only place the next session can learn them. Leave out a request that was carried out and leaves nothing more to follow, and every rule that comes from an instruction file. Keep your own inferences out of it.
+**User instructions and constraints.** The user's corrections, preferences and standing rules that still apply to the remaining work, each written as a plain rule, such as `Keep the login page as it is.` These exist only in the conversation, so this section is the only place the next session can learn them. Leave out a request that was carried out and leaves nothing more to follow, and every rule that comes from an instruction file. Keep your own inferences out of it.
 
 **Decisions and dead ends.** Record a decision only when the next session could reopen it, and a dead end only when the next session could try it again. For a decision, give one line: what was chosen, why, and whether the user or you decided. For a dead end: what was tried and what went wrong.
 
@@ -169,9 +169,9 @@ Example of the rhythm for `Current state`, `Next steps` and `Files, commands and
 - **In flight:** Session check moved to `src/auth.ts`; callback not updated yet
 
 ## Next steps
-- [ ] **Update the callback handler** in `src/routes/callback.ts`, then run `npm test` (expect 14 passing)
+- [ ] 1. **Update the callback handler** in `src/routes/callback.ts`, then run `npm test` (expect 14 passing)
   - If `SESSION_SECRET` is missing in `.env`, copy it from `.env.example`
-- [ ] **Remove the legacy redirect guard** in `src/middleware.ts`
+- [ ] 2. **Remove the legacy redirect guard** in `src/middleware.ts`
 
 ## Files, commands and checks
 ### Files
@@ -192,6 +192,7 @@ Example of the rhythm for `Current state`, `Next steps` and `Files, commands and
   - Bold only the one phrase in a bullet that a skimming reader must not miss, and nothing else.
   - No paragraph longer than three sentences.
   - Plain words. Say what a term means the first time it appears.
+- **Never quote the user.** Write what they asked for, corrected or decided as a plain statement or rule, with no quotation marks around their words and no "the user said". Keep every exact value they gave, such as a path, a name, a number or a limit, and every condition and exception.
 - Record what was observed as fact and what you suspect as a suspicion, and say which is which.
 - Take the content from this conversation and the working directory only. When something is unknown, say that it is unknown.
 - Give file paths in full from the repository root, absolute paths for files outside the repository, and error messages word for word. Put file names, paths, commands and code names in backticks.
@@ -203,7 +204,8 @@ Example of the rhythm for `Current state`, `Next steps` and `Files, commands and
 
 The checklist is worked from top to bottom, so it is written in the order to do it.
 
-- **Each step can be finished when only the steps above it are finished.** Read the list from the top once and check this for every step.
+- **A step that needs other steps says so,** in a `Depends on:` line that gives their numbers, such as `Depends on: steps 1 and 3`. It can start once those are ticked.
+- **Put a step below the steps it needs** whenever you can. It may depend on a later step when another order reads better, such as steps grouped by part of the work. Read the list from the top once, and check that every step a step needs is either above it or named in its `Depends on:`.
 - What other steps build on comes first: a fix to shared code goes above the code that uses it, and code goes above the tests of it.
 - What needs another person, such as a key, an access or an answer, is asked for early. The step that asks goes near the top. The step that uses the answer stays where the work needs it.
 - Documentation, then deploying, then telling people come last.
@@ -213,9 +215,9 @@ When you add a step that was found later, the place where it was found, and the 
 - Put it directly above the first unticked step that needs it. When no step needs it, place it by the rules above.
 - Make it a step of its own. It is a subtask only when it is part of finishing that one step.
 - Leave ticked steps where they are.
-- Then correct everything that counts steps: each `Depends on:`, each step number in another section, and the total of the estimates.
+- Then number the steps again from the top, and correct everything that names or counts them: each `Depends on:`, each step number in another section, and the total of the estimates.
 
-The command rejects a step whose `Depends on:` names itself or a step below it.
+The command rejects a step whose `Depends on:` names itself or a step that is not there, and steps that wait for each other.
 
 ### Front-end work needs a screenshot
 

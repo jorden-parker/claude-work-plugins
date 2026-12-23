@@ -9,7 +9,7 @@ allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log
 
 # Carry out a saved plan
 
-Carry out a saved plan from its first unticked step to its last, without waiting for the user between steps. Do the routine steps in this session. The `workdesk:hard-step` subagent runs on Opus and does the steps that need judgement. The finished plan is also the document the user reviews the work from.
+Carry out a saved plan's unticked steps, without waiting for the user between steps. Do the routine steps in this session. The `workdesk:hard-step` subagent runs on Opus and does the steps that need judgement. The finished plan is also the document the user reviews the work from.
 
 The user's arguments: $ARGUMENTS
 
@@ -35,7 +35,9 @@ Tell the user in two lines which plan this is, how many steps are left, and whic
 
 ## 2. Do each step in order
 
-Do the steps one at a time, because each one builds on the ones above it.
+Do the steps one at a time, from the top. A step with a `Depends on:` line starts only once every step it names is ticked: until then, leave it and do the first unticked step that can start. Call each step by the number in its line.
+
+When the user named the steps to do and one of them depends on a step that is not ticked, say which, and ask before you do either.
 
 **A routine step** is yours:
 

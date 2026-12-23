@@ -8,6 +8,7 @@ import {
   listSavedImages,
   progressOf,
   readDocument,
+  stepDependenciesOf,
 } from './documents.mjs'
 
 const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
@@ -128,6 +129,12 @@ const describeSectionImages = (document, body) => {
       }
 }
 
+const describeStepDependencies = section => {
+  const stepDependencies = stepDependenciesOf(section)
+
+  return Object.keys(stepDependencies).length === 0 ? {} : { stepDependencies }
+}
+
 const findBacklinks = ({ kind, project, id }, kinds) => {
   const backlinks = listDocuments({ project })
     .filter(other => isActive(other) && !(other.kind === kind && other.id === id))
@@ -204,6 +211,7 @@ export const describeDocument = document => {
         emphasis: sectionLayout?.emphasis,
         copyText: isUnset ? undefined : copyTextOf(section, sectionLayout),
         progress: sectionLayout?.isChecklist && !isUnset ? progressOf(section.body) : undefined,
+        ...(sectionLayout?.isChecklist ? describeStepDependencies(section) : {}),
         ...describeSectionLinks(section.body, project, kinds),
         ...describeSectionImages(document, section.body),
       }

@@ -60,6 +60,7 @@ export type Section = {
   emphasis?: Emphasis
   copyText?: string
   progress?: Progress
+  stepDependencies?: Record<string, number[]>
   links?: Record<string, string>
   linkDetails?: Record<string, LinkDetail>
   images?: Record<string, string>

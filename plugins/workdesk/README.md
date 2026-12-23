@@ -138,7 +138,7 @@ Each command has one job, and none does the job of another:
 
 ### Carrying out a plan at a lower cost
 
-`/workdesk:build` works through a saved plan from its first unticked step. You type it once: it does not wait for you between steps.
+`/workdesk:build` works through a saved plan's unticked steps from the top. A step that depends on another waits until that one is ticked. You type it once: it does not wait for you between steps.
 
 - **It runs on Sonnet**, whatever model your session is on. Your own model is back with your next message.
 - **Hard steps go to Opus**, in a subagent. `/workdesk:plan` marks them `Needs judgement:` with the reason. A step whose check fails twice goes there too.
@@ -196,9 +196,27 @@ Type `#` in a message and the typeahead lists this project's saved documents of 
 
 Ask Claude to add what you found, such as "add to the handoff that checkout breaks on an empty basket". The steps are kept in the order to do them, so the new step goes where the work needs it, not at the end.
 
-- A plan is changed in its file. The step numbers in `Depends on:` lines and in other sections, and the total of the estimates, are corrected with it.
+- A plan is changed in its file. The steps are numbered again from the top, and the step numbers in `Depends on:` lines and in other sections, and the total of the estimates, are corrected with it.
 - A handoff is saved again as a new version with the step in its place, or `/workdesk:plan` puts the step into the plan the handoff links.
 - What needs another person, such as a key or an answer, becomes an early step, so the wait does not hold up the end.
+
+### Step numbers and steps that depend on others
+
+The steps of a plan, the next steps of a handoff and the to-do list of a work log have their number in the line, so "step 3" is the line that starts with 3:
+
+```markdown
+- [ ] 1. **Add session middleware** in `src/gateway/auth.ts` (about 15 minutes)
+- [ ] 2. **Remove old check** in `src/routes/session.ts` (about 45 minutes)
+  - Depends on: step 1
+```
+
+- `save` and `check` write the numbers that are missing. Subtasks have none.
+- A step can depend on any other step, also one further down. It waits until the steps it names are ticked: `/workdesk:build` and `/workdesk:pickup` pass over it until then, and the web app's highlight does too.
+- Documents saved before this get their numbers when they are next checked. `workdesk tidy` numbers all plans and work logs at once, and `/workdesk:tidy` numbers handoffs.
+
+### No quotes of you
+
+Handoffs and plans state what you asked for and decided as plain rules, and never quote you. To take the quotes out of the ones already saved, run `/workdesk:tidy all` in each project. It saves a new version of each document it changes, and the earlier version keeps the quotes.
 
 ### Screenshots in a document
 
@@ -295,7 +313,7 @@ http://127.0.0.1:4747/
 - **The list** shows every saved document from every project, newest first and grouped by day. Filter it by kind and by project, narrow it with the quick filter, and see checklist progress on each row. A document that a newer one replaced is left out, and so is an archived one until you press **Show archived**.
 - **Every width works**, from a phone to a wide screen. Titles, projects, branches and everything in the sidebars wrap instead of being cut short, and a sidebar taller than the window scrolls by itself. On a narrow screen the list's filters open from a **Filters** button, and a document's outline sits above its sections.
 - **A document page** shows the title, when it was saved, the branch and commit, the file, and each section in a constrained reading column beside a section outline rail. Sections set to `None.` are collapsed and quiet. When the document replaced earlier ones, it lists them under Earlier versions, and an earlier version links to the newer one. Inline `#kind:id` references render as rich links to those saved documents, with backlinks shown where other documents link here. Every section and fenced code block has a Copy button that copies it as written, and `Copy all` copies the whole document.
-- **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section highlights the next unticked item ("Next up"), has a toggle to hide completed items, shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. Indented `- [ ]` subtasks under an item are boxes too, and count towards the progress. When a tick cannot be saved, the box goes back and the page says why.
+- **Checklists can be ticked.** Clicking a `- [ ]` box saves `- [x]` in the document's file straight away, and clicking it again undoes it. A checklist section highlights the first unticked item that is not waiting for another ("Next up"), has a toggle to hide completed items, shows a progress bar and "2 of 5 done", and says "All done" when every box is ticked. Indented `- [ ]` subtasks under an item are boxes too, and count towards the progress. When a tick cannot be saved, the box goes back and the page says why.
 - **Archive** puts a document away without deleting it. The button is at the top of every document's page, and becomes **Restore** once the document is archived. See [Archiving a document](#archiving-a-document).
 - **The change log** in the sidebar of every document's page lists what changed and when, newest first. See [The change log](#the-change-log).
 - **Text size** is set with the A↓ and A↑ buttons at the top right, from 80% to 200% in steps of 10%. The page remembers it for the next visit, and the reset button puts it back to 100%.
@@ -373,8 +391,8 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - An empty section: a section with nothing to record must hold the single line `None.`
 - `None.` written as a bullet, or beside other content
 - A section the layout marks as a checklist, such as `## Next steps` in a handoff, `## To do` in a work log, `## Steps` in a plan, `## Reading order` in a PR guide or `## Tasks` in a ticket, with an item not written `- [ ] `, or with no item. A line of text before the items is allowed, such as the total of a plan's estimates
-- A step in a checklist whose `Depends on:` names itself, a later step or a step that is not there. Steps of another document, written with its `#<kind>:<id>`, are not checked
-- A section the layout marks as numbered that is not a numbered list starting with `1.`
+- A step in a checklist whose `Depends on:` names itself or a step that is not there, and steps that wait for each other. Steps of another document, written with its `#<kind>:<id>`, are not checked
+- A section the layout marks as numbered that is not a numbered list starting with `1.`. In a numbered checklist, a step whose written number is not its place in the list
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
 - A placeholder from the template left in place
 - A code fence that is never closed
@@ -411,7 +429,7 @@ workdesk help
 - `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file, and for an archived one an `Archived: <time>` line does. With no id it never picks an archived document. An `Image: <path>` line follows for each screenshot in the document.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version. A Claude Code session that is already open keeps the old version until you restart it. `update` does not touch the copy that loco keeps: when `loco` is on your PATH it prints the installer's line, which updates both.
-- `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
+- `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), numbers the steps of a numbered checklist, normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
 - From a checkout, the same commands are `plugins/workdesk/bin/workdesk <command>`.
 
 ## Adding a kind of document
@@ -434,7 +452,7 @@ A layout file:
 | `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
 | `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |
 
-A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
+A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list, or with `isChecklist` a checklist whose items are numbered `- [ ] 1. `, which `save` and `check` do), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
 
 `save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw documents whose layout came from another plugin.
 

@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { describeMoment, tasksOf, withoutTaskMarks, workdeskRootDir } from './documents.mjs'
+import { describeMoment, tasksOf, withoutTaskMarks, withoutTaskNumber, workdeskRootDir } from './documents.mjs'
 
 const LOG_FOLDER_NAME = '.changes'
 const EMPHASIS_MARKS_PATTERN = /\*\*|`/g
@@ -34,7 +34,8 @@ const marksByTask = body => {
   const marks = new Map()
 
   for (const { text, isDone } of tasksOf(body)) {
-    marks.set(text, [...(marks.get(text) ?? []), isDone])
+    const key = withoutTaskNumber(text)
+    marks.set(key, [...(marks.get(key) ?? []), { text, isDone }])
   }
 
   return marks
@@ -43,9 +44,9 @@ const marksByTask = body => {
 const describeTicks = (bodyBefore, bodyNow) => {
   const marksBefore = marksByTask(bodyBefore)
 
-  return [...marksByTask(bodyNow)].flatMap(([text, marks]) =>
-    marks.flatMap((isDone, position) => {
-      const wasDone = marksBefore.get(text)?.[position]
+  return [...marksByTask(bodyNow)].flatMap(([key, marks]) =>
+    marks.flatMap(({ text, isDone }, position) => {
+      const wasDone = marksBefore.get(key)?.[position]?.isDone
 
       return wasDone === undefined || wasDone === isDone
         ? []

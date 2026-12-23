@@ -119,7 +119,8 @@ const SectionCard = ({ section, anchor, onTick }: SectionCardProps) => {
               linkDetails={section.linkDetails}
               images={section.images}
               onTick={onTick}
-              highlightFirstUnticked={section.progress !== undefined && section.progress.done < section.progress.total}
+              highlightNextStep={section.progress !== undefined && section.progress.done < section.progress.total}
+              stepDependencies={section.stepDependencies}
               hideCompleted={hideCompleted && hasPartialProgress}
             />
           </CardContent>

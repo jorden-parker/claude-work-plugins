@@ -1,6 +1,6 @@
 ---
 name: tidy
-description: Bring this project's saved documents up to date by running mechanical formatting fixes (`workdesk tidy`), linking saved plans on handoffs that name none, and tidying already-created handoffs and plans into the current scannable structure while keeping earlier versions with `--replaces`. Use when the user asks to tidy Workdesk documents, clean up old handoffs or plans, or link a saved plan to a handoff.
+description: Bring this project's saved documents up to date by running mechanical formatting fixes (`workdesk tidy`), linking saved plans on handoffs that name none, and tidying already-created handoffs and plans into the current scannable structure, with numbered steps and no quotes of the user, while keeping earlier versions with `--replaces`. Use when the user asks to tidy Workdesk documents, clean up old handoffs or plans, remove quotes from them, or link a saved plan to a handoff.
 argument-hint: "[kind] [id | all]"
 allowed-tools: Bash(workdesk *)
 ---
@@ -22,6 +22,7 @@ workdesk tidy
 This runs a mechanical pass across non-handoff documents:
 
 - Converts top-level list items in checklist sections to `- [ ] ` items without turning indented detail bullets into checkboxes (existing nested `- [ ]` subtasks stay as they are).
+- Numbers the steps of a plan and the items of a work log from the top: `- [ ] 1. `, `- [ ] 2. `.
 - Normalises `*` and `+` bullets to `-` and removes extra blank lines outside code fences.
 - Removes accidental backticks around existing `#<kind>:<id>` links.
 
@@ -61,10 +62,11 @@ Check each selected plan against the writing and structure rules in `${CLAUDE_PL
 
 - **Scannable prose and bullets**: most important line first in every section, one idea per bullet (at most about 20 words), bold only the one phrase a skimming reader must not miss, and paragraphs of at most three sentences.
 - **Scope**: `### In scope` and `### Out of scope` when both are present.
-- **Steps**: one total-estimate line at the top, concise `- [ ] **Action** in \`path\` (estimate)` step lines, and `Done when:` / `Depends on:` in indented `- ` detail bullets underneath (convert mistakenly-checkboxed explanatory bullets back to indented `- ` detail bullets, while keeping real subtasks and EVERY `- [x]` tick).
+- **Steps**: one total-estimate line at the top, concise numbered `- [ ] 1. **Action** in \`path\` (estimate)` step lines, and `Done when:` / `Depends on:` in indented `- ` detail bullets underneath (convert mistakenly-checkboxed explanatory bullets back to indented `- ` detail bullets, while keeping real subtasks and EVERY `- [x]` tick).
 - **Risks**: a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`) when there are two or more risks.
 - **Open questions**: `### Needs an answer` and `### Assumptions` when both are present.
 - **Links**: plain `#<kind>:<id>` text, not in backticks.
+- **No quotes of the user**: write each one as a plain statement or rule, with no quotation marks and no "the user said". Keep its full meaning: every exact value, condition and exception. Text quoted from anything else, such as an error message, stays as it is.
 
 If the plan already follows these rules, leave it untouched.
 
@@ -84,11 +86,13 @@ Never make a plan here: only `/workdesk:plan` does, when the user asks for one.
 
 For each selected handoff that links no plan, look for a saved plan of the same work (`workdesk list plan` prints them):
 
-- **One is saved.** Link it. Its reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`. Item 1 of `## Next steps` becomes `- [ ] Continue #plan:<id> by typing /workdesk:build` (plain text, not in backticks). Keep each next step the plan does not cover.
+- **One is saved.** Link it. Its reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`. Item 1 of `## Next steps` becomes `- [ ] 1. Continue #plan:<id> by typing /workdesk:build` (plain text, not in backticks). Keep each next step the plan does not cover.
 - **None is saved.** Leave the next steps as they are.
 
 Next, check whether the handoff needs tidying against `${CLAUDE_PLUGIN_ROOT}/skills/handoff/SKILL.md`—either because it gained or updated a plan link (including a plan replaced in step 3), or because its layout/prose is not yet tidy:
 
+- **No quotes of the user**: the same rule as for a plan, in every section. Under `## User instructions and constraints`, each instruction becomes a plain rule, and none is dropped or merged with another.
+- **Next steps**: numbered from the top, `- [ ] 1. `, `- [ ] 2. `.
 - **Current state**: starts with compact labelled status lines (`- **Checks:** ...`, `- **Tree:** ...`, `- **In flight:** ...`).
 - **Scannable prose and bullets**: most important line first in every section, one idea per bullet (at most about 20 words), bold only the one key phrase, and paragraphs of at most three sentences.
 - **Files, commands and checks**: `### Files` (`File | Role | Status` table) and `### Commands and checks` when both files and commands are present.
@@ -97,7 +101,7 @@ Next, check whether the handoff needs tidying against `${CLAUDE_PLUGIN_ROOT}/ski
 
 If the handoff already has any needed plan link and follows all of these rules, leave it untouched.
 
-Otherwise, rewrite it **preserving every fact, exact path, command, error message, screenshot, `- [x]` tick, and every line of `## User instructions and constraints` word for word**, and save it as a replacement so the earlier handoff is kept untouched under Earlier versions:
+Otherwise, rewrite it **preserving every fact, exact path, command, error message, screenshot, `- [x]` tick, and the full meaning of every line of `## User instructions and constraints`**, and save it as a replacement so the earlier handoff is kept untouched under Earlier versions:
 
 ```bash
 workdesk save --no-open --replaces <handoff-id> "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'

@@ -21,7 +21,7 @@ import { parseArgs } from 'node:util'
 import {
   IMAGE_CONTENT_TYPES,
   allKinds,
-  bringInImages,
+  addImagesAndStepNumbers,
   documentProgress,
   findProblemsInFile,
   findSavedImage,
@@ -89,7 +89,7 @@ const COMMAND_GUIDE = [
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and open its page (--replaces <id>: in place of that earlier one, --no-open: only save)' },
-  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, copy in the images added to it, and open its page (--no-open: only check)' },
+  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, copy in the images added to it, and open its page (--no-open: only check)' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
@@ -291,7 +291,7 @@ const check = (...checkArguments) => {
       `${documentFile} does not follow the ${layout.kind} layout. Fix these in the file:\n${listProblems(problems)}\n`,
     )
   }
-  bringInImages(documentFile)
+  addImagesAndStepNumbers(layout, documentFile)
   process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeOpening(checkArguments, documentFile)}`)
 }
 
