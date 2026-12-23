@@ -4,6 +4,8 @@ import type { EngineInterface, Register, ToolCallInput } from 'claude-code'
 import type { OpenChecklist, SavedDocument } from '../types'
 
 const PICKUP_COMMAND = 'workdesk:pickup'
+const BUILD_COMMAND = 'workdesk:build'
+const KIND_BUILT = 'plan'
 const PICKER_PANE = 'workdesk-picker'
 const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
 const NOTHING_PICKED_TEXT = 'Nothing picked.'
@@ -156,6 +158,33 @@ const unfinishedFirst = (documents: ListedDocument[]): ListedDocument[] => [
   ...documents.filter(isFinished),
 ]
 
+type Picked = { id: string } | 'nothing picked' | 'nothing to pick'
+
+const pickDocument = async ($: EngineInterface, kind: string, verb: string): Promise<Picked> => {
+  const documents = unfinishedFirst(await listSavedDocuments($, kind))
+
+  if (documents.length < 2) {
+    return 'nothing to pick'
+  }
+
+  await update($, savedDocuments, () => documents)
+  const picker = await $.ui.open({
+    id: PICKER_PANE,
+    title: `${verb}: ${kind}`,
+    focus: true,
+    closeOnEscape: true,
+    holdToasts: true,
+    rows: Math.min(documents.length + 1, MAX_PICKER_ROWS),
+    wait: true,
+  })
+
+  if (!picker.isPlaced) {
+    return 'nothing to pick'
+  }
+
+  return typeof picker.value === 'string' ? { id: picker.value } : 'nothing picked'
+}
+
 const isNamedBy = (kindTyped: string, idPartTyped: string | undefined) => (document: ListedDocument): boolean =>
   idPartTyped === undefined
     ? document.kind.startsWith(kindTyped)
@@ -244,32 +273,27 @@ export const register: Register = on => {
     }
 
     const [kind = KIND_PICKED_WITH_NO_ARGUMENTS] = words
-    const documents = unfinishedFirst(await listSavedDocuments($, kind))
+    const picked = await pickDocument($, kind, 'Pick up')
 
-    if (documents.length < 2) {
+    if (picked === 'nothing to pick') {
       return next(e)
     }
 
-    await update($, savedDocuments, () => documents)
-    const picker = await $.ui.open({
-      id: PICKER_PANE,
-      title: `Pick up: ${kind}`,
-      focus: true,
-      closeOnEscape: true,
-      holdToasts: true,
-      rows: Math.min(documents.length + 1, MAX_PICKER_ROWS),
-      wait: true,
-    })
+    return picked === 'nothing picked'
+      ? { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
+      : next({ ...e, args: `${kind} ${picked.id}` })
+  }).catch(($, e, next) => next(e))
 
-    if (!picker.isPlaced) {
+  on('command.run', { command: BUILD_COMMAND }, async ($, e, next) => {
+    const picked = e.args.trim() === '' ? await pickDocument($, KIND_BUILT, 'Build') : 'nothing to pick'
+
+    if (picked === 'nothing to pick') {
       return next(e)
     }
 
-    if (typeof picker.value !== 'string') {
-      return { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
-    }
-
-    return next({ ...e, args: `${kind} ${picker.value}` })
+    return picked === 'nothing picked'
+      ? { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
+      : next({ ...e, args: picked.id })
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PICKER_PANE }, async ($, e) => {

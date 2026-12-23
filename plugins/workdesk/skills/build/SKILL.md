@@ -20,7 +20,7 @@ workdesk show plan
 workdesk show plan <part of the id>
 ```
 
-- With no arguments, load the newest plan that is not finished. A word that reads as an id picks another one.
+- With no arguments, load the newest plan that is not finished. A word that reads as an id picks another one: when the user picked a plan from the list, its whole id is the argument.
 - Words such as `only step 3` or `the first two steps` say which steps to do. Do those and no others.
 - Anything else is an instruction, or an answer to what the last run asked. Follow it.
 - When nothing is saved, tell the user that `/workdesk:plan` makes a plan, and stop. Never make a plan here, and never add, reword, reorder or remove a step: only `/workdesk:plan` does.

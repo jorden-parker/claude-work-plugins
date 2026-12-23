@@ -96,9 +96,10 @@ With no number, both use the pull request of the branch you are on.
 
 ### The picker
 
-`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. Documents with every item ticked come last.
+`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. `/workdesk:build` typed alone opens the list of plans, and builds the one you pick. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. Documents with every item ticked come last.
 
 - With one document of the kind, it loads that one.
+- `/workdesk:build` with words after it opens no list. It builds the plan whose id you typed, or the newest unfinished one when the words are an instruction, such as `only step 3`.
 - `/workdesk:pickup <kind> list` prints the documents instead.
 - The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document that is not finished is loaded, or the newest one when all are.
 
@@ -151,8 +152,9 @@ It stops for you when a step deploys, sends, posts, deletes data or needs an ans
 - Type `/clear` first. The plan holds what the work needs, and a short session costs less on every request.
 - Type the command yourself. Claude never starts it, and only a typed command runs on Sonnet.
 - Answer a question it asks with `/workdesk:build <your answer>`. A plain reply goes to your session's own model.
-- To do part of a plan, say which steps: `/workdesk:build only step 3`.
-- To carry on later, type `/workdesk:build` again. The ticks say where it stopped.
+- With two or more plans saved, `/workdesk:build` typed alone lets you pick one.
+- To do part of a plan, say which steps: `/workdesk:build only step 3`. Put part of the plan's id first when it is not the newest one.
+- To carry on later, type `/workdesk:build` again and pick the plan. The ticks say where it stopped.
 - In auto mode, or where your organisation limits the models, Claude Code can keep the session's own model. In loco, `sonnet` and `opus` are the same local model.
 
 ### One current handoff, and its earlier versions
@@ -235,7 +237,7 @@ Every kind of document can hold screenshots that Claude took. Ask for one, such 
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | The web app cannot start, or its port is taken  | The document is saved. The command says `Not opened in the app:` and why, and Claude carries on   |
 | The `workdesk` command cannot run at all        | Claude writes the file itself into the kind's folder, and says it was saved without the layout check |
-| The picker cannot be shown                      | `/workdesk:pickup` loads the newest unfinished document                                           |
+| The picker cannot be shown                      | `/workdesk:pickup` and `/workdesk:build` load the newest unfinished document                      |
 
 A file Claude wrote itself still shows in the web app, and `workdesk check <layout> <file>` checks it later.
 

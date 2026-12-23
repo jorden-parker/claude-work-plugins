@@ -31,12 +31,15 @@ const pickerPane = (kind: string) =>
     },
   }) as const
 
-const typedPickup = (args: string) => ({
-  command: 'workdesk:pickup',
+const typedCommand = (command: string, args: string) => ({
+  command,
   args,
   origin: { kind: 'composer' as const },
   presentation: { isFullscreen: false, columns: 100 },
 })
+
+const typedPickup = (args: string) => typedCommand('workdesk:pickup', args)
+const typedBuild = (args: string) => typedCommand('workdesk:build', args)
 
 const exitedWith = (exitCode: number, stdout: string, stderr = '') => ({
   value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
@@ -103,6 +106,73 @@ test('typed with another kind, pickup lists that kind and runs with the one pick
   expect(argvRun.slice(1)).toEqual(['list', 'pr-guide'])
   expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Pick up: pr-guide' })
   expect(argsTheSkillReceived).toBe(`pr-guide ${NEWER_ID}`)
+})
+
+test('typed alone with several plans, build runs with the plan picked', async ($, on) => {
+  let paneAskedFor: unknown
+  let argsTheSkillReceived: string | undefined
+  let argvRun: readonly string[] = []
+  on('process.run', (_, e) => {
+    argvRun = e.argv
+
+    return exitedWith(0, listedAs('plan', 'Plans'))
+  })
+  on('ui.open', (_, e) => {
+    paneAskedFor = e
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: OLDER_ID } }
+  })
+  on('command.run', (_, e) => {
+    argsTheSkillReceived = e.args
+
+    return { text: 'skill ran' }
+  })
+
+  await $.command.run(typedBuild(''))
+
+  expect(argvRun.slice(1)).toEqual(['list', 'plan'])
+  expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Build: plan' })
+  expect(argsTheSkillReceived).toBe(OLDER_ID)
+})
+
+for (const typed of ['older', 'only step 3']) {
+  test(`typed with "${typed}", build runs as typed and lists nothing`, async ($, on) => {
+    let listRunCount = 0
+    let argsTheSkillReceived: string | undefined
+    on('process.run', () => {
+      listRunCount += 1
+
+      return exitedWith(0, listedAs('plan', 'Plans'))
+    })
+    on('command.run', (_, e) => {
+      argsTheSkillReceived = e.args
+
+      return { text: 'skill ran' }
+    })
+
+    await $.command.run(typedBuild(typed))
+
+    expect(listRunCount).toBe(0)
+    expect(argsTheSkillReceived).toBe(typed)
+  })
+}
+
+test('a build picker closed without a pick builds nothing', async ($, on) => {
+  let hasSkillRun = false
+  on('process.run', listedBy(listedAs('plan', 'Plans')))
+  on('ui.open', () => ({
+    value: { isPlaced: true as const, origin: { kind: 'person' as const } },
+  }))
+  on('command.run', () => {
+    hasSkillRun = true
+
+    return { text: 'skill ran' }
+  })
+
+  const answer = await $.command.run(typedBuild(''))
+
+  expect(hasSkillRun).toBe(false)
+  expect(answer.text).toBe('Nothing picked.')
 })
 
 test('typed with a word that is no kind, such as part of an id, pickup runs as typed', async ($, on) => {
