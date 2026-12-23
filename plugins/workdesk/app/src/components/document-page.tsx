@@ -13,7 +13,7 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/componen
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { documentAddress } from '@/lib/addresses'
-import { saveArchived, saveTick, type ChangeLogEntry, type DocumentData, type LinkDetail, type Section, type VersionSummary } from '@/lib/api'
+import { reasonOf, saveArchived, saveTick, type ChangeLogEntry, type DocumentData, type LinkDetail, type Section, type VersionSummary } from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
 import { Markdown, linkClass } from '@/lib/markdown'
 import { NAV_FORWARD } from '@/lib/transitions'
@@ -226,8 +226,6 @@ const LinkedDocumentRow = ({ href, tone, title, label }: { href: string; tone?: 
 )
 
 const shortenHomeDir = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
-
-const reasonOf = (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
 
 export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentData }) => {
   const [document, setDocument] = useState(initialDocument)

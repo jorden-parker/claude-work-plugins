@@ -89,6 +89,8 @@ export type DocumentData = {
 
 export class RequestFailure extends Error {}
 
+export const reasonOf = (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
+
 const readJson = async <Data,>(response: Response): Promise<Data> => {
   const data = await response.json().catch(() => ({}))
 
@@ -106,9 +108,7 @@ const fetchJson = async <Data,>(address: string) => readJson<Data>(await fetch(a
 
 const INDEX_DATA_ADDRESS = '/api/index'
 
-const fetchAhead = (address: string) => {
-  mutate(address, fetchJson(address), { revalidate: false }).catch(() => undefined)
-}
+const fetchAhead = (address: string) => mutate(address, fetchJson(address), { revalidate: false }).catch(() => undefined)
 
 export const useIndex = () => useSWR<IndexData, RequestFailure>(INDEX_DATA_ADDRESS, fetchJson)
 
@@ -119,7 +119,7 @@ export const useDocument = (identity?: DocumentIdentity) =>
 
 export const fetchDocumentAhead = (identity: DocumentIdentity) => fetchAhead(documentDataAddress(identity))
 
-const saveChange = async (document: DocumentData, part: string, change: Record<string, boolean>) => {
+const saveChange = async (document: DocumentIdentity, part: string, change: Record<string, boolean>) => {
   const saved = await readJson<DocumentData>(
     await fetch(`${documentDataAddress(document)}/${part}`, {
       method: 'PUT',
@@ -135,6 +135,16 @@ const saveChange = async (document: DocumentData, part: string, change: Record<s
 
 export const saveTick = (document: DocumentData, sectionNumber: number, taskNumber: number, isDone: boolean) =>
   saveChange(document, `sections/${sectionNumber}/tasks/${taskNumber}`, { isDone })
+
+export const saveAllArchived = async (documents: DocumentSummary[], isArchived: boolean) => {
+  const outcomes = await Promise.allSettled(documents.map(document => saveChange(document, 'archived', { isArchived })))
+
+  await fetchIndexAhead()
+
+  return outcomes.flatMap((outcome, position) =>
+    outcome.status === 'rejected' ? [{ document: documents[position], reason: reasonOf(outcome.reason) }] : [],
+  )
+}
 
 export const saveArchived = async (document: DocumentData, isArchived: boolean) => {
   const saved = await saveChange(document, 'archived', { isArchived })

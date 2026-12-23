@@ -1,15 +1,17 @@
 'use client'
 
-import { ChevronDownIcon, FileTextIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CircleAlertIcon, FileTextIcon, SearchIcon, XIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useState, ViewTransition, type ReactNode } from 'react'
 
 import { KindBadge } from '@/components/kind-badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { documentAddress, indexAddress, type Selection } from '@/lib/addresses'
-import { fetchDocumentAhead, type DocumentSummary, type IndexData, type Progress } from '@/lib/api'
+import { fetchDocumentAhead, saveAllArchived, type DocumentSummary, type IndexData, type Progress } from '@/lib/api'
 import { describeDay, describeSavedAt } from '@/lib/dates'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
@@ -45,19 +47,32 @@ const FilterGroup = ({ heading, links, onPick }: FilterGroupProps) => (
   </section>
 )
 
-const DocumentRow = ({ document, index }: { document: DocumentSummary; index: IndexData }) => {
+type DocumentRowProps = {
+  document: DocumentSummary
+  index: IndexData
+  isTicked: boolean
+  onTick: (isTicked: boolean) => void
+}
+
+const DocumentRow = ({ document, index, isTicked, onTick }: DocumentRowProps) => {
   const kindInfo = index.kinds[document.kind]
   const progress = document.progress
   const showProgress = progress !== undefined && progress.total > 0
 
   return (
-    <li>
+    <li className={cn('flex items-start transition-colors', isTicked && 'bg-accent/50')}>
+      <Checkbox
+        aria-label={`Select ${document.title}`}
+        checked={isTicked}
+        onCheckedChange={isChecked => onTick(isChecked === true)}
+        className="mt-3.5 ml-4"
+      />
       <Link
         href={documentAddress(document)}
         transitionTypes={NAV_FORWARD}
         onPointerEnter={() => fetchDocumentAhead(document)}
         onFocus={() => fetchDocumentAhead(document)}
-        className="grid grid-cols-1 items-baseline gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-accent active:bg-accent/60 @[14rem]:grid-cols-[3rem_minmax(0,1fr)] @lg:grid-cols-[3rem_minmax(0,1fr)_auto]"
+        className="grid min-w-0 flex-1 grid-cols-1 items-baseline gap-x-3 gap-y-2 py-3 pr-4 pl-3 transition-colors hover:bg-accent active:bg-accent/60 @[14rem]:grid-cols-[3rem_minmax(0,1fr)] @lg:grid-cols-[3rem_minmax(0,1fr)_auto]"
       >
         <span className="font-mono text-xs text-muted-foreground tabular-nums">{describeSavedAt(document.id).time}</span>
         <div className="grid grid-cols-1 gap-0.5">
@@ -132,6 +147,9 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const [search, setSearch] = useState('')
   const [hideAllDone, setHideAllDone] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set())
+  const [isSaving, setIsSaving] = useState(false)
+  const [failure, setFailure] = useState<{ title: string; reasons: string[] }>()
   const [areFiltersOpen, setAreFiltersOpen] = useState(false)
   const closeFilters = () => setAreFiltersOpen(false)
 
@@ -163,6 +181,30 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   })
   const projects = [...new Set(index.documents.map(document => document.project))].sort()
   const days = [...new Set(visible.map(document => describeSavedAt(document.id).day))]
+  const selected = visible.filter(document => ticked.has(documentAddress(document)))
+  const selectedToArchive = selected.filter(document => !document.isArchived)
+  const selectedToRestore = selected.filter(document => document.isArchived)
+  const tick = (documents: DocumentSummary[], isTicked: boolean) =>
+    setTicked(was => {
+      const addresses = new Set(documents.map(documentAddress))
+
+      return isTicked ? was.union(addresses) : was.difference(addresses)
+    })
+  const archive = async (documents: DocumentSummary[], isArchived: boolean) => {
+    setFailure(undefined)
+    setIsSaving(true)
+    const failures = await saveAllArchived(documents, isArchived)
+    const failed = failures.map(({ document }) => document)
+
+    tick(documents.filter(document => !failed.includes(document)), false)
+    setIsSaving(false)
+    if (failures.length > 0) {
+      setFailure({
+        title: `${failures.length} of ${documents.length} not ${isArchived ? 'archived' : 'restored'}`,
+        reasons: failures.map(({ document, reason }) => `${document.title}: ${reason}`),
+      })
+    }
+  }
   const title = describeSelection({ kind, project }, index)
 
   return (
@@ -303,11 +345,53 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   {visible
                     .filter(document => describeSavedAt(document.id).day === day)
                     .map(document => (
-                      <DocumentRow key={documentAddress(document)} document={document} index={index} />
+                      <DocumentRow
+                        key={documentAddress(document)}
+                        document={document}
+                        index={index}
+                        isTicked={ticked.has(documentAddress(document))}
+                        onTick={isTicked => tick([document], isTicked)}
+                      />
                     ))}
                 </ul>
               </Card>
             ))
+          )}
+          {failure === undefined ? null : (
+            <Alert variant="destructive" role="alert" className="reveal">
+              <CircleAlertIcon />
+              <AlertTitle>{failure.title}</AlertTitle>
+              <AlertDescription>
+                {failure.reasons.map(reason => (
+                  <p key={reason}>{reason}</p>
+                ))}
+              </AlertDescription>
+            </Alert>
+          )}
+          {selected.length === 0 ? null : (
+            <section
+              aria-label="Selected documents"
+              className="reveal sticky bottom-4 flex flex-wrap items-center gap-2 rounded-lg border bg-background p-3 shadow-lg"
+            >
+              <span role="status" className="mr-auto text-sm font-medium tabular-nums">
+                {selected.length} selected
+              </span>
+              <Button type="button" variant="ghost" size="sm" disabled={isSaving} onClick={() => setTicked(new Set())}>
+                Clear
+              </Button>
+              {selectedToRestore.length === 0 ? null : (
+                <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => archive(selectedToRestore, false)}>
+                  <ArchiveRestoreIcon data-icon="inline-start" />
+                  Restore {selectedToRestore.length}
+                </Button>
+              )}
+              {selectedToArchive.length === 0 ? null : (
+                <Button type="button" size="sm" disabled={isSaving} onClick={() => archive(selectedToArchive, true)}>
+                  <ArchiveIcon data-icon="inline-start" />
+                  Archive {selectedToArchive.length}
+                </Button>
+              )}
+            </section>
           )}
         </div>
       </ViewTransition>

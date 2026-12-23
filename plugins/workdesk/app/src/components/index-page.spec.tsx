@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { IndexData } from '@/lib/api'
@@ -148,4 +148,90 @@ test('with nothing archived there is no button to show it', () => {
   render(<IndexPage index={index} selection={{}} now={now} />)
 
   expect(screen.queryByRole('button', { name: /archived/ })).toBeNull()
+})
+
+const answerChanges = (failingId?: string) => {
+  const fetchMock = vi.fn(async (address: string, options?: RequestInit) =>
+    options?.method === 'PUT' && failingId !== undefined && address.includes(failingId)
+      ? new Response(JSON.stringify({ error: 'The disk is full.' }), { status: 500 })
+      : new Response(JSON.stringify(options?.method === 'PUT' ? index.documents[0] : index), { status: 200 }),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+
+  return () =>
+    fetchMock.mock.calls.flatMap(([address, options]) => (options?.method === 'PUT' ? [[address, options.body]] : []))
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+const PLAN_ARCHIVED_ADDRESS = '/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/archived'
+const HANDOFF_ARCHIVED_ADDRESS = '/api/doc/handoff/billing/2020-01-01-090000-old-billing-work/archived'
+
+test('several documents are ticked and archived together', async () => {
+  const changesSent = answerChanges()
+  render(<IndexPage index={index} selection={{}} now={now} />)
+
+  expect(screen.queryByRole('button', { name: /^Archive/ })).toBeNull()
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Move sign-in to the gateway' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Old billing work' }))
+  expect(screen.getByText('2 selected')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /^Restore/ })).toBeNull()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Archive 2' }))
+
+  expect(changesSent()).toEqual([
+    [PLAN_ARCHIVED_ADDRESS, '{"isArchived":true}'],
+    [HANDOFF_ARCHIVED_ADDRESS, '{"isArchived":true}'],
+  ])
+  await waitFor(() => expect(screen.queryByText(/selected/)).toBeNull())
+})
+
+test('archived documents that are ticked are restored together, apart from the active ones', async () => {
+  const changesSent = answerChanges()
+  const [plan, handoff] = index.documents
+  render(<IndexPage index={{ ...index, documents: [plan, { ...handoff, isArchived: true }] }} selection={{}} now={now} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Show archived (1)' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Move sign-in to the gateway' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Old billing work' }))
+
+  expect(screen.getByRole('button', { name: 'Archive 1' })).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Restore 1' }))
+
+  expect(changesSent()).toEqual([[HANDOFF_ARCHIVED_ADDRESS, '{"isArchived":false}']])
+  expect(await screen.findByText('1 selected')).toBeInTheDocument()
+})
+
+test('a ticked document that a filter hides is not archived', async () => {
+  const changesSent = answerChanges()
+  render(<IndexPage index={index} selection={{}} now={now} />)
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Move sign-in to the gateway' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Old billing work' }))
+  await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), 'billing')
+
+  await userEvent.click(screen.getByRole('button', { name: 'Archive 1' }))
+
+  expect(changesSent()).toEqual([[HANDOFF_ARCHIVED_ADDRESS, '{"isArchived":true}']])
+})
+
+test('a document that could not be archived stays ticked, and the list names it and says why', async () => {
+  answerChanges('old-billing-work')
+  render(<IndexPage index={index} selection={{}} now={now} />)
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Move sign-in to the gateway' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Old billing work' }))
+
+  await userEvent.click(screen.getByRole('button', { name: 'Archive 2' }))
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Old billing work: The disk is full.')
+  expect(screen.getByRole('checkbox', { name: 'Select Old billing work' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Select Move sign-in to the gateway' })).not.toBeChecked()
+})
+
+test('the ticks can be cleared without changing anything', async () => {
+  const changesSent = answerChanges()
+  render(<IndexPage index={index} selection={{}} now={now} />)
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Old billing work' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
+
+  expect(screen.getByRole('checkbox', { name: 'Select Old billing work' })).not.toBeChecked()
+  expect(changesSent()).toEqual([])
 })
