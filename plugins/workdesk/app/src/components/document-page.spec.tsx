@@ -341,3 +341,21 @@ test('there is no confetti when items are left, when the tick is not saved, or w
   const finished = render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [x] Remove the old check.', 2)} />)
   expect(confettiIn(finished.container)).toBeNull()
 })
+
+test('the pal walks the trail of a checklist: it stands at the next step, and at the flag when all are done', () => {
+  const unfinished = render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)} />)
+  const steps = screen.getByRole('region', { name: 'Steps' })
+
+  expect(steps.querySelectorAll('[data-part="trail-pal"]')).toHaveLength(1)
+  expect(steps.querySelector('[data-stop="here"]')).toHaveTextContent('Remove the old check.')
+  unfinished.unmount()
+
+  render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [x] Remove the old check.', 2)} />)
+  expect(screen.getByRole('region', { name: 'Steps' }).querySelector('[data-stop="here"]')).toHaveAttribute('data-part', 'finish')
+})
+
+test('a section without a checklist has no trail', () => {
+  render(<DocumentPage initialDocument={plan('- [ ] Add the middleware.\n- [ ] Remove the old check.', 0)} />)
+
+  expect(screen.getByRole('region', { name: 'Goal' }).querySelector('[data-part="trail-pal"]')).toBeNull()
+})

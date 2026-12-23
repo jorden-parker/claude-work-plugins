@@ -247,7 +247,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   return (
     <div className="grid grid-cols-1 gap-6 sm:gap-8">
       <Desk className="flex flex-col gap-x-10 gap-y-10 pt-10 sm:pt-14 md:flex-row md:items-end md:justify-between">
-        <h1 className="flex max-w-xl min-w-0 flex-wrap items-baseline gap-x-4 font-pixel text-[min(2.25rem,11vw)] leading-none text-balance sm:text-5xl md:pb-10">
+        <h1 className="flex max-w-xl min-w-0 flex-wrap items-baseline gap-x-4 font-display text-[min(2.25rem,11vw)] leading-none text-balance sm:text-5xl md:pb-10">
           <span className="min-w-0">{title}</span>
           <span className="text-muted-foreground">{visible.length}</span>
         </h1>

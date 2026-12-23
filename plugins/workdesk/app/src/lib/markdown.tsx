@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Children, isValidElement, useId, type ReactNode } from 'react'
+import { Children, isValidElement, useId, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -12,7 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { LinkDetail } from '@/lib/api'
-import { isAllDone, moodOf } from '@/lib/paper-pal'
+import { isAllDone, moodOf, type Mood } from '@/lib/paper-pal'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
@@ -119,10 +119,10 @@ const DocumentChip = ({ reference, detail }: { reference: string; detail: LinkDe
     transitionTypes={NAV_FORWARD}
     title={reference}
     onClick={event => event.stopPropagation()}
-    className="pal-perch inline-flex max-w-full items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 align-middle text-[0.8125rem] text-foreground no-underline transition-colors hover:bg-accent"
+    className="pal-perch inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 align-middle text-[0.8125rem] text-foreground no-underline transition-colors hover:bg-accent"
   >
     <PaperPal seed={detail.href} tone={detail.tone} mood={moodOf(detail)} className="h-5" />
-    <span className="min-w-0 font-medium">{detail.title}</span>
+    <span className="min-w-[min(100%,8ch)] flex-1 font-medium">{detail.title}</span>
     {detail.progress === undefined ? null : (
       <span
         className={cn(
@@ -136,6 +136,28 @@ const DocumentChip = ({ reference, detail }: { reference: string; detail: LinkDe
   </Link>
 )
 
+type TrailWalker = { seed: string; tone?: string; mood: Mood }
+
+const TrailPal = ({ walker, stop }: { walker: TrailWalker; stop: string }) => {
+  const [firstStop] = useState(stop)
+
+  return (
+    <span aria-hidden="true" data-part="trail-pal" className="trail-pal pal-perch">
+      <PaperPal key={stop} {...walker} className={cn('h-11', stop !== firstStop && 'pal-hop')} />
+    </span>
+  )
+}
+
+const FinishFlag = ({ isReached }: { isReached: boolean }) => (
+  <div aria-hidden="true" data-part="finish" data-stop={isReached ? 'here' : undefined} className="flex h-12 items-end px-3">
+    <svg viewBox="0 0 28 36" className="h-10 overflow-visible">
+      <path d="M3 35V2" className="stroke-foreground" strokeWidth="2.5" strokeLinecap="round" />
+      <path d="M4 3H26L20 10.5L26 18H4Z" className={isReached ? 'fill-ds-green-700' : 'fill-muted stroke-foreground/50'} />
+      <path d="M4 3h5.5v7.5H4ZM9.5 10.5H15V18H9.5ZM15 3h5.5v7.5H15Z" className="fill-foreground/70" />
+    </svg>
+  </div>
+)
+
 type MarkdownProps = {
   text: string
   links?: Record<string, string>
@@ -145,6 +167,7 @@ type MarkdownProps = {
   highlightNextStep?: boolean
   stepDependencies?: Record<string, number[]>
   hideCompleted?: boolean
+  walker?: TrailWalker
 }
 
 export const Markdown = ({
@@ -156,6 +179,7 @@ export const Markdown = ({
   highlightNextStep = false,
   stepDependencies = {},
   hideCompleted = false,
+  walker,
 }: MarkdownProps) => {
   const idPrefix = useId()
   const { taskByLine, nextStepLine } = numberTaskLines(text, stepDependencies)
@@ -241,7 +265,7 @@ export const Markdown = ({
       <ul
         className={
           className?.includes('contains-task-list')
-            ? 'grid grid-cols-1 gap-2.5 [&_ul]:mt-1.5 [&_ul]:ml-6.5 [&_ul:not(.contains-task-list)]:text-[0.875rem] [&_ul:not(.contains-task-list)]:text-muted-foreground'
+            ? 'grid grid-cols-1 gap-2.5 [&_ul]:mt-2 [&_ul]:ml-9.5 [&_ul:not(.contains-task-list)]:text-[0.875rem] [&_ul:not(.contains-task-list)]:text-muted-foreground'
             : 'ml-6 grid list-disc grid-cols-1 gap-1.5 [&_ul]:mt-1.5'
         }
         {...props}
@@ -263,21 +287,23 @@ export const Markdown = ({
       const id = `${idPrefix}-task-${task.number}`
       const labelId = `${id}-label`
       const isNextUp = highlightNextStep && lineNumber === nextStepLine
+      const isStop = walker !== undefined && task.isTopLevel
 
       return (
         <li
           data-next-up={isNextUp ? 'true' : undefined}
-          className={cn(isNextUp && '-mx-2.5 rounded-lg bg-ds-blue-100/60 px-2.5 py-2 ring-1 ring-ds-blue-700/50')}
+          data-stop={!isStop ? undefined : isNextUp ? 'here' : task.isDone ? 'done' : 'ahead'}
+          className={cn(isStop && 'trail-stop')}
           {...props}
         >
-          <div className="flex items-start gap-2.5">
+          <div className={cn('flex items-start', isStop ? 'gap-3.5' : 'gap-2.5')}>
             <Checkbox
               id={id}
               aria-labelledby={labelId}
               checked={task.isDone}
               disabled={onTick === undefined}
               onCheckedChange={isChecked => onTick?.(task.number, isChecked === true)}
-              className="mt-[0.2rem]"
+              className={isStop ? 'trail-station size-6 border-2' : 'mt-[0.2rem]'}
             />
             <label
               id={labelId}
@@ -312,11 +338,22 @@ export const Markdown = ({
     td: ({ node: _node, ...props }) => <TableCell className="px-3 whitespace-normal" {...props} />,
   }
 
+  const isFinished = walker?.mood === 'proud'
+  const stop = isFinished ? 'finish' : nextStepLine === undefined || !highlightNextStep ? undefined : String(nextStepLine)
+
   return (
-    <div className="grid grid-cols-1 gap-3 text-[0.9375rem] leading-relaxed [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.85em]">
+    <div
+      data-tone={walker?.tone}
+      className={cn(
+        'grid grid-cols-1 gap-3 text-[0.9375rem] leading-relaxed [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.85em]',
+        walker !== undefined && 'trail',
+      )}
+    >
       <ReactMarkdown remarkPlugins={[remarkGfm, showHtmlAsText, linkSavedDocuments(pageByReference)]} components={components}>
         {text}
       </ReactMarkdown>
+      {walker === undefined ? null : <FinishFlag isReached={isFinished} />}
+      {walker === undefined || stop === undefined ? null : <TrailPal walker={walker} stop={stop} />}
     </div>
   )
 }

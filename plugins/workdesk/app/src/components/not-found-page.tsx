@@ -12,7 +12,7 @@ export const NotFoundPage = () => (
       <DeskLamp className="h-40" />
     </Desk>
     <div className="mx-auto grid max-w-lg justify-items-center gap-4 text-center">
-      <h1 className="font-pixel text-3xl text-balance sm:text-4xl">Nothing is saved at this address</h1>
+      <h1 className="font-display text-3xl text-balance sm:text-4xl">Nothing is saved at this address</h1>
       <p className="text-muted-foreground">The document may have been moved or deleted.</p>
       <Button asChild size="lg">
         <Link href="/" transitionTypes={NAV_BACK}>

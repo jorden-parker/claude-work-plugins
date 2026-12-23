@@ -15,7 +15,7 @@ export const Screenshot = ({ address, description }: { address: string; descript
         target="_blank"
         rel="noreferrer"
         title="Click to see it larger"
-        className="inline-block max-h-[80vh] max-w-full cursor-zoom-in overflow-y-auto rounded-md border align-top"
+        className="inline-block max-h-[80vh] max-w-full photo cursor-zoom-in overflow-y-auto align-top"
         onClick={event => {
           event.stopPropagation()
           if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {

@@ -1,4 +1,9 @@
-import { EYE_PAIRS, PAPER_SHAPES, numberFromSeed, type Mood } from '@/lib/paper-pal'
+'use client'
+
+import { useSyncExternalStore, type ReactNode } from 'react'
+
+import { DEFAULT_LOOK, listenToLook, readTheme, type Theme } from '@/lib/look'
+import { EYE_PAIRS, PAPER_SHAPES, numberFromSeed, type Eye, type Mood } from '@/lib/paper-pal'
 import { cn } from '@/lib/utils'
 
 const TONE_CLASSES: Record<string, string> = {
@@ -18,15 +23,52 @@ const mouthOf = (mood: Mood, y: number) =>
     lost: `M26 ${y + 1.5}q3-4 6-1t6-1`,
   })[mood]
 
+const Glasses = ({ eyes, y }: { eyes: Eye[]; y: number }) => (
+  <g className="fill-none stroke-pal-ink" strokeWidth="1.8" strokeLinecap="round">
+    {eyes.map(({ x, size }) => (
+      <circle key={x} cx={x} cy={y} r={size + 1.4} />
+    ))}
+  </g>
+)
+
+const HardHat = () => (
+  <g>
+    <path d="M-14 1a14 13 0 0 1 28 0Z" fill="#ffd23f" />
+    <path d="M-3.5-11.5V0M3.5-11.5V0" className="stroke-black/25" strokeWidth="2" />
+    <path d="M-18 1H18" stroke="#ffd23f" strokeWidth="4" strokeLinecap="round" />
+  </g>
+)
+
+const Antennae = () => (
+  <g>
+    <path d="M-8 0V-6h-4v-5M8 0V-6h4v-5" className="fill-none stroke-foreground" strokeWidth="2.6" />
+    <path d="M-15-16h6v6h-6ZM9-16h6v6H9Z" className="fill-ds-red-700" />
+  </g>
+)
+
+const Cherry = () => (
+  <g>
+    <path d="M1-6C1-13 5-17 11-18" className="fill-none stroke-ds-green-700" strokeWidth="2.4" strokeLinecap="round" />
+    <circle cy="-4" r="7" className="fill-ds-red-700" />
+    <circle cx="-2.4" cy="-6.4" r="1.7" className="fill-white/80" />
+  </g>
+)
+
+const HEADGEAR: Partial<Record<Theme, () => ReactNode>> = { blueprint: HardHat, arcade: Antennae, candy: Cherry }
+
 type PaperPalProps = {
   seed: string
   tone?: string
   mood?: Mood
   isWatching?: boolean
+  costume?: Theme
   className?: string
 }
 
-export const PaperPal = ({ seed, tone, mood = 'calm', isWatching = false, className }: PaperPalProps) => {
+export const PaperPal = ({ seed, tone, mood = 'calm', isWatching = false, costume, className }: PaperPalProps) => {
+  const deskTheme = useSyncExternalStore(listenToLook, readTheme, () => DEFAULT_LOOK.theme)
+  const wornTheme = costume ?? deskTheme
+  const Headgear = HEADGEAR[wornTheme]
   const pick = numberFromSeed(seed)
   const shape = PAPER_SHAPES[pick % PAPER_SHAPES.length]
   const eyes = EYE_PAIRS[(pick >>> 8) % EYE_PAIRS.length]
@@ -81,6 +123,7 @@ export const PaperPal = ({ seed, tone, mood = 'calm', isWatching = false, classN
               </g>
             </g>
           )}
+          {wornTheme === 'notebook' ? <Glasses eyes={eyes} y={faceY} /> : null}
           <path
             d={mouthOf(mood, faceY + 12)}
             className={cn('stroke-pal-ink', mood === 'proud' ? 'fill-pal-ink' : 'fill-none')}
@@ -94,7 +137,11 @@ export const PaperPal = ({ seed, tone, mood = 'calm', isWatching = false, classN
               <path d="M-6.5-5L5-8M-3.5-11L2.5-13" className="stroke-white" strokeWidth="2" />
               <circle cy="-18.5" r="3" className="fill-white stroke-ds-green-700" strokeWidth="1" />
             </g>
-          ) : null}
+          ) : Headgear === undefined ? null : (
+            <g transform={`translate(32 ${top + 1})`}>
+              <Headgear />
+            </g>
+          )}
         </g>
       </g>
     </svg>

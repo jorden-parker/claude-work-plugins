@@ -2,7 +2,7 @@
 
 import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, ChevronUpIcon, CircleAlertIcon, InfoIcon, PartyPopperIcon } from 'lucide-react'
 import Link from 'next/link'
-import { useState, ViewTransition } from 'react'
+import { useEffect, useState, ViewTransition } from 'react'
 
 import { CopyButton } from '@/components/copy-button'
 import { Desk, DeskLamp } from '@/components/desk'
@@ -54,103 +54,91 @@ const totalProgressOf = (sections: Section[]): ProgressCount =>
 
 type PalLook = { seed: string; tone?: string }
 
-const ChecklistProgress = ({ done, total, pal }: ProgressCount & { pal: PalLook }) => {
-  const [doneAtFirst] = useState(done)
-  const percent = (done / total) * 100
-
-  return total === 0 ? null : (
-    <div className="flex flex-wrap items-end gap-x-3 gap-y-1 pb-1.5">
-      <div className="w-40 px-3">
-        <span
-          aria-hidden="true"
-          className="relative block w-fit -translate-x-1/2 transition-[left] duration-500 ease-out"
-          style={{ left: `${percent}%` }}
-        >
-          <PaperPal key={done} {...pal} mood={moodOf({ progress: { done, total } })} className={cn('h-8', done !== doneAtFirst && 'pal-hop')} />
-        </span>
-        <Progress value={percent} aria-label={`${done} of ${total} done`} />
-      </div>
-      <span className="-mb-1.5 text-xs text-muted-foreground tabular-nums">
+const ChecklistProgress = ({ done, total }: ProgressCount) =>
+  total === 0 ? null : (
+    <div className="grid grid-cols-1 justify-items-start gap-2">
+      <Progress value={(done / total) * 100} className="h-1.5 w-32 max-w-full" aria-label={`${done} of ${total} done`} />
+      <span className="text-xs text-muted-foreground tabular-nums">
         {done} of {total} done
       </span>
       {done === total ? (
-        <Badge className="pop-in -mb-1.5 bg-ds-green-100 text-ds-green-900">
+        <Badge className="pop-in bg-ds-green-100 text-ds-green-900">
           <PartyPopperIcon data-icon="inline-start" />
           All done
         </Badge>
       ) : null}
     </div>
   )
-}
 
-type SectionCardProps = {
+type SheetSectionProps = {
   section: Section
   anchor: string
   pal: PalLook
   onTick: (taskNumber: number, isDone: boolean) => void
 }
 
-const SectionCard = ({ section, anchor, pal, onTick }: SectionCardProps) => {
+const SheetSection = ({ section, anchor, pal, onTick }: SheetSectionProps) => {
   const [hideCompleted, setHideCompleted] = useState(false)
   const [isCollapsed, setIsCollapsed] = useState(false)
-  const hasPartialProgress =
-    section.progress !== undefined && section.progress.done > 0 && section.progress.done < section.progress.total
+  const { progress } = section
+  const hasTrail = progress !== undefined && progress.total > 0
+  const hasPartialProgress = hasTrail && progress.done > 0 && progress.done < progress.total
   const isReference = section.emphasis === 'reference'
 
   return (
-    <section aria-labelledby={anchor}>
-      <Card
-        className={cn(
-          'gap-4',
-          section.emphasis === 'lead' && 'ring-foreground/35',
-          section.emphasis === 'attention' && 'dog-ear bg-ds-amber-100/60 ring-ds-amber-700/50',
-        )}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-(--card-spacing)">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <h2 id={anchor} className="text-base font-semibold tracking-tight">
-              {section.name}
-            </h2>
-            {section.progress === undefined ? null : <ChecklistProgress {...section.progress} pal={pal} />}
-          </div>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-            {hasPartialProgress && section.progress !== undefined ? (
-              <Button type="button" variant="ghost" size="sm" onClick={() => setHideCompleted(was => !was)}>
-                {hideCompleted ? `Show done (${section.progress.done})` : 'Hide done'}
-              </Button>
-            ) : null}
-            {isReference ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setIsCollapsed(was => !was)}
-                aria-expanded={!isCollapsed}
-              >
-                {isCollapsed ? <ChevronDownIcon data-icon="inline-start" /> : <ChevronUpIcon data-icon="inline-start" />}
-                {isCollapsed ? 'Show' : 'Hide'}
-              </Button>
-            ) : null}
-            {section.copyText === undefined ? null : (
-              <CopyButton text={section.copyText} spokenLabel={`Copy ${section.name}`} variant="ghost" />
-            )}
-          </div>
+    <section
+      aria-labelledby={anchor}
+      className={cn(
+        'sheet-section',
+        section.emphasis === 'lead' && 'is-lead',
+        section.emphasis === 'attention' && 'sticky-note',
+        isReference && 'folder',
+      )}
+    >
+      <div className="sheet-margin">
+        <h2 id={anchor} className="font-heading text-lg leading-snug font-semibold tracking-tight">
+          {section.name}
+        </h2>
+        {hasTrail ? <ChecklistProgress {...progress} /> : null}
+        <div className="-ml-2.5 flex flex-wrap items-center gap-x-0.5 text-muted-foreground">
+          {section.copyText === undefined ? null : (
+            <CopyButton text={section.copyText} spokenLabel={`Copy ${section.name}`} variant="ghost" />
+          )}
+          {hasPartialProgress ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => setHideCompleted(was => !was)}>
+              {hideCompleted ? `Show done (${progress.done})` : 'Hide done'}
+            </Button>
+          ) : null}
+          {isReference ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="aria-expanded:bg-transparent"
+              onClick={() => setIsCollapsed(was => !was)}
+              aria-expanded={!isCollapsed}
+            >
+              {isCollapsed ? <ChevronDownIcon data-icon="inline-start" /> : <ChevronUpIcon data-icon="inline-start" />}
+              {isCollapsed ? 'Show' : 'Hide'}
+            </Button>
+          ) : null}
         </div>
-        {isReference && isCollapsed ? null : (
-          <CardContent>
-            <Markdown
-              text={section.body}
-              links={section.links}
-              linkDetails={section.linkDetails}
-              images={section.images}
-              onTick={onTick}
-              highlightNextStep={section.progress !== undefined && section.progress.done < section.progress.total}
-              stepDependencies={section.stepDependencies}
-              hideCompleted={hideCompleted && hasPartialProgress}
-            />
-          </CardContent>
-        )}
-      </Card>
+      </div>
+      {isReference && isCollapsed ? null : (
+        <div className="min-w-0">
+          <Markdown
+            text={section.body}
+            links={section.links}
+            linkDetails={section.linkDetails}
+            images={section.images}
+            onTick={onTick}
+            highlightNextStep={hasTrail && progress.done < progress.total}
+            stepDependencies={section.stepDependencies}
+            hideCompleted={hideCompleted && hasPartialProgress}
+            walker={hasTrail ? { ...pal, mood: moodOf({ progress }) } : undefined}
+          />
+        </div>
+      )}
     </section>
   )
 }
@@ -199,23 +187,22 @@ const VersionLink = ({ document, version }: { document: DocumentData; version: V
 }
 
 const NEWEST_CHANGES_SHOWN = 5
+const READING_LINE = 0.35
 
 const ChangeLog = ({ entries }: { entries: ChangeLogEntry[] }) => {
   const [showAll, setShowAll] = useState(false)
   const newestFirst = entries.toReversed()
 
   return (
-    <Card size="sm" className="gap-3">
-      <CardHeader>
-        <CardTitle id="change-log" className="text-xs font-medium text-muted-foreground">
+    <div className="receipt-shadow">
+      <div className="receipt grid grid-cols-1 gap-3 px-4 pt-4 pb-7 font-mono text-xs">
+        <h2 id="change-log" className="border-b border-dashed border-foreground/30 pb-2 text-center text-sm font-semibold">
           Change log
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="grid grid-cols-1 gap-3 text-sm">
+        </h2>
         <ol aria-labelledby="change-log" className="grid grid-cols-1 gap-3">
           {(showAll ? newestFirst : newestFirst.slice(0, NEWEST_CHANGES_SHOWN)).map(({ at, changes }, position) => (
             <li key={entries.length - position} className="grid grid-cols-1 gap-0.5">
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              <span className="text-muted-foreground tabular-nums">
                 {at.slice(0, 10)} {at.slice(11, 16)}
               </span>
               {changes.map((change, changeNumber) => (
@@ -231,8 +218,8 @@ const ChangeLog = ({ entries }: { entries: ChangeLogEntry[] }) => {
             {showAll ? 'Show fewer' : `Show all ${entries.length}`}
           </Button>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   )
 }
 
@@ -240,15 +227,38 @@ const LinkedDocumentRow = ({ href, tone, title, label, progress }: { href: strin
   <Link
     href={href}
     transitionTypes={NAV_FORWARD}
-    className="pal-perch -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent pointer-coarse:py-2.5"
+    className="pal-perch -mx-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent pointer-coarse:py-2.5"
   >
-    <span className="flex min-w-0 items-center gap-2.5">
-      <PaperPal seed={href} tone={tone} mood={moodOf({ progress })} className="h-7" />
+    <span className="flex min-w-[min(100%,9rem)] flex-1 items-center gap-2.5">
+      <PaperPal seed={href} tone={tone} mood={moodOf({ progress })} className="h-9" />
       <span className="min-w-0 font-medium">{title}</span>
     </span>
     <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
   </Link>
 )
+
+const useSectionInView = (anchors: string[]) => {
+  const [current, setCurrent] = useState(anchors[0])
+  const watched = anchors.join(' ')
+
+  useEffect(() => {
+    const findCurrent = () => {
+      const passed = watched.split(' ').filter(anchor => {
+        const heading = window.document.getElementById(anchor)
+
+        return heading !== null && heading.closest('section')!.getBoundingClientRect().top < window.innerHeight * READING_LINE
+      })
+      setCurrent(passed.at(-1) ?? watched.split(' ')[0])
+    }
+
+    findCurrent()
+    window.addEventListener('scroll', findCurrent, { passive: true })
+
+    return () => window.removeEventListener('scroll', findCurrent)
+  }, [watched])
+
+  return current
+}
 
 const shortenHomeDir = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
 
@@ -268,6 +278,8 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const body = numbered.filter(({ section }) => !section.isAttribute)
   const setBody = body.filter(({ section }) => !section.isUnset)
   const unsetBody = body.filter(({ section }) => section.isUnset)
+
+  const sectionInView = useSectionInView(setBody.map(({ sectionNumber }) => `section-${sectionNumber + 1}`))
 
   const outgoingByHref = new Map<string, LinkDetail>()
   for (const section of sections) {
@@ -321,14 +333,14 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const ArchiveButtonIcon = isArchived ? ArchiveRestoreIcon : ArchiveIcon
 
   return (
-    <article className="grid grid-cols-1 gap-6 sm:gap-8">
+    <article className="grid grid-cols-1">
       {timesFinished === 0 ? null : <PaperConfetti key={timesFinished} />}
-      <header className="grid grid-cols-1 gap-4">
+      <header>
         <Desk className="flex flex-wrap items-end justify-end gap-x-8 gap-y-2 pt-8 sm:pt-12 md:flex-nowrap md:justify-between">
           <div className="grid min-w-0 basis-full grid-cols-1 gap-4 md:basis-auto md:pb-8">
             <div className="grid grid-cols-1 justify-items-start gap-3">
               <KindBadge tone={kindInfo.tone} label={kindInfo.label} />
-              <h1 className="max-w-3xl text-3xl leading-[1.1] font-semibold tracking-[-0.035em] text-balance sm:text-4xl">{title}</h1>
+              <h1 className="max-w-3xl text-4xl leading-[1.08] font-heading font-semibold tracking-(--title-tracking) text-balance sm:text-5xl">{title}</h1>
             </div>
             <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
               <MetaEntry term="Saved" value={savedAt.day === undefined ? fields.created : `${savedAt.day} ${savedAt.time}`} />
@@ -343,8 +355,33 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                 {isArchived ? 'Restore' : 'Archive'}
               </Button>
             </div>
+            {kindInfo.notice === undefined ? null : (
+              <Alert>
+                <InfoIcon />
+                <AlertDescription>{kindInfo.notice}</AlertDescription>
+              </Alert>
+            )}
+            {isArchived ? (
+              <Alert role="status">
+                <ArchiveIcon />
+                <AlertDescription>
+                  This {kindInfo.label.toLowerCase()} is archived. It is left out of the lists, and its file is kept.
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {replacedBy === undefined ? null : (
+              <Alert>
+                <InfoIcon />
+                <AlertDescription>
+                  <p>
+                    A newer {kindInfo.label.toLowerCase()} replaces this one:{' '}
+                    <VersionLink document={document} version={replacedBy} />
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
           </div>
-          <div aria-hidden="true" className="flex shrink-0 items-end">
+          <div className="flex shrink-0 items-end">
             <ViewTransition name={palTransitionName(pal.seed)} share="pal-move" default="none">
               <span className="pal-perch relative z-1 block">
                 <PaperPal
@@ -359,49 +396,18 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             <DeskLamp className="ml-1 h-28 md:h-44" />
           </div>
         </Desk>
-        {kindInfo.notice === undefined ? null : (
-          <Alert>
-            <InfoIcon />
-            <AlertDescription>{kindInfo.notice}</AlertDescription>
-          </Alert>
-        )}
-        {isArchived ? (
-          <Alert role="status">
-            <ArchiveIcon />
-            <AlertDescription>
-              This {kindInfo.label.toLowerCase()} is archived. It is left out of the lists, and its file is kept.
-            </AlertDescription>
-          </Alert>
-        ) : null}
-        {replacedBy === undefined ? null : (
-          <Alert>
-            <InfoIcon />
-            <AlertDescription>
-              <p>
-                A newer {kindInfo.label.toLowerCase()} replaces this one:{' '}
-                <VersionLink document={document} version={replacedBy} />
-              </p>
-            </AlertDescription>
-          </Alert>
-        )}
       </header>
       {failure === undefined ? null : (
-        <Alert variant="destructive" role="alert" className="reveal">
+        <Alert variant="destructive" role="alert" className="reveal sticky top-18 z-20 my-4 shadow-lg">
           <CircleAlertIcon />
           <AlertTitle>{failure.title}</AlertTitle>
           <AlertDescription>{failure.reason}</AlertDescription>
         </Alert>
       )}
-      <div
-        className={
-          attributes.length > 0
-            ? 'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_min(20rem,35%)] lg:gap-8'
-            : 'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,48rem)_min(18rem,32%)] lg:justify-between lg:gap-8'
-        }
-      >
-        <div className="grid grid-cols-1 content-start gap-4">
+      <div className="grid grid-cols-1 gap-x-0 gap-y-6 lg:grid-cols-[minmax(0,1fr)_min(20rem,34%)]">
+        <div className="sheet grid grid-cols-1 content-start">
           {setBody.map(({ section, sectionNumber }) => (
-            <SectionCard
+            <SheetSection
               key={section.name}
               section={section}
               anchor={`section-${sectionNumber + 1}`}
@@ -410,17 +416,43 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             />
           ))}
           {unsetBody.length === 0 ? null : (
-            <p className="px-1 text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Nothing recorded: {unsetBody.map(({ section }) => section.name).join(' · ')}
             </p>
           )}
         </div>
         <aside
           aria-label={attributes.length > 0 ? kindInfo.attributesLabel : 'Document details'}
-          className="contents lg:sticky lg:top-21 lg:-m-1 lg:grid lg:max-h-[calc(100dvh-6rem)] lg:grid-cols-1 lg:content-start lg:gap-4 lg:self-start lg:overflow-y-auto lg:p-1"
+          className="contents lg:sticky lg:top-16 lg:grid lg:max-h-[calc(100dvh-4.5rem)] lg:grid-cols-1 lg:content-start lg:gap-5 lg:self-start lg:overflow-y-auto lg:pt-8 lg:pr-1 lg:pb-4 lg:*:not-first:ml-8"
         >
+          {setBody.length < 2 ? (
+            <span className="max-lg:hidden" />
+          ) : (
+            <nav aria-label="On this page" className="max-lg:order-first max-lg:mt-6">
+              <ul className="index-tabs">
+                {setBody.map(({ section, sectionNumber }) => (
+                  <li key={section.name}>
+                    <a
+                      href={`#section-${sectionNumber + 1}`}
+                      aria-current={sectionInView === `section-${sectionNumber + 1}` ? 'location' : undefined}
+                      data-kind-of-tab={section.emphasis === 'attention' ? 'note' : section.progress === undefined ? undefined : 'trail'}
+                      data-tone={kindInfo.tone}
+                      className="index-tab"
+                    >
+                      <span className="min-w-0">{section.name}</span>
+                      {section.progress === undefined || section.progress.total === 0 ? null : (
+                        <span className="shrink-0 font-mono text-xs tabular-nums">
+                          {section.progress.done}/{section.progress.total}
+                        </span>
+                      )}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </nav>
+          )}
           {attributes.length === 0 ? null : (
-            <Card>
+            <Card className="luggage-tag bg-ds-amber-100 pt-9">
               {setAttributes.length === 0 ? (
                 <CardContent className="text-xs text-muted-foreground">
                   Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
@@ -439,39 +471,6 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                   )}
                 </>
               )}
-            </Card>
-          )}
-          {setBody.length < 2 ? null : (
-            <Card size="sm" className="gap-2 max-lg:order-first">
-              <CardHeader>
-                <CardTitle className="text-xs font-medium text-muted-foreground">On this page</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <nav aria-label="On this page">
-                  <ul className="flex flex-wrap gap-1 text-sm lg:grid lg:grid-cols-1">
-                    {setBody.map(({ section, sectionNumber }) => (
-                      <li key={section.name}>
-                        <a
-                          href={`#section-${sectionNumber + 1}`}
-                          className="flex items-baseline justify-between gap-2 rounded-md px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:py-2.5"
-                        >
-                          <span className="flex min-w-0 items-baseline gap-2">
-                            {section.emphasis === 'attention' ? (
-                              <span aria-hidden className="size-1.5 shrink-0 -translate-y-0.5 rounded-full bg-ds-amber-700" />
-                            ) : null}
-                            <span className="min-w-0">{section.name}</span>
-                          </span>
-                          {section.progress === undefined || section.progress.total === 0 ? null : (
-                            <span className="shrink-0 text-xs tabular-nums">
-                              {section.progress.done}/{section.progress.total}
-                            </span>
-                          )}
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                </nav>
-              </CardContent>
             </Card>
           )}
           {outgoingLinks.length === 0 && backlinks.length === 0 ? null : (

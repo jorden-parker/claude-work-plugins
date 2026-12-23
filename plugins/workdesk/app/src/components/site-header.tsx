@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { Suspense } from 'react'
 
+import { LookControls } from '@/components/look-controls'
 import { PaperPal } from '@/components/paper-pal'
 import { TextSizeControls } from '@/components/text-size-controls'
 import { indexAddress, readDocumentIdentity } from '@/lib/addresses'
@@ -56,7 +57,7 @@ export const SiteHeader = () => (
         transitionTypes={NAV_BACK}
         onPointerEnter={fetchIndexAhead}
         onFocus={fetchIndexAhead}
-        className="flex items-center gap-2 rounded-sm font-pixel text-base"
+        className="flex items-center gap-2 rounded-sm font-display text-base"
       >
         <PaperPal seed="workdesk" tone="amber" isWatching className="h-8" />
         Workdesk
@@ -65,6 +66,7 @@ export const SiteHeader = () => (
         <DocumentCrumbs />
       </Suspense>
       <TextSizeControls />
+      <LookControls />
     </nav>
   </header>
 )
