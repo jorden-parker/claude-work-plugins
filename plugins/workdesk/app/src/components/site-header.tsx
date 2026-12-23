@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { Suspense } from 'react'
 
+import { PaperPal } from '@/components/paper-pal'
 import { TextSizeControls } from '@/components/text-size-controls'
 import { indexAddress, readDocumentIdentity } from '@/lib/addresses'
 import { fetchIndexAhead, useDocument } from '@/lib/api'
@@ -55,9 +56,9 @@ export const SiteHeader = () => (
         transitionTypes={NAV_BACK}
         onPointerEnter={fetchIndexAhead}
         onFocus={fetchIndexAhead}
-        className="flex items-center gap-2 rounded-sm py-1 font-semibold tracking-tight transition-opacity hover:opacity-80 active:opacity-60"
+        className="flex items-center gap-2 rounded-sm font-pixel text-base"
       >
-        <img src="/assets/icon.svg" alt="" className="size-5" />
+        <PaperPal seed="workdesk" tone="amber" isWatching className="h-8" />
         Workdesk
       </Link>
       <Suspense>

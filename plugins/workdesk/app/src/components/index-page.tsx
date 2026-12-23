@@ -1,24 +1,27 @@
 'use client'
 
-import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CircleAlertIcon, FileTextIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CircleAlertIcon, SearchIcon, XIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useState, ViewTransition, type ReactNode } from 'react'
 
-import { KindBadge } from '@/components/kind-badge'
+import { Desk, DeskLamp } from '@/components/desk'
+import { KindBadge, ToneDot } from '@/components/kind-badge'
+import { PaperPal } from '@/components/paper-pal'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { documentAddress, indexAddress, type Selection } from '@/lib/addresses'
-import { fetchDocumentAhead, saveAllArchived, type DocumentSummary, type IndexData, type Progress } from '@/lib/api'
+import { fetchDocumentAhead, saveAllArchived, type DocumentSummary, type IndexData } from '@/lib/api'
 import { describeDay, describeSavedAt } from '@/lib/dates'
+import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
-const isAllDone = (progress?: Progress) => progress !== undefined && progress.total > 0 && progress.done === progress.total
+const PALS_ON_DESK = 9
 
-type FilterLink = { href: string; label: ReactNode; count: number; isCurrent: boolean }
+type FilterLink = { href: string; label: ReactNode; tone?: string; count: number; isCurrent: boolean }
 
 type FilterGroupProps = { heading: string; links: FilterLink[]; onPick: () => void }
 
@@ -26,7 +29,7 @@ const FilterGroup = ({ heading, links, onPick }: FilterGroupProps) => (
   <section className="grid grid-cols-1 gap-1">
     <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{heading}</h2>
     <ul className="grid grid-cols-1 gap-0.5">
-      {links.map(({ href, label, count, isCurrent }) => (
+      {links.map(({ href, label, tone, count, isCurrent }) => (
         <li key={href}>
           <Link
             href={href}
@@ -38,8 +41,11 @@ const FilterGroup = ({ heading, links, onPick }: FilterGroupProps) => (
               isCurrent && 'bg-accent font-medium',
             )}
           >
-            <span className="min-w-0">{label}</span>
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{count}</span>
+            <span className="flex min-w-0 items-baseline gap-2.5">
+              {tone === undefined ? null : <ToneDot tone={tone} className="-translate-y-0.5" />}
+              <span className="min-w-0">{label}</span>
+            </span>
+            <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{count}</span>
           </Link>
         </li>
       ))}
@@ -57,6 +63,7 @@ type DocumentRowProps = {
 const DocumentRow = ({ document, index, isTicked, onTick }: DocumentRowProps) => {
   const kindInfo = index.kinds[document.kind]
   const progress = document.progress
+  const address = documentAddress(document)
   const showProgress = progress !== undefined && progress.total > 0
 
   return (
@@ -65,16 +72,20 @@ const DocumentRow = ({ document, index, isTicked, onTick }: DocumentRowProps) =>
         aria-label={`Select ${document.title}`}
         checked={isTicked}
         onCheckedChange={isChecked => onTick(isChecked === true)}
-        className="mt-3.5 ml-4"
+        className="mt-6 ml-4"
       />
       <Link
-        href={documentAddress(document)}
+        href={address}
         transitionTypes={NAV_FORWARD}
         onPointerEnter={() => fetchDocumentAhead(document)}
         onFocus={() => fetchDocumentAhead(document)}
-        className="grid min-w-0 flex-1 grid-cols-1 items-baseline gap-x-3 gap-y-2 py-3 pr-4 pl-3 transition-colors hover:bg-accent active:bg-accent/60 @[14rem]:grid-cols-[3rem_minmax(0,1fr)] @lg:grid-cols-[3rem_minmax(0,1fr)_auto]"
+        className="pal-perch grid min-w-0 flex-1 grid-cols-1 items-center gap-x-4 gap-y-2 py-3 pr-4 pl-3 transition-colors hover:bg-accent/60 active:bg-accent @[14rem]:grid-cols-[2.25rem_minmax(0,1fr)] @lg:grid-cols-[2.25rem_minmax(0,1fr)_auto]"
       >
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">{describeSavedAt(document.id).time}</span>
+        <ViewTransition name={palTransitionName(address)} share="pal-move" default="none">
+          <span className="justify-self-center">
+            <PaperPal seed={address} tone={kindInfo?.tone} mood={moodOf(document)} className="h-11" />
+          </span>
+        </ViewTransition>
         <div className="grid grid-cols-1 gap-0.5">
           <span className="font-medium">{document.title}</span>
           <span className="text-muted-foreground">
@@ -96,6 +107,7 @@ const DocumentRow = ({ document, index, isTicked, onTick }: DocumentRowProps) =>
             )
           ) : null}
           <KindBadge tone={kindInfo?.tone} label={kindInfo?.label ?? document.kind} />
+          <span className="w-10 text-right font-mono text-xs text-muted-foreground tabular-nums">{describeSavedAt(document.id).time}</span>
         </div>
       </Link>
     </li>
@@ -112,9 +124,9 @@ const EmptyState = ({ index, selection }: { index: IndexData; selection: Selecti
 
   return (
     <Card>
-      <CardContent className="grid grid-cols-1 gap-4">
-        <p className="flex items-center gap-2 font-medium">
-          <FileTextIcon className="size-4 text-muted-foreground" />
+      <CardContent className="grid grid-cols-1 gap-4 py-4 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-6">
+        <PaperPal seed="empty" mood="asleep" className="h-20 sm:row-span-2" />
+        <p className="self-end text-lg font-semibold tracking-tight">
           {what} saved{where} yet.
         </p>
         {kindsWithCommand.length === 0 ? null : (
@@ -134,6 +146,31 @@ const EmptyState = ({ index, selection }: { index: IndexData; selection: Selecti
     </Card>
   )
 }
+
+const PalsOnDesk = ({ documents, index }: { documents: DocumentSummary[]; index: IndexData }) => (
+  <div aria-hidden="true" className="pal-row relative z-1 flex h-16 min-w-0 flex-1 flex-wrap items-end justify-end gap-x-2.5 gap-y-8 sm:gap-x-4">
+    {documents.slice(0, PALS_ON_DESK).map((document, position) => (
+      <Link
+        key={documentAddress(document)}
+        href={documentAddress(document)}
+        tabIndex={-1}
+        transitionTypes={NAV_FORWARD}
+        onPointerEnter={() => fetchDocumentAhead(document)}
+        data-caption={document.title}
+        className="pal-caption pal-climb relative block"
+        style={{ animationDelay: `${position * 45}ms` }}
+      >
+        <PaperPal
+          seed={documentAddress(document)}
+          tone={index.kinds[document.kind]?.tone}
+          mood={moodOf(document)}
+          isWatching
+          className="h-16"
+        />
+      </Link>
+    ))}
+  </div>
+)
 
 const describeSelection = ({ kind, project }: Selection, index: IndexData) => {
   const what = kind === undefined ? 'Everything' : index.kinds[kind].pluralLabel
@@ -208,7 +245,18 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const title = describeSelection({ kind, project }, index)
 
   return (
-    <div className="grid grid-cols-1 gap-6 md:grid-cols-[min(16rem,32%)_minmax(0,1fr)] md:gap-8">
+    <div className="grid grid-cols-1 gap-6 sm:gap-8">
+      <Desk className="flex flex-col gap-x-10 gap-y-10 pt-10 sm:pt-14 md:flex-row md:items-end md:justify-between">
+        <h1 className="flex max-w-xl min-w-0 flex-wrap items-baseline gap-x-4 font-pixel text-[min(2.25rem,11vw)] leading-none text-balance sm:text-5xl md:pb-10">
+          <span className="min-w-0">{title}</span>
+          <span className="text-muted-foreground">{visible.length}</span>
+        </h1>
+        <div className="flex min-w-0 flex-1 items-end justify-end">
+          <PalsOnDesk documents={visible} index={index} />
+          <DeskLamp className="ml-3 h-32 max-sm:h-24" />
+        </div>
+      </Desk>
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-[min(16rem,32%)_minmax(0,1fr)] md:gap-8">
       <Button
         type="button"
         variant="outline"
@@ -236,6 +284,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             ...Object.entries(index.kinds).map(([listedKind, kindInfo]) => ({
               href: indexAddress({ kind: listedKind, project }),
               label: kindInfo.pluralLabel,
+              tone: kindInfo.tone ?? 'none',
               count: ofProject.filter(document => document.kind === listedKind).length,
               isCurrent: kind === listedKind,
             })),
@@ -257,12 +306,6 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
       </nav>
       <ViewTransition key={indexAddress({ kind, project })} name="index-list" share="auto" enter="auto" default="none">
         <div className="grid grid-cols-1 content-start gap-6">
-          <h1 className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xl font-semibold tracking-tight">
-            <span className="min-w-0">{title}</span>
-            <Badge variant="secondary" className="tabular-nums">
-              {visible.length}
-            </Badge>
-          </h1>
           {shown.length > 0 || search !== '' || archivedCount > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-0 flex-1 basis-56">
@@ -338,7 +381,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
               <Card key={day ?? 'none'} className="gap-0 py-0">
                 <CardHeader className="border-b py-3">
                   <CardTitle>
-                    <h2 className="text-sm font-medium text-muted-foreground">{describeDay(day, now)}</h2>
+                    <h2 className="text-sm font-medium">{describeDay(day, now)}</h2>
                   </CardTitle>
                 </CardHeader>
                 <ul className="@container divide-y">
@@ -395,6 +438,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
           )}
         </div>
       </ViewTransition>
+      </div>
     </div>
   )
 }

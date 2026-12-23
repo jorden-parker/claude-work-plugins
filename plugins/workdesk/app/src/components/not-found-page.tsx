@@ -1,21 +1,24 @@
-import { FileQuestionIcon } from 'lucide-react'
 import Link from 'next/link'
 
-import { Card, CardContent } from '@/components/ui/card'
+import { Desk, DeskLamp } from '@/components/desk'
+import { PaperPal } from '@/components/paper-pal'
+import { Button } from '@/components/ui/button'
 import { NAV_BACK } from '@/lib/transitions'
 
 export const NotFoundPage = () => (
-  <Card className="reveal mx-auto max-w-lg">
-      <CardContent className="grid gap-3">
-        <FileQuestionIcon className="size-5 text-muted-foreground" />
-        <h1 className="text-lg font-semibold">Nothing is saved at this address</h1>
-        <p className="text-sm text-muted-foreground">
-          The document may have been moved or deleted.{' '}
-          <Link href="/" transitionTypes={NAV_BACK} className="font-medium text-foreground underline underline-offset-4">
-            See everything saved
-          </Link>
-          .
-        </p>
-      </CardContent>
-  </Card>
+  <div className="reveal grid grid-cols-1 gap-8">
+    <Desk className="flex items-end justify-center pt-24">
+      <PaperPal seed="lost" mood="lost" className="relative z-1 h-28" />
+      <DeskLamp className="h-40" />
+    </Desk>
+    <div className="mx-auto grid max-w-lg justify-items-center gap-4 text-center">
+      <h1 className="font-pixel text-3xl text-balance sm:text-4xl">Nothing is saved at this address</h1>
+      <p className="text-muted-foreground">The document may have been moved or deleted.</p>
+      <Button asChild size="lg">
+        <Link href="/" transitionTypes={NAV_BACK}>
+          See everything saved
+        </Link>
+      </Button>
+    </div>
+  </div>
 )

@@ -2,20 +2,23 @@
 
 import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, ChevronUpIcon, CircleAlertIcon, InfoIcon, PartyPopperIcon } from 'lucide-react'
 import Link from 'next/link'
-import { useState } from 'react'
+import { useState, ViewTransition } from 'react'
 
 import { CopyButton } from '@/components/copy-button'
-import { KindBadge, ToneDot } from '@/components/kind-badge'
+import { Desk, DeskLamp } from '@/components/desk'
+import { KindBadge } from '@/components/kind-badge'
+import { PaperConfetti } from '@/components/paper-confetti'
+import { PaperPal } from '@/components/paper-pal'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
-import { Separator } from '@/components/ui/separator'
 import { documentAddress } from '@/lib/addresses'
-import { reasonOf, saveArchived, saveTick, type ChangeLogEntry, type DocumentData, type LinkDetail, type Section, type VersionSummary } from '@/lib/api'
+import { reasonOf, saveArchived, saveTick, type ChangeLogEntry, type DocumentData, type LinkDetail, type Progress as ProgressCount, type Section, type VersionSummary } from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
 import { Markdown, linkClass } from '@/lib/markdown'
+import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
@@ -43,29 +46,51 @@ const withTaskMarked = (section: Section, taskNumber: number, isDone: boolean): 
   return { ...section, body: lines.join('\n'), progress }
 }
 
-const ChecklistProgress = ({ done, total }: { done: number; total: number }) =>
-  total === 0 ? null : (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <Progress value={(done / total) * 100} className="w-24" aria-label={`${done} of ${total} done`} />
-      <span className="text-xs text-muted-foreground tabular-nums">
+const totalProgressOf = (sections: Section[]): ProgressCount =>
+  sections.reduce(
+    (sum, { progress }) => ({ done: sum.done + (progress?.done ?? 0), total: sum.total + (progress?.total ?? 0) }),
+    { done: 0, total: 0 },
+  )
+
+type PalLook = { seed: string; tone?: string }
+
+const ChecklistProgress = ({ done, total, pal }: ProgressCount & { pal: PalLook }) => {
+  const [doneAtFirst] = useState(done)
+  const percent = (done / total) * 100
+
+  return total === 0 ? null : (
+    <div className="flex flex-wrap items-end gap-x-3 gap-y-1 pb-1.5">
+      <div className="w-40 px-3">
+        <span
+          aria-hidden="true"
+          className="relative block w-fit -translate-x-1/2 transition-[left] duration-500 ease-out"
+          style={{ left: `${percent}%` }}
+        >
+          <PaperPal key={done} {...pal} mood={moodOf({ progress: { done, total } })} className={cn('h-8', done !== doneAtFirst && 'pal-hop')} />
+        </span>
+        <Progress value={percent} aria-label={`${done} of ${total} done`} />
+      </div>
+      <span className="-mb-1.5 text-xs text-muted-foreground tabular-nums">
         {done} of {total} done
       </span>
       {done === total ? (
-        <Badge className="pop-in bg-ds-green-100 text-ds-green-900">
+        <Badge className="pop-in -mb-1.5 bg-ds-green-100 text-ds-green-900">
           <PartyPopperIcon data-icon="inline-start" />
           All done
         </Badge>
       ) : null}
     </div>
   )
+}
 
 type SectionCardProps = {
   section: Section
   anchor: string
+  pal: PalLook
   onTick: (taskNumber: number, isDone: boolean) => void
 }
 
-const SectionCard = ({ section, anchor, onTick }: SectionCardProps) => {
+const SectionCard = ({ section, anchor, pal, onTick }: SectionCardProps) => {
   const [hideCompleted, setHideCompleted] = useState(false)
   const [isCollapsed, setIsCollapsed] = useState(false)
   const hasPartialProgress =
@@ -77,8 +102,8 @@ const SectionCard = ({ section, anchor, onTick }: SectionCardProps) => {
       <Card
         className={cn(
           'gap-4',
-          section.emphasis === 'lead' && 'border-l-2 border-l-foreground/25',
-          section.emphasis === 'attention' && 'ring-ds-amber-700/40 bg-ds-amber-100/25',
+          section.emphasis === 'lead' && 'ring-foreground/35',
+          section.emphasis === 'attention' && 'dog-ear bg-ds-amber-100/60 ring-ds-amber-700/50',
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-(--card-spacing)">
@@ -86,7 +111,7 @@ const SectionCard = ({ section, anchor, onTick }: SectionCardProps) => {
             <h2 id={anchor} className="text-base font-semibold tracking-tight">
               {section.name}
             </h2>
-            {section.progress === undefined ? null : <ChecklistProgress {...section.progress} />}
+            {section.progress === undefined ? null : <ChecklistProgress {...section.progress} pal={pal} />}
           </div>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
             {hasPartialProgress && section.progress !== undefined ? (
@@ -211,14 +236,14 @@ const ChangeLog = ({ entries }: { entries: ChangeLogEntry[] }) => {
   )
 }
 
-const LinkedDocumentRow = ({ href, tone, title, label }: { href: string; tone?: string; title: string; label: string }) => (
+const LinkedDocumentRow = ({ href, tone, title, label, progress }: { href: string; tone?: string; title: string; label: string; progress?: ProgressCount }) => (
   <Link
     href={href}
     transitionTypes={NAV_FORWARD}
-    className="flex items-baseline justify-between gap-3 rounded-md px-2 py-1 text-sm transition-colors hover:bg-accent pointer-coarse:py-2.5"
+    className="pal-perch -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent pointer-coarse:py-2.5"
   >
-    <span className="flex min-w-0 items-baseline gap-2">
-      <ToneDot tone={tone} className="-translate-y-0.5" />
+    <span className="flex min-w-0 items-center gap-2.5">
+      <PaperPal seed={href} tone={tone} mood={moodOf({ progress })} className="h-7" />
       <span className="min-w-0 font-medium">{title}</span>
     </span>
     <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
@@ -231,8 +256,11 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const [document, setDocument] = useState(initialDocument)
   const [syncedDocument, setSyncedDocument] = useState(initialDocument)
   const [failure, setFailure] = useState<{ title: string; reason: string }>()
+  const [timesFinished, setTimesFinished] = useState(0)
   const { title, fields, isArchived = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [] } = document
   const savedAt = describeSavedAt(document.id)
+  const pal = { seed: documentAddress(document), tone: kindInfo.tone }
+  const progress = totalProgressOf(sections)
   const numbered = sections.map((section, sectionNumber) => ({ section, sectionNumber }))
   const attributes = numbered.filter(({ section }) => section.isAttribute)
   const setAttributes = attributes.filter(({ section }) => !section.isUnset)
@@ -269,7 +297,12 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
       ),
     })
     try {
-      setDocument(await saveTick(before, sectionNumber, taskNumber, isDone))
+      const saved = await saveTick(before, sectionNumber, taskNumber, isDone)
+
+      setDocument(saved)
+      if (!isAllDone(totalProgressOf(before.sections)) && isAllDone(totalProgressOf(saved.sections))) {
+        setTimesFinished(was => was + 1)
+      }
     } catch (thrown) {
       setDocument(before)
       setFailure({ title: 'The tick was not saved', reason: reasonOf(thrown) })
@@ -289,21 +322,43 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
 
   return (
     <article className="grid grid-cols-1 gap-6 sm:gap-8">
+      {timesFinished === 0 ? null : <PaperConfetti key={timesFinished} />}
       <header className="grid grid-cols-1 gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-4 md:flex-nowrap">
-          <div className="grid min-w-0 grid-cols-1 gap-2">
-            <KindBadge tone={kindInfo.tone} label={kindInfo.label} />
-            <h1 className="text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{title}</h1>
+        <Desk className="flex flex-wrap items-end justify-end gap-x-8 gap-y-2 pt-8 sm:pt-12 md:flex-nowrap md:justify-between">
+          <div className="grid min-w-0 basis-full grid-cols-1 gap-4 md:basis-auto md:pb-8">
+            <div className="grid grid-cols-1 justify-items-start gap-3">
+              <KindBadge tone={kindInfo.tone} label={kindInfo.label} />
+              <h1 className="max-w-3xl text-3xl leading-[1.1] font-semibold tracking-[-0.035em] text-balance sm:text-4xl">{title}</h1>
+            </div>
+            <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+              <MetaEntry term="Saved" value={savedAt.day === undefined ? fields.created : `${savedAt.day} ${savedAt.time}`} />
+              <MetaEntry term="Branch" value={fields.branch} isCode />
+              <MetaEntry term="Commit" value={fields.commit} isCode />
+            </dl>
+            <div className="flex flex-wrap gap-2">
+              <CopyButton text={title} label={`Copy ${kindInfo.titleLabel}`} />
+              <CopyButton text={document.copyAll} label="Copy all" spokenLabel="Copy all sections as markdown" />
+              <Button type="button" variant="outline" size="sm" onClick={archive}>
+                <ArchiveButtonIcon data-icon="inline-start" />
+                {isArchived ? 'Restore' : 'Archive'}
+              </Button>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2 md:shrink-0">
-            <CopyButton text={title} label={`Copy ${kindInfo.titleLabel}`} />
-            <CopyButton text={document.copyAll} label="Copy all" spokenLabel="Copy all sections as markdown" />
-            <Button type="button" variant="outline" size="sm" onClick={archive}>
-              <ArchiveButtonIcon data-icon="inline-start" />
-              {isArchived ? 'Restore' : 'Archive'}
-            </Button>
+          <div aria-hidden="true" className="flex shrink-0 items-end">
+            <ViewTransition name={palTransitionName(pal.seed)} share="pal-move" default="none">
+              <span className="pal-perch relative z-1 block">
+                <PaperPal
+                  key={progress.done}
+                  {...pal}
+                  mood={moodOf({ progress, isArchived })}
+                  isWatching
+                  className={cn('h-20 md:h-32', timesFinished > 0 && 'pal-hop')}
+                />
+              </span>
+            </ViewTransition>
+            <DeskLamp className="ml-1 h-28 md:h-44" />
           </div>
-        </div>
+        </Desk>
         {kindInfo.notice === undefined ? null : (
           <Alert>
             <InfoIcon />
@@ -329,12 +384,6 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             </AlertDescription>
           </Alert>
         )}
-        <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-          <MetaEntry term="Saved" value={savedAt.day === undefined ? fields.created : `${savedAt.day} ${savedAt.time}`} />
-          <MetaEntry term="Branch" value={fields.branch} isCode />
-          <MetaEntry term="Commit" value={fields.commit} isCode />
-        </dl>
-        <Separator />
       </header>
       {failure === undefined ? null : (
         <Alert variant="destructive" role="alert" className="reveal">
@@ -356,6 +405,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
               key={section.name}
               section={section}
               anchor={`section-${sectionNumber + 1}`}
+              pal={pal}
               onTick={(taskNumber, isDone) => tick(sectionNumber, taskNumber, isDone)}
             />
           ))}
@@ -436,7 +486,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                     <ul className="grid grid-cols-1 gap-1">
                       {outgoingLinks.map(detail => (
                         <li key={detail.href}>
-                          <LinkedDocumentRow href={detail.href} tone={detail.tone} title={detail.title} label={detail.label} />
+                          <LinkedDocumentRow href={detail.href} tone={detail.tone} title={detail.title} label={detail.label} progress={detail.progress} />
                         </li>
                       ))}
                     </ul>

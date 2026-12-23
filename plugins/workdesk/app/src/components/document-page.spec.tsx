@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { DocumentData } from '@/lib/api'
@@ -310,4 +310,34 @@ test('a long change log shows its newest five entries until all are asked for', 
 
   await userEvent.click(screen.getByRole('button', { name: 'Show all 7' }))
   expect(within(log).getAllByRole('listitem')).toHaveLength(7)
+})
+
+const confettiIn = (container: HTMLElement) => container.querySelector('[data-part="confetti"]')
+
+test('ticking the last item throws paper confetti once the tick is saved', async () => {
+  vi.stubGlobal('fetch', respondWith(200, plan('- [x] Add the middleware.\n- [x] Remove the old check.', 2)))
+  const { container } = render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)} />)
+
+  expect(confettiIn(container)).toBeNull()
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Remove the old check.' }))
+
+  await waitFor(() => expect(confettiIn(container)).not.toBeNull())
+})
+
+test('there is no confetti when items are left, when the tick is not saved, or when the page opens finished', async () => {
+  vi.stubGlobal('fetch', respondWith(200, plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)))
+  const unfinished = render(<DocumentPage initialDocument={plan('- [ ] Add the middleware.\n- [ ] Remove the old check.', 0)} />)
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Add the middleware.' }))
+  expect(confettiIn(unfinished.container)).toBeNull()
+  unfinished.unmount()
+
+  vi.stubGlobal('fetch', respondWith(500, { error: 'The disk is full.' }))
+  const unsaved = render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)} />)
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Remove the old check.' }))
+  await screen.findByText('The disk is full.')
+  expect(confettiIn(unsaved.container)).toBeNull()
+  unsaved.unmount()
+
+  const finished = render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [x] Remove the old check.', 2)} />)
+  expect(confettiIn(finished.container)).toBeNull()
 })

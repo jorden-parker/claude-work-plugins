@@ -6,12 +6,13 @@ import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { CopyButton } from '@/components/copy-button'
-import { ToneDot } from '@/components/kind-badge'
+import { PaperPal } from '@/components/paper-pal'
 import { Screenshot } from '@/components/screenshot'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { LinkDetail } from '@/lib/api'
+import { isAllDone, moodOf } from '@/lib/paper-pal'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
@@ -112,32 +113,28 @@ const singleTextChild = (children: ReactNode): string | undefined => {
 
 export const linkClass = 'font-medium text-ds-blue-900 underline-offset-4 hover:underline'
 
-const DocumentChip = ({ reference, detail }: { reference: string; detail: LinkDetail }) => {
-  const isAllDone = detail.progress !== undefined && detail.progress.done === detail.progress.total && detail.progress.total > 0
-
-  return (
-    <Link
-      href={detail.href}
-      transitionTypes={NAV_FORWARD}
-      title={reference}
-      onClick={event => event.stopPropagation()}
-      className="inline-flex max-w-full items-center gap-1.5 rounded-md border bg-muted/60 px-2 py-0.5 align-baseline text-[0.8125rem] text-foreground no-underline transition-colors hover:bg-accent"
-    >
-      <ToneDot tone={detail.tone} />
-      <span className="min-w-0 font-medium">{detail.title}</span>
-      {detail.progress === undefined ? null : (
-        <span
-          className={cn(
-            'rounded-full px-1.5 py-px text-[0.6875rem] tabular-nums',
-            isAllDone ? 'bg-ds-green-100 text-ds-green-900' : 'bg-background text-muted-foreground ring-1 ring-border',
-          )}
-        >
-          {isAllDone ? 'All done' : `${detail.progress.done}/${detail.progress.total}`}
-        </span>
-      )}
-    </Link>
-  )
-}
+const DocumentChip = ({ reference, detail }: { reference: string; detail: LinkDetail }) => (
+  <Link
+    href={detail.href}
+    transitionTypes={NAV_FORWARD}
+    title={reference}
+    onClick={event => event.stopPropagation()}
+    className="pal-perch inline-flex max-w-full items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 align-middle text-[0.8125rem] text-foreground no-underline transition-colors hover:bg-accent"
+  >
+    <PaperPal seed={detail.href} tone={detail.tone} mood={moodOf(detail)} className="h-5" />
+    <span className="min-w-0 font-medium">{detail.title}</span>
+    {detail.progress === undefined ? null : (
+      <span
+        className={cn(
+          'rounded-full px-1.5 py-px text-[0.6875rem] tabular-nums',
+          isAllDone(detail.progress) ? 'bg-ds-green-100 text-ds-green-900' : 'bg-background text-muted-foreground ring-1 ring-border',
+        )}
+      >
+        {isAllDone(detail.progress) ? 'All done' : `${detail.progress.done}/${detail.progress.total}`}
+      </span>
+    )}
+  </Link>
+)
 
 type MarkdownProps = {
   text: string
@@ -270,7 +267,7 @@ export const Markdown = ({
       return (
         <li
           data-next-up={isNextUp ? 'true' : undefined}
-          className={cn(isNextUp && '-mx-2.5 rounded-md border-l-2 border-ds-blue-700 bg-ds-blue-100/40 px-2.5 py-2')}
+          className={cn(isNextUp && '-mx-2.5 rounded-lg bg-ds-blue-100/60 px-2.5 py-2 ring-1 ring-ds-blue-700/50')}
           {...props}
         >
           <div className="flex items-start gap-2.5">

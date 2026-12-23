@@ -1,8 +1,10 @@
 import { GeistMono } from 'geist/font/mono'
+import { GeistPixelSquare } from 'geist/font/pixel/square'
 import { GeistSans } from 'geist/font/sans'
 import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
 
+import { PalGaze } from '@/components/pal-gaze'
 import { SiteHeader } from '@/components/site-header'
 import { APPLY_SAVED_TEXT_SIZE_SCRIPT } from '@/lib/text-size'
 
@@ -12,7 +14,7 @@ export const metadata: Metadata = { title: 'Workdesk', icons: { icon: '/assets/i
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable} ${GeistPixelSquare.variable}`} suppressHydrationWarning>
       <body>
         <script dangerouslySetInnerHTML={{ __html: APPLY_SAVED_TEXT_SIZE_SCRIPT }} />
         <a
@@ -21,8 +23,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         >
           Skip to content
         </a>
+        <PalGaze />
         <SiteHeader />
-        <main id="content" className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+        <main id="content" className="mx-auto min-h-[calc(100dvh-3.5rem)] max-w-6xl px-4 py-6 sm:px-6 sm:py-8 xl:border-x">
           {children}
         </main>
       </body>
