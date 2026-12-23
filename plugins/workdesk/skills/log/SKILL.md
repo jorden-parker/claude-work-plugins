@@ -143,6 +143,9 @@ Whoever does the items ticks them, in this session or in a later one. A saved it
 - When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
 - Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.
 - When an item has work left, leave it unticked and write what is left under it as subtasks, one line each, indented by two spaces and written `  - [ ] `.
+- **Correct what the document says about where the work stands,** each time you tick an item or write subtasks under one. That is `## Current state` in a handoff and `## Summary` in a work log. A plan has no such section.
+  - Make the whole section true as of now, such as whether the checks pass, what is uncommitted, what is in flight. Remove what no longer holds, and do not add a history of what was done.
+  - Correct it again when a commit or a later check changes it.
 - Your own task list in the session is not the document. Ticking one does not tick the other.
 - When a turn did work and ticked nothing, Workdesk sends you back once to look at the items again.
 

@@ -128,6 +128,7 @@ const askToTick = (documents: ListedDocument[]): string =>
     'Look at its items again now.',
     '- For each item that is finished and checked, change its `- [ ]` to `- [x]` in that file.',
     '- For an item that has work left, leave it unticked and write what is left under it as `  - [ ] ` subtasks.',
+    '- When you change an item, correct the section that says where the work stands too, such as `## Current state` in a handoff, so that it agrees with the ticks.',
     '- When this work belongs to none of its items, change nothing.',
     '',
     'Then give the user your last answer again, whole, with what you ticked. They may see only your final message.',
@@ -143,7 +144,7 @@ const loadAsReference = async ($: EngineInterface, reference: string): Promise<s
 
   return [
     shown.exitCode === 0
-      ? `The user's message names this saved ${kind} as ${reference}. It is reference only: answer from it, and do not pick it up or continue its work unless the user asks. When the user does ask for work that is an item of its checklist, change its \`- [ ]\` to \`- [x]\` in the file as soon as the item is finished and checked. It records the state when it was saved.\n\n${shown.stdout}`
+      ? `The user's message names this saved ${kind} as ${reference}. It is reference only: answer from it, and do not pick it up or continue its work unless the user asks. When the user does ask for work that is an item of its checklist, change its \`- [ ]\` to \`- [x]\` in the file as soon as the item is finished and checked, and correct the section that says where the work stands, such as \`## Current state\` in a handoff, so that it agrees with the ticks. It may be older than the repository.\n\n${shown.stdout}`
       : `${reference} could not be loaded. Tell the user what the workdesk command said:\n${shown.stderr}`,
   ]
 }

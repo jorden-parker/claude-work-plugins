@@ -516,6 +516,7 @@ test('work that ticks nothing in an opened plan is sent back once, naming the pl
   expect(sentBack.block).toContain(PLAN_PATH)
   expect(sentBack.block).toContain('1/3')
   expect(sentBack.block).toContain('- [x]')
+  expect(sentBack.block).toContain('section that says where the work stands')
   expect(afterThat.block).toBeUndefined()
 })
 
@@ -608,4 +609,5 @@ test('a document loaded by a # reference says to tick what the user asks to be d
   await $.prompt.submit(typedPrompt('Do step 2 of #plan:gateway-plan'))
 
   expect(promptThatEntered?.context?.[0]).toContain('change its `- [ ]` to `- [x]` in the file')
+  expect(promptThatEntered?.context?.[0]).toContain('section that says where the work stands')
 })

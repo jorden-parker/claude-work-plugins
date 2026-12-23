@@ -91,4 +91,6 @@ workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
 
 ## 4. Tell the user
 
+When this session loaded a handoff that names this plan, first correct that handoff's `## Current state` in its file, so that it agrees with the plan's ticks: whether the checks pass, what is uncommitted, what is in flight. Do this when you stop early too. When every step of the plan is ticked, tick the handoff's item that names it.
+
 In a few lines: what now works, each check with its result, which steps Opus did and each choice it made, and anything left. Say that the plan's page is open for review, with the screenshots in it. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.

@@ -1739,7 +1739,7 @@ test('a session only ticks the checklist it works from, and a handoff saved afte
     handoffSkill.includes(`workdesk save --replaces <id> "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'`),
     'the handoff skill saves the handoff that replaces the one picked up',
   )
-  assert.ok(handoffSkill.includes('do not add steps to it'), 'the handoff skill never brings a handoff up to date in place')
+  assert.ok(handoffSkill.includes('do not add steps to it'), 'the handoff skill adds no steps to a saved handoff')
   assert.ok(handoffSkill.includes('word for word'), 'the handoff skill carries the user instructions over')
 })
 
@@ -2735,6 +2735,21 @@ test('the handoff, plan, log and pickup skills say to tick each item as soon as 
   assert.equal(sectionOf('log'), sectionOf('plan'))
   assert.match(sectionOf('plan'), /before you start the next one/)
   assert.match(skillText('pickup'), /before you start the next item, commit, or tell the user it is done/)
+})
+
+test('the section that says where the work stands is corrected with each tick, so it never contradicts the ticks', () => {
+  const skillText = kind => readFileSync(join(PLUGIN_DIR, 'skills', kind, 'SKILL.md'), 'utf8')
+  const sectionNamesOf = kind => JSON.parse(readFileSync(LAYOUT_FILES[kind], 'utf8')).sections.map(({ name }) => name)
+
+  assert.ok(sectionNamesOf('handoff').includes('Current state'))
+  assert.ok(sectionNamesOf('log').includes('Summary'))
+
+  for (const kind of ['handoff', 'plan', 'log', 'pickup']) {
+    assert.match(skillText(kind), /`## Current state` in a handoff and `## Summary` in a work log/, kind)
+    assert.match(skillText(kind), /each time you tick an item/i, kind)
+  }
+  assert.doesNotMatch(skillText('pickup'), /Change no other section[^\n]*`## Current state`/)
+  assert.match(skillText('build'), /correct that handoff's `## Current state`/)
 })
 
 const archiveUrl = (baseUrl, kind, id) => `${baseUrl}/api/doc/${kind}/acme-api/${id}/archived`

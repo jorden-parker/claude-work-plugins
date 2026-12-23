@@ -291,18 +291,22 @@ Whoever does the items ticks them, in this session or in a later one. A saved it
 - When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
 - Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.
 - When an item has work left, leave it unticked and write what is left under it as subtasks, one line each, indented by two spaces and written `  - [ ] `.
+- **Correct what the document says about where the work stands,** each time you tick an item or write subtasks under one. That is `## Current state` in a handoff and `## Summary` in a work log. A plan has no such section.
+  - Make the whole section true as of now, such as whether the checks pass, what is uncommitted, what is in flight. Remove what no longer holds, and do not add a history of what was done.
+  - Correct it again when a commit or a later check changes it.
 - Your own task list in the session is not the document. Ticking one does not tick the other.
 - When a turn did work and ticked nothing, Workdesk sends you back once to look at the items again.
 
 ## 8. Change a saved handoff
 
-A saved handoff records the state when it was saved. Only these changes are made in its file:
+Only these changes are made in the file of a saved handoff:
 
 - a tick, or a subtask under a next step that has work left, as `/workdesk:pickup` makes them
+- its `## Current state`, corrected with each of those so that it never contradicts the ticks
 - a picture of the result under a next step that was ticked, as `/workdesk:pickup` adds it
 - a correction the user asks for, such as a wrong path or a constraint to add
 
-When work has been done since the handoff was saved and the user asks to update it, do not add steps to it and do not rewrite its sections. Save a new handoff that replaces it: start again at step 1.
+When work has been done since the handoff was saved and the user asks to update it, do not add steps to it and do not rewrite its other sections. Save a new handoff that replaces it: start again at step 1.
 
 When the user asks to add something to a handoff, such as a problem that was found, add it as a step, in the place "The order of the steps" gives it:
 

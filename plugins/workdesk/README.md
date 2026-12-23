@@ -108,10 +108,12 @@ A handoff or a work log is checked against the repository, read back to you, and
 
 Claude ticks an item in the document's file as soon as it is finished and checked. This holds for a document it picked up, one it saved in the same session, and one you named with `#` and asked it to work on.
 
-Workdesk checks this when Claude finishes its turn. If Claude opened a document with items left, then did work, and no item in it changed, Workdesk sends it back once to look again. Claude then ticks what is done, writes what is left as subtasks, or says that nothing in the document was finished.
+With each tick, Claude also corrects what the document says about where the work stands: Current state in a handoff, Summary in a work log. So that section agrees with the ticks. When you tick a box yourself in the web app, only the box changes.
+
+Workdesk checks the ticks when Claude finishes its turn. If Claude opened a document with items left, then did work, and no item in it changed, Workdesk sends it back once to look again. Claude then ticks what is done, writes what is left as subtasks, or says that nothing in the document was finished.
 
 - It asks once. After Claude answers that nothing was finished, it does not ask about that document again until the document is opened again.
-- It sees that something was ticked, not that everything was. When Claude finishes three items and ticks two, it does not notice.
+- It sees that something was ticked, not that everything was. When Claude finishes three items and ticks two, it does not notice. It does not check that Current state was corrected either.
 - Reading, `git add`, `git commit`, `git push` and `workdesk` commands do not count as work.
 - Like the picker, it needs a Claude Code version that loads hooks modules.
 
@@ -155,20 +157,21 @@ It stops for you when a step deploys, sends, posts, deletes data or needs an ans
 
 ### One current handoff, and its earlier versions
 
-A saved handoff records the state when it was saved, and it is not brought up to date in place.
+A saved handoff keeps its steps. Its ticks and its Current state follow the work, and new steps wait for the next handoff.
 
-While Claude works from a handoff, a plan or a work log, it changes the checklist in three ways only:
+While Claude works from a handoff, a plan or a work log, it changes the document in four ways only:
 
 - It ticks an item that is finished and checked.
 - It puts a screenshot of the result under a ticked item, when the item changed something you can see.
 - It writes what is left of an item under it as indented `- [ ]` subtasks, and leaves the item unticked. It never adds, rewords or reorders an item.
+- It corrects Current state in a handoff, or Summary in a work log, so that it agrees with the ticks.
 
 Work that belongs to no item is not written into the document. Claude tells you about it when it stops.
 
 When the session stops, `/workdesk:handoff` saves a new handoff that replaces the one it carried on from:
 
 - The new handoff is written whole, from the state as it is then. Finished steps leave Next steps, and new work takes its place in order.
-- **Nothing is deleted.** The earlier handoff is kept as it was, ticks included.
+- **Nothing is deleted.** The earlier handoff is kept as it was, with its ticks and its last Current state.
 - The picker, the `#` typeahead, `workdesk list` and the web app's list show the newest one only.
 - Asking Claude to update a handoff after more work does the same. A correction, such as a wrong path, is still made in the file.
 
