@@ -377,7 +377,8 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
               </CardContent>
             </Card>
           ) : (
-            days.map(day => (
+            <div className="day-cards">
+            {days.map(day => (
               <Card key={day ?? 'none'} className="gap-0 py-0">
                 <CardHeader className="border-b py-3">
                   <CardTitle>
@@ -398,7 +399,8 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                     ))}
                 </ul>
               </Card>
-            ))
+            ))}
+            </div>
           )}
           {failure === undefined ? null : (
             <Alert variant="destructive" role="alert" className="reveal">

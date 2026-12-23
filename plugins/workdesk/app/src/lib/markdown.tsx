@@ -13,14 +13,12 @@ import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { LinkDetail } from '@/lib/api'
 import { isAllDone, moodOf, type Mood } from '@/lib/paper-pal'
+import { readTaskLines, stepAnchor } from '@/lib/task-lines'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
-const CODE_FENCE_PATTERN = /^\s*(```|~~~)/
-const TASK_LINE_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s/
-const LEADING_INDENT_PATTERN = /^\S/
-
 const REFERENCE_PATTERN = /(#[a-z][a-z0-9-]*:[a-z0-9-]+)/
+const STEP_PATTERN = /(\b[Ss]tep \d+\b)/
 
 type MarkdownNode = { type: string; value?: string; url?: string; children?: MarkdownNode[] }
 
@@ -34,18 +32,19 @@ const showHtmlAsText = () => (tree: MarkdownNode) => {
   visit(tree)
 }
 
-const linkSavedDocuments = (pageByReference: Record<string, string>) => () => (tree: MarkdownNode) => {
+const linkNames = (names: RegExp, addressOf: (name: string) => string | undefined) => () => (tree: MarkdownNode) => {
   const visit = (node: MarkdownNode) => {
     if (node.type === 'link') {
       return
     }
     node.children = node.children?.flatMap(child =>
       child.type === 'text'
-        ? (child.value ?? '').split(REFERENCE_PATTERN).map(part =>
-            Object.hasOwn(pageByReference, part)
-              ? { type: 'link', url: pageByReference[part], children: [{ type: 'text', value: part }] }
-              : { type: 'text', value: part },
-          )
+        ? (child.value ?? '').split(names).map(part => {
+            const text = { type: 'text', value: part }
+            const url = addressOf(part)
+
+            return url === undefined ? text : { type: 'link', url, children: [text] }
+          })
         : [child],
     )
     node.children?.forEach(visit)
@@ -53,36 +52,24 @@ const linkSavedDocuments = (pageByReference: Record<string, string>) => () => (t
   visit(tree)
 }
 
-type TaskLineInfo = { number: number; isDone: boolean; isTopLevel: boolean }
+type ElementNode = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: ElementNode[] }
 
-const numberTaskLines = (text: string, stepDependencies: Record<string, number[]>) => {
-  const taskByLine = new Map<number, TaskLineInfo>()
-  const steps: { lineNumber: number; isDone: boolean }[] = []
-  let isInCodeFence = false
+const wordsOf = (node: ElementNode): string => node.value ?? (node.children ?? []).map(wordsOf).join('')
 
-  text.split('\n').forEach((line, index) => {
-    if (CODE_FENCE_PATTERN.test(line)) {
-      isInCodeFence = !isInCodeFence
-    } else if (!isInCodeFence) {
-      const [, doneMark] = TASK_LINE_PATTERN.exec(line) ?? []
-      if (doneMark !== undefined) {
-        const lineNumber = index + 1
-        const isDone = doneMark !== ' '
-        const isTopLevel = LEADING_INDENT_PATTERN.test(line)
-        taskByLine.set(lineNumber, { number: taskByLine.size, isDone, isTopLevel })
-        if (isTopLevel) {
-          steps.push({ lineNumber, isDone })
-        }
-      }
+const elementsNamed = (node: ElementNode, ...tagNames: string[]): ElementNode[] =>
+  (node.children ?? []).flatMap(child => (tagNames.includes(child.tagName ?? '') ? [child] : elementsNamed(child, ...tagNames)))
+
+const labelTableCells = () => (tree: ElementNode) => {
+  for (const table of elementsNamed(tree, 'table')) {
+    const columns = elementsNamed(table, 'th').map(wordsOf)
+
+    table.properties = { ...table.properties, dataColumns: columns.length }
+    for (const row of elementsNamed(table, 'tr')) {
+      elementsNamed(row, 'td').forEach((cell, position) => {
+        cell.properties = { ...cell.properties, dataLabel: columns[position] }
+      })
     }
-  })
-
-  const nextStep = steps.find(
-    ({ isDone }, position) =>
-      !isDone && (stepDependencies[position + 1] ?? []).every(neededStep => steps[neededStep - 1]?.isDone !== false),
-  )
-
-  return { taskByLine, nextStepLine: nextStep?.lineNumber }
+  }
 }
 
 const tagNameOf = (child: ReactNode) =>
@@ -168,6 +155,8 @@ type MarkdownProps = {
   stepDependencies?: Record<string, number[]>
   hideCompleted?: boolean
   walker?: TrailWalker
+  anchor?: string
+  stepAnchors?: Record<string, string>
 }
 
 export const Markdown = ({
@@ -180,9 +169,12 @@ export const Markdown = ({
   stepDependencies = {},
   hideCompleted = false,
   walker,
+  anchor,
+  stepAnchors = {},
 }: MarkdownProps) => {
   const idPrefix = useId()
-  const { taskByLine, nextStepLine } = numberTaskLines(text, stepDependencies)
+  const { taskByLine, nextStep } = readTaskLines(text, stepDependencies)
+  const nextStepLine = nextStep?.lineNumber
 
   const pageByReference: Record<string, string> = { ...links }
   for (const [reference, detail] of Object.entries(linkDetails)) {
@@ -224,7 +216,7 @@ export const Markdown = ({
         <a
           href={href}
           rel="noreferrer"
-          className={linkClass}
+          className={cn(linkClass, href?.startsWith('#') && 'whitespace-nowrap')}
           onClick={event => event.stopPropagation()}
           {...props}
         >
@@ -246,7 +238,7 @@ export const Markdown = ({
       return (
         <div className="group/code relative">
           <pre
-            className="overflow-x-auto rounded-md border bg-muted p-3 pr-20 font-mono text-[0.8125rem] leading-relaxed"
+            className="rounded-md border bg-muted p-3 pr-20 wrap-anywhere whitespace-pre-wrap font-mono text-[0.8125rem] leading-relaxed"
             {...props}
           >
             {children}
@@ -265,7 +257,7 @@ export const Markdown = ({
       <ul
         className={
           className?.includes('contains-task-list')
-            ? 'grid grid-cols-1 gap-2.5 [&_ul]:mt-2 [&_ul]:ml-9.5 [&_ul:not(.contains-task-list)]:text-[0.875rem] [&_ul:not(.contains-task-list)]:text-muted-foreground'
+            ? 'contains-task-list grid grid-cols-1 gap-2.5 [&_ul]:mt-2 [&_ul]:ml-9.5 [&_ul:not(.contains-task-list)]:text-[0.875rem] [&_ul:not(.contains-task-list)]:text-muted-foreground'
             : 'ml-6 grid list-disc grid-cols-1 gap-1.5 [&_ul]:mt-1.5'
         }
         {...props}
@@ -291,6 +283,7 @@ export const Markdown = ({
 
       return (
         <li
+          id={isStop && anchor !== undefined ? stepAnchor(anchor, task.stepNumber) : undefined}
           data-next-up={isNextUp ? 'true' : undefined}
           data-stop={!isStop ? undefined : isNextUp ? 'here' : task.isDone ? 'done' : 'ahead'}
           className={cn(isStop && 'trail-stop')}
@@ -327,15 +320,15 @@ export const Markdown = ({
     },
     input: () => null,
     table: ({ node: _node, ...props }) => (
-      <div className="rounded-md border">
-        <Table {...props} />
+      <div className="table-frame rounded-md border">
+        <Table role="table" {...props} />
       </div>
     ),
-    thead: ({ node: _node, ...props }) => <TableHeader className="bg-muted" {...props} />,
-    tbody: ({ node: _node, ...props }) => <TableBody {...props} />,
-    tr: ({ node: _node, ...props }) => <TableRow {...props} />,
-    th: ({ node: _node, ...props }) => <TableHead className="px-3 text-muted-foreground" {...props} />,
-    td: ({ node: _node, ...props }) => <TableCell className="px-3 whitespace-normal" {...props} />,
+    thead: ({ node: _node, ...props }) => <TableHeader role="rowgroup" className="bg-muted" {...props} />,
+    tbody: ({ node: _node, ...props }) => <TableBody role="rowgroup" {...props} />,
+    tr: ({ node: _node, ...props }) => <TableRow role="row" {...props} />,
+    th: ({ node: _node, ...props }) => <TableHead role="columnheader" className="px-3 text-muted-foreground" {...props} />,
+    td: ({ node: _node, ...props }) => <TableCell role="cell" className="px-3 py-2.5 align-top whitespace-normal" {...props} />,
   }
 
   const isFinished = walker?.mood === 'proud'
@@ -349,7 +342,18 @@ export const Markdown = ({
         walker !== undefined && 'trail',
       )}
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm, showHtmlAsText, linkSavedDocuments(pageByReference)]} components={components}>
+      <ReactMarkdown remarkPlugins={[
+          remarkGfm,
+          showHtmlAsText,
+          linkNames(REFERENCE_PATTERN, name => (Object.hasOwn(pageByReference, name) ? pageByReference[name] : undefined)),
+          linkNames(STEP_PATTERN, name => {
+            const address = stepAnchors[name.replace(/\D/g, '')]
+
+            return address === undefined || !name.match(STEP_PATTERN) ? undefined : `#${address}`
+          }),
+        ]}
+        rehypePlugins={[labelTableCells]}
+        components={components}>
         {text}
       </ReactMarkdown>
       {walker === undefined ? null : <FinishFlag isReached={isFinished} />}

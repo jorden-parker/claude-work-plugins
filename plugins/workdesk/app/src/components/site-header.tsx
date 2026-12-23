@@ -51,7 +51,7 @@ const DocumentCrumbs = () => {
 
 export const SiteHeader = () => (
   <header className="site-header sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
-    <nav aria-label="Breadcrumb" className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-2 px-4 py-2 text-sm sm:px-6">
+    <nav aria-label="Breadcrumb" className="mx-auto flex min-h-14 max-w-page flex-wrap items-center gap-x-2 px-4 py-2 text-sm sm:px-6">
       <Link
         href="/"
         transitionTypes={NAV_BACK}

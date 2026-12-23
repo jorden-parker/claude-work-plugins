@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { DocumentData } from '@/lib/api'
@@ -358,4 +358,58 @@ test('a section without a checklist has no trail', () => {
   render(<DocumentPage initialDocument={plan('- [ ] Add the middleware.\n- [ ] Remove the old check.', 0)} />)
 
   expect(screen.getByRole('region', { name: 'Goal' }).querySelector('[data-part="trail-pal"]')).toBeNull()
+})
+
+const withRisk = (risk: string) => {
+  const document = plan('- [x] 1. Add the middleware (about 15 minutes)\n- [ ] 2. Remove the old check (about 45 minutes)', 1)
+
+  return {
+    ...document,
+    sections: document.sections.map(section => (section.name === 'Risks' ? { ...section, body: risk, isUnset: false } : section)),
+  }
+}
+
+test('a risk that names a step links to it in the checklist', () => {
+  render(<DocumentPage initialDocument={withRisk('- Step 2 breaks sign-in.')} />)
+  const link = screen.getByRole('link', { name: 'Step 2' })
+
+  expect(document.getElementById(link.getAttribute('href')!.slice(1))).toHaveTextContent('Remove the old check')
+})
+
+test('a checklist with estimates says how much time is left', () => {
+  render(<DocumentPage initialDocument={withRisk('None.')} />)
+
+  expect(within(screen.getByRole('region', { name: 'Steps' })).getByText('About 45 min left')).toBeInTheDocument()
+})
+
+test('while the next step is out of sight, the pal peeks in with a link to it', () => {
+  const scrollStepTo = (top: number) =>
+    act(() => {
+      vi.spyOn(document.querySelector('[data-stop="here"]')!, 'getBoundingClientRect').mockReturnValue({ top, bottom: top + 40 } as DOMRect)
+      window.dispatchEvent(new Event('scroll'))
+    })
+
+  render(<DocumentPage initialDocument={withRisk('None.')} />)
+  scrollStepTo(200)
+  expect(screen.queryByRole('link', { name: 'Go to step 2, next up' })).toBeNull()
+
+  scrollStepTo(2000)
+  const link = screen.getByRole('link', { name: 'Go to step 2, next up' })
+  expect(document.getElementById(link.getAttribute('href')!.slice(1))).toHaveTextContent('Remove the old check')
+
+  scrollStepTo(-20)
+  expect(screen.queryByRole('link', { name: 'Go to step 2, next up' })).toBeNull()
+})
+
+test('scrolling does not draw the sections again, so what is focused or highlighted stays', () => {
+  render(<DocumentPage initialDocument={withRisk('- Step 2 breaks sign-in.')} />)
+  const step = document.querySelector('[data-stop="here"]')
+
+  for (const heading of screen.getAllByRole('region')) {
+    vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue({ top: -100, bottom: -50 } as DOMRect)
+  }
+  act(() => void window.dispatchEvent(new Event('scroll')))
+
+  expect(screen.getByRole('link', { name: 'Risks' })).toHaveAttribute('aria-current', 'location')
+  expect(document.querySelector('[data-stop="here"]')).toBe(step)
 })

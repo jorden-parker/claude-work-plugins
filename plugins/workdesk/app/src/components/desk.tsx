@@ -33,7 +33,7 @@ export const DeskLamp = ({ className }: { className?: string }) => (
   </button>
 )
 
-const Cross = ({ className }: { className: string }) => <span aria-hidden className={cn('desk-cross max-xl:hidden', className)} />
+const Cross = ({ className }: { className: string }) => <span aria-hidden className={cn('desk-cross max-wide:hidden', className)} />
 
 export const Desk = ({ children, className }: { children: ReactNode; className?: string }) => (
   <div className={cn('desk relative -mx-4 -mt-6 border-b border-foreground/25 px-4 sm:-mx-6 sm:-mt-8 sm:px-6', className)}>

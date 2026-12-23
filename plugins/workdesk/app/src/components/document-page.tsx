@@ -7,6 +7,7 @@ import { useEffect, useState, ViewTransition } from 'react'
 import { CopyButton } from '@/components/copy-button'
 import { Desk, DeskLamp } from '@/components/desk'
 import { KindBadge } from '@/components/kind-badge'
+import { NextStepPeek } from '@/components/next-step-peek'
 import { PaperConfetti } from '@/components/paper-confetti'
 import { PaperPal } from '@/components/paper-pal'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -18,6 +19,9 @@ import { documentAddress } from '@/lib/addresses'
 import { reasonOf, saveArchived, saveTick, type ChangeLogEntry, type DocumentData, type LinkDetail, type Progress as ProgressCount, type Section, type VersionSummary } from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
 import { Markdown, linkClass } from '@/lib/markdown'
+import { pairShortSections } from '@/lib/sheet-layout'
+import { readTaskLines, stepAnchor } from '@/lib/task-lines'
+import { describeTimeLeft } from '@/lib/time-left'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
@@ -54,13 +58,14 @@ const totalProgressOf = (sections: Section[]): ProgressCount =>
 
 type PalLook = { seed: string; tone?: string }
 
-const ChecklistProgress = ({ done, total }: ProgressCount) =>
+const ChecklistProgress = ({ done, total, timeLeft }: ProgressCount & { timeLeft?: string }) =>
   total === 0 ? null : (
     <div className="grid grid-cols-1 justify-items-start gap-2">
       <Progress value={(done / total) * 100} className="h-1.5 w-32 max-w-full" aria-label={`${done} of ${total} done`} />
       <span className="text-xs text-muted-foreground tabular-nums">
         {done} of {total} done
       </span>
+      {timeLeft === undefined ? null : <span className="text-xs text-muted-foreground tabular-nums">{timeLeft}</span>}
       {done === total ? (
         <Badge className="pop-in bg-ds-green-100 text-ds-green-900">
           <PartyPopperIcon data-icon="inline-start" />
@@ -73,11 +78,13 @@ const ChecklistProgress = ({ done, total }: ProgressCount) =>
 type SheetSectionProps = {
   section: Section
   anchor: string
+  stepAnchors: Record<string, string>
+  isPaired: boolean
   pal: PalLook
   onTick: (taskNumber: number, isDone: boolean) => void
 }
 
-const SheetSection = ({ section, anchor, pal, onTick }: SheetSectionProps) => {
+const SheetSection = ({ section, anchor, stepAnchors, isPaired, pal, onTick }: SheetSectionProps) => {
   const [hideCompleted, setHideCompleted] = useState(false)
   const [isCollapsed, setIsCollapsed] = useState(false)
   const { progress } = section
@@ -90,6 +97,7 @@ const SheetSection = ({ section, anchor, pal, onTick }: SheetSectionProps) => {
       aria-labelledby={anchor}
       className={cn(
         'sheet-section',
+        isPaired && 'is-paired',
         section.emphasis === 'lead' && 'is-lead',
         section.emphasis === 'attention' && 'sticky-note',
         isReference && 'folder',
@@ -99,7 +107,7 @@ const SheetSection = ({ section, anchor, pal, onTick }: SheetSectionProps) => {
         <h2 id={anchor} className="font-heading text-lg leading-snug font-semibold tracking-tight">
           {section.name}
         </h2>
-        {hasTrail ? <ChecklistProgress {...progress} /> : null}
+        {hasTrail ? <ChecklistProgress {...progress} timeLeft={describeTimeLeft(section.body)} /> : null}
         <div className="-ml-2.5 flex flex-wrap items-center gap-x-0.5 text-muted-foreground">
           {section.copyText === undefined ? null : (
             <CopyButton text={section.copyText} spokenLabel={`Copy ${section.name}`} variant="ghost" />
@@ -135,6 +143,8 @@ const SheetSection = ({ section, anchor, pal, onTick }: SheetSectionProps) => {
             highlightNextStep={hasTrail && progress.done < progress.total}
             stepDependencies={section.stepDependencies}
             hideCompleted={hideCompleted && hasPartialProgress}
+            anchor={anchor}
+            stepAnchors={stepAnchors}
             walker={hasTrail ? { ...pal, mood: moodOf({ progress }) } : undefined}
           />
         </div>
@@ -188,6 +198,7 @@ const VersionLink = ({ document, version }: { document: DocumentData; version: V
 
 const NEWEST_CHANGES_SHOWN = 5
 const READING_LINE = 0.35
+const NUMBERED_STEP_PATTERN = /^- \[[ xX]\] 1\. /m
 
 const ChangeLog = ({ entries }: { entries: ChangeLogEntry[] }) => {
   const [showAll, setShowAll] = useState(false)
@@ -260,6 +271,35 @@ const useSectionInView = (anchors: string[]) => {
   return current
 }
 
+const Outline = ({ sections, tone }: { sections: { section: Section; sectionNumber: number }[]; tone?: string }) => {
+  const sectionInView = useSectionInView(sections.map(({ sectionNumber }) => `section-${sectionNumber + 1}`))
+
+  return (
+    <nav aria-label="On this page" className="max-lg:order-first max-lg:mt-6">
+      <ul className="index-tabs">
+        {sections.map(({ section, sectionNumber }) => (
+          <li key={section.name}>
+            <a
+              href={`#section-${sectionNumber + 1}`}
+              aria-current={sectionInView === `section-${sectionNumber + 1}` ? 'location' : undefined}
+              data-kind-of-tab={section.emphasis === 'attention' ? 'note' : section.progress === undefined ? undefined : 'trail'}
+              data-tone={tone}
+              className="index-tab"
+            >
+              <span className="min-w-0">{section.name}</span>
+              {section.progress === undefined || section.progress.total === 0 ? null : (
+                <span className="shrink-0 font-mono text-xs tabular-nums">
+                  {section.progress.done}/{section.progress.total}
+                </span>
+              )}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}
+
 const shortenHomeDir = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
 
 export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentData }) => {
@@ -279,7 +319,21 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const setBody = body.filter(({ section }) => !section.isUnset)
   const unsetBody = body.filter(({ section }) => section.isUnset)
 
-  const sectionInView = useSectionInView(setBody.map(({ sectionNumber }) => `section-${sectionNumber + 1}`))
+  const isPaired = pairShortSections(setBody.map(({ section }) => section))
+  const numberedChecklist = setBody.find(({ section }) => NUMBERED_STEP_PATTERN.test(section.body))
+  const stepAnchors = Object.fromEntries(
+    numberedChecklist === undefined
+      ? []
+      : readTaskLines(numberedChecklist.section.body).steps.map((_step, position) => [
+          position + 1,
+          stepAnchor(`section-${numberedChecklist.sectionNumber + 1}`, position + 1),
+        ]),
+  )
+  const firstUnfinished = setBody.find(({ section: { progress } }) => progress !== undefined && progress.done < progress.total)
+  const nextStepNumber =
+    firstUnfinished === undefined
+      ? undefined
+      : readTaskLines(firstUnfinished.section.body, firstUnfinished.section.stepDependencies).nextStepNumber
 
   const outgoingByHref = new Map<string, LinkDetail>()
   for (const section of sections) {
@@ -404,52 +458,33 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           <AlertDescription>{failure.reason}</AlertDescription>
         </Alert>
       )}
-      <div className="grid grid-cols-1 gap-x-0 gap-y-6 lg:grid-cols-[minmax(0,1fr)_min(20rem,34%)]">
-        <div className="sheet grid grid-cols-1 content-start">
-          {setBody.map(({ section, sectionNumber }) => (
+      <div className="grid grid-cols-1 gap-x-0 gap-y-6 lg:grid-cols-[minmax(0,1fr)_min(20rem,30%)]">
+        <div className="sheet grid grid-cols-2 content-start">
+          {setBody.map(({ section, sectionNumber }, position) => (
             <SheetSection
               key={section.name}
               section={section}
               anchor={`section-${sectionNumber + 1}`}
+              stepAnchors={stepAnchors}
+              isPaired={isPaired[position]}
               pal={pal}
               onTick={(taskNumber, isDone) => tick(sectionNumber, taskNumber, isDone)}
             />
           ))}
           {unsetBody.length === 0 ? null : (
-            <p className="text-xs text-muted-foreground">
+            <p className="col-span-full text-xs text-muted-foreground">
               Nothing recorded: {unsetBody.map(({ section }) => section.name).join(' · ')}
             </p>
           )}
         </div>
         <aside
           aria-label={attributes.length > 0 ? kindInfo.attributesLabel : 'Document details'}
-          className="contents lg:sticky lg:top-16 lg:grid lg:max-h-[calc(100dvh-4.5rem)] lg:grid-cols-1 lg:content-start lg:gap-5 lg:self-start lg:overflow-y-auto lg:pt-8 lg:pr-1 lg:pb-4 lg:*:not-first:ml-8"
+          className="contents lg:sticky lg:top-16 lg:grid lg:max-h-[calc(100dvh-4.5rem)] lg:grid-cols-1 lg:content-start lg:gap-5 lg:self-start lg:overflow-y-auto lg:pt-8 lg:pr-1 lg:pb-20 lg:*:not-first:ml-8"
         >
           {setBody.length < 2 ? (
             <span className="max-lg:hidden" />
           ) : (
-            <nav aria-label="On this page" className="max-lg:order-first max-lg:mt-6">
-              <ul className="index-tabs">
-                {setBody.map(({ section, sectionNumber }) => (
-                  <li key={section.name}>
-                    <a
-                      href={`#section-${sectionNumber + 1}`}
-                      aria-current={sectionInView === `section-${sectionNumber + 1}` ? 'location' : undefined}
-                      data-kind-of-tab={section.emphasis === 'attention' ? 'note' : section.progress === undefined ? undefined : 'trail'}
-                      data-tone={kindInfo.tone}
-                      className="index-tab"
-                    >
-                      <span className="min-w-0">{section.name}</span>
-                      {section.progress === undefined || section.progress.total === 0 ? null : (
-                        <span className="shrink-0 font-mono text-xs tabular-nums">
-                          {section.progress.done}/{section.progress.total}
-                        </span>
-                      )}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </nav>
+            <Outline sections={setBody} tone={kindInfo.tone} />
           )}
           {attributes.length === 0 ? null : (
             <Card className="luggage-tag bg-ds-amber-100 pt-9">
@@ -539,6 +574,13 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           {changeLog.length === 0 ? null : <ChangeLog entries={changeLog} />}
         </aside>
       </div>
+      {firstUnfinished === undefined || nextStepNumber === undefined || isArchived ? null : (
+        <NextStepPeek
+          anchor={stepAnchor(`section-${firstUnfinished.sectionNumber + 1}`, nextStepNumber)}
+          stepNumber={nextStepNumber}
+          {...pal}
+        />
+      )}
     </article>
   )
 }

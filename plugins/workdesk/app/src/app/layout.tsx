@@ -32,7 +32,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         </a>
         <PalGaze />
         <SiteHeader />
-        <main id="content" className="mx-auto min-h-[calc(100dvh-3.5rem)] max-w-6xl px-4 py-6 sm:px-6 sm:py-8 xl:border-x">
+        <main id="content" className="mx-auto min-h-[calc(100dvh-3.5rem)] max-w-page px-4 py-6 sm:px-6 sm:py-8 wide:border-x">
           {children}
         </main>
       </body>

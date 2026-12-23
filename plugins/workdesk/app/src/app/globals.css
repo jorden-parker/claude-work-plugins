@@ -15,6 +15,8 @@
 
 @theme inline {
   --font-sans: var(--font-geist-sans);
+  --container-page: 140rem;
+  --breakpoint-wide: 142rem;
   --font-heading: var(--title-font);
   --font-display: var(--display-font);
   --font-mono: var(--font-geist-mono);
@@ -342,6 +344,17 @@
     translate: 0 110%;
   }
 }
+@keyframes found {
+  0%,
+  45% {
+    outline: 3px solid var(--trail-tone);
+    outline-offset: 3px;
+  }
+  100% {
+    outline: 3px solid transparent;
+    outline-offset: 10px;
+  }
+}
 @keyframes breathe {
   50% {
     scale: 1.02 0.96;
@@ -583,7 +596,7 @@
 }
 @utility look-drawer {
   position: fixed;
-  inset: 3.75rem max(1rem, calc((100vw - 72rem) / 2 + 1rem)) auto auto;
+  inset: 3.75rem max(1rem, calc((100vw - var(--container-page)) / 2 + 1rem)) auto auto;
   max-height: calc(100dvh - 4.75rem);
   overflow-y: auto;
   opacity: 0;
@@ -647,6 +660,7 @@
 }
 @utility sheet-section {
   position: relative;
+  grid-column: 1 / -1;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
@@ -654,8 +668,26 @@
   @container (width >= 42rem) {
     grid-template-columns: 8.75rem minmax(0, 1fr);
   }
+  & > div:last-child > div > :where(p, ul:not(.contains-task-list), ol, blockquote, h3, h4) {
+    max-width: 54rem;
+  }
+  &:is(.sticky-note, .folder):has(.table-frame) {
+    @container (width < 72rem) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    & > .sheet-margin {
+      @container (width < 72rem) {
+        position: static;
+      }
+    }
+  }
   &.is-lead > div:last-child > div {
     font-size: 1.125rem;
+  }
+}
+@utility is-paired {
+  @container (width >= 72rem) {
+    grid-column: span 1;
   }
 }
 @utility sheet-margin {
@@ -739,6 +771,98 @@
     background: var(--muted);
   }
 }
+@utility table-frame {
+  container-type: inline-size;
+  overflow: hidden;
+  background: var(--card);
+  & td {
+    overflow-wrap: break-word;
+  }
+  & code {
+    overflow-wrap: anywhere;
+  }
+  & td:has(code) {
+    min-width: 9rem;
+  }
+  & th,
+  & td {
+    border-inline-start: 1px solid var(--border);
+    &:first-child {
+      border-inline-start: 0;
+    }
+  }
+  & table[data-columns="2"] {
+    @container (width < 22rem) {
+      @apply table-as-list;
+    }
+  }
+  & table[data-columns="3"] {
+    @container (width < 32rem) {
+      @apply table-as-list;
+    }
+  }
+  & table:not([data-columns="1"], [data-columns="2"], [data-columns="3"]) {
+    @container (width < 38rem) {
+      @apply table-as-list;
+    }
+  }
+}
+@utility table-as-list {
+  &,
+  & tbody,
+  & tr,
+  & td {
+    display: block;
+  }
+  & thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  & tr {
+    padding-block: 0.375rem;
+  }
+  & td {
+    min-width: 0;
+    border: 0;
+    padding-block: 0.375rem;
+    &::before {
+      content: attr(data-label);
+      display: block;
+      color: var(--muted-foreground);
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+  }
+}
+@utility day-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 1.5rem;
+  @media (width >= 90rem) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    & > :only-child {
+      grid-column: 1 / -1;
+    }
+  }
+}
+@utility next-step-peek {
+  position: fixed;
+  z-index: 5;
+  inset: auto 0 0;
+  display: flex;
+  align-items: end;
+  gap: 0.375rem;
+  width: fit-content;
+  margin-inline: auto;
+  @media (width >= 64rem) {
+    margin-right: 1.5rem;
+  }
+  animation: climb-up 420ms cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
 @utility trail {
   --trail-tone: var(--ds-gray-600);
   --trail-tick: light-dark(hsl(0 0% 100%), hsl(0 0% 9%));
@@ -777,6 +901,10 @@
     left: calc(min(0.75rem, 2vw) + 0.6875rem);
     width: 2px;
     background: repeating-linear-gradient(to bottom, var(--input) 0 0.3rem, transparent 0.3rem 0.6rem);
+  }
+  scroll-margin-top: 25vh;
+  &:target {
+    animation: found 1.6s ease-out;
   }
   &[data-stop="done"]::before {
     background: var(--trail-tone);

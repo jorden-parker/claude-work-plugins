@@ -323,3 +323,24 @@ test('a tall screenshot is never shrunk to fit a height, which made it too small
 
   expect(screen.getByRole('img', { name: 'The whole page' }).className).not.toMatch(/max-h-/)
 })
+
+test('every cell of a table knows its column, so a narrow page can show each row as a list', () => {
+  render(<Markdown text={'| Risk | Do **this** |\n| --- | --- |\n| Old queue | Check `length` |'} />)
+
+  expect(screen.getByRole('cell', { name: 'Old queue' })).toHaveAttribute('data-label', 'Risk')
+  expect(screen.getByRole('cell', { name: 'Check length' })).toHaveAttribute('data-label', 'Do this')
+})
+
+test('a step named in the text links to that step, but not in code, in a link, or when there is no such step', () => {
+  render(
+    <Markdown
+      text={'Bites in Step 2 and steps 1, not step 9. `Step 1` and [Step 2 of the guide](https://example.com).'}
+      stepAnchors={{ 1: 'section-5-step-1', 2: 'section-5-step-2' }}
+    />,
+  )
+
+  expect(screen.getAllByRole('link').map(link => [link.textContent, link.getAttribute('href')])).toEqual([
+    ['Step 2', '#section-5-step-2'],
+    ['Step 2 of the guide', 'https://example.com'],
+  ])
+})
