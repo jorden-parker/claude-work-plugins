@@ -48,6 +48,7 @@ import {
 } from './documents.mjs'
 import { describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs'
 import { findSavedPlan, listBuildLessons, recordBuildLesson } from './build-lessons.mjs'
+import { buildPacket } from './build-packet.mjs'
 import { moveChanges, recordChanges } from './changes.mjs'
 import { collectDay, digestDays, isValidCalendarDay } from './collectors.mjs'
 import {
@@ -113,6 +114,7 @@ const COMMAND_GUIDE = [
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
   { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
   { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
+  { name: 'build-packet', takes: '<plan file>', purpose: 'prepare bounded independent review evidence from a saved plan and Git (--revision <revision>, --baseline <commit>, check results as JSON on standard input, --fingerprint: compare the review state without writing a packet)' },
   { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
@@ -172,6 +174,8 @@ const SHOW_OPTIONS = {
 }
 const MARK_VERIFIED_USAGE = 'mark-verified takes <file> and an optional [commit], --clear or --revision <revision>.\n'
 const MARK_VERIFIED_OPTIONS = { clear: { type: 'boolean' }, revision: { type: 'string' } }
+const BUILD_PACKET_USAGE = 'build-packet takes <plan file> --revision <revision> --baseline <full commit> and check-result JSON on standard input, or --fingerprint without check evidence.\n'
+const BUILD_PACKET_OPTIONS = { revision: { type: 'string' }, baseline: { type: 'string' }, fingerprint: { type: 'boolean' } }
 const BUILD_LESSONS_USAGE = 'build-lessons takes an optional plan file, or record <plan file> <step number or review> <from> <to> with why/lesson JSON on standard input.\n'
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/
 const MAX_PARK_TEXT_LENGTH = 500
@@ -1002,6 +1006,18 @@ const buildLessonsCommand = (...args) => {
   }
 }
 
+const buildPacketCommand = (...args) => {
+  const { values: { revision, baseline, fingerprint = false }, positionals: [file, ...extra] } = readOptions(args, BUILD_PACKET_OPTIONS, BUILD_PACKET_USAGE)
+  if (file === undefined || extra.length > 0 || !/^[a-f0-9]{16}$/.test(revision ?? '') ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseline ?? '')) {
+    exitWith(2, BUILD_PACKET_USAGE)
+  }
+  const result = buildPacket({ file, revision, baseline, fingerprintOnly: fingerprint, input: fingerprint ? undefined : readFileSync(0, 'utf8') })
+  process.stdout.write(result.mode === 'full'
+    ? `Mode: full\nReason: ${result.reason}\n`
+    : `Mode: focused\n${result.path === undefined ? '' : `Packet: ${result.path}\n`}Fingerprint: ${result.fingerprint}\n`)
+}
+
 const send = (request, response, status, contentType, body, extraHeaders = {}) => {
   response.writeHead(status, { 'Content-Type': contentType, ...SECURITY_HEADERS, ...extraHeaders })
   response.end(request.method === 'HEAD' ? undefined : body)
@@ -1681,6 +1697,7 @@ const COMMANDS = {
   check,
   'mark-verified': markVerified,
   'build-lessons': buildLessonsCommand,
+  'build-packet': buildPacketCommand,
   list,
   kinds: printKinds,
   show,

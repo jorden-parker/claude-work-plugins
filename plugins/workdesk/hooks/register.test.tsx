@@ -136,7 +136,7 @@ test('typed alone with several plans, build runs with the plan picked', async ($
   expect(argsTheSkillReceived).toBe(OLDER_ID)
 })
 
-for (const typed of ['older', 'only step 3']) {
+for (const typed of ['older', 'only step 3', 'full review', 'older full review']) {
   test(`typed with "${typed}", build runs as typed and lists nothing`, async ($, on) => {
     let listRunCount = 0
     let argsTheSkillReceived: string | undefined
@@ -771,6 +771,7 @@ test('a turn that did no work on an opened plan ends as it is', async ($, on) =>
 
 for (const [type, isWork] of [
   ['workdesk:plan-reader', false], ['workdesk:build-verifier', false],
+  ['workdesk:focused-verifier', false],
   ['workdesk:step-recovery', true], ['workdesk:hard-step', true],
 ] as const) {
   test(`what the ${type} subagent runs ${isWork ? 'counts' : 'does not count'} as work on the plan`, async ($, on) => {
@@ -870,7 +871,7 @@ test('a build on Sonnet hands its hard step over and waits for it', async ($, on
   expect(started).toEqual({ background: false })
 })
 
-for (const type of ['workdesk:step-recovery', 'workdesk:hard-step', 'workdesk:build-verifier']) {
+for (const type of ['workdesk:step-recovery', 'workdesk:hard-step', 'workdesk:build-verifier', 'workdesk:focused-verifier']) {
   test(`a build on Haiku starts ${type} in the foreground`, async ($, on) => {
     const { started, deny } = await spawnedFrom($, on, 'claude-haiku-5-5', type)
     expect(deny).toBeUndefined()
@@ -885,11 +886,13 @@ for (const parentModel of ['claude-sonnet-5-6', 'claude-opus-5-6']) {
     expect(recovery.deny).toContain('Do the bounded implementation recovery here')
   })
 
-  test(`a build on ${parentModel} still gets independent verification`, async ($, on) => {
-    const review = await spawnedFrom($, on, parentModel, 'workdesk:build-verifier')
-    expect(review.deny).toBeUndefined()
-    expect(review.started).toEqual({ background: false })
-  })
+  for (const type of ['workdesk:build-verifier', 'workdesk:focused-verifier']) {
+    test(`a build on ${parentModel} still gets independent verification from ${type}`, async ($, on) => {
+      const review = await spawnedFrom($, on, parentModel, type)
+      expect(review.deny).toBeUndefined()
+      expect(review.started).toEqual({ background: false })
+    })
+  }
 }
 
 test('any other subagent starts from Opus as it was asked for', async ($, on) => {
@@ -1231,7 +1234,7 @@ test('fromPickup suppresses the /clear reminder before /workdesk:build, and /wor
 })
 
 for (const parentModel of ['qwen2.5-coder:32b', 'llama-3.3-70b', 'ollama/deepseek-r1']) {
-  for (const type of ['workdesk:hard-step', 'workdesk:step-recovery', 'workdesk:build-verifier']) {
+  for (const type of ['workdesk:hard-step', 'workdesk:step-recovery', 'workdesk:build-verifier', 'workdesk:focused-verifier']) {
     test(`a build on local model ${parentModel} denies ${type}`, async ($, on) => {
       const { started, deny } = await spawnedFrom($, on, parentModel, type)
 
@@ -1242,7 +1245,7 @@ for (const parentModel of ['qwen2.5-coder:32b', 'llama-3.3-70b', 'ollama/deepsee
   }
 }
 
-for (const type of ['workdesk:hard-step', 'workdesk:step-recovery', 'workdesk:build-verifier']) {
+for (const type of ['workdesk:hard-step', 'workdesk:step-recovery', 'workdesk:build-verifier', 'workdesk:focused-verifier']) {
   test(`a build under LOCO_HOME with an unknown model denies ${type}`, async ($, on) => {
     mock.env(on, { LOCO_HOME: '/tmp/loco' })
     const { started, deny } = await spawnedFrom($, on, 'custom-gateway-model', type)

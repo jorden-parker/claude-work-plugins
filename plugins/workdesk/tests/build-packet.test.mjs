@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..')
+const CLI = join(PLUGIN, 'scripts', 'workdesk.mjs')
+const LAYOUT = join(PLUGIN, 'layouts', 'plan.json')
+const COMMAND = 'node --test "tests/check result.test.mjs"'
+const TEST = 'tests/check result.test.mjs'
+
+const fixture = t => {
+  const scratch = mkdtempSync(join(tmpdir(), 'workdesk-packet-test-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const root = join(scratch, 'checkout')
+  const home = join(scratch, 'home')
+  const store = join(scratch, 'store')
+  mkdirSync(root)
+  mkdirSync(home)
+  const env = {
+    ...process.env, HOME: home, CLAUDE_WORKDESK_DIR: store, CLAUDE_HANDOFFS_DIR: join(store, 'Handoffs'),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  }
+  const git = (cwd, ...args) => {
+    const ran = spawnSync('git', ['-C', cwd, ...args], { env, encoding: 'utf8' })
+    assert.equal(ran.status, 0, ran.stderr)
+    return ran.stdout.trim()
+  }
+  const run = (cwd, args, input = '') => {
+    const ran = spawnSync(process.execPath, [CLI, ...args], { cwd, input, env, encoding: 'utf8' })
+    assert.equal(ran.status, 0, ran.stderr)
+    return ran.stdout
+  }
+  const put = (file, text, cwd = root) => {
+    const path = join(cwd, file)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, text)
+  }
+  git(root, 'init', '-qb', 'main')
+  put('src/source.mjs', 'export const result = 1\n')
+  put('src/helper.mjs', 'export const helper = 2\n')
+  put('.gitignore', 'ignored.txt\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-qm', 'Baseline')
+  const baseline = git(root, 'rev-parse', 'HEAD')
+  const save = ({ cwd = root, steps, background = '`src/helper.mjs` is the unchanged helper.', checks, questions = 'None.' } = {}) => {
+    const planSteps = steps ?? '- [ ] 1. Change `src/source.mjs` (about 5 minutes)\n  - Done when: `' + COMMAND + '` passes.\n' +
+      '- [ ] 2. Add `' + TEST + '` (about 5 minutes)\n  - Done when: `' + COMMAND + '` passes.'
+    const text = `# Improve result\n\n## Goal\n\nMake the result correct.\n\n## Background\n\n${background}\n\n## Scope\n\nResult and regression test.\n\n## Approach\n\nKeep the existing helper.\n\n## Steps\n\n${planSteps.replace(/^ -/gm, '-')}\n\n## Risks\n\nNone.\n\n## Checks\n\n${checks ?? '- `' + COMMAND + '` passes.'}\n\n## Open questions\n\n${questions}\n`
+    const file = /^Saved plan: (.+)$/m.exec(run(cwd, ['save', '--no-open', LAYOUT], text))[1]
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/^- \[ \]/gm, '- [x]'))
+    return file
+  }
+  const revision = path => createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)
+  const logs = mkdtempSync(join(tmpdir(), 'workdesk-build-checks.'))
+  t.after(() => rmSync(logs, { recursive: true, force: true }))
+  const log = (output, command = COMMAND, exitCode = 0) => {
+    const path = join(logs, `log-${Math.random().toString(16).slice(2)}.txt`)
+    writeFileSync(path, output, { mode: 0o600 })
+    return { command, exitCode, outputFile: path }
+  }
+  const packet = (file, checks = [log('pass 1\n')], { cwd = root, rev = revision(file), base = baseline, fingerprint = false } = {}) => {
+    const output = run(cwd, ['build-packet', file, '--revision', rev, '--baseline', base, ...(fingerprint ? ['--fingerprint'] : [])], JSON.stringify({ checks }))
+    const path = /^Packet: (.+)$/m.exec(output)?.[1]
+    if (path) t.after(() => rmSync(dirname(path), { recursive: true, force: true }))
+    return { output, path, content: path === undefined ? undefined : readFileSync(path, 'utf8'), fingerprint: /^Fingerprint: (.+)$/m.exec(output)?.[1] }
+  }
+  return { root, git, run, put, baseline, save, packet, log, revision, scratch }
+}
+
+test('focused packets retain committed, staged, unstaged and untracked changes including paths with spaces', t => {
+  const { root, git, put, save, packet } = fixture(t)
+  const file = save()
+  put('src/source.mjs', 'export const result = 2\n')
+  git(root, 'commit', '-qam', 'First implementation')
+  put('src/source.mjs', 'export const result = 3\n')
+  git(root, 'add', 'src/source.mjs')
+  put('src/source.mjs', 'export const result = 4\n')
+  put(TEST, 'test("result", () => result === 4)\n')
+  const made = packet(file)
+  assert.match(made.output, /^Mode: focused/m)
+  assert.match(made.content, /export const result = 4/)
+  assert.match(made.content, /export const result = 3/)
+  assert.match(made.content, /export const result = 2/)
+  assert.match(made.content, /test\("result",/)
+  assert.match(made.content, /src\/helper\.mjs \(complete baseline source\)/)
+  assert.match(made.content, /test result|check result/)
+  assert.equal(lstatSync(made.path).mode & 0o777, 0o600)
+  assert.equal(lstatSync(dirname(made.path)).mode & 0o777, 0o700)
+  assert.equal(packet(file, [], { fingerprint: true }).fingerprint, made.fingerprint)
+  // Staging an already-reviewed working file changes the state as well.
+  git(root, 'add', TEST)
+  assert.notEqual(packet(file, [], { fingerprint: true }).fingerprint, made.fingerprint)
+  assert.match(packet(file).output, /^Mode: focused/m)
+})
+
+test('focused packets reject unrelated, unsafe, stale and incomplete evidence', t => {
+  const { root, put, save, packet, log, revision } = fixture(t)
+  const file = save()
+  put('src/source.mjs', 'export const result = 2\n')
+  put(TEST, 'test("result", () => true)\n')
+  const initial = packet(file)
+  assert.ok(initial.path, initial.output)
+  put('other.mjs', 'unrelated\n')
+  assert.match(packet(file).output, /outside the explicit step scope/)
+  rmSync(join(root, 'other.mjs'))
+  put('ignored.txt', 'unrelated ignored text\n')
+  assert.doesNotMatch(packet(file).content, /unrelated ignored text/)
+  assert.match(packet(file, []).output, /^Mode: full/)
+  assert.match(packet(file, [log('bad result', COMMAND, 1)]).output, /^Mode: full/)
+  assert.match(packet(file, [log('x'.repeat(9000))]).output, /^Mode: full/)
+  assert.match(packet(file, [log('password="example-password"')]).output, /^Mode: full/)
+  assert.match(packet(file, [{ command: COMMAND, exitCode: 0, output: 'fabricated' }]).output, /^Mode: full/)
+  assert.match(packet(file, [{ command: COMMAND, exitCode: 0, outputFile: join(root, 'src/source.mjs') }]).output, /^Mode: full/)
+  const oldRevision = revision(file)
+  writeFileSync(file, readFileSync(file, 'utf8').replace('Make the result correct.', 'Make the result stable.'))
+  assert.match(packet(file, undefined, { rev: oldRevision }).output, /plan changed/)
+  rmSync(join(root, TEST))
+  symlinkSync(join(root, 'src/source.mjs'), join(root, TEST))
+  assert.match(packet(file).output, /^Mode: full/)
+})
+
+test('focused review requires the planned red evidence and never executes a check from the plan', t => {
+  const { root, put, save, packet, log } = fixture(t)
+  const command = 'node -e "require(\'fs\').writeFileSync(\'ran-check\',\'yes\')"'
+  const file = save({
+    steps: '- [ ] 1. Correct `src/source.mjs` (about 5 minutes)\n  - Done when: `' + command + '` fails before the fix and passes afterwards.',
+    checks: '`' + command + '` passes.',
+  })
+  put('src/source.mjs', 'export const result = 2\n')
+  assert.match(packet(file, [log('pass', command)]).output, /earlier failing regression-check/)
+  const result = packet(file, [log('expected failure', command, 1), log('pass', command)])
+  assert.match(result.output, /^Mode: focused/)
+  assert.match(result.content, /Exit code: 1/)
+  assert.match(result.content, /Exit code: 0/)
+  assert.equal(existsSync(join(root, 'ran-check')), false)
+})
+
+test('a Test detail requires a preceding failure and an expected output literal is not a check command', t => {
+  const { root, put, save, packet, log } = fixture(t)
+  const command = 'pytest'
+  const file = save({
+    steps: '- [ ] 1. Correct `src/source.mjs` (about 5 minutes)\n  - Test: assert the correct result.\n  - Done when: `pytest` ends with `0 failed`.',
+    checks: '`pytest` ends with `0 failed`.',
+  })
+  put('src/source.mjs', 'export const result = 2\n')
+  assert.match(packet(file, [log('0 failed', command)]).output, /earlier failing regression-check/)
+  const result = packet(file, [log('1 failed', command, 1), log('0 failed', command)])
+  assert.match(result.output, /^Mode: focused/)
+  assert.match(result.content, /Exit code: 1/)
+  assert.match(result.content, /Exit code: 0/)
+})
+
+test('Git evidence collection does not execute configured clean filters', t => {
+  const { root, git, put, save, packet } = fixture(t)
+  put('.gitattributes', 'src/source.mjs filter=packet-test\n')
+  git(root, 'add', '.gitattributes')
+  git(root, 'commit', '-qm', 'Declare attribute')
+  const base = git(root, 'rev-parse', 'HEAD')
+  const file = save()
+  git(root, 'config', 'filter.packet-test.clean', 'touch ran-filter; cat')
+  put('src/source.mjs', 'export const result = 2\n')
+  put(TEST, 'test("result", () => true)\n')
+  assert.match(packet(file, undefined, { base }).output, /Git filter or special diff driver/)
+  assert.equal(existsSync(join(root, 'ran-filter')), false)
+})
+
+test('a real-size plan can include the existing Workdesk name-history scripts and regression test diff', t => {
+  const { root, git, put, save, packet, log } = fixture(t)
+  const people = 'plugins/workdesk/scripts/people.mjs'
+  const changes = 'plugins/workdesk/scripts/changes.mjs'
+  const tests = 'plugins/workdesk/tests/workdesk.test.mjs'
+  for (const path of [people, changes, tests]) put(path, readFileSync(join(PLUGIN, '..', '..', path), 'utf8'))
+  git(root, 'add', '.')
+  git(root, 'commit', '-qm', 'Name-history baseline')
+  const base = git(root, 'rev-parse', 'HEAD')
+  const command = 'node --test --test-name-pattern=names ' + tests
+  const file = save({
+    background: '`' + people + '` and `' + changes + '` hold name-history logic. `' + tests + '` contains tests.',
+    steps: '- [ ] 1. Add a regression test to `' + tests + '` (about 5 minutes)\n  - Done when: `' + command + '` fails before the fix and passes afterwards.\n- [ ] 2. Correct `' + people + '` (about 5 minutes)\n  - Read: `' + changes + '`.\n  - Done when: `' + command + '` passes.',
+    checks: '`' + command + '` passes.',
+  })
+  for (const path of [people, tests]) put(path, readFileSync(join(root, path), 'utf8') + '\n// A bounded change to the existing file.\n')
+  const result = packet(file, [log('fail 1', command, 1), log('pass 1', command)], { base })
+  assert.match(result.output, /^Mode: focused/, result.output)
+  assert.match(result.content, /baseline lines 1-90/)
+  assert.match(result.content, /complete baseline source/)
+  assert.ok(Buffer.byteLength(result.content) < 56 * 1024)
+  assert.ok(result.content.split('\n').length < 1600)
+})
+
+test('a bare repository with two linked worktrees can create and review a packet', t => {
+  const { root, scratch, git, put, save, packet, baseline } = fixture(t)
+  const project = join(scratch, 'project')
+  mkdirSync(project)
+  git(project, 'clone', '--bare', root, '.bare')
+  put('.git', 'gitdir: .bare\n', project)
+  const main = join(project, 'main')
+  const feature = join(project, 'feature space')
+  git(project, 'worktree', 'add', main, 'main')
+  git(project, 'worktree', 'add', '-b', 'feature', feature, 'main')
+  const file = save({ cwd: main })
+  put('src/source.mjs', 'export const result = 2\n', feature)
+  put(TEST, 'test("result", () => true)\n', feature)
+  assert.match(packet(file, undefined, { cwd: feature, base: baseline }).output, /^Mode: focused/)
+  assert.match(packet(file, undefined, { cwd: root }).output, /^Mode: full/)
+})

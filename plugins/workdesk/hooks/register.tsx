@@ -67,7 +67,8 @@ const HARD_STEP_AGENT = 'workdesk:hard-step'
 const PLAN_READER_AGENT = 'workdesk:plan-reader'
 const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
 const BUILD_VERIFIER_AGENT = 'workdesk:build-verifier'
-const BUILD_AGENTS = [HARD_STEP_AGENT, STEP_RECOVERY_AGENT, BUILD_VERIFIER_AGENT]
+const FOCUSED_VERIFIER_AGENT = 'workdesk:focused-verifier'
+const BUILD_AGENTS = [HARD_STEP_AGENT, STEP_RECOVERY_AGENT, BUILD_VERIFIER_AGENT, FOCUSED_VERIFIER_AGENT]
 const STRONG_MODEL_PATTERN = /opus|fable/i
 const LOCAL_MODEL_PATTERN = /local|qwen|llama|deepseek|mistral|ollama|gemma/i
 const NON_LOCAL_CLAUDE_MODEL_PATTERN = /opus|fable|sonnet|haiku/i
@@ -300,7 +301,7 @@ const rememberOpened = async ($: EngineInterface, ids: string[]): Promise<void> 
 // These agents run plan checks independently and do none of its implementation.
 const isReadOnlyPlanAgent = async ($: EngineInterface, agentId: string | undefined): Promise<boolean> =>
   agentId !== undefined && (await $.agent.list()).some(({ id, type }) =>
-    id === agentId && (type === PLAN_READER_AGENT || type === BUILD_VERIFIER_AGENT),
+    id === agentId && (type === PLAN_READER_AGENT || type === BUILD_VERIFIER_AGENT || type === FOCUSED_VERIFIER_AGENT),
   )
 
 const rememberWork = async ($: EngineInterface): Promise<void> => {

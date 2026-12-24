@@ -1,7 +1,7 @@
 ---
 name: build
-description: Carry out a saved plan on Haiku, escalate blocked steps, have Sonnet verify the changes, and add result screenshots.
-argument-hint: "[part of the plan's id] [only step 3] [your answer]"
+description: Carry out a saved plan on Haiku, escalate blocked steps, have Sonnet verify the changes from a focused packet or a full review when needed, and add result screenshots.
+argument-hint: "[part of the plan's id] [only step 3] [full review] [your answer]"
 disable-model-invocation: true
 model: haiku
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log *)
@@ -9,7 +9,7 @@ allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log
 
 # Carry out a saved plan
 
-Carry out a saved plan's unticked steps, without waiting for the user between steps. Do the routine implementation in this session on Haiku. Keep its successful changes. Sonnet recovers blocked implementation steps when needed, Opus handles decisions that need judgement, and a separate Sonnet subagent reviews the resulting work. The finished plan is also the document the user reviews the work from.
+Carry out a saved plan's unticked steps, without waiting for the user between steps. Do the routine implementation in this session on Haiku. Keep its successful changes. Sonnet recovers blocked implementation steps when needed, Opus handles decisions that need judgement, and a separate Sonnet subagent reviews the resulting work. Use a focused review for ordinary changes, and a full review when the evidence or risk requires it. The finished plan is also the document the user reviews the work from.
 
 The user's arguments: $ARGUMENTS
 
@@ -22,6 +22,7 @@ workdesk show plan <part of the id>
 
 - With no arguments, load the newest plan that is not finished. A word that reads as an id picks another one: when the user picked a plan from the list, its whole id is the argument.
 - Words such as `only step 3` or `the first two steps` say which steps to do. Do those and no others.
+- `full review` asks for the full Sonnet review of the requested work.
 - Anything else is an instruction, or an answer to what the last run asked. Follow it.
 - When nothing is saved, tell the user that `/workdesk:plan` makes a plan, and stop. Never make a plan here, and never add, reword, reorder or remove a step: only `/workdesk:plan` does.
 - When the output has a `Repo mismatch:` line, the plan belongs to a different repository. Stop and tell the user which repository the plan belongs to before editing any files.
@@ -32,6 +33,24 @@ workdesk show plan <part of the id>
 When this session loaded a handoff before, its `## User instructions and constraints` and its dead ends hold for this work too.
 
 Then run `git status --short --branch`. Work in the selected checkout or worktree throughout, including for both subagents. Compare the plan's `branch:` front-matter field against the current branch when relevant and note any mismatch clearly. Record the plan's starting commit and the existing diff so you can distinguish the plan's changes from unrelated user work in the review. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything. Never create, switch, reset or delete a branch or worktree merely to escalate or verify a step.
+
+Record the full starting commit with `git log -1 --format=%H`. Use the focused review if this is an ordinary whole-plan build, every step is unticked at the start, the checkout is clean at the plan's saved commit, and there is enough evidence to review the work from a packet. Use the full review for a partial or resumed build, unrelated changes, a missing or different baseline, changes needing judgement or involving security, sensitive data, migrations, irreversible effects, or visual or manual checks. Use it when the user asks for it too. Reassess these conditions when the work changes. In a known local-only session, verification stays pending without a paid agent.
+
+For a focused review, keep the actual results of the planned checks as they run, including a deliberately failing check before implementation when the plan requires it. Create a private temporary directory for their complete output:
+
+```bash
+mktemp -d "${TMPDIR:-/tmp}/workdesk-build-checks.XXXXXX"
+```
+
+On each check, run the command as planned, redirect stdout and stderr into a new log in that directory, record the exact literal command, exit code and absolute log path, and print only the last few lines for yourself. For example, using the actual directory returned above:
+
+```bash
+if node --test >"<the directory>/check-1.log" 2>&1; then result=0; else result=$?; fi
+tail -n 10 "<the directory>/check-1.log"
+printf 'Exit code: %s\n' "$result"
+```
+
+Use `umask 077` when opening the logs. Keep the earlier output when running a check again. Do not copy the full logs or source into this conversation. If a necessary check requires visual evidence, unsafe execution, or output that cannot be safely shared, use the full review and report any check still blocked.
 
 - When the plan has a `verified_commit` field, clear the earlier marker before doing or reviewing any step with `workdesk mark-verified "<the plan's file>" --clear`. When clearing fails, stop and report the error.
 - When uncommitted changes already touch the files of the current unticked step (for example, after an interrupted run), inspect the diff first. If the implementation is already in place, run the step's `Done when:` check when it is safe and non-destructive, and tick the step only once both the implementation and the check are confirmed.
@@ -92,7 +111,7 @@ When you cannot take one, write a line there that starts with `No screenshot:` a
 
 ## 3. Review the whole change
 
-At the end of the work requested in this run, call `workdesk:build-verifier` once for the batch. This is a separate Sonnet subagent, even when the build itself ran on Sonnet or Opus. It reviews independently and may reject the work. Do not set a model, use another worktree or run it in the background. When all steps are ticked, the scope is the whole plan. When only some were requested or the build stopped early, the scope is the requested steps that are already ticked or have completed in this run and their dependencies. Leave unticked steps outside the review, but tell the verifier about their partial implementation. If none were finished and there is nothing already completed to review, report the blocker.
+At the end of the work requested in this run, have a separate Sonnet subagent review the batch independently, even when the build itself ran on Sonnet or Opus. It may reject the work. Do not set a model, use another worktree or run it in the background. When all steps are ticked, the scope is the whole plan. When only some were requested or the build stopped early, the scope is the requested steps that are already ticked or have completed in this run and their dependencies. Leave unticked steps outside the review, but tell the verifier about their partial implementation. If none were finished and there is nothing already completed to review, report the blocker.
 
 Before the review, confirm each finished step that changed what a person sees has its picture or its `No screenshot:` line. Check the plan's file to copy the pictures beside it and open its page:
 
@@ -100,13 +119,47 @@ Before the review, confirm each finished step that changed what a person sees ha
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
 ```
 
-If the layout check fails, fix the plan's ticks or screenshots as appropriate and check again. If the plan needs different instructions, stop and ask for `/workdesk:plan`. Run `workdesk show plan <id>` and keep its `Revision:` value for the verification mark. Record the git status and current diff, including untracked files, before each review.
+If the layout check fails, fix the plan's ticks or screenshots as appropriate and check again. If the plan needs different instructions, stop and ask for `/workdesk:plan`. Run `workdesk show plan <id>` and keep its `Revision:` value for the verification mark.
+
+### Focused review (the default)
+
+For a build that meets the focused review conditions in step 1, get a fingerprint of the plan and checkout before running the final checks:
+
+```bash
+workdesk build-packet "<the plan's file>" --revision <revision> --baseline <starting commit> --fingerprint
+```
+
+If this returns `Mode: full` or fails, skip packet preparation and use the full review.
+
+Run the `Done when:` checks of every step and every command under `## Checks` against the final state, capturing their actual outputs in new logs as above. A deliberately failing check required before implementation uses the saved earlier evidence. Run each distinct command only once against the final state. Give the packet command an evidence list with the literal commands from the plan, the observed exit codes and the absolute log paths. Use the actual evidence from this run, including a required red check and its later successful check when applicable:
+
+```bash
+workdesk build-packet "<the plan's file>" --revision <revision> --baseline <starting commit> <<'WORKDESK'
+{"checks":[{"command":"node --test","exitCode":0,"outputFile":"<the directory>/check-2.log"}]}
+WORKDESK
+```
+
+The command assembles the complete saved plan, Git changes, relevant source and check evidence locally. It prints only `Mode: focused`, a `Packet:` path and a `Fingerprint:`, or `Mode: full` and the reason. A fingerprint different from the one before the final checks means the state changed; use a full review of the current state. Use the full review if the packet command returns `Mode: full`, fails, or the evidence needed for a focused review is missing. Never shorten a packet, skip a planned check, or add claims of results to make it eligible.
+
+Call `workdesk:focused-verifier` once with the exact packet path and ask for its verdict. The agent has only the Read tool and uses low effort. Do not open the packet yourself or paste its contents into the call. Its sole evidence is the packet, and its report must begin with `PASS`, `FAIL` or `NEEDS_CONTEXT`. Packet generation by itself never verifies the work.
+
+- `PASS` requires every required result to be established. Run the `--fingerprint` command again with the same revision and baseline; it must still return the same fingerprint as the reviewed packet. If the fingerprint is unavailable or different, run a full review of the current state before claiming a pass. If that state changes again, stop with verification pending.
+- `NEEDS_CONTEXT` means that the focused review could not reach a verdict. Use the full review once, telling the agent which evidence was missing. Do not retry the focused reviewer with extra context for the same state.
+- `FAIL` rejects the work. Follow the repair rules below before reviewing again. Never use a full review to override that rejection without a repair.
+
+Remove the private packet and check logs created for this run after verification or when you stop. Keep the logs needed for any correction and review within this run until it concludes.
+
+### Full review (when needed)
+
+Use `workdesk:build-verifier` for a build that needs a full review, or when the focused packet or reviewer cannot establish enough evidence. Record the reason for using it. Before each full review, confirm the plan's layout check and capture its current `Revision:` and scope again if they changed. Record the git status and current diff, including untracked files.
 
 Give the verifier the plan id, the selected step numbers or the whole-plan scope, the plan's starting commit, relevant pre-existing unrelated changes, and the current checkout. Ask it to read the saved plan, inspect the final changes (including new files), run the appropriate checks, and report the evidence and any missing cases. It performs the review without editing files.
 
-- A review passes only with the Sonnet verifier's explicit `pass` report and the expected output of every required check. If the tool reports a different or unavailable model, verification stays pending. A whole-plan review runs every command under `## Checks`. A scoped review runs the selected steps' `Done when:` checks and any relevant checks that can run without unfinished steps. It reports any deferred whole-plan checks.
+### Accept or repair the result
+
+- A review passes only with the independent Sonnet verifier's explicit pass report and the expected output of every required check. If the tool reports a different or unavailable model or the verdict is invalid, verification stays pending. A whole-plan review establishes every command under `## Checks`. A scoped full review runs the selected steps' `Done when:` checks and any relevant checks that can run without unfinished steps. It reports any deferred whole-plan checks.
 - When the verifier finds a defect, record the step number or `review` for a cross-step or whole-plan issue with `workdesk build-lessons record`, with the actual build model as the source and `sonnet` as the destination. The lesson says what the plan missed or which check failed to prove the behavior. A clean verification needs no lesson.
-- When the verifier rejects the work, untick any step it found unfinished, repair what can be fixed within the existing plan using the same escalation rules, and run the affected checks yourself. Take the screenshots again when the result changed. Check the plan file again, capture its new revision and the updated implementation state, and call the verifier once more for the corrected changes. If it still fails or is unavailable, stop and report pending verification, including which steps or checks are blocked. Do not claim Sonnet verified the work or mark the plan verified without an explicit pass.
+- When the verifier rejects the work, untick any step it found unfinished, repair what can be fixed within the existing plan using the same escalation rules, and run the affected checks yourself. Take the screenshots again when the result changed. Check the plan file again, capture its new revision and the updated implementation state, and run the review once more for the corrected changes, using a fresh packet and final check evidence if still eligible. If it still fails or is unavailable, stop and report pending verification, including which steps or checks are blocked. Do not claim Sonnet verified the work or mark the plan verified without an explicit pass.
 - Compare the state after the review with the one the verifier reviewed. Only a whole-plan review with all checks passing can mark the plan verified. If anything affecting the review changes afterward, even through a commit hook, review the new state first.
 
 Only after the whole plan passes the independent review, its checks and the layout check, and the reviewed implementation is still in place, record verification. If the plan revision has changed, the command fails. Do not mark the new revision without another independent review.
@@ -119,4 +172,4 @@ workdesk mark-verified "<the plan's file>" --revision <revision from workdesk sh
 
 When this session loaded a handoff that names this plan, first correct that handoff's `## Current state` in its file, so that it agrees with the plan's ticks: whether the checks pass, what is uncommitted, what is in flight. Do this when you stop early too. When every step of the plan is ticked and the whole plan passes independent verification, tick the handoff's item that names it.
 
-In a few lines, say what now works, each check with its result, the independent verification result and its scope, which steps escalated and why, the model each used, the lessons saved or any that could not be saved, each choice made, and anything left. Say that the plan's page is open for review, with the screenshots in it. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.
+In a few lines, say what now works, each check with its result, the independent verification result and its scope, whether it was focused or full (and the reason for a full review), which steps escalated and why, the model each used, the lessons saved or any that could not be saved, each choice made, and anything left. Say that the plan's page is open for review, with the screenshots in it. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.

@@ -28,6 +28,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 | Break a piece of work into steps                  | `/workdesk:plan add discount codes to checkout`  |
 | Have a plan carried out                           | `/workdesk:build`                                |
 | Do one step of a plan                             | `/workdesk:build only step 3`                    |
+| Have Sonnet do a full review of a build            | `/workdesk:build full review`                    |
 | Write down what this session did                  | `/workdesk:log`                                  |
 | Keep the notes and context of an epic             | `/workdesk:epic faster checkout`                 |
 | Take in the documents I dropped in the raw folder | `/workdesk:epic`                                 |
@@ -112,7 +113,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
 | `/workdesk:plan simplify [id]` | Make a saved plan again in simple steps, with every fact proven anew. The earlier version is kept |
-| `/workdesk:build [id] [only step 3]` | Carry out a saved plan on Haiku, with stronger models for blocked steps, Sonnet for verification and screenshots of the result in the plan |
+| `/workdesk:build [id] [only step 3] [full review]` | Carry out a saved plan on Haiku, with stronger models for blocked steps, focused or full Sonnet verification and screenshots of the result in the plan |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
 | `/workdesk:review [pr]`        | Draft a pull request review in [Conventional Comments](https://conventionalcomments.org/). Nothing is posted |
 | `/workdesk:pr-guide [pr]`      | Explain a pull request and the order to read it in. Nothing is posted                          |
@@ -210,7 +211,9 @@ None of this makes a wrong plan impossible. When `/workdesk:build` finds that a 
 - **The build records why a step escalated**, and what would have made it easier to carry out. A substantive Sonnet verification finding also becomes a planning lesson.
 - **Every step is checked** before it is ticked. After escalation the build runs the step's `Done when:` again.
 - **The plan becomes the document to review.** Under each step that changed something you can see, it puts a screenshot of the result. When the plan's Background has a picture from before the work, the two show the same page at the same width.
-- **Sonnet reviews the work independently** at the end. It reads the difference against the plan's goal and runs the relevant checks, including all plan checks for a full build. A rejected or unavailable review leaves verification pending. A partial build reviews the selected completed work.
+- **Sonnet reviews the work independently** at the end. For an ordinary whole-plan build started from the saved commit with a clean checkout and every step unticked, Workdesk gathers the complete plan, the actual Git changes, relevant source and fresh check results into a focused review packet. Sonnet checks the evidence against the plan and looks for defects and missing cases. This saves the repeated source-reading requests of a full review.
+- **A full review is used when needed.** A resumed or partial build, unrelated changes, missing evidence, or a request from Sonnet for more context goes through the full independent review. So do changes needing judgement, changes to security, sensitive data or migrations, irreversible effects, or visual and manual checks. Ask for one at any time with `/workdesk:build full review`, or `/workdesk:build <id> full review` for a particular plan.
+- **The verification standard stays the same.** A whole-plan build must pass every `Done when:` and `## Checks` requirement, the plan layout check and independent Sonnet review of the unchanged result. A failed or unavailable review leaves verification pending until resolved. A partial build reviews the selected completed work.
 
 It stops for you when a step deploys, sends, posts, deletes data or needs an answer, and when a fact the plan rests on turns out to be wrong. Claude Code's usual permission questions still appear.
 
@@ -442,6 +445,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk show plan <id> --step <n>` | Focus a saved plan on step `n` and its dependencies             |
 | `workdesk mark-verified <file> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
 | `workdesk build-lessons [plan file]` | Show recent planning lessons from this repository, prioritizing a named plan and its earlier versions |
+| `workdesk build-packet <plan file>` | Prepare evidence for a focused independent review, with the plan revision, Git baseline and actual check logs |
 | `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
 | `workdesk digest-days` | Group saved day records by goal for a period (`--since`, `--until`)  |
@@ -600,6 +604,8 @@ workdesk mark-verified <file> --clear
 workdesk mark-verified <file> --revision <revision>
 workdesk build-lessons [plan file]
 workdesk build-lessons record <plan file> <step number or review> <from> <to> < lesson.json
+workdesk build-packet <plan file> --revision <revision> --baseline <full commit> < checks.json
+workdesk build-packet <plan file> --revision <revision> --baseline <full commit> --fingerprint
 workdesk park [<thought> | --list] [--all] [--project <name> | --no-project]
 workdesk collect-day [YYYY-MM-DD]
 workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]

@@ -2489,7 +2489,8 @@ test('the build skill runs on Haiku when typed, escalates blocked steps and requ
   assert.ok(buildSkill.includes('workdesk show plan'), 'it loads a saved plan')
   assert.ok(buildSkill.includes('`workdesk:hard-step`'), 'it names the subagent that does a hard step')
   assert.ok(buildSkill.includes('`workdesk:step-recovery`'), 'Sonnet handles blocked implementation')
-  assert.ok(buildSkill.includes('`workdesk:build-verifier`'), 'Sonnet independently reviews completed work')
+  assert.ok(buildSkill.includes('`workdesk:focused-verifier`'), 'Sonnet independently reviews a focused packet by default')
+  assert.ok(buildSkill.includes('`workdesk:build-verifier`'), 'Sonnet performs full independent review when needed')
   assert.ok(buildSkill.includes('workdesk build-lessons record'), 'escalations and material review findings become planning lessons')
   assert.ok(buildSkill.includes('Never spawn a separate subagent for each routine step'))
   assert.ok(buildSkill.includes('untick any step it found unfinished'), 'rejected work cannot remain complete')
@@ -2564,10 +2565,15 @@ test('the hard-step subagent runs on Opus and never touches the plan', () => {
 test('Sonnet recovers a blocked implementation step and verifies the final work independently', () => {
   const recovery = readFileSync(join(PLUGIN_DIR, 'agents', 'step-recovery.md'), 'utf8')
   const verifier = readFileSync(join(PLUGIN_DIR, 'agents', 'build-verifier.md'), 'utf8')
+  const focused = readFileSync(join(PLUGIN_DIR, 'agents', 'focused-verifier.md'), 'utf8')
 
-  for (const agent of [recovery, verifier]) assert.match(agent, /^model: sonnet$/m)
+  for (const agent of [recovery, verifier, focused]) assert.match(agent, /^model: sonnet$/m)
   assert.match(recovery, /^disallowedTools: Agent$/m)
   assert.match(verifier, /^disallowedTools: Agent, Edit, Write, NotebookEdit$/m)
+  assert.match(focused, /^tools: Read$/m, 'the focused verifier cannot execute tests or edit code')
+  assert.match(focused, /^effort: low$/m, 'the focused verifier uses the benchmark effort setting')
+  assert.match(focused, /^maxTurns: 2$/m, 'the focused verifier reads once and reports')
+  assert.ok(focused.includes('Read that entire file once'))
   assert.ok(recovery.includes('make one focused repair'))
   assert.ok(recovery.includes('Preserve the work that is already correct'))
   assert.ok(recovery.includes('**Lesson:**'))
@@ -2575,6 +2581,29 @@ test('Sonnet recovers a blocked implementation step and verifies the final work 
   assert.ok(verifier.includes('For the whole plan run every `## Checks` command'))
   assert.ok(verifier.includes('Do not record verification yourself'))
   assert.ok(verifier.includes('Use `pass` only when all required checks for the scope passed'))
+  assert.ok(focused.includes('Required tests passing does not establish correctness by itself'))
+  assert.ok(focused.includes('every command and expected result under `## Checks`'))
+  assert.ok(focused.includes('Return PASS only when every requirement and check is established'))
+  assert.ok(focused.includes('return NEEDS_CONTEXT and name the exact evidence missing'))
+})
+
+test('the build skill keeps focused reviews bound to the plan revision, evidence and implementation', () => {
+  const skill = readFileSync(join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md'), 'utf8')
+
+  assert.ok(skill.includes('### Focused review (the default)'))
+  assert.ok(skill.includes('`full review` asks for the full Sonnet review'))
+  assert.ok(skill.includes('the checkout is clean at the plan\'s saved commit'))
+  assert.ok(skill.includes('a partial or resumed build, unrelated changes, a missing or different baseline'))
+  assert.ok(skill.includes('workdesk build-packet "<the plan\'s file>" --revision <revision> --baseline <starting commit> --fingerprint'))
+  assert.ok(skill.includes('against the final state, capturing their actual outputs'))
+  assert.ok(skill.includes('a required red check and its later successful check'))
+  assert.ok(skill.includes('Do not open the packet yourself or paste its contents into the call'))
+  assert.ok(skill.includes('same fingerprint as the reviewed packet'))
+  assert.ok(skill.includes('`NEEDS_CONTEXT` means that the focused review could not reach a verdict. Use the full review'))
+  assert.ok(skill.includes('Never use a full review to override that rejection without a repair'))
+  assert.ok(skill.includes('using a fresh packet and final check evidence if still eligible'))
+  assert.ok(skill.includes('If the tool reports a different or unavailable model or the verdict is invalid, verification stays pending'))
+  assert.ok(skill.includes('Only after the whole plan passes the independent review'))
 })
 
 test('the day skill lists replaced documents too, so work replaced on a later day still counts', () => {
@@ -3115,6 +3144,7 @@ const COMMAND_NAMES = [
   'check',
   'mark-verified',
   'build-lessons',
+  'build-packet',
   'install',
   'update',
   'uninstall',
