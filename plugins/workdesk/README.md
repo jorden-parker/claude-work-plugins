@@ -48,7 +48,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 ### Work that takes more than one session
 
 1. Run `/workdesk:plan <the work>`. Read the plan in the browser, and tell Claude what to change.
-2. Type `/clear`, then `/workdesk:build`. Claude carries out the plan by itself on Sonnet, ticks each step as it finishes it, and puts screenshots of the result in the plan. Review the work from the plan's page.
+2. Type `/clear`, then `/workdesk:build`. Claude carries out the plan on Haiku, ticks each step as it finishes it, and has Sonnet verify the work. It puts screenshots of the result in the plan. Review the work from the plan's page.
 3. When you want to stop, run `/workdesk:handoff`. It ticks what is done, and names the plan in its first next step.
 4. Open a new session in the same project and run `/workdesk:pickup`. Claude reads the handoff back to you and starts on its first step that is not ticked. When that step is the plan, it tells you to type `/workdesk:build`.
 
@@ -112,7 +112,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
 | `/workdesk:plan simplify [id]` | Make a saved plan again in simple steps, with every fact proven anew. The earlier version is kept |
-| `/workdesk:build [id] [only step 3]` | Carry out a saved plan on Sonnet, with hard steps on Opus and screenshots of the result in the plan |
+| `/workdesk:build [id] [only step 3]` | Carry out a saved plan on Haiku, with stronger models for blocked steps, Sonnet for verification and screenshots of the result in the plan |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
 | `/workdesk:review [pr]`        | Draft a pull request review in [Conventional Comments](https://conventionalcomments.org/). Nothing is posted |
 | `/workdesk:pr-guide [pr]`      | Explain a pull request and the order to read it in. Nothing is posted                          |
@@ -185,6 +185,7 @@ A plan goes wrong when it rests on a guess, or when its steps are too vague to f
 - **What only the work can show becomes step 1.** The plan then ends where the answer starts to matter.
 - **Each step is one small change** that a small model such as Haiku could make without deciding or looking for anything. It says what changes and how to tell that it is done. Three to seven steps is usual, and above ten the plan covers only the first useful part.
 - **Haiku reads the plan before you do.** The subagent `workdesk:plan-reader` sees only the plan and the repository, and reports each step it could not do without guessing. Claude looks at each finding and corrects the plan.
+- **The planner reads build lessons first.** It runs on your selected session model, including Opus when you select it. It uses earlier escalations and verification findings from the repository to spot assumptions, missing cases and underspecified steps, and checks those observations against the current code. When refining a plan, it also reads the lessons from that plan and its earlier versions.
 - **Steps are in the order to do them,** and `save` refuses a plan where they are not.
 - **A change touches only what it is about.** The other steps keep their words and their order, and Claude tells you which ones changed.
 
@@ -204,23 +205,31 @@ None of this makes a wrong plan impossible. When `/workdesk:build` finds that a 
 
 `/workdesk:build` works through a saved plan's unticked steps from the top. A step that depends on another waits until that one is ticked. You type it once: it does not wait for you between steps.
 
-- **It runs on Sonnet**, whatever model your session is on. Your own model is back with your next message.
-- **Hard steps go to Opus**, in a subagent. `/workdesk:plan` marks them `Needs judgement:` with what is left to decide. A step whose check fails twice goes there too.
-- **Opus never hands a step to another Opus.** When the build itself runs on Opus or Fable, it does the hard steps itself, and Workdesk refuses to start the subagent.
-- **The build waits for the subagent**, because Sonnet is set only for the turn you typed the command in. A subagent in the background would end that turn.
-- **Every step is checked** before it is ticked: the build runs the step's `Done when:` itself, also after Opus.
+- **It runs on Haiku** by default. Your own model is back with your next message.
+- **A blocked step goes to Sonnet** for bounded recovery. A step that needs judgement goes to Opus. `/workdesk:plan` marks such choices `Needs judgement:`. The build preserves work already done, waits for each helper, and checks its result.
+- **The build records why a step escalated**, and what would have made it easier to carry out. A substantive Sonnet verification finding also becomes a planning lesson.
+- **Every step is checked** before it is ticked. After escalation the build runs the step's `Done when:` again.
 - **The plan becomes the document to review.** Under each step that changed something you can see, it puts a screenshot of the result. When the plan's Background has a picture from before the work, the two show the same page at the same width.
-- **At the end** it reads the whole change against the plan's goal, runs the plan's checks and opens the plan's page.
+- **Sonnet reviews the work independently** at the end. It reads the difference against the plan's goal and runs the relevant checks, including all plan checks for a full build. A rejected or unavailable review leaves verification pending. A partial build reviews the selected completed work.
 
 It stops for you when a step deploys, sends, posts, deletes data or needs an answer, and when a fact the plan rests on turns out to be wrong. Claude Code's usual permission questions still appear.
 
 - Type `/clear` first. The plan holds what the work needs, and a short session costs less on every request.
-- Type the command yourself. Claude never starts it, and only a typed command runs on Sonnet.
+- Type the command yourself to use the build's Haiku model setting.
 - Answer a question it asks with `/workdesk:build <your answer>`. A plain reply goes to your session's own model.
 - With two or more plans saved, `/workdesk:build` typed alone lets you pick one.
 - To do part of a plan, say which steps: `/workdesk:build only step 3`. Put part of the plan's id first when it is not the newest one.
 - To carry on later, type `/workdesk:build` again and pick the plan. The ticks say where it stopped.
-- In auto mode, or where your organisation limits the models, Claude Code can keep the session's own model. The build says so when it starts on Opus. To be sure of Sonnet, choose it with `/model` after `/clear`. In loco, `sonnet` and `opus` are the same local model.
+- In auto mode, or where your organisation limits the models, Claude Code can keep the session's own model. The build states the model when it knows it. In a local-only session it keeps the work local and reports a pending verification when Sonnet is unavailable.
+
+### How build lessons improve future plans
+
+`workdesk build-lessons` shows the latest escalation and verification lessons for the current Git repository. Each entry names the saved plan and step, the model or tier involved, the reason, and a concrete improvement for future plans. A whole-plan issue is recorded as a review finding.
+
+- New plans read the recent lessons automatically. Plan refinements and simplifications prioritize the plan's own history, including earlier versions.
+- Lessons are kept across sessions and linked worktrees in private Markdown files under `~/Documents/Workdesk/.build-lessons/`. The command prints the repository's history folder if you want to inspect every earlier record. A custom Workdesk folder uses its own history.
+- Repeated identical records are deduplicated. A diagnosis refined after escalation is retained alongside the earlier observation. The short list uses the latest observation for each step revision and model route.
+- The stored text is a short diagnosis and planning improvement. The build leaves raw logs, code, prompts, credentials and personal details out.
 
 ### One current handoff, and its earlier versions
 
@@ -431,7 +440,8 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
 | `workdesk show plan <id> --step <n>` | Focus a saved plan on step `n` and its dependencies             |
-| `workdesk mark-verified <file> [commit]` | Record the commit at which a saved plan passed all verification checks |
+| `workdesk mark-verified <file> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
+| `workdesk build-lessons [plan file]` | Show recent planning lessons from this repository, prioritizing a named plan and its earlier versions |
 | `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
 | `workdesk digest-days` | Group saved day records by goal for a period (`--since`, `--until`)  |
@@ -443,7 +453,9 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
 | `workdesk help`      | Print every command                                                   |
 
-`workdesk spend --project .` estimates spend for the repository you are in, including its main checkout and linked worktrees. You can also give the project's folder path or its main folder name. Write relative folder paths with a slash, such as `--project ./feature`, since a bare word selects a project by name. If unrelated repositories share a folder name, use the full folder path. The project filter in the web app uses the project name, as the document list does. Spend comes from local session logs and published token prices, so it is an estimate. Older logs whose project cannot be determined are included in the total for all projects.
+`workdesk spend --project .` estimates spend for the repository you are in, including its main checkout and linked worktrees. You can also give the project's folder path or its main folder name. Write relative folder paths with a slash, such as `--project ./feature`, since a bare word selects a project by name. If unrelated repositories share a folder name, use the full folder path. The web app's project filter uses the project name and includes projects identified from session logs, including those without a saved document. The default period is a rolling seven days. Workdesk reads the local Claude Code logs in its configured directories (`CLAUDE_CONFIG_DIRS`, `CLAUDE_CONFIG_DIR`, the default Claude directory and loco's configured directory). The estimate uses published token prices, including recorded fast mode, explicit US inference and web-search calls. Models with no known price are shown separately. Older logs whose project cannot be determined are included in the total for all projects.
+
+The dashboard shows a rolling 168-hour estimate and a comparison since local midnight seven days ago, calculated with the same Workdesk logs and rates for a comparable CodeBurn date window.
 
 `install` writes four files and nothing else:
 
@@ -584,6 +596,10 @@ workdesk list [kind] [--all] [--fast] [--history] [--since <YYYY-MM-DD>]
 workdesk kinds
 workdesk show <kind> [id] [--step <N>]
 workdesk mark-verified <file> [commit]
+workdesk mark-verified <file> --clear
+workdesk mark-verified <file> --revision <revision>
+workdesk build-lessons [plan file]
+workdesk build-lessons record <plan file> <step number or review> <from> <to> < lesson.json
 workdesk park [<thought> | --list] [--all] [--project <name> | --no-project]
 workdesk collect-day [YYYY-MM-DD]
 workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]

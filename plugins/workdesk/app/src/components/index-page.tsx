@@ -28,7 +28,7 @@ import {
 import { describeDay, describeSavedAt } from '@/lib/dates'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
 import { projectNameOf } from '@/lib/project-name'
-import { SPEND_ESTIMATE_TOOLTIP, formatWeeklySpend } from '@/lib/spend'
+import { formatWeeklySpend, weeklySpendTooltip } from '@/lib/spend'
 import { formatShortTimeLeft } from '@/lib/time-left'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
@@ -522,6 +522,11 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const kind = selection.kind !== undefined && Object.hasOwn(index.kinds, selection.kind) ? selection.kind : undefined
   const { project } = selection
   const { data: spend } = useSpend(7, project)
+  const [recentSpendProjects, setRecentSpendProjects] = useState<string[]>([])
+  if (spend?.projects !== undefined && (spend.projects.length !== recentSpendProjects.length ||
+    spend.projects.some((name, position) => name !== recentSpendProjects[position]))) {
+    setRecentSpendProjects(spend.projects)
+  }
   const normalizedSearch = search.trim().toLowerCase()
   const searchKey = `${normalizedSearch}\0${showArchived ? '1' : '0'}`
   const activeSnippets = normalizedSearch !== '' && bodyMatches.key === searchKey ? bodyMatches.snippets : new Map<string, string>()
@@ -713,7 +718,11 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     setPinnedAddress(next)
     writePinnedAddress(next)
   }
-  const projects = [...new Set(index.documents.flatMap(projectsOf))].sort()
+  const projects = [...new Set([
+    ...index.documents.flatMap(projectsOf),
+    ...(spend?.projects ?? recentSpendProjects),
+    ...(project === undefined ? [] : [project]),
+  ])].sort()
   const days = [...new Set(visible.map(document => describeSavedAt(document.id).day))]
   const active = visible.filter(document => !document.isArchived)
   const selected = visible.filter(document => ticked.has(documentAddress(document)))
@@ -806,12 +815,18 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             <span className="text-muted-foreground">{visible.length}</span>
           </h1>
           {showSpendPill ? (
-            <span
-              title={SPEND_ESTIMATE_TOOLTIP}
-              className="inline-flex w-fit items-center rounded-full border bg-card/80 px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
-            >
-              {spendScope} · {formatWeeklySpend(spend)}
-            </span>
+            <details className="group min-w-0">
+              <summary
+                title={weeklySpendTooltip(spend)}
+                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-full border bg-card/80 px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
+              >
+                {spendScope} · {formatWeeklySpend(spend)}
+                <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 group-open:rotate-180" />
+              </summary>
+              <p className="mt-2 whitespace-pre-line rounded-md border bg-card/80 p-2.5 text-xs text-muted-foreground">
+                {weeklySpendTooltip(spend)}
+              </p>
+            </details>
           ) : null}
         </div>
         <div className="flex min-w-0 flex-1 items-end justify-end">

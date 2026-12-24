@@ -2478,16 +2478,23 @@ test('the plan skill only plans: feedback and approval change the plan and never
   assert.ok(!skill.includes('may go on to do its items'))
 })
 
-test('the build skill runs on Sonnet when typed, gets Opus only for hard steps, and keeps the checks and the ticks', () => {
+test('the build skill runs on Haiku when typed, escalates blocked steps and requires independent Sonnet verification', () => {
   const buildSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md'), 'utf8')
   const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
 
   assert.match(buildSkill, /^name: build$/m)
-  assert.match(buildSkill, /^model: sonnet$/m)
+  assert.match(buildSkill, /^model: haiku$/m)
   assert.match(buildSkill, /^disable-model-invocation: true$/m)
   assert.match(buildSkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
   assert.ok(buildSkill.includes('workdesk show plan'), 'it loads a saved plan')
   assert.ok(buildSkill.includes('`workdesk:hard-step`'), 'it names the subagent that does a hard step')
+  assert.ok(buildSkill.includes('`workdesk:step-recovery`'), 'Sonnet handles blocked implementation')
+  assert.ok(buildSkill.includes('`workdesk:build-verifier`'), 'Sonnet independently reviews completed work')
+  assert.ok(buildSkill.includes('workdesk build-lessons record'), 'escalations and material review findings become planning lessons')
+  assert.ok(buildSkill.includes('Never spawn a separate subagent for each routine step'))
+  assert.ok(buildSkill.includes('untick any step it found unfinished'), 'rejected work cannot remain complete')
+  assert.ok(buildSkill.includes('Do not claim Sonnet verified the work or mark the plan verified without an explicit pass'))
+  assert.ok(buildSkill.includes('--revision <revision from workdesk show before the review>'))
   assert.ok(buildSkill.includes('On Opus or a stronger model, you do it here'), 'Opus does not hand a step to another Opus')
   assert.ok(planSkill.includes('Do the hard thinking now, not in a step'), 'the plan leaves few steps that need judgement')
   assert.ok(buildSkill.includes('one at a time'), 'steps build on each other')
@@ -2519,6 +2526,10 @@ test('the plan skill proves its facts before it writes a step, and has a small m
   assert.ok(planSkill.includes('Do not save a plan with a guess where an answer belongs'))
   assert.ok(planSkill.includes('a small model such as Haiku could do it'), 'the measure of a simple step')
   assert.ok(planSkill.includes('`workdesk:plan-reader`'), 'the plan is tested, not only judged by who wrote it')
+  assert.match(planSkill, /^workdesk build-lessons$/m, 'new plans consult recent repository lessons')
+  for (const section of ['## 7. Change a saved plan', '## 8. Simplify a saved plan']) {
+    assert.ok(planSkill.split(section)[1].split(/\n## /)[0].includes('workdesk build-lessons'), 'existing plans consult their own lessons')
+  }
   assert.ok(planSkill.includes('**Change nothing else.**'), 'a change leaves the other steps as the user knows them')
   assert.ok(buildSkill.includes('**When a fact the plan rests on is wrong,**'), 'a build does not patch a plan that is wrong')
   assert.match(reader, /^name: plan-reader$/m)
@@ -2548,6 +2559,22 @@ test('the hard-step subagent runs on Opus and never touches the plan', () => {
   assert.match(agent, /^disallowedTools: Agent$/m)
   assert.ok(agent.includes('`workdesk show plan <id>`'), 'the plan is outside the repository, where the Read tool may be refused')
   assert.ok(agent.includes('Never change the plan'))
+})
+
+test('Sonnet recovers a blocked implementation step and verifies the final work independently', () => {
+  const recovery = readFileSync(join(PLUGIN_DIR, 'agents', 'step-recovery.md'), 'utf8')
+  const verifier = readFileSync(join(PLUGIN_DIR, 'agents', 'build-verifier.md'), 'utf8')
+
+  for (const agent of [recovery, verifier]) assert.match(agent, /^model: sonnet$/m)
+  assert.match(recovery, /^disallowedTools: Agent$/m)
+  assert.match(verifier, /^disallowedTools: Agent, Edit, Write, NotebookEdit$/m)
+  assert.ok(recovery.includes('make one focused repair'))
+  assert.ok(recovery.includes('Preserve the work that is already correct'))
+  assert.ok(recovery.includes('**Lesson:**'))
+  assert.ok(verifier.includes('Run each selected step'))
+  assert.ok(verifier.includes('For the whole plan run every `## Checks` command'))
+  assert.ok(verifier.includes('Do not record verification yourself'))
+  assert.ok(verifier.includes('Use `pass` only when all required checks for the scope passed'))
 })
 
 test('the day skill lists replaced documents too, so work replaced on a later day still counts', () => {
@@ -3087,6 +3114,7 @@ const COMMAND_NAMES = [
   'save',
   'check',
   'mark-verified',
+  'build-lessons',
   'install',
   'update',
   'uninstall',
@@ -3729,7 +3757,7 @@ test('show prints the whole path of each screenshot, so a session can open it', 
   const path = savedFileOf(save('plan', picturedPlan(`![The login page](${takeScreenshot('login.png')})`)))
   const shown = runWorkdesk(['show', 'plan']).stdout
 
-  assert.match(shown, new RegExp(`^File: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n(?:Repo: .+\\n)?Image: ${path.replace(/\.md$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/login\\.png\\n\\n`))
+  assert.match(shown, new RegExp(`^File: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n(?:Repo: .+\\n)?Revision: [a-f0-9]{16}\\nImage: ${path.replace(/\.md$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/login\\.png\\n\\n`))
 })
 
 test('the web app is given the address of each screenshot, and serves only pictures of saved documents', async t => {

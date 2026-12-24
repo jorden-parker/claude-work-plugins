@@ -13,6 +13,7 @@ import {
   progressOf,
   revisionOf,
   stepDependenciesOf,
+  verifiedCommitOf,
   withoutTaskNumber,
 } from './documents.mjs'
 import { summarizeSpend } from './spend.mjs'
@@ -508,6 +509,7 @@ export const describeDocument = document => {
   const details = kinds[kind]
   const layoutOf = sectionName => details.sections?.find(sectionLayout => sectionLayout.name === sectionName)
   const spend = summarizeSpend({ documentId: id })
+  const verifiedCommit = verifiedCommitOf(document)
 
   return {
     kind,
@@ -517,7 +519,7 @@ export const describeDocument = document => {
     title,
     fields,
     ...(fields.repo === undefined ? {} : { repo: fields.repo }),
-    ...(fields.verified_commit === undefined ? {} : { verifiedCommit: fields.verified_commit }),
+    ...(verifiedCommit === undefined ? {} : { verifiedCommit }),
     isArchived,
     revision: revisionOf(path),
     changeLog: recordChanges(document),

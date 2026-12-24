@@ -56,7 +56,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions). Takes people's names out of every saved document |
 | `/workdesk:log`       | A work log: what was done and what is left                                |
 | `/workdesk:plan`      | A plan for a piece of work, in small steps that rest on checked facts     |
-| `/workdesk:build`     | Carries out a saved plan on Sonnet, with Opus for the hard steps, and puts screenshots of the result in the plan |
+| `/workdesk:build`     | Carries out a saved plan on Haiku, escalates blocked steps, has Sonnet verify the result, and puts screenshots in the plan |
 | `/workdesk:ticket`    | A Shortcut ticket draft. Nothing is sent to Shortcut                      |
 | `/workdesk:review`    | A pull request review in Conventional Comments. Nothing is posted         |
 | `/workdesk:pr-guide`  | A guide that explains a pull request and the order to read it in          |
@@ -73,6 +73,8 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 Type `#` in a message to refer to a saved document: `#handoff:<id>`, `#plan:<id>` and so on for every kind. Claude reads it beside your message.
 
 In a terminal, `workdesk spend --top` lists your costliest recent sessions. Run `workdesk spend --project .` from a repository or one of its worktrees to see the project's estimated spend across its worktrees. In Claude Code, Workdesk also runs an automatic **Pit-Stop** guardrail before long sessions burn through context (default `120000` tokens or `$3.00`, configurable via `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`; set `0` to disable).
+
+Run `workdesk build-lessons` in a repository to see which plan steps needed a stronger model or failed Sonnet's review, why, and what future plans could do differently. `/workdesk:plan` uses your selected session model, including Opus when selected, and reads these lessons automatically when making or refining a plan.
 
 Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether or not the web app is running: the app is only where you read it.
 

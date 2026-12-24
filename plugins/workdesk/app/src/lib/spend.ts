@@ -38,6 +38,36 @@ export const formatWeeklySpend = (spend: WeeklySpend) => {
   return unpriced === '' ? base : `${base} · ${unpriced}`
 }
 
+export const weeklySpendTooltip = (spend: WeeklySpend) => {
+  const formatDate = (value: string | undefined) => value === undefined || !Number.isFinite(Date.parse(value)) ? '' : new Date(value).toLocaleString()
+  const from = formatDate(spend.from)
+  const to = formatDate(spend.to)
+  const window = from !== '' && to !== '' ? `Window: ${from} – ${to}.` : ''
+  const calendarFrom = formatDate(spend.calendarWeekFrom)
+  const calendarUsd = spend.calendarWeekUsd
+  const comparison = calendarFrom !== '' && typeof calendarUsd === 'number' && Number.isFinite(calendarUsd)
+    ? `CodeBurn week start: ${calendarFrom}. Workdesk estimate since then: ${formatUsd(calendarUsd)}.`
+    : ''
+  const earlierUsd = comparison !== '' && calendarUsd !== undefined ? calendarUsd - spend.totalUsd : 0
+  const earlierHours = earlierUsd >= 0.005 && from !== '' && spend.calendarWeekFrom !== undefined && spend.from !== undefined &&
+    Date.parse(spend.calendarWeekFrom) < Date.parse(spend.from)
+    ? `Earlier hours account for ${formatUsd(earlierUsd)} of the calendar comparison.` : ''
+  const models = Object.entries(spend.byModel ?? {})
+    .map(([model, entry]) => `${model} ${formatUsd(usdOf(entry))}`)
+    .join(', ')
+
+  return [
+    SPEND_ESTIMATE_TOOLTIP,
+    window,
+    comparison,
+    earlierHours,
+    `${spend.sessions} session${spend.sessions === 1 ? '' : 's'}.`,
+    models === '' ? '' : `By model: ${models}.`,
+    (spend.unknownProjectUsd ?? 0) > 0 ? `${formatUsd(spend.unknownProjectUsd ?? 0)} belongs to projects whose names could not be determined.` : '',
+    (spend.unpricedTokens ?? 0) > 0 ? 'Unpriced token costs are excluded from the USD estimate.' : '',
+  ].filter(Boolean).join('\n')
+}
+
 export const formatDocumentSpend = (spend: SpendSummary) => {
   const models = Object.entries(spend.byModel ?? {})
     .map(([model, entry]) => [model, usdOf(entry)] as const)

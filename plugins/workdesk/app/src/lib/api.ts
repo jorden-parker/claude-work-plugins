@@ -65,6 +65,12 @@ export type SpendSummary = {
 export type WeeklySpend = SpendSummary & {
   days: number
   sessions: number
+  projects?: string[]
+  unknownProjectUsd?: number
+  from?: string
+  to?: string
+  calendarWeekUsd?: number
+  calendarWeekFrom?: string
 }
 
 export type SearchResult = {
@@ -271,6 +277,7 @@ export const useSpend = (days = 7, project?: string) => {
   return useSWR<WeeklySpend | undefined>(`/api/spend?${params}`, fetchSpend, {
     shouldRetryOnError: false,
     revalidateOnFocus: true,
+    refreshInterval: 60_000,
     keepPreviousData: false,
   })
 }

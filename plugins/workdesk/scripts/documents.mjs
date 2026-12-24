@@ -75,12 +75,19 @@ export const createFenceTracker = () => {
   }
 }
 
-export const writeFileAtomic = (filePath, content) => {
+const requireRevision = (path, expectedRevision) => {
+  if (expectedRevision !== undefined && revisionOf(path) !== expectedRevision) {
+    throw new Error('The plan changed since it was reviewed. Review its current revision before marking verification.')
+  }
+}
+
+export const writeFileAtomic = (filePath, content, expectedRevision) => {
   mkdirSync(dirname(filePath), { recursive: true })
   const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
 
   try {
     writeFileSync(tempPath, content)
+    requireRevision(filePath, expectedRevision)
     renameSync(tempPath, filePath)
   } catch (error) {
     try {
@@ -137,6 +144,9 @@ const ONLY_DOTS_PATTERN = /^\.+$/
 const ID_TIMESTAMP_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}-\d{6}/
 
 export const revisionOf = path => createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)
+const bodyRevisionOf = body => createHash('sha256').update(body).digest('hex').slice(0, 16)
+export const verifiedCommitOf = ({ fields, bodyRevision }) =>
+  fields.verified_revision === undefined || fields.verified_revision === bodyRevision ? fields.verified_commit : undefined
 
 export const canReplace = (replacesId, id) => {
   if (replacesId === undefined || replacesId === id) {
@@ -401,7 +411,7 @@ const findDependencyLoop = dependencies => {
   return undefined
 }
 
-const stepsOf = ({ contentLines }) =>
+export const stepsOf = ({ contentLines }) =>
   contentLines.reduce((steps, line) => {
     if (CHECKLIST_ITEM_PATTERN.test(line)) {
       const text = line.replace(CHECKLIST_ITEM_PATTERN, '').replace(TASK_NUMBER_PATTERN, '')
@@ -1261,16 +1271,18 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
   return undefined
 }
 
-export const setFrontMatterField = (path, name, value) => {
+export const setFrontMatterFields = (path, updates, expectedRevision) => {
+  requireRevision(path, expectedRevision)
   const fileText = readFileSync(path, 'utf8').replace(/\r/g, '')
   const [frontMatter, fieldLines] = FRONT_MATTER_PATTERN.exec(fileText) ?? ['']
-  const keptLines = (fieldLines?.split('\n') ?? []).filter(line => !line.startsWith(`${name}: `))
-  const lines = value === undefined ? keptLines : [...keptLines, `${name}: ${value}`]
+  const keptLines = (fieldLines?.split('\n') ?? []).filter(line => !Object.keys(updates).some(name => line.startsWith(`${name}: `)))
+  const lines = [...keptLines, ...Object.entries(updates).flatMap(([name, value]) => value === undefined ? [] : [`${name}: ${value}`])]
   const newFrontMatter = lines.length === 0 ? '' : `${['---', ...lines, '---'].join('\n')}\n`
 
-  writeFileAtomic(path, newFrontMatter + fileText.slice(frontMatter.length))
+  writeFileAtomic(path, newFrontMatter + fileText.slice(frontMatter.length), expectedRevision)
   invalidateDocumentCache(path)
 }
+export const setFrontMatterField = (path, name, value) => setFrontMatterFields(path, { [name]: value })
 
 export const setArchived = (kind, project, id, isArchived) => {
   const document = readDocument(kind, project, id)
@@ -1465,6 +1477,7 @@ export const readDocument = (kind, project, id, kinds = allKinds()) => {
     id,
     path,
     fields,
+    bodyRevision: bodyRevisionOf(body),
     title: fields.title ?? parsed.title ?? id,
     replaces: canReplace(fields.replaces, id) ? fields.replaces : undefined,
     isArchived: fields.archived !== undefined,

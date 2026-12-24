@@ -11,7 +11,7 @@ import { auditSpend, readCurrentSessionHealth, summarizeSpend } from '../scripts
 const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
 const WORKDESK_SCRIPT = join(PLUGIN_DIR, 'scripts', 'workdesk.mjs')
 
-const ENV_KEYS = ['HOME', 'CLAUDE_CONFIG_DIR', 'LOCO_HOME', 'XDG_CONFIG_HOME']
+const ENV_KEYS = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CONFIG_DIRS', 'LOCO_HOME', 'XDG_CONFIG_HOME']
 
 let sandbox
 let savedEnv
@@ -29,6 +29,7 @@ const createSandbox = () => {
     ...process.env,
     HOME: homeDir,
     CLAUDE_CONFIG_DIR: claudeConfigDir,
+    CLAUDE_CONFIG_DIRS: '',
     LOCO_HOME: join(homeDir, '.loco'),
     XDG_CONFIG_HOME: join(homeDir, '.config'),
   }
@@ -632,4 +633,120 @@ test('diverging copies and resumed history count shared requests once and retain
     assert.equal(summary.byModel.sonnet.outputTokens, 1000)
     assert.equal(auditSpend(options).totalUsd, 0.315)
   }
+})
+
+test('the rolling estimate counts distinct requests, cumulative streamed chunks and all configured Claude roots', () => {
+  const now = Date.now()
+  const originalNow = Date.now
+  Date.now = () => now
+  try {
+    const extraConfig = join(sandbox.homeDir, 'work-profile')
+    process.env.CLAUDE_CONFIG_DIRS = `${extraConfig}:${sandbox.claudeConfigDir}`
+    const entry = (requestId, uuid, messageId, input, output, timestamp = now) => ({
+      type: 'assistant', uuid, requestId, timestamp, cwd: sandbox.repoDir, sessionId: 'session',
+      message: { id: messageId, model: 'claude-opus-5-5', usage: { input_tokens: input, output_tokens: output } },
+    })
+    const dir = join(extraConfig, 'projects', encodeFolder(sandbox.repoDir))
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'session.jsonl'), [
+      entry('old', 'old-1', 'repeated', 100_000, 0, now - 7 * 86400000 - 1),
+      entry('old', 'old-2', 'repeated', 100_000, 1000, now - 7 * 86400000 + 1),
+      entry('boundary', 'boundary', 'repeated', 100_000, 1000, now - 7 * 86400000),
+      entry('new', 'new-1', 'repeated', 100_000, 100),
+      entry('new', 'new-2', 'repeated', 100_000, 1000),
+      entry('no-message-id', 'stream-1', undefined, 100_000, 100),
+      entry('no-message-id', 'stream-2', 'final-message', 100_000, 1000),
+      entry('future', 'future', 'future', 1_000_000, 0, now + 1),
+    ].map(value => JSON.stringify(value)).join('\n') + '\n')
+
+    const summary = summarizeSpend({ days: 7 })
+    assert.equal(summary.totalUsd, 1.26)
+    assert.equal(summary.byModel.opus.inputTokens, 300_000)
+    assert.equal(summary.byModel.opus.outputTokens, 3_000)
+    assert.deepEqual(summary.projects, ['api.v2'])
+    assert.equal(summary.from, new Date(now - 7 * 86400000).toISOString())
+    assert.equal(summary.to, new Date(now).toISOString())
+    assert.equal(auditSpend({ days: 7 }).totalUsd, 1.26)
+  } finally {
+    Date.now = originalNow
+  }
+})
+
+test('older cwd evidence restores recent worktree spend to the canonical project and discovers projects without documents', () => {
+  const projectDir = join(sandbox.dir, 'project')
+  const worktreeDir = join(projectDir, 'feature', 'nested')
+  mkdirSync(projectDir)
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', projectDir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  git('init', '-q', '-b', 'main')
+  git('commit', '-q', '--allow-empty', '-m', 'initial')
+  git('clone', '-q', '--bare', projectDir, join(projectDir, '.bare'))
+  rmSync(join(projectDir, '.git'), { recursive: true })
+  writeFileSync(join(projectDir, '.git'), 'gitdir: ./.bare\n')
+  git('worktree', 'add', '-q', '-b', 'feature', worktreeDir)
+
+  const dir = join(sandbox.claudeConfigDir, 'projects', encodeFolder(worktreeDir))
+  mkdirSync(dir, { recursive: true })
+  const oldTime = new Date(Date.now() - 9 * 86400000)
+  const old = join(dir, 'old.jsonl')
+  const entry = (id, cwd, timestamp) => ({
+    type: 'assistant', timestamp, cwd, sessionId: id,
+    message: { id, model: 'claude-sonnet-5-5', usage: { input_tokens: 100_000, output_tokens: 1000 } },
+  })
+  writeFileSync(old, JSON.stringify(entry('old', worktreeDir, oldTime.toISOString())) + '\n')
+  utimesSync(old, oldTime, oldTime)
+  writeFileSync(join(dir, 'recent.jsonl'), JSON.stringify(entry('recent', undefined, new Date().toISOString())) + '\n')
+  const global = summarizeSpend({ days: 7 })
+  assert.equal(global.totalUsd, 0.21)
+  assert.deepEqual(global.projects, ['project'])
+  assert.equal(global.unknownProjectUsd, 0)
+  assert.equal(summarizeSpend({ days: 7, project: 'project' }).totalUsd, 0.21)
+  assert.equal(auditSpend({ days: 7, project: 'project' }).totalUsd, 0.21)
+})
+
+test('symlinked project folders and transcript files contribute once even when folders link back to the root', () => {
+  const projectRoot = join(sandbox.claudeConfigDir, 'projects')
+  const linkedDir = join(sandbox.dir, 'linked-transcripts')
+  mkdirSync(projectRoot, { recursive: true })
+  mkdirSync(linkedDir)
+  symlinkSync(linkedDir, join(projectRoot, encodeFolder(sandbox.repoDir)))
+  symlinkSync(linkedDir, join(projectRoot, 'duplicate'))
+  symlinkSync(projectRoot, join(projectRoot, 'cycle'))
+  const transcript = join(linkedDir, 'session.jsonl')
+  writeFileSync(transcript, JSON.stringify({
+    type: 'assistant', timestamp: new Date().toISOString(), cwd: sandbox.repoDir,
+    message: { id: 'message', model: 'claude-opus-5-5', usage: { input_tokens: 100_000, output_tokens: 1000 } },
+  }) + '\n')
+  symlinkSync(transcript, join(linkedDir, 'alias.jsonl'))
+  symlinkSync(join(linkedDir, 'does-not-exist'), join(linkedDir, 'broken.jsonl'))
+  assert.equal(summarizeSpend({ days: 7 }).totalUsd, 0.42)
+  assert.deepEqual(summarizeSpend({ days: 7 }).projects, ['api.v2'])
+  assert.equal(auditSpend({ days: 7 }).totalUsd, 0.42)
+})
+
+test('recorded fast speed, US inference, split cache writes and web search contribute to the estimate', () => {
+  const dir = join(sandbox.claudeConfigDir, 'projects', encodeFolder(sandbox.repoDir))
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'fast.jsonl'), JSON.stringify({
+    type: 'assistant', timestamp: new Date().toISOString(), cwd: sandbox.repoDir,
+    message: { id: 'fast', model: 'claude-opus-5-5', usage: {
+      input_tokens: 100_000, output_tokens: 10_000, cache_read_input_tokens: 100_000,
+      cache_creation_input_tokens: 50_000, cache_creation: { ephemeral_5m_input_tokens: 10_000, ephemeral_1h_input_tokens: 40_000 },
+      speed: 'fast', inference_geo: 'us', server_tool_use: { web_search_requests: 4 },
+    } },
+  }) + '\n')
+
+  // ($0.4 input + $0.2 output + $0.02 read + $0.05 5m + $0.32 1h) × 2 × 1.1 + $0.04 searches.
+  const expected = 2.218
+  assert.equal(summarizeSpend({ days: 7 }).totalUsd, expected)
+  const audit = auditSpend({ days: 7 })
+  assert.equal(audit.totalUsd, expected)
+  assert.equal(audit.byBucket.webSearch, 0.04)
+  assert.equal(audit.byBucket.cacheWrite1h, 0.704)
+  assert.equal(readCurrentSessionHealth({ cwd: sandbox.repoDir })?.totalUsd, expected)
+  const cli = runWorkdesk(['spend', '--top'])
+  assert.match(cli.stdout, /Window \(UTC\):/)
+  assert.match(cli.stdout, /web search \$0\.04/)
 })

@@ -769,7 +769,10 @@ test('a turn that did no work on an opened plan ends as it is', async ($, on) =>
   expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
 })
 
-for (const [type, isWork] of [['workdesk:plan-reader', false], ['workdesk:hard-step', true]] as const) {
+for (const [type, isWork] of [
+  ['workdesk:plan-reader', false], ['workdesk:build-verifier', false],
+  ['workdesk:step-recovery', true], ['workdesk:hard-step', true],
+] as const) {
   test(`what the ${type} subagent runs ${isWork ? 'counts' : 'does not count'} as work on the plan`, async ($, on) => {
     sessionWithPlan(on)
     on('agent.list', () => ({ value: [{ id: 'agent-1', type, description: '', status: 'running' }] }) as never)
@@ -866,6 +869,28 @@ test('a build on Sonnet hands its hard step over and waits for it', async ($, on
   expect(deny).toBeUndefined()
   expect(started).toEqual({ background: false })
 })
+
+for (const type of ['workdesk:step-recovery', 'workdesk:hard-step', 'workdesk:build-verifier']) {
+  test(`a build on Haiku starts ${type} in the foreground`, async ($, on) => {
+    const { started, deny } = await spawnedFrom($, on, 'claude-haiku-5-5', type)
+    expect(deny).toBeUndefined()
+    expect(started).toEqual({ background: false })
+  })
+}
+
+for (const parentModel of ['claude-sonnet-5-6', 'claude-opus-5-6']) {
+  test(`a build on ${parentModel} recovers implementation here`, async ($, on) => {
+    const recovery = await spawnedFrom($, on, parentModel, 'workdesk:step-recovery')
+    expect(recovery.started).toBeUndefined()
+    expect(recovery.deny).toContain('Do the bounded implementation recovery here')
+  })
+
+  test(`a build on ${parentModel} still gets independent verification`, async ($, on) => {
+    const review = await spawnedFrom($, on, parentModel, 'workdesk:build-verifier')
+    expect(review.deny).toBeUndefined()
+    expect(review.started).toEqual({ background: false })
+  })
+}
 
 test('any other subagent starts from Opus as it was asked for', async ($, on) => {
   const { started, deny } = await spawnedFrom($, on, 'claude-opus-5-6', 'Explore')
@@ -1206,21 +1231,26 @@ test('fromPickup suppresses the /clear reminder before /workdesk:build, and /wor
 })
 
 for (const parentModel of ['qwen2.5-coder:32b', 'llama-3.3-70b', 'ollama/deepseek-r1']) {
-  test(`a build on local model ${parentModel} denies workdesk:hard-step`, async ($, on) => {
-    const { started, deny } = await spawnedFrom($, on, parentModel)
+  for (const type of ['workdesk:hard-step', 'workdesk:step-recovery', 'workdesk:build-verifier']) {
+    test(`a build on local model ${parentModel} denies ${type}`, async ($, on) => {
+      const { started, deny } = await spawnedFrom($, on, parentModel, type)
 
-    expect(started).toBeUndefined()
-    expect(deny).toContain('Do this step here yourself')
-  })
+      expect(started).toBeUndefined()
+      expect(deny).toContain('Do not start a paid subagent')
+      expect(deny).toContain('verification as pending')
+    })
+  }
 }
 
-test('a build under LOCO_HOME with a non-sonnet/haiku model denies workdesk:hard-step', async ($, on) => {
-  mock.env(on, { LOCO_HOME: '/tmp/loco' })
-  const { started, deny } = await spawnedFrom($, on, 'custom-gateway-model')
+for (const type of ['workdesk:hard-step', 'workdesk:step-recovery', 'workdesk:build-verifier']) {
+  test(`a build under LOCO_HOME with an unknown model denies ${type}`, async ($, on) => {
+    mock.env(on, { LOCO_HOME: '/tmp/loco' })
+    const { started, deny } = await spawnedFrom($, on, 'custom-gateway-model', type)
 
-  expect(started).toBeUndefined()
-  expect(deny).toContain('Do this step here yourself')
-})
+    expect(started).toBeUndefined()
+    expect(deny).toContain('Do not start a paid subagent')
+  })
+}
 
 test('a build under LOCO_HOME on sonnet still spawns workdesk:hard-step', async ($, on) => {
   mock.env(on, { LOCO_HOME: '/tmp/loco' })

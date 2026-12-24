@@ -65,11 +65,18 @@ const COMMANDS_WITH_WORDS = [
 ] as const
 const HARD_STEP_AGENT = 'workdesk:hard-step'
 const PLAN_READER_AGENT = 'workdesk:plan-reader'
+const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
+const BUILD_VERIFIER_AGENT = 'workdesk:build-verifier'
+const BUILD_AGENTS = [HARD_STEP_AGENT, STEP_RECOVERY_AGENT, BUILD_VERIFIER_AGENT]
 const STRONG_MODEL_PATTERN = /opus|fable/i
 const LOCAL_MODEL_PATTERN = /local|qwen|llama|deepseek|mistral|ollama|gemma/i
-const NON_LOCAL_CLAUDE_MODEL_PATTERN = /sonnet|haiku/i
+const NON_LOCAL_CLAUDE_MODEL_PATTERN = /opus|fable|sonnet|haiku/i
 const DO_THE_HARD_STEP_HERE =
   'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
+const DO_THE_RECOVERY_HERE =
+  'This session already runs on Sonnet or a stronger model. Do the bounded implementation recovery here, without another subagent.'
+const NO_PAID_BUILD_AGENT =
+  'This is a local-model session. Do not start a paid subagent. Keep the changes, stop at any blocked step, and report independent verification as pending.'
 const PICKER_PANE = 'workdesk-picker'
 const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
 const NOTHING_PICKED_TEXT = 'Nothing picked.'
@@ -290,9 +297,11 @@ const rememberOpened = async ($: EngineInterface, ids: string[]): Promise<void> 
   )
 }
 
-// It runs a plan's checks to test the plan, and does none of its steps.
-const isPlanReader = async ($: EngineInterface, agentId: string | undefined): Promise<boolean> =>
-  agentId !== undefined && (await $.agent.list()).some(({ id, type }) => id === agentId && type === PLAN_READER_AGENT)
+// These agents run plan checks independently and do none of its implementation.
+const isReadOnlyPlanAgent = async ($: EngineInterface, agentId: string | undefined): Promise<boolean> =>
+  agentId !== undefined && (await $.agent.list()).some(({ id, type }) =>
+    id === agentId && (type === PLAN_READER_AGENT || type === BUILD_VERIFIER_AGENT),
+  )
 
 const rememberWork = async ($: EngineInterface): Promise<void> => {
   if ((await read($, openChecklists)).some(checklist => !checklist.isWorkedOn)) {
@@ -403,7 +412,7 @@ export const register: Register = on => {
           activity => ({ ...activity, callsSinceCheckpoint: 0, hasNudgedCheckpoint: false }),
           { lasts: 'transcript' },
         )
-      } else if (isWork(e, answer.isReadOnly === true) && !(await isPlanReader($, e.agentId))) {
+      } else if (isWork(e, answer.isReadOnly === true) && !(await isReadOnlyPlanAgent($, e.agentId))) {
         await rememberWork($)
         await update(
           $,
@@ -496,7 +505,7 @@ export const register: Register = on => {
 
     if (activity.isBuildActive && !trimmedText.startsWith('/') && checklists.length > 0) {
       notes.push(
-        "Note: This plain reply runs on the session's default model (not Sonnet); remind the user to prefix `/workdesk:build <answer>` if steps remain.",
+        "Note: This plain reply runs on the session's default model (which may differ from Haiku); remind the user to prefix `/workdesk:build <answer>` if steps remain.",
       )
     }
 
@@ -707,18 +716,28 @@ export const register: Register = on => {
   }
 
   on('agent.spawn', async ($, e, next) => {
-    if (e.subagentType !== HARD_STEP_AGENT || e.resume !== undefined) {
+    if (!BUILD_AGENTS.includes(e.subagentType ?? '')) {
       return next(e)
     }
 
-    const isStrongOrLocal =
-      STRONG_MODEL_PATTERN.test(e.parentModel) ||
-      LOCAL_MODEL_PATTERN.test(e.parentModel) ||
+    const isLocal = LOCAL_MODEL_PATTERN.test(e.parentModel) ||
       (!NON_LOCAL_CLAUDE_MODEL_PATTERN.test(e.parentModel) &&
         (await $.env.get('LOCO_HOME').catch(() => undefined)) !== undefined)
 
-    // A background subagent ends the turn, and the model that build sets lasts only for that turn.
-    return isStrongOrLocal ? { deny: DO_THE_HARD_STEP_HERE } : next({ ...e, background: false })
+    if (isLocal) {
+      return { deny: NO_PAID_BUILD_AGENT }
+    }
+
+    if (e.subagentType === HARD_STEP_AGENT && STRONG_MODEL_PATTERN.test(e.parentModel)) {
+      return { deny: DO_THE_HARD_STEP_HERE }
+    }
+    if (e.subagentType === STEP_RECOVERY_AGENT && /sonnet|opus|fable/i.test(e.parentModel)) {
+      return { deny: DO_THE_RECOVERY_HERE }
+    }
+
+    // Keep the independent verifier even on Sonnet or Opus. A background agent
+    // ends the turn, and the model that build sets lasts only for that turn.
+    return next({ ...e, background: false })
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PICKER_PANE }, async ($, e) => {

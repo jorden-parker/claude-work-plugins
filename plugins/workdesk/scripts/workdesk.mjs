@@ -40,12 +40,14 @@ import {
   revisionOf,
   saveDocument,
   setArchived,
-  setFrontMatterField,
+  setFrontMatterFields,
   setTaskDone,
   splitByProject,
   tidyDocuments,
+  verifiedCommitOf,
 } from './documents.mjs'
 import { describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs'
+import { findSavedPlan, listBuildLessons, recordBuildLesson } from './build-lessons.mjs'
 import { moveChanges, recordChanges } from './changes.mjs'
 import { collectDay, digestDays, isValidCalendarDay } from './collectors.mjs'
 import {
@@ -109,7 +111,8 @@ const COMMAND_GUIDE = [
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
-  { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record the commit at which a saved plan passed all verification checks' },
+  { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
+  { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
   { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
@@ -167,7 +170,9 @@ const SPEND_USAGE =
 const SHOW_OPTIONS = {
   step: { type: 'string' },
 }
-const MARK_VERIFIED_USAGE = 'mark-verified takes <file> and an optional [commit].\n'
+const MARK_VERIFIED_USAGE = 'mark-verified takes <file> and an optional [commit], --clear or --revision <revision>.\n'
+const MARK_VERIFIED_OPTIONS = { clear: { type: 'boolean' }, revision: { type: 'string' } }
+const BUILD_LESSONS_USAGE = 'build-lessons takes an optional plan file, or record <plan file> <step number or review> <from> <to> with why/lesson JSON on standard input.\n'
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/
 const MAX_PARK_TEXT_LENGTH = 500
 const SAFE_PROJECT_PATTERN = /^[A-Za-z0-9._ -]{1,100}$/
@@ -631,15 +636,17 @@ const show = (...showArguments) => {
       ? `Repo mismatch: saved in ${fields.repo}, current checkout is ${currentRepo}\n`
       : ''
   const progress = kind === 'plan' ? documentProgress(document, kinds) : undefined
+  const verifiedCommit = verifiedCommitOf(document)
   const verificationLine =
     progress !== undefined && progress.done === progress.total && progress.total > 0
-      ? fields.verified_commit
-        ? `Verified: ${fields.verified_commit}\n`
+      ? verifiedCommit
+        ? `Verified: ${verifiedCommit}\n`
         : 'Verification: pending\n'
       : ''
+  const revisionLine = kind === 'plan' ? `Revision: ${createHash('sha256').update(fileText).digest('hex').slice(0, 16)}\n` : ''
 
   process.stdout.write(
-    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
+    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
   )
 }
 
@@ -858,7 +865,8 @@ const spendCommand = (...spendArguments) => {
     const buckets = report.byBucket
     const bucketsLine =
       `Buckets: cacheRead $${formatUsd(buckets.cacheRead)}, cacheWrite1h $${formatUsd(buckets.cacheWrite1h)}, ` +
-      `cacheWrite5m $${formatUsd(buckets.cacheWrite5m)}, output $${formatUsd(buckets.output)}, input $${formatUsd(buckets.input)}`
+      `cacheWrite5m $${formatUsd(buckets.cacheWrite5m)}, output $${formatUsd(buckets.output)}, input $${formatUsd(buckets.input)}` +
+      (buckets.webSearch === undefined ? '' : `, web search $${formatUsd(buckets.webSearch)}`)
     const highlights = []
 
     if (report.over200kTurns > 0) {
@@ -900,6 +908,7 @@ const spendCommand = (...spendArguments) => {
     process.stdout.write(
       [
         `Estimated spend (last ${report.days} day${report.days === 1 ? '' : 's'}${projectLabel}): $${formatUsd(report.totalUsd)} across ${report.sessions} session${report.sessions === 1 ? '' : 's'} (${cachePct}% cache)`,
+        ...(report.from === undefined ? [] : [`Window (UTC): ${report.from} – ${report.to}`]),
         ...(models === '' ? [] : [`By model: ${models}`]),
         bucketsLine,
         ...highlights,
@@ -937,25 +946,60 @@ const spendCommand = (...spendArguments) => {
 }
 
 const markVerified = (...markArguments) => {
-  const [filePath, commitArg, ...unexpectedArguments] = markArguments
+  const { values: { clear = false, revision }, positionals: [filePath, commitArg, ...unexpectedArguments] } = readOptions(markArguments, MARK_VERIFIED_OPTIONS, MARK_VERIFIED_USAGE)
 
   if (
     unexpectedArguments.length > 0 ||
-    filePath === undefined ||
-    statSync(filePath, { throwIfNoEntry: false })?.isFile() !== true
+    filePath === undefined || (clear && commitArg !== undefined) ||
+    (revision !== undefined && !/^[a-f0-9]{16}$/.test(revision)) ||
+    (commitArg !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(commitArg))
   ) {
     exitWith(2, MARK_VERIFIED_USAGE)
   }
 
-  let commit = commitArg?.trim()
+  try {
+    const saved = findSavedPlan(filePath)
+    const { plan } = saved
+    const expectedRevision = revision ?? saved.revision
+    if (!isActive(plan)) throw new Error('That plan is archived or replaced.')
+    if (plan.fields.repo !== undefined && plan.fields.repo !== resolveRepoIdentity()) throw new Error('That plan belongs to a different repository.')
+    if (clear) {
+      if (plan.fields.verified_commit !== undefined || plan.fields.verified_revision !== undefined) {
+        setFrontMatterFields(plan.path, { verified_commit: undefined, verified_revision: undefined }, expectedRevision)
+      }
+      process.stdout.write('Verification: pending\n')
+      return
+    }
+    const progress = documentProgress(plan)
+    if (progress === undefined || progress.done !== progress.total) throw new Error('Finish and check every plan step before marking verification.')
+    let commit = commitArg
 
-  if (!commit) {
-    const ran = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' })
-    commit = ran.status === 0 && ran.stdout.trim() !== '' ? ran.stdout.trim() : 'verified'
+    if (!commit) {
+      const ran = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' })
+      commit = ran.status === 0 && ran.stdout.trim() !== '' ? ran.stdout.trim() : 'verified'
+    }
+
+    setFrontMatterFields(plan.path, { verified_commit: commit, verified_revision: plan.bodyRevision }, expectedRevision)
+    process.stdout.write(`Verified: ${commit}\n`)
+  } catch (error) {
+    exitWith(2, `${error.message}\n`)
   }
+}
 
-  setFrontMatterField(filePath, 'verified_commit', commit)
-  process.stdout.write(`Verified: ${commit}\n`)
+const buildLessonsCommand = (...args) => {
+  try {
+    if (args[0] === 'record' && args.length === 5) {
+      const [, file, context, from, to] = args
+      const lesson = recordBuildLesson({ file, context, from, to, input: readFileSync(0, 'utf8') })
+      process.stdout.write(`${lesson.created ? 'Recorded' : 'Already recorded'} build lesson: ${lesson.path}\n`)
+    } else if (args.length <= 1 && args[0] !== 'record') {
+      process.stdout.write(listBuildLessons(args[0]))
+    } else {
+      exitWith(2, BUILD_LESSONS_USAGE)
+    }
+  } catch (error) {
+    exitWith(2, `${error.message}\n`)
+  }
 }
 
 const send = (request, response, status, contentType, body, extraHeaders = {}) => {
@@ -1038,7 +1082,7 @@ const routeRead = ({ pathname, searchParams, segments }) => {
     const days = Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : 7
     const project = searchParams.get('project') ?? undefined
 
-    return asJson(200, summarizeSpend({ days, project }))
+    return asJson(200, summarizeSpend({ days, project, includeCalendarWeek: days === 7 }))
   }
   if (area === 'api' && rest[0] === 'doc' && rest.length === 4) {
     const document = readDocument(...rest.slice(1))
@@ -1636,6 +1680,7 @@ const COMMANDS = {
   template: printTemplate,
   check,
   'mark-verified': markVerified,
+  'build-lessons': buildLessonsCommand,
   list,
   kinds: printKinds,
   show,

@@ -1,4 +1,4 @@
-import { formatDocumentSpend, formatWeeklySpend } from '@/lib/spend'
+import { formatDocumentSpend, formatWeeklySpend, weeklySpendTooltip } from '@/lib/spend'
 
 test('formatWeeklySpend formats real server response as a 7d estimate', () => {
   expect(
@@ -29,6 +29,13 @@ test('formatWeeklySpend includes unpriced local usage when present', () => {
       unpricedModels: ['qwen3-coder'],
     }),
   ).toBe('7d est: $0.00 · 0% cache · + 5k unpriced (qwen3-coder)')
+})
+
+test('weekly spend details handle servers without a valid calendar comparison', () => {
+  const spend = { days: 7, totalUsd: 0.42, cacheHitRate: 0, sessions: 1, byModel: {} }
+  expect(weeklySpendTooltip(spend)).not.toContain('CodeBurn week start')
+  expect(weeklySpendTooltip({ ...spend, calendarWeekFrom: 'invalid', calendarWeekUsd: 1 })).not.toContain('CodeBurn week start')
+  expect(weeklySpendTooltip({ ...spend, calendarWeekFrom: '2026-12-17T00:00:00Z', calendarWeekUsd: Number.NaN })).not.toContain('CodeBurn week start')
 })
 
 test('formatDocumentSpend renders real server byModel objects sorted by usd descending', () => {

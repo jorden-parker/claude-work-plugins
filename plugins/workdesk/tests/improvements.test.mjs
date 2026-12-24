@@ -50,6 +50,7 @@ const createSandbox = () => {
     ...process.env,
     HOME: homeDir,
     CLAUDE_CONFIG_DIR: claudeConfigDir,
+    CLAUDE_CONFIG_DIRS: '',
     CLAUDE_WORKDESK_DIR: storeDir,
     CLAUDE_HANDOFFS_DIR: handoffsDir,
     LOCO_HOME: join(homeDir, '.loco'),
@@ -185,6 +186,7 @@ beforeEach(() => {
   savedEnv = {
     HOME: process.env.HOME,
     CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    CLAUDE_CONFIG_DIRS: process.env.CLAUDE_CONFIG_DIRS,
     CLAUDE_WORKDESK_DIR: process.env.CLAUDE_WORKDESK_DIR,
     CLAUDE_HANDOFFS_DIR: process.env.CLAUDE_HANDOFFS_DIR,
     LOCO_HOME: process.env.LOCO_HOME,
@@ -193,6 +195,7 @@ beforeEach(() => {
   }
   process.env.HOME = sandbox.homeDir
   process.env.CLAUDE_CONFIG_DIR = sandbox.claudeConfigDir
+  process.env.CLAUDE_CONFIG_DIRS = sandbox.env.CLAUDE_CONFIG_DIRS
   process.env.CLAUDE_WORKDESK_DIR = sandbox.storeDir
   process.env.CLAUDE_HANDOFFS_DIR = sandbox.handoffsDir
   process.env.LOCO_HOME = sandbox.env.LOCO_HOME
@@ -1065,10 +1068,15 @@ test('project spend follows a bare repository and all its worktrees across CLI a
   const baseUrl = await startServer(t)
   const projectResponse = await fetch(`${baseUrl}/api/spend?days=7&project=${encodeURIComponent(project)}`)
   assert.equal(projectResponse.status, 200)
-  assert.equal((await projectResponse.json()).totalUsd, 0.92)
+  const projectSpend = await projectResponse.json()
+  assert.equal(projectSpend.totalUsd, 0.92)
+  assert.deepEqual(projectSpend.projects, ['release-helper', 'release-helper-tools'])
   const allResponse = await fetch(`${baseUrl}/api/spend?days=7`)
   assert.equal(allResponse.status, 200)
-  assert.equal((await allResponse.json()).totalUsd, 1.73)
+  const allSpend = await allResponse.json()
+  assert.equal(allSpend.totalUsd, 1.73)
+  assert.deepEqual(allSpend.projects, projectSpend.projects)
+  assert.equal(allSpend.unknownProjectUsd, 0.3)
 
   // A legacy transcript without cwd can also be attributed when its exact folder is a registered worktree.
   const legacyCheckout = join(project, 'legacy checkout')

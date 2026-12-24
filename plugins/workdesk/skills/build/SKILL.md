@@ -1,15 +1,15 @@
 ---
 name: build
-description: Carry out a saved plan on Sonnet, delegating hard steps to Opus and adding result screenshots.
+description: Carry out a saved plan on Haiku, escalate blocked steps, have Sonnet verify the changes, and add result screenshots.
 argument-hint: "[part of the plan's id] [only step 3] [your answer]"
 disable-model-invocation: true
-model: sonnet
+model: haiku
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log *)
 ---
 
 # Carry out a saved plan
 
-Carry out a saved plan's unticked steps, without waiting for the user between steps. Do the routine steps in this session. The `workdesk:hard-step` subagent runs on Opus and does the steps that need judgement, unless this session runs on Opus itself. The finished plan is also the document the user reviews the work from.
+Carry out a saved plan's unticked steps, without waiting for the user between steps. Do the routine implementation in this session on Haiku. Keep its successful changes. Sonnet recovers blocked implementation steps when needed, Opus handles decisions that need judgement, and a separate Sonnet subagent reviews the resulting work. The finished plan is also the document the user reviews the work from.
 
 The user's arguments: $ARGUMENTS
 
@@ -27,51 +27,53 @@ workdesk show plan <part of the id>
 - When the output has a `Repo mismatch:` line, the plan belongs to a different repository. Stop and tell the user which repository the plan belongs to before editing any files.
 - When the output has a line `Archived:` under its `File:` line, the user put the plan away. Say so, and ask whether to build it before you change anything.
 - When the output has a line `Replaced by:` under its `File:` line, a newer version of this plan exists. Say so, name the newer plan id, and ask whether to build the newer one instead before you change anything.
-- When every step is ticked AND `workdesk show` prints `Verified:`, say that the plan is finished, and stop. When every step is ticked AND `workdesk show` prints `Verification: pending`, do not exit early—go straight to `## 3. Review the whole change` so final verification completes.
+- When every step is ticked, skip implementation after the checks below and go to `## 3. Review the whole change`. An old `Verified:` line records an earlier verification; it is not evidence about this checkout or the current plan. Run the review again before reporting current verification.
 
 When this session loaded a handoff before, its `## User instructions and constraints` and its dead ends hold for this work too.
 
-Then run `git status --short --branch`. Compare the plan's `branch:` front-matter field against the current branch when relevant and note any mismatch clearly. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
+Then run `git status --short --branch`. Work in the selected checkout or worktree throughout, including for both subagents. Compare the plan's `branch:` front-matter field against the current branch when relevant and note any mismatch clearly. Record the plan's starting commit and the existing diff so you can distinguish the plan's changes from unrelated user work in the review. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything. Never create, switch, reset or delete a branch or worktree merely to escalate or verify a step.
 
+- When the plan has a `verified_commit` field, clear the earlier marker before doing or reviewing any step with `workdesk mark-verified "<the plan's file>" --clear`. When clearing fails, stop and report the error.
 - When uncommitted changes already touch the files of the current unticked step (for example, after an interrupted run), inspect the diff first. If the implementation is already in place, run the step's `Done when:` check when it is safe and non-destructive, and tick the step only once both the implementation and the check are confirmed.
 
-Tell the user in two lines which plan this is, how many steps are left, and which of them are hard. When this session runs on Opus or a stronger model, add that this run costs more than one on Sonnet, and carry on. When useful, `workdesk spend <id>` shows the session cost of the plan.
+Tell the user in two lines which plan this is, how many steps are left, and which of them need judgement. When the command runs on a different model from Haiku, tell the user which model you are using when known. When useful, `workdesk spend <id>` shows the session cost of the plan. Read `workdesk build-lessons "<the plan's file>"` so you can resume a step without repeating an already unsuccessful escalation.
 
 ## 2. Do each step in order
 
-Do the steps one at a time, from the top. A step with a `Depends on:` line starts only once every step it names is ticked: until then, leave it and do the first unticked step that can start. Call each step by the number in its line. If the plan has zero `Needs judgement:` steps and `plan-reader` passed, Sonnet handles every routine step directly here without spawning subagents.
+Do the steps one at a time, from the top. A step with a `Depends on:` line starts only once every step it names is ticked. Keep the same checkout and the same changes when handing work over. Call each step by the number in its line.
 
 When the user named the steps to do and one of them depends on a step that is not ticked, say which, and ask before you do either.
 
 **A routine step** is yours:
 
 1. Read what the step names, and only the part you need.
-2. When it names a test, write the test first, run it, and see it fail for the expected reason.
+2. When it names a test, write the test first, run it, and see it fail for the expected reason. When resuming implementation that is already in place, inspect the existing diff and test instead of undoing successful work to make the test fail.
 3. Make the change the step describes and nothing else, in the way the code around it is written.
-4. Run its `Done when:` check. Keep long output out of this conversation: show only its last lines. When it fails, find the cause, fix it and run it again.
+4. Run its `Done when:` check. Keep long output out of this conversation: show only its last lines. When it fails, make one further attempt if the cause and the fix are clear.
 
-**A hard step** needs Opus. A step is hard in any of these cases, and you never guess at one:
+**A blocked implementation step** goes to Sonnet when Haiku cannot make progress or its check fails twice, but the change and its expected result still hold. Call `workdesk:step-recovery` once for that step. Give it the plan id, step number, what was already implemented, what failed and the relevant error. Sonnet works on the changes already there and reports what it fixed or what still blocks it. Run the check yourself after it returns. When this session is already on Sonnet or a stronger model, do this bounded recovery here. Never spawn a separate subagent for each routine step.
 
-- It has a `Needs judgement:` line.
-- Its check has failed twice for you.
-- It does not match the code, or it needs a choice the plan does not make.
+**A step that needs judgement** goes to Opus when it has a `Needs judgement:` line, or when evidence from the work shows that a design or safety choice still needs to be made within the plan's goal and scope. Call `workdesk:hard-step` for that one step, with the plan id, step number, what you tried, the relevant evidence and the choices that remain. On Opus or a stronger model, you do it here. When Workdesk declines the call because this session already runs on a strong model, do that step here. Run the check yourself after the subagent returns.
 
-Who does it depends on the model this session runs on:
+Use the Agent tool with the named type for each escalation. Do not set a model, use another worktree, or run it in the background. Wait for its report. Do not undo successful changes when handing a step over. Use each escalation tier at most once per step, including on resume unless new evidence or an answer from the user changes what can be done. When Sonnet is still blocked on an implementation detail and there is no unresolved judgement, stop. Never send the whole build to Opus.
 
-- **On Opus or a stronger model, you do it here,** and start no subagent for it. Another Opus knows no more than you, and pays to read everything again. The session is on Opus when Claude Code kept its own model, as it can in auto mode, or when the user answered with a plain message. Before you change anything, find the cause or weigh the choices, and note each choice for the last message.
-- **On Sonnet or a smaller model, the subagent does it.** When Workdesk refuses the call because this session is already on a strong model, do this step and every later hard step here.
+**Record why a step escalates.** Before an escalation, log the step number and the reason and what would have made the step easier for a small model. Use the actual source and destination tier (`haiku`, `sonnet`, `opus`, or `local` as a source if applicable). For example:
 
-To hand a step over, call the Agent tool with `workdesk:hard-step` as the type, do not set a model, do not run it in the background, and wait for its report. Its message holds only the plan's id, the step's number, what you tried and the exact error if you tried, and any instruction of the user that the plan does not hold. Each call has a cost of its own, so never use it for a routine step. Its report is a claim, not proof. Run the check yourself.
+```bash
+workdesk build-lessons record "<the plan's file>" <step-number> haiku sonnet <<'WORKDESK'
+{"why":"The planned check failed on an empty input that the step did not cover.","lesson":"Name the empty-input behavior and include a test for it in the same step."}
+WORKDESK
+```
 
-**When the check passes,** take the picture described below if the step changed what a person sees. Then change the step's `- [ ]` to `- [x]` in the plan's file at once, before the next step.
+Record a `Needs judgement:` escalation too, naming the choice that could only be made during implementation. When the helper returns, record an updated reason and lesson if its evidence explains the blocker better. Include concrete file or function names, missing conditions, and checks where useful. Paraphrase only the relevant error, never paste raw logs, prompts, code, secrets or personal data. When the command fails, report that the lesson could not be saved, and keep the reason and lesson for the user's summary.
 
-**When Opus is stuck too,** whether that is the subagent or you, write what is left under the step as `  - [ ] ` subtasks, tell the user what is in the way, and stop.
+**When the check passes,** take the picture described below if the step changed what a person sees. Then change the step's `- [ ]` to `- [x]` in the plan's file at once, before the next step. This means the step's check passed. Sonnet still has to verify the changes together.
 
-**When a fact the plan rests on is wrong,** and a later step rests on it too, stop. Never work around it. Tell the user what the plan says, what is true and what showed it, and which steps it changes. Say that `/workdesk:plan <what is true>` corrects the plan.
+**When the step is stuck,** or a required escalation cannot start, leave its changes in place and leave it unticked. Write what is left under the step as `  - [ ] ` subtasks, record the blocker and what the plan could have said to avoid it when known, and tell the user. If Sonnet or Opus is unavailable, never replace it with an unrelated model or claim it did the work. When this is a local-only session, keep the work local and do not start paid subagents. Stop implementation, and go to the review for steps already finished in this run if the required verifier is available.
 
-**Stop and ask the user** before a step that deploys, sends, posts, deletes data or needs another person, unless the user already said to do it. Commit when the project's instructions or the user say so, and not otherwise. Ask the user to answer with `/workdesk:build <answer>`, because a plain reply is not on the cheaper model.
+**When a fact the plan rests on is wrong,** or the work needs a change to the plan's steps, stop. Tell the user what the plan says, what is true and what showed it, and which steps it changes. Record the reason as a lesson for that step, using Opus as the destination and explaining that the problem requires a new plan, including what needs to be proven. Say explicitly when Opus was not called. Say that `/workdesk:plan <what is true>` corrects the plan. Keep the work that is already done.
 
-When the subagent cannot be started for any other reason, do the hard step here and tell the user that it was not done on Opus.
+**Stop and ask the user** before a step that deploys, sends, posts, deletes data or needs another person, unless the user already said to do it. Commit when the project's instructions or the user say so, after the relevant verification. For a plan with a step to commit or deploy, perform the independent review of the implementation before that side effect, then carry out the authorized step and review its result as part of the final review. Ask the user to answer with `/workdesk:build <answer>`, because a plain reply may use the session's default model.
 
 ### The after screenshots
 
@@ -90,21 +92,31 @@ When you cannot take one, write a line there that starts with `No screenshot:` a
 
 ## 3. Review the whole change
 
-When the last step is ticked:
+At the end of the work requested in this run, call `workdesk:build-verifier` once for the batch. This is a separate Sonnet subagent, even when the build itself ran on Sonnet or Opus. It reviews independently and may reject the work. Do not set a model, use another worktree or run it in the background. When all steps are ticked, the scope is the whole plan. When only some were requested or the build stopped early, the scope is the requested steps that are already ticked or have completed in this run and their dependencies. Leave unticked steps outside the review, but tell the verifier about their partial implementation. If none were finished and there is nothing already completed to review, report the blocker.
 
-1. Read the whole difference against the plan's `## Goal` and `## Scope`. Look for what a single step cannot see: two steps that disagree, a case nobody handled, a test that proves nothing. Fix what you find, and take a picture again when the fix changed it.
-2. Run every command under the plan's `## Checks`, and compare each result with the one it expects.
-3. Go down the ticked steps once more. Each one that changed what a person sees has its picture, or its `No screenshot:` line.
-
-After all `## Checks` pass, mark the plan verified and then check the plan's file. The check copies the pictures beside it and opens its page:
+Before the review, confirm each finished step that changed what a person sees has its picture or its `No screenshot:` line. Check the plan's file to copy the pictures beside it and open its page:
 
 ```bash
-workdesk mark-verified "<the plan's file>"
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
+```
+
+If the layout check fails, fix the plan's ticks or screenshots as appropriate and check again. If the plan needs different instructions, stop and ask for `/workdesk:plan`. Run `workdesk show plan <id>` and keep its `Revision:` value for the verification mark. Record the git status and current diff, including untracked files, before each review.
+
+Give the verifier the plan id, the selected step numbers or the whole-plan scope, the plan's starting commit, relevant pre-existing unrelated changes, and the current checkout. Ask it to read the saved plan, inspect the final changes (including new files), run the appropriate checks, and report the evidence and any missing cases. It performs the review without editing files.
+
+- A review passes only with the Sonnet verifier's explicit `pass` report and the expected output of every required check. If the tool reports a different or unavailable model, verification stays pending. A whole-plan review runs every command under `## Checks`. A scoped review runs the selected steps' `Done when:` checks and any relevant checks that can run without unfinished steps. It reports any deferred whole-plan checks.
+- When the verifier finds a defect, record the step number or `review` for a cross-step or whole-plan issue with `workdesk build-lessons record`, with the actual build model as the source and `sonnet` as the destination. The lesson says what the plan missed or which check failed to prove the behavior. A clean verification needs no lesson.
+- When the verifier rejects the work, untick any step it found unfinished, repair what can be fixed within the existing plan using the same escalation rules, and run the affected checks yourself. Take the screenshots again when the result changed. Check the plan file again, capture its new revision and the updated implementation state, and call the verifier once more for the corrected changes. If it still fails or is unavailable, stop and report pending verification, including which steps or checks are blocked. Do not claim Sonnet verified the work or mark the plan verified without an explicit pass.
+- Compare the state after the review with the one the verifier reviewed. Only a whole-plan review with all checks passing can mark the plan verified. If anything affecting the review changes afterward, even through a commit hook, review the new state first.
+
+Only after the whole plan passes the independent review, its checks and the layout check, and the reviewed implementation is still in place, record verification. If the plan revision has changed, the command fails. Do not mark the new revision without another independent review.
+
+```bash
+workdesk mark-verified "<the plan's file>" --revision <revision from workdesk show before the review>
 ```
 
 ## 4. Tell the user
 
-When this session loaded a handoff that names this plan, first correct that handoff's `## Current state` in its file, so that it agrees with the plan's ticks: whether the checks pass, what is uncommitted, what is in flight. Do this when you stop early too. When every step of the plan is ticked, tick the handoff's item that names it.
+When this session loaded a handoff that names this plan, first correct that handoff's `## Current state` in its file, so that it agrees with the plan's ticks: whether the checks pass, what is uncommitted, what is in flight. Do this when you stop early too. When every step of the plan is ticked and the whole plan passes independent verification, tick the handoff's item that names it.
 
-In a few lines: what now works, each check with its result, which steps were hard, whether Opus did them, each choice made in them, and anything left. Say that the plan's page is open for review, with the screenshots in it. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.
+In a few lines, say what now works, each check with its result, the independent verification result and its scope, which steps escalated and why, the model each used, the lessons saved or any that could not be saved, each choice made, and anything left. Say that the plan's page is open for review, with the screenshots in it. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.

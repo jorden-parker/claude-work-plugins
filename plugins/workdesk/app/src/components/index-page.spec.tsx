@@ -553,6 +553,38 @@ test('weekly spend requests encode the selected project and display its zero rep
   expect(fetchMock).toHaveBeenCalledWith('/api/spend?days=7&project=api+%26+services')
 })
 
+test('projects with Claude usage and no saved documents remain selectable and show their weekly estimate', async () => {
+  const spendResponse = (address: string) => ({
+    days: 7, totalUsd: address.includes('project=') ? 0.88 : 4.2,
+    cacheHitRate: 0.8, sessions: 2, byModel: { sonnet: { usd: 0.88 } },
+    projects: ['billing', 'new-project'], unknownProjectUsd: 0.35,
+    from: '2026-12-17T13:00:00Z', to: '2026-12-24T13:00:00Z', unpricedTokens: 2500,
+    calendarWeekFrom: '2026-12-17T00:00:00Z', calendarWeekUsd: address.includes('project=') ? 1.04 : 5.62,
+  })
+  vi.stubGlobal('fetch', vi.fn(async (address: string) => new Response(JSON.stringify(spendResponse(address)), { status: 200 })))
+  const config = { provider: () => new Map() }
+  const page = (project?: string) => (
+    <SWRConfig value={config}>
+      <IndexPage index={index} selection={{ project }} now={now} />
+    </SWRConfig>
+  )
+  const { rerender } = render(page())
+  const projectLink = await screen.findByRole('link', { name: /^New Project\s*0$/ })
+  expect(projectLink).toHaveAttribute('href', '/?project=new-project')
+  const total = await screen.findByText(/All projects · 7d est: \$4\.20/)
+  expect(total).toHaveAttribute('title', expect.stringContaining('Window:'))
+  expect(total).toHaveAttribute('title', expect.stringContaining('$0.35 belongs to projects whose names could not be determined'))
+  expect(total).toHaveAttribute('title', expect.stringContaining('Unpriced token costs are excluded'))
+  await userEvent.click(total)
+  expect(total.closest('details')).toHaveAttribute('open')
+  expect(screen.getByText(/Workdesk estimate since then: \$5\.62/)).toHaveTextContent('Earlier hours account for $1.42')
+
+  rerender(page('new-project'))
+  expect(await screen.findByText(/New Project · 7d est: \$0\.88/)).toBeInTheDocument()
+  expect(screen.getByText('Nothing is saved for New Project yet.')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /^New Project\s*0$/ })).toHaveAttribute('aria-current', 'true')
+})
+
 test('parking-lot documents are excluded from Up next even when most recently updated', () => {
   const withParkingLot: IndexData = {
     kinds: {
