@@ -64,8 +64,9 @@ Check each selected plan against the writing and structure rules in `${CLAUDE_PL
 - **Scope**: `### In scope` and `### Out of scope` when both are present.
 - **Steps**: one total-estimate line at the top, concise numbered `- [ ] 1. **Action** in \`path\` (estimate)` step lines, and `Done when:` / `Depends on:` in indented `- ` detail bullets underneath (convert mistakenly-checkboxed explanatory bullets back to indented `- ` detail bullets, while keeping real subtasks and EVERY `- [x]` tick). The command also rejects these in an unticked step:
   - A step that only reads, looks into or decides something: move it to the `Read:` line of the step it is for.
-  - No `Done when:`: take the check from `## Checks` or from the step's own text. When there is none, leave this plan as it is and say so in the report.
+  - No `Done when:`: take the check from `## Checks` or from the step's own text. When there is none, leave this plan as it is.
   - A step above an unticked step it needs: move it below, and correct every step number.
+  - Tidying changes how a plan reads, and proves nothing in it. When the steps themselves are vague, too many or wrong, leave them, and say in the report that `/workdesk:plan simplify <id>` makes the plan again from checked facts.
 - **Risks**: a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`) when there are two or more risks.
 - **Open questions**: `### Needs an answer` and `### Assumptions` when both are present.
 - **Links**: plain `#<kind>:<id>` text, not in backticks.
@@ -91,6 +92,8 @@ For each selected handoff that links no plan, look for a saved plan of the same 
 
 - **One is saved.** Link it. Its reference is `#plan:<id>`, where `<id>` is the name of the plan's file without `.md`, such as `#plan:2026-12-21-112315-move-sign-in-to-the-gateway`. Item 1 of `## Next steps` becomes `- [ ] 1. Continue #plan:<id> by typing /workdesk:build` (plain text, not in backticks). Keep each next step the plan does not cover.
 - **None is saved.** Leave the next steps as they are.
+
+When a handoff links a plan that a newer one replaced, link the newer one. `workdesk show plan <id>` then prints a `Replaced by:` line that names it.
 
 Next, check whether the handoff needs tidying against `${CLAUDE_PLUGIN_ROOT}/skills/handoff/SKILL.md`—either because it gained or updated a plan link (including a plan replaced in step 3), or because its layout/prose is not yet tidy:
 

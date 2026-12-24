@@ -1,7 +1,7 @@
 ---
 name: plan
-description: Plan a piece of work and lay it out in one fixed format, with the goal, scope, approach, a checklist of steps with time estimates, risks and checks. Use when the user asks to plan work, break work down, scope a task or a project, write a plan document, or add something to a saved plan.
-argument-hint: "[the work to plan]"
+description: Plan a piece of work and lay it out in one fixed format, with the goal, scope, approach, a checklist of steps with time estimates, risks and checks. Use when the user asks to plan work, break work down, scope a task or a project, write a plan document, add something to a saved plan, or simplify, redo or rebuild a saved plan.
+argument-hint: "[the work to plan | simplify [plan id]]"
 allowed-tools: Bash(workdesk *)
 ---
 
@@ -13,7 +13,7 @@ The work to plan: $ARGUMENTS
 
 The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Plans/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
 
-When the user asks to change a saved plan or to add something to it, go to step 7.
+When the user asks to change a saved plan or to add something to it, go to step 7. When they ask to simplify, redo or rebuild one, such as `simplify gateway`, go to step 8.
 
 When no work is named, plan the work this session has been about. When the session has none either, ask the user what to plan and stop.
 
@@ -295,6 +295,7 @@ When the user asks to change a plan that is already saved, edit its file in plac
 - **Change it once, not again and again.** Prove the new fact first, as section 1 says. Then read every step with it in mind, and correct everything it touches in one go.
 - **Change nothing else.** Every other step keeps its words and its place, so that the user still knows the plan.
 - When the plan turned out to be wrong, prove again every other fact that came from the same place, before you correct the steps.
+- **When most of the steps would change,** do not patch them. Make the plan again, as section 8 says.
 - A step the user asks to add goes where "The order of the steps" puts it.
 - Tell the user which steps changed, by number, and why.
 
@@ -305,3 +306,26 @@ workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<file>"
 ```
 
 When the check lists problems, fix exactly those in the file and check again.
+
+## 8. Simplify a saved plan
+
+Make a new plan from a saved one: the same goal, in simple steps that rest on facts proven today. The old plan says what is wanted. It proves nothing about the code.
+
+1. **Load it** with `workdesk show plan <part of the id>`. With no id, the command prints the newest plan that is not finished. Tell the user which one it is.
+2. **Keep what the user decided:** the goal, the scope, and each choice and answer the plan records. A plan never gets simpler by leaving out something they asked for. When the goal itself is too large for one plan, section 4 says how to plan its first part.
+3. **Prove every fact again,** as section 1 says, against the code as it is now. Look also for what the old plan missed. Ask the user only as section 2 says.
+4. **Check each ticked step.** Run its check, or look for its result.
+   - It holds: the step is done. Write what now exists as one bullet in `## Background`, and leave the step out.
+   - It does not hold: the work is not done. It becomes a step again, and you tell the user.
+5. **Write the steps new,** from the goal and the proven facts, as sections 3 to 5 say. Do not reword the old steps one by one, because that keeps what made the plan hard to follow.
+6. **Save it in place of the old one.** The old plan is kept as an earlier version, with its ticks and pictures:
+
+```bash
+workdesk save --replaces <id> "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'
+...
+WORKDESK
+```
+
+Then test the new plan, as "Test the plan before you show it" says.
+
+Tell the user, in a few lines: how many steps there were and how many there are now, each fact in the old plan that was wrong, and each thing the old plan held that the new one does not, with the reason. When a saved handoff names the old plan, say that `/workdesk:tidy` links the new one. End as "Tell the user" says.

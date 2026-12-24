@@ -1389,6 +1389,19 @@ test('the plan skill proves its facts before it writes a step, and has a small m
   assert.ok(reader.includes('`workdesk show plan <id>`'))
 })
 
+test('the plan skill can make a saved plan again from proven facts, and tidy names it instead of doing it', () => {
+  const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
+  const tidySkill = readFileSync(join(PLUGIN_DIR, 'skills', 'tidy', 'SKILL.md'), 'utf8')
+  const section = planSkill.split('## 8. Simplify a saved plan\n')[1]
+
+  assert.ok(section, 'the rule has a section of its own')
+  assert.ok(section.includes('**Prove every fact again,**'), 'the old plan is no proof')
+  assert.ok(section.includes('**Keep what the user decided:**'), 'simpler steps, not a smaller goal')
+  assert.ok(section.includes('**Check each ticked step.**'))
+  assert.ok(section.includes(`workdesk save --replaces <id> "\${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'`), 'the old plan is kept')
+  assert.ok(tidySkill.includes('`/workdesk:plan simplify <id>`'))
+})
+
 test('the hard-step subagent runs on Opus and never touches the plan', () => {
   const agent = readFileSync(join(PLUGIN_DIR, 'agents', 'hard-step.md'), 'utf8')
 

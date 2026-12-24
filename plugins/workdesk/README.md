@@ -33,6 +33,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 | Record my day                                     | `/workdesk:day`                                  |
 | Get ready for a performance review                | `/workdesk:progress this quarter`                |
 | Tidy up documents saved by an older version       | `/workdesk:tidy all`                             |
+| Make a plan I already have simple and right       | `/workdesk:plan simplify`                        |
 | Ask about a saved document                        | Type `#` and pick it, then ask                   |
 | Read everything I have saved                      | `workdesk` in a terminal                         |
 
@@ -150,6 +151,16 @@ A plan goes wrong when it rests on a guess, or when its steps are too vague to f
 - **A change touches only what it is about.** The other steps keep their words and their order, and Claude tells you which ones changed.
 
 None of this makes a wrong plan impossible. When `/workdesk:build` finds that a fact the later steps rest on is wrong, it stops and tells you, and does not work around it. `/workdesk:plan <what is true>` then corrects the plan in one go.
+
+### Making an existing plan simple
+
+`/workdesk:plan simplify #plan:<id>` makes a plan you already have again. Without an id it takes the newest one that is not finished.
+
+- It keeps the goal, the scope and what you decided. It proves every fact again, against the code as it is now, and writes the steps new.
+- A ticked step is checked too. When its result is there, it leaves the list. When it is not, it becomes a step again, and Claude tells you.
+- The new plan replaces the old one, which is kept as an earlier version with its ticks and pictures.
+- Claude tells you which facts in the old plan were wrong, and what it left out and why.
+- `/workdesk:tidy` is not the same: it changes how a plan reads, and checks nothing in it. It does link a handoff to the new plan.
 
 ### Carrying out a plan at a lower cost
 
