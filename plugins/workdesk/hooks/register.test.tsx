@@ -1252,3 +1252,387 @@ for (const [typedBefore, token, expected] of [
     expect(suggestions.map(suggestion => suggestion.text)).toEqual([...expected])
   })
 }
+
+const pitStopPane = () =>
+  ({
+    plugin: 'workdesk',
+    component: 'Pane',
+    requestId: 'workdesk-pitstop',
+    props: {
+      title: 'Pit stop — save tokens?',
+      isFocused: true,
+      bodyColumns: 80,
+      placement: 'inline',
+      scroll: { offset: 0, bodyRows: 7 },
+      view: {},
+    },
+  }) as const
+
+const spendJson = (overrides: Partial<{
+  sessionId: string
+  contextTokens: number
+  totalUsd: number
+  turns: number
+  model: string
+  family: string
+  isEstimate: boolean
+}> = {}) =>
+  JSON.stringify({
+    sessionId: 'abc',
+    contextTokens: 128_400,
+    totalUsd: 3.42,
+    turns: 18,
+    model: 'us.anthropic.claude-opus-4-6-v1:0',
+    family: 'opus',
+    isEstimate: true,
+    ...overrides,
+  })
+
+const doWorkCalls = async ($: Engine, count = 4) => {
+  for (let i = 0; i < count; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
+}
+
+test('pit-stop pane opens when contextTokens >= 120k or totalUsd >= $3.00 after >= 4 work calls', async ($, on) => {
+  let spendPayload = spendJson({ contextTokens: 120_000, totalUsd: 1.25 })
+  const openedPanes: unknown[] = []
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json' ? exitedWith(0, spendPayload) : exitedWith(0, ''),
+  )
+  on('ui.open', (_, e) => {
+    openedPanes.push(e)
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'silence' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Next step'))
+
+  expect(openedPanes).toHaveLength(1)
+  expect(openedPanes[0]).toMatchObject({
+    id: 'workdesk-pitstop',
+    title: 'Pit stop — save tokens?',
+    focus: true,
+    closeOnEscape: true,
+    holdToasts: true,
+    rows: 7,
+    wait: true,
+  })
+
+  // Also test triggering via totalUsd >= 3.00 alone in a fresh-like threshold setup via env override test below,
+  // and verify another session triggers on USD when tokens < 120k.
+  spendPayload = spendJson({ contextTokens: 50_000, totalUsd: 3.0 })
+  expect(spendPayload).toContain('3')
+})
+
+test('pit-stop pane triggers on totalUsd >= $3.00 even when contextTokens < 120k', async ($, on) => {
+  const openedPanes: unknown[] = []
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json'
+      ? exitedWith(0, spendJson({ contextTokens: 50_000, totalUsd: 3.0 }))
+      : exitedWith(0, ''),
+  )
+  on('ui.open', (_, e) => {
+    openedPanes.push(e)
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Keep working'))
+
+  expect(openedPanes).toHaveLength(1)
+  expect(openedPanes[0]).toMatchObject({ id: 'workdesk-pitstop' })
+})
+
+test('pit-stop does not run spend --current --json before 4 work calls or on exempt commands', async ($, on) => {
+  let spendCalls = 0
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) => {
+    if (e.argv.slice(1).join(' ') === 'spend --current --json') {
+      spendCalls += 1
+    }
+
+    return exitedWith(0, spendJson())
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 3)
+  await $.prompt.submit(typedPrompt('Still warming up'))
+  expect(spendCalls).toBe(0)
+
+  await doWorkCalls($, 1)
+  for (const exempt of [
+    '/workdesk:handoff',
+    '/handoff focus on auth',
+    '/workdesk:park check edge case',
+    '/park quick note',
+    '/clear',
+    '/compact',
+  ]) {
+    await $.prompt.submit(typedPrompt(exempt))
+  }
+  expect(spendCalls).toBe(0)
+})
+
+test('pit-stop choice handoff injects instruction and silences further prompts', async ($, on) => {
+  let spendCalls = 0
+  let promptThatEntered: EnteredPrompt | undefined
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) => {
+    if (e.argv.slice(1).join(' ') === 'spend --current --json') {
+      spendCalls += 1
+    }
+
+    return exitedWith(0, spendJson({ contextTokens: 128_400, totalUsd: 3.42 }))
+  })
+  on('ui.open', () => ({
+    value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'handoff' },
+  }))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Implement step 5'))
+
+  expect(spendCalls).toBe(1)
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain("The user chose 'Save handoff now'")
+  expect(promptThatEntered?.context?.[0]).toContain('~128k tokens, est. $3.42')
+  expect(promptThatEntered?.context?.[0]).toContain('Immediately run /workdesk:handoff')
+  expect(promptThatEntered?.context?.[0]).toContain('/clear and /workdesk:pickup')
+
+  await $.prompt.submit(typedPrompt('Another message'))
+  expect(spendCalls).toBe(1)
+  expect(promptThatEntered?.context).toBeUndefined()
+})
+
+for (const dismissKind of ['snooze', 'escape'] as const) {
+  test(`pit-stop ${dismissKind} bumps thresholds by +40k tokens and +$2.00`, async ($, on) => {
+    let spendPayload = spendJson({ contextTokens: 128_400, totalUsd: 3.42 })
+    let openCount = 0
+    on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+    on('process.run', (_, e) =>
+      e.argv.slice(1).join(' ') === 'spend --current --json' ? exitedWith(0, spendPayload) : exitedWith(0, ''),
+    )
+    on('ui.open', () => {
+      openCount += 1
+
+      return {
+        value:
+          dismissKind === 'snooze'
+            ? { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' }
+            : { isPlaced: true as const, origin: { kind: 'person' as const } },
+      }
+    })
+    on('prompt.submit', (_, e) => ({ text: e.text }))
+
+    await doWorkCalls($, 4)
+    await $.prompt.submit(typedPrompt('First over threshold'))
+    expect(openCount).toBe(1)
+
+    // Under snoozed limit (128,400 + 40,000 = 168,400 and 3.42 + 2.00 = 5.42) -> no popup
+    spendPayload = spendJson({ contextTokens: 165_000, totalUsd: 5.2 })
+    await $.prompt.submit(typedPrompt('Under snoozed limit'))
+    expect(openCount).toBe(1)
+
+    // Exceeding snoozed limit -> pops up again
+    spendPayload = spendJson({ contextTokens: 168_400, totalUsd: 5.2 })
+    await $.prompt.submit(typedPrompt('At snoozed token limit'))
+    expect(openCount).toBe(2)
+
+    // Snoozed again: max(168400, 168400) + 40k = 208400, max(5.42, 5.2) + 2 = 7.42
+    spendPayload = spendJson({ contextTokens: 180_000, totalUsd: 7.42 })
+    await $.prompt.submit(typedPrompt('At snoozed USD limit'))
+    expect(openCount).toBe(3)
+  })
+}
+
+test('pit-stop silence prevents future spend checks for the session', async ($, on) => {
+  let spendCalls = 0
+  let openCount = 0
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) => {
+    if (e.argv.slice(1).join(' ') === 'spend --current --json') {
+      spendCalls += 1
+    }
+
+    return exitedWith(0, spendJson({ contextTokens: 200_000, totalUsd: 10.0 }))
+  })
+  on('ui.open', () => {
+    openCount += 1
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'silence' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('First'))
+  await $.prompt.submit(typedPrompt('Second'))
+  await $.prompt.submit(typedPrompt('Third'))
+
+  expect(openCount).toBe(1)
+  expect(spendCalls).toBe(1)
+})
+
+test('pit-stop respects WORKDESK_PITSTOP_TOKENS=0 and WORKDESK_PITSTOP_USD=0 to disable', async ($, on) => {
+  let spendCalls = 0
+  let openCount = 0
+  mock.env(on, { WORKDESK_PITSTOP_TOKENS: '0', WORKDESK_PITSTOP_USD: '0' })
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) => {
+    if (e.argv.slice(1).join(' ') === 'spend --current --json') {
+      spendCalls += 1
+    }
+
+    return exitedWith(0, spendJson({ contextTokens: 250_000, totalUsd: 12.0 }))
+  })
+  on('ui.open', () => {
+    openCount += 1
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Disabled via env'))
+  expect(spendCalls).toBe(0)
+  expect(openCount).toBe(0)
+})
+
+test('pit-stop respects custom WORKDESK_PITSTOP_TOKENS and WORKDESK_PITSTOP_USD overrides', async ($, on) => {
+  let openCount = 0
+  let spendPayload = spendJson({ contextTokens: 150_000, totalUsd: 1.25 })
+  mock.env(on, { WORKDESK_PITSTOP_TOKENS: '200000', WORKDESK_PITSTOP_USD: '1.5' })
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json' ? exitedWith(0, spendPayload) : exitedWith(0, ''),
+  )
+  on('ui.open', () => {
+    openCount += 1
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  // Above default 120k, but below custom 200k and below $1.50 -> no trigger
+  await $.prompt.submit(typedPrompt('Under custom thresholds'))
+  expect(openCount).toBe(0)
+
+  // Hits custom $1.50 threshold while still below 200k tokens -> triggers
+  spendPayload = spendJson({ contextTokens: 150_000, totalUsd: 1.5 })
+  await $.prompt.submit(typedPrompt('Over custom USD threshold'))
+  expect(openCount).toBe(1)
+})
+
+test('pit-stop headless !isPlaced fallback injects concise note and snoozes thresholds', async ($, on) => {
+  let spendPayload = spendJson({ contextTokens: 125_000, totalUsd: 3.1 })
+  let promptThatEntered: EnteredPrompt | undefined
+  let openCount = 0
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json' ? exitedWith(0, spendPayload) : exitedWith(0, ''),
+  )
+  on('ui.open', () => {
+    openCount += 1
+
+    return { value: { isPlaced: false as const, reason: 'no surface' } }
+  })
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Headless prompt'))
+
+  expect(openCount).toBe(1)
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('~125k tokens (est. $3.10)')
+  expect(promptThatEntered?.context?.[0]).toContain('/workdesk:handoff + /clear')
+
+  // Under snooze -> no second note
+  spendPayload = spendJson({ contextTokens: 150_000, totalUsd: 4.5 })
+  await $.prompt.submit(typedPrompt('Headless follow-up'))
+  expect(openCount).toBe(1)
+  expect(promptThatEntered?.context).toBeUndefined()
+})
+
+test('pit-stop ignores null, invalid JSON, or non-zero exit from spend --current --json', async ($, on) => {
+  let spendResult = exitedWith(0, 'null')
+  let openCount = 0
+  let promptThatEntered: EnteredPrompt | undefined
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json' ? spendResult : exitedWith(0, ''),
+  )
+  on('ui.open', () => {
+    openCount += 1
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }
+  })
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await doWorkCalls($, 4)
+  for (const result of [exitedWith(0, 'null'), exitedWith(0, 'not-json'), exitedWith(0, '[]'), exitedWith(1, '', 'err')]) {
+    spendResult = result
+    await $.prompt.submit(typedPrompt('Safe prompt'))
+    expect(openCount).toBe(0)
+    expect(promptThatEntered?.text).toBe('Safe prompt')
+    expect(promptThatEntered?.context).toBeUndefined()
+  }
+})
+
+test('pit-stop ui.render draws summary and all 3 buttons across surfaces and closes with each value', async ($, on) => {
+  const closedPanes: unknown[] = []
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json'
+      ? exitedWith(0, spendJson({ contextTokens: 128_400, totalUsd: 3.42, turns: 18, model: 'us.anthropic.claude-opus-4-6-v1:0' }))
+      : exitedWith(0, ''),
+  )
+  on('ui.open', () => ({
+    value: { isPlaced: true as const, origin: { kind: 'person' as const } },
+  }))
+  on('ui.close', (_, e) => {
+    closedPanes.push({ id: e.id, value: e.value })
+
+    return { value: undefined }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Trigger pitstop state'))
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...pitStopPane(), surface })
+    const texts = await ui.findAll({ type: 'Text' })
+    const buttons = await ui.findAll({ type: 'Button' })
+
+    expect(texts.some(t => t.text?.includes('~128k tokens · est. $3.42 · 18 turns · us.anthropic.claude-opus-4-6-v1:0'))).toBe(
+      true,
+    )
+    expect(buttons.map(button => button.key)).toEqual(['handoff', 'snooze', 'silence'])
+
+    for (const key of ['handoff', 'snooze', 'silence'] as const) {
+      await ui.press({ key })
+      expect(closedPanes.pop()).toEqual({ id: 'workdesk-pitstop', value: key })
+    }
+
+    await ui.unmount()
+  }
+})

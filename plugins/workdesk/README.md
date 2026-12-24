@@ -93,6 +93,7 @@ With no number, both use the pull request of the branch you are on.
 - **To pick an older document**, run `/workdesk:pickup plan` and choose from the list. It works for every kind.
 - **To load a document without starting its work**, type `#` and pick it.
 - **To see what is saved**, run `/workdesk:pickup list`.
+- **Automatic Pit-Stop guardrail:** After 4+ work tool calls in a session, Workdesk checks session size before running your next prompt and opens a quick Pit-Stop prompt when context reaches `120000` tokens or estimated spend reaches `$3.00` (offering **Save handoff now**, **Continue (+40k / +$2)**, or **Silence for this session**). Configure thresholds with `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`, or set either to `0` to disable it.
 
 ## Commands
 
@@ -425,7 +426,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
 | `workdesk digest-days` | Group saved day records by goal for a period (`--since`, `--until`)  |
-| `workdesk spend [id]` | Summarize recent Claude Code token spend from local session logs (`--days 7`) |
+| `workdesk spend [id]` | Summarize recent Claude Code token spend from local session logs (`--days 7`, `--top`) |
 | `workdesk raw`       | List what is in the raw folder of each epic, and what was made from it |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout, and copy in the files they name elsewhere |
 | `workdesk names`     | List the words in your documents that may be the name of a person     |
@@ -536,6 +537,8 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 | `CLAUDE_HANDOFFS_DIR` | Where handoffs are saved                         | `<CLAUDE_WORKDESK_DIR>/Handoffs`      |
 | `WORKDESK_PORT`       | The port the web app listens on                  | `4747`                                |
 | `WORKDESK_BROWSER`    | The command that opens an address in the browser | `open` on macOS, `xdg-open` elsewhere |
+| `WORKDESK_PITSTOP_TOKENS` | Token threshold for the automatic Pit-Stop guardrail (`0` disables) | `120000` |
+| `WORKDESK_PITSTOP_USD` | Estimated USD threshold for the automatic Pit-Stop guardrail (`0` disables) | `3.0` |
 
 ## What save and check reject
 
@@ -573,7 +576,7 @@ workdesk mark-verified <file> [commit]
 workdesk park [<thought> | --list] [--all] [--project <name> | --no-project]
 workdesk collect-day [YYYY-MM-DD]
 workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]
-workdesk spend [--days <number>] [document-id]
+workdesk spend [--days <number>] [--top] [document-id]
 workdesk template <layout>
 workdesk save [--replaces <id>] [--in <folder>] [--raw-folder <name>] [--no-open] <layout> < document.md
 workdesk check [--no-open] <layout> <file>

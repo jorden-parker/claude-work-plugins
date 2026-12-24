@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PromptAutocompleteInput, PromptAutocompleteSuggestion, Register, ToolCallInput } from 'claude-code'
 
-import type { OpenChecklist, SavedDocument, SessionActivity } from '../types'
+import type { OpenChecklist, PitStopPrompt, SavedDocument, SessionActivity } from '../types'
 
 const PICKUP_COMMAND = 'workdesk:pickup'
 const PARK_COMMAND = 'workdesk:park'
@@ -93,6 +93,13 @@ const DIRTY_SESSION_WORK_CALLS = 8
 const CHECKPOINT_NUDGE_WORK_CALLS = 25
 const CACHE_COOLING_WORK_CALLS = 12
 const CACHE_COOLING_IDLE_MS = 5 * 60 * 1000
+const PITSTOP_PANE = 'workdesk-pitstop'
+const DEFAULT_PITSTOP_TOKENS = 120_000
+const DEFAULT_PITSTOP_USD = 3.0
+const PITSTOP_SNOOZE_TOKENS = 40_000
+const PITSTOP_SNOOZE_USD = 2.0
+const PITSTOP_MIN_WORK_CALLS = 4
+const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|park)|clear|compact)(?:\s|$)/i
 
 const INITIAL_SESSION_ACTIVITY: SessionActivity = {
   workCalls: 0,
@@ -121,6 +128,12 @@ const sessionActivity = atom(
   { shape: 'session-activity-1' },
 )
 
+const pitStopPrompt = atom(
+  { plugin: 'workdesk', key: 'pitStopPrompt' } as const,
+  null,
+  { shape: 'pit-stop-prompt-1' },
+)
+
 type ListedDocument = SavedDocument & { kind: string; path: string }
 
 const parseListedDocuments = (listOutput: string): ListedDocument[] =>
@@ -133,6 +146,59 @@ const parseListedDocuments = (listOutput: string): ListedDocument[] =>
   })
 
 const nowMs = ($: EngineInterface): Promise<number> => $.clock.now().catch(() => Date.now())
+
+const parsePositiveNumber = (raw: string | undefined, fallback: number): number => {
+  if (raw === undefined) {
+    return fallback
+  }
+
+  const trimmed = raw.trim()
+
+  if (trimmed === '') {
+    return fallback
+  }
+
+  const parsed = Number(trimmed)
+
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
+}
+
+type SpendHealth = {
+  contextTokens: number
+  totalUsd: number
+  turns: number
+  model: string
+}
+
+const parseSpendHealth = (stdout: string): SpendHealth | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(stdout)
+
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return undefined
+    }
+
+    const record = parsed as Record<string, unknown>
+
+    if (
+      typeof record.contextTokens !== 'number' ||
+      !Number.isFinite(record.contextTokens) ||
+      typeof record.totalUsd !== 'number' ||
+      !Number.isFinite(record.totalUsd)
+    ) {
+      return undefined
+    }
+
+    return {
+      contextTokens: record.contextTokens,
+      totalUsd: record.totalUsd,
+      turns: typeof record.turns === 'number' && Number.isFinite(record.turns) ? record.turns : 0,
+      model: typeof record.model === 'string' ? record.model : '',
+    }
+  } catch {
+    return undefined
+  }
+}
 
 const describeSavedAt = (documentId: string): string =>
   `${documentId.slice(0, 10)} ${documentId.slice(11, 13)}:${documentId.slice(13, 15)}`
@@ -452,6 +518,84 @@ export const register: Register = on => {
       )
     }
 
+    let pitStopActivityUpdate: Partial<SessionActivity> = {}
+
+    if (
+      !activity.pitStopSilenced &&
+      activity.workCalls >= PITSTOP_MIN_WORK_CALLS &&
+      !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)
+    ) {
+      const [rawTokens, rawUsd] = await Promise.all([
+        $.env.get('WORKDESK_PITSTOP_TOKENS').catch(() => undefined),
+        $.env.get('WORKDESK_PITSTOP_USD').catch(() => undefined),
+      ])
+      const envTokens = parsePositiveNumber(rawTokens, DEFAULT_PITSTOP_TOKENS)
+      const envUsd = parsePositiveNumber(rawUsd, DEFAULT_PITSTOP_USD)
+      const tokenThreshold = activity.pitStopNextTokens ?? envTokens
+      const usdThreshold = activity.pitStopNextUsd ?? envUsd
+
+      if (tokenThreshold > 0 || usdThreshold > 0) {
+        const spend = await $.process
+          .run([`${$.plugin.root}/bin/workdesk`, 'spend', '--current', '--json'])
+          .catch(() => undefined)
+        const health = spend !== undefined && spend.exitCode === 0 ? parseSpendHealth(spend.stdout) : undefined
+
+        if (health !== undefined) {
+          const hitTokens = tokenThreshold > 0 && health.contextTokens >= tokenThreshold
+          const hitUsd = usdThreshold > 0 && health.totalUsd >= usdThreshold
+
+          if (hitTokens || hitUsd) {
+            const promptState: PitStopPrompt = {
+              contextTokens: health.contextTokens,
+              totalUsd: health.totalUsd,
+              turns: health.turns,
+              model: health.model,
+              tokenThreshold,
+              usdThreshold,
+            }
+            await update($, pitStopPrompt, () => promptState)
+
+            const pane = await $.ui.open({
+              id: PITSTOP_PANE,
+              title: 'Pit stop — save tokens?',
+              focus: true,
+              closeOnEscape: true,
+              holdToasts: true,
+              rows: 7,
+              wait: true,
+            })
+
+            const nextSnooze = (): Partial<SessionActivity> => ({
+              pitStopNextTokens:
+                tokenThreshold > 0 ? Math.max(tokenThreshold, health.contextTokens) + PITSTOP_SNOOZE_TOKENS : 0,
+              pitStopNextUsd:
+                usdThreshold > 0
+                  ? Math.round((Math.max(usdThreshold, health.totalUsd) + PITSTOP_SNOOZE_USD) * 100) / 100
+                  : 0,
+            })
+
+            if (pane.isPlaced) {
+              if (pane.value === 'handoff') {
+                pitStopActivityUpdate = { pitStopSilenced: true }
+                notes.push(
+                  `The user chose 'Save handoff now' from the Workdesk Pit-Stop guardrail (~${Math.round(health.contextTokens / 1000)}k tokens, est. $${health.totalUsd.toFixed(2)}). Do NOT start new work from their message yet. Immediately run /workdesk:handoff for this session, include their message as the first unticked item under ## Next steps so nothing is lost, and tell them to run /clear and /workdesk:pickup.`,
+                )
+              } else if (pane.value === 'silence') {
+                pitStopActivityUpdate = { pitStopSilenced: true }
+              } else {
+                pitStopActivityUpdate = nextSnooze()
+              }
+            } else {
+              pitStopActivityUpdate = nextSnooze()
+              notes.push(
+                `Note: This session reached ~${Math.round(health.contextTokens / 1000)}k tokens (est. $${health.totalUsd.toFixed(2)}). Suggest saving a quick /workdesk:handoff + /clear to keep costs low.`,
+              )
+            }
+          }
+        }
+      }
+    }
+
     await update(
       $,
       sessionActivity,
@@ -459,6 +603,7 @@ export const register: Register = on => {
         ...current,
         lastTurnAt: now,
         ...(shouldNudgeCheckpoint ? { hasNudgedCheckpoint: true } : {}),
+        ...pitStopActivityUpdate,
       }),
       { lasts: 'transcript' },
     )
@@ -596,5 +741,54 @@ export const register: Register = on => {
         </Box>
       </Box>
     )
-  })
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'Pane', requestId: PITSTOP_PANE }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const prompt = await read($, pitStopPrompt)
+
+    if (prompt === null) {
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>No pit-stop summary.</Text>
+        </Box>
+      )
+    }
+
+    const summary = `~${Math.round(prompt.contextTokens / 1000)}k tokens · est. $${prompt.totalUsd.toFixed(2)} · ${prompt.turns} turns${prompt.model ? ` · ${prompt.model}` : ''}`
+
+    return (
+      <Box flexDirection="column">
+        <Text dimColor>{summary}</Text>
+        <Text dimColor>Arrows move, Enter picks, 1-3 selects, Esc continues.</Text>
+        <Box flexDirection="column">
+          <Button
+            key="handoff"
+            plain
+            autoFocus
+            hotkey="1"
+            onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'handoff' })}
+          >
+            Save handoff now (recommended)
+          </Button>
+          <Button
+            key="snooze"
+            plain
+            hotkey="2"
+            onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'snooze' })}
+          >
+            Continue (+40k / +$2)
+          </Button>
+          <Button
+            key="silence"
+            plain
+            hotkey="3"
+            onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'silence' })}
+          >
+            Silence for this session
+          </Button>
+        </Box>
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
 }

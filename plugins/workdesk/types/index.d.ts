@@ -1,5 +1,13 @@
 export type SavedDocument = { id: string; title: string; progress?: string }
 export type OpenChecklist = { id: string; progress: string; isWorkedOn: boolean }
+export type PitStopPrompt = {
+  contextTokens: number
+  totalUsd: number
+  turns: number
+  model: string
+  tokenThreshold: number
+  usdThreshold: number
+}
 export type SessionActivity = {
   workCalls: number
   callsSinceCheckpoint: number
@@ -8,6 +16,9 @@ export type SessionActivity = {
   hasNudgedCheckpoint: boolean
   fromPickup?: boolean
   lastTurnAt?: number
+  pitStopNextTokens?: number
+  pitStopNextUsd?: number
+  pitStopSilenced?: boolean
 }
 
 declare module 'claude-code' {
@@ -16,6 +27,7 @@ declare module 'claude-code' {
       savedDocuments: Shaped<SavedDocument[]>
       openChecklists: Shaped<OpenChecklist[]>
       sessionActivity: Shaped<SessionActivity>
+      pitStopPrompt: Shaped<PitStopPrompt | null>
     }
   }
 }

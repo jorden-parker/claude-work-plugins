@@ -69,6 +69,8 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 
 Type `#` in a message to refer to a saved document: `#handoff:<id>`, `#plan:<id>` and so on for every kind. Claude reads it beside your message.
 
+In a terminal, `workdesk spend --top` lists your costliest recent sessions. In Claude Code, Workdesk also runs an automatic **Pit-Stop** guardrail before long sessions burn through context (default `120000` tokens or `$3.00`, configurable via `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`; set `0` to disable).
+
 Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether or not the web app is running: the app is only where you read it.
 
 ## Layout of this repository

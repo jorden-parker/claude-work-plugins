@@ -59,7 +59,7 @@ import {
 import { restoreLostFiles } from './lost-files.mjs'
 import { listParked, parkThought } from './park.mjs'
 import { findName, findPossibleNames, replaceName } from './people.mjs'
-import { summarizeSpend } from './spend.mjs'
+import { auditSpend, readCurrentSessionHealth, summarizeSpend } from './spend.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -113,7 +113,7 @@ const COMMAND_GUIDE = [
   { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
-  { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, or for one document id)' },
+  { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --top [n], --current [--json], or for one document id)' },
   { name: 'raw', takes: '', purpose: 'list the raw documents dropped in the raw folder of each epic, and what was made from each' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind, and copy in the documents it names elsewhere' },
   { name: 'names', takes: '[name] [words]', purpose: 'list the words in every saved document that may be the name of a person, print where one is, or write other words in its place' },
@@ -156,8 +156,13 @@ const DIGEST_DAYS_OPTIONS = {
 const DIGEST_DAYS_USAGE = 'digest-days takes optional --since <YYYY-MM-DD> and --until <YYYY-MM-DD>.\n'
 const SPEND_OPTIONS = {
   days: { type: 'string' },
+  top: { type: 'boolean' },
+  audit: { type: 'boolean' },
+  current: { type: 'boolean' },
+  json: { type: 'boolean' },
 }
-const SPEND_USAGE = 'spend takes optional --days <number> and an optional document id.\n'
+const SPEND_USAGE =
+  'spend takes optional --days <number>, --top [limit], --audit, --current [--json], or an optional document id.\n'
 const SHOW_OPTIONS = {
   step: { type: 'string' },
 }
@@ -756,13 +761,59 @@ const digestDaysCommand = (...digestArguments) => {
   process.stdout.write(digestDays({ since, until }))
 }
 
-const spendCommand = (...spendArguments) => {
-  const {
-    values: { days: daysOption },
-    positionals,
-  } = readOptions(spendArguments, SPEND_OPTIONS, SPEND_USAGE)
+const formatUsd = value => (value >= 0.01 || value === 0 ? value.toFixed(2) : value.toFixed(4))
 
-  if (positionals.length > 1) {
+const extractSpendTopLimit = spendArguments => {
+  const normalizedArgs = []
+  let topLimit
+
+  for (let index = 0; index < spendArguments.length; index += 1) {
+    const arg = spendArguments[index]
+
+    if (arg === '--top') {
+      normalizedArgs.push(arg)
+      const next = spendArguments[index + 1]
+
+      if (next !== undefined && !next.startsWith('-') && /^\d+$/.test(next)) {
+        topLimit = Number(next)
+        index += 1
+      }
+      continue
+    }
+
+    if (arg.startsWith('--top=')) {
+      const rawLimit = arg.slice('--top='.length)
+
+      if (!/^\d+$/.test(rawLimit)) {
+        exitWith(2, SPEND_USAGE)
+      }
+      topLimit = Number(rawLimit)
+      normalizedArgs.push('--top')
+      continue
+    }
+
+    normalizedArgs.push(arg)
+  }
+
+  return { normalizedArgs, topLimit }
+}
+
+const spendCommand = (...spendArguments) => {
+  const { normalizedArgs, topLimit } = extractSpendTopLimit(spendArguments)
+  const {
+    values: { days: daysOption, top, audit, current, json },
+    positionals,
+  } = readOptions(normalizedArgs, SPEND_OPTIONS, SPEND_USAGE)
+
+  const isTop = Boolean(top || audit)
+
+  if (
+    (isTop && current) ||
+    (json && !current) ||
+    ((isTop || current) && positionals.length > 0) ||
+    (!isTop && !current && positionals.length > 1) ||
+    (topLimit !== undefined && (!Number.isInteger(topLimit) || topLimit <= 0))
+  ) {
     exitWith(2, SPEND_USAGE)
   }
 
@@ -770,6 +821,94 @@ const spendCommand = (...spendArguments) => {
 
   if (!Number.isFinite(days) || days <= 0) {
     exitWith(2, SPEND_USAGE)
+  }
+
+  if (current) {
+    const health = readCurrentSessionHealth({ cwd: process.cwd() })
+
+    if (json) {
+      process.stdout.write(`${JSON.stringify(health ?? null)}\n`)
+      return
+    }
+
+    if (health === undefined) {
+      process.stdout.write('No active session found for this folder.\n')
+      return
+    }
+
+    const ctxK = Math.round(health.contextTokens / 1000)
+    const modelLabel = health.model ?? 'unknown'
+    process.stdout.write(
+      `Current session ${health.sessionId}: ${ctxK}k ctx (${health.contextTokens} tokens), $${formatUsd(health.totalUsd)}, ${health.turns} turn${health.turns === 1 ? '' : 's'}, ${modelLabel}\n`,
+    )
+    return
+  }
+
+  if (isTop) {
+    const limit = topLimit ?? 10
+    const report = auditSpend({ days, limit })
+    const cachePct = (report.cacheHitRate * 100).toFixed(1)
+    const models = [...Object.entries(report.byModel)]
+      .sort((a, b) => b[1].usd - a[1].usd)
+      .map(([model, entry]) => `${model} $${formatUsd(entry.usd)}`)
+      .join(', ')
+    const buckets = report.byBucket
+    const bucketsLine =
+      `Buckets: cacheRead $${formatUsd(buckets.cacheRead)}, cacheWrite1h $${formatUsd(buckets.cacheWrite1h)}, ` +
+      `cacheWrite5m $${formatUsd(buckets.cacheWrite5m)}, output $${formatUsd(buckets.output)}, input $${formatUsd(buckets.input)}`
+    const highlights = []
+
+    if (report.over200kTurns > 0) {
+      highlights.push(`Over 200k context turns: ${report.over200kTurns} ($${formatUsd(report.over200kUsd)})`)
+    }
+    if (report.idleRewriteCount > 0) {
+      highlights.push(`Idle >5m cache rewrites: ${report.idleRewriteCount} ($${formatUsd(report.idleRewriteUsd)})`)
+    }
+    if (report.subagentSessions > 0) {
+      highlights.push(
+        `Subagents: ${report.subagentSessions} session${report.subagentSessions === 1 ? '' : 's'} ($${formatUsd(report.subagentUsd)})`,
+      )
+    }
+    if (report.unpricedTokens > 0) {
+      const unpricedModels = report.unpricedModels.join(', ')
+      highlights.push(`Unpriced tokens: ${report.unpricedTokens}${unpricedModels === '' ? '' : ` (${unpricedModels})`}`)
+    }
+
+    const topSessionLines =
+      report.topSessions.length === 0
+        ? []
+        : [
+            'Top sessions:',
+            ...report.topSessions.map(session => {
+              const ctxK = Math.round(session.maxContextTokens / 1000)
+              const kind = session.isSubagent ? 'SUB ' : 'MAIN'
+              const modelsText = session.models.join(', ')
+
+              return `  $${formatUsd(session.usd).padStart(6)}  ${String(session.turns).padStart(3)} turn${session.turns === 1 ? ' ' : 's'}  max ${ctxK}k ctx  ${kind}  ${session.project}  ${modelsText}`
+            }),
+          ]
+
+    const tips = []
+    const opusUsd = report.byModel.opus?.usd ?? 0
+
+    if (report.totalUsd > 0 && opusUsd / report.totalUsd >= 0.7) {
+      tips.push('Tip: Switching default /model to sonnet cuts routine session cost ~2-3x.')
+    }
+    if (report.over200kTurns > 0) {
+      tips.push('Tip: Handoff + /clear before 200k tokens avoids the 2x long-context tier.')
+    }
+
+    process.stdout.write(
+      [
+        `Estimated spend (last ${report.days} day${report.days === 1 ? '' : 's'}): $${formatUsd(report.totalUsd)} across ${report.sessions} session${report.sessions === 1 ? '' : 's'} (${cachePct}% cache)`,
+        ...(models === '' ? [] : [`By model: ${models}`]),
+        bucketsLine,
+        ...highlights,
+        ...topSessionLines,
+        ...tips,
+      ].join('\n') + '\n',
+    )
+    return
   }
 
   const [documentId] = positionals
