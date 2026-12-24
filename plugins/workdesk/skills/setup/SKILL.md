@@ -22,9 +22,9 @@ This command only asks, and hands each answer to the command that saves it. It w
 ```bash
 workdesk version
 command -v workdesk
-workdesk list voice --all
+workdesk list voice
 workdesk list goals --all
-workdesk list epic --all
+workdesk list epic
 git rev-parse --show-toplevel
 ls ..
 ```
@@ -76,12 +76,14 @@ Ask whether they have goals for a review period, and to paste them or name the f
 Ask which epics or larger projects they are working on now. Then take them one at a time, the most important first. For each one, ask:
 
 1. **What is it for,** and how will they know it is done? Ask for its link in the ticket tool too, if it has one.
-2. **Which repositories does it touch?** Offer this one and the folders beside it that are repositories, with several choices allowed. Ask what each one does for the epic when its name does not say.
-3. **What should Claude read or know?** Files, links, pasted text and loose notes, in any state. Say that raw files are fine, because they are turned into clean markdown.
+2. **Which repositories does it touch?** Offer this one, when it is a repository, and the folders beside it that are repositories, with several choices allowed. None is a fine answer, because an epic is found from every folder. Ask what each one does for the epic when its name does not say.
+3. **What should Claude read or know?** Files, links, pasted text and loose notes, in any state. Say that raw files are fine, because they are turned into clean markdown, and that Workdesk keeps a copy of each.
 
 Then run `/workdesk:epic` with everything they gave for that epic. It turns each raw document into clean markdown with `/workdesk:context`, and saves the epic. When it is saved, ask whether there is another epic. Stop asking when they say no.
 
 For an epic that is saved already, ask only whether there is something to add.
+
+When the first epic is saved, tell the user its raw folder, which the command printed: documents dropped there are taken in the next time they type `/workdesk:epic`.
 
 ## 7. Finish
 
@@ -94,4 +96,4 @@ Then tell the user, in a short list:
 - anything that failed, with what the command said
 - every open question the epics and their documents still have
 
-End with the three commands to remember: `/workdesk:epic <note>` adds to an epic, `/workdesk:pickup epic` loads one in a new session, and `/workdesk:plan <work>` plans the next piece of work.
+End with the three commands to remember: `/workdesk:epic <note>` adds to an epic, and without a note takes in what was dropped in its raw folder, `/workdesk:pickup epic` loads one in a new session, and `/workdesk:plan <work>` plans the next piece of work.

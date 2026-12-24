@@ -61,7 +61,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:day`       | A record of a day's work from evidence, filed under your goals            |
 | `/workdesk:goals`     | The goals that day records are filed under                                |
 | `/workdesk:progress`  | A summary of a period by goal, for a performance review                   |
-| `/workdesk:epic`      | The notes, documents and repositories of an epic, found from every repository it lists |
+| `/workdesk:epic`      | The notes, documents and repositories of an epic, found from any folder. Drop documents in its raw folder to have them taken in |
 | `/workdesk:context`   | A raw document, such as a Word file, a PDF or pasted notes, as clean and correctly spelled markdown |
 | `/workdesk:draft`     | A message, comment, email or document in your own tone of voice, saved with its project. Nothing is sent |
 | `/workdesk:voice`     | How you write, learned from your own pull requests and comments at work. The first draft sets it up |

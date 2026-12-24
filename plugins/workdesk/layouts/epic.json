@@ -8,6 +8,8 @@
   "attributesLabel": "Epic",
   "titleGuidance": "<The epic's name, in title case>",
   "isTitleCased": true,
+  "filedUnder": "Workdesk",
+  "hasRawFolder": true,
   "sections": [
     {
       "name": "Epic link",

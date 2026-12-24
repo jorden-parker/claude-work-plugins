@@ -1,35 +1,50 @@
 ---
 name: epic
-description: Keep the notes and context of an epic in one document, with the documents to read and the repositories involved, so any session in any of those repositories can load it. Use when the user asks to start, record or show the context of an epic or a larger project, to add a note, a document, a decision or a repository to it, or to save project notes.
-argument-hint: "[the epic, or a note, document or repository to add]"
+description: Keep the notes and context of an epic in one document, with the documents to read and the repositories involved, so any session in any folder can load it. Use when the user asks to start, record or show the context of an epic or a larger project, asks a question about an epic by its name, to add a note, a document, a decision or a repository to it, to take in the documents dropped in its raw folder, or to save project notes.
+argument-hint: "[the epic, or a note, document or repository to add. Nothing: take in the raw folder]"
 allowed-tools: Bash(workdesk *) Bash(date *) Bash(ls *) Bash(git remote get-url *) Bash(git rev-parse *)
 ---
 
 # Keep the context of an epic
 
-Keep everything a session needs to know about an epic in one document, save it with the `workdesk` command, and open it in the Workdesk app. An epic is a larger piece of work that takes many sessions and often several repositories. The document is found from every repository it lists, and `#epic:<id>` in a message loads it.
+Keep everything a session needs to know about an epic in one document, save it with the `workdesk` command, and open it in the Workdesk app. An epic is a larger piece of work that takes many sessions and often several repositories. It belongs to Workdesk and not to a folder: it is found from everywhere, the home folder too, and `#epic:<id>` in a message loads it.
 
 What the user gave: $ARGUMENTS
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Epics/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Epics/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 This command only records context. It does not plan the epic, start its work or change a repository. For the steps of a piece of work, name `/workdesk:plan`.
 
-## 1. Find the saved epics
+## 1. Find the saved epics and what waits for them
 
 ```bash
 workdesk list epic
+workdesk raw
 ```
 
-It prints the epics of this repository, newest first, also the ones saved from another repository that list this one. When it answers `list takes one of`, no epic has been saved yet. That is not a failure.
+The first prints every saved epic, whatever folder you are in. The epics that list this repository come first, and the others follow the line `For every project:`. In both groups the one that was changed last comes first. When it answers `list takes one of`, no epic has been saved yet. That is not a failure.
 
-- **The user names an epic that is saved, or gives something to add:** go to step 6. With one epic saved, it is that one. With several, take the one the user's words or this session's work clearly belong to. When neither says which, ask.
-- **The user names an epic that is not saved:** make a new one, from step 2 on. When the list does not have it, look in `workdesk list epic --all` before you make a second one. If it is there, add this repository to it instead.
-- **The user gives nothing:** when epics are saved, open the newest with `workdesk open "<file>"` (if that fails, carry on), tell the user its goal, its repositories, its documents and its open questions in a few lines, name the other epics, and stop. When none is saved, ask which epic it is and what it is for, and stop.
+The second prints the raw folder of each epic, with the documents the user dropped in it.
+
+**Which epic is meant.** Take the first of these that settles it, and say in your answer which epic it is:
+
+1. the epic the user names, also when it lists other repositories
+2. the only epic saved
+3. the epic this session is already working on
+4. the only epic that lists this repository
+5. the epic that was changed last, when the user speaks of recent work
+
+When none of them does, ask. Never leave an epic out because it lists other repositories.
+
+- **The user names an epic that is saved, or gives something to add:** go to step 6, and take in that epic's raw folder as step 7 says.
+- **The user asks something about an epic:** read it with `workdesk show epic <id>`, and the documents it names that the question needs with `workdesk show <kind> <id>`. Answer from them, say which document the answer is from, and stop. Change nothing.
+- **The user names an epic that is not saved:** make a new one, from step 2 on. Look for it under another name in the list first, so that you do not make a second one.
+- **The user gives nothing:** when epics are saved, first take in their raw folders as step 7 says. Then open the epic that is meant, or else the first one listed, with `workdesk open "<file>"` (if that fails, carry on), tell the user its goal, its repositories, its documents and its open questions in a few lines, name its raw folder and the other epics, and stop. When none is saved, ask which epic it is and what it is for, and stop.
 
 ## 2. Collect what is known
 
 - **From the user:** the epic's name and link, its goal, notes, documents and repositories.
+- **From the raw folder:** the documents that `workdesk raw` lists and that are for this epic. Each is a raw document, as step 4 says.
 - **From this session and this repository:** what was already read or decided about the epic. `workdesk list` prints the saved documents that may belong to it.
 
 Record what the user gave and what you read. Do not make up a goal, an owner, a date or a decision. Ask at most one round of questions, and only when the goal is unknown. Everything else that is missing goes under `## Open questions` or stays `None.`
@@ -97,7 +112,8 @@ Rules the command checks:
   - Branch: `epic/faster-checkout`
 ```
 
-- **The name decides where the epic is found.** It is the name of the repository's main folder on this computer, not of a worktree, and not `owner/name`. Workdesk files documents under that name.
+- **The name decides for which repository the epic is listed first.** It is the name of the repository's main folder on this computer, not of a worktree, and not `owner/name`. Workdesk files documents under that name.
+- **Only a repository goes here.** The folder this session is in is not one because it is open: leave out the home folder, Downloads and every other folder that `git rev-parse --show-toplevel` fails in. Without a repository, write `None.`
 - Include the repository you are in, when the epic touches it. `git remote get-url origin` prints its remote.
 - Check that a path is there with `ls -d "<path>"`. For a repository that is not on this computer, write `Path: not on this computer` and use the last part of its remote as the name.
 - Leave out a detail line you do not know. Leave any password or token out of a remote's address.
@@ -108,7 +124,9 @@ Rules the command checks:
 - the path in backticks, for a file a repository keeps, with the name of the repository when it is not this one
 - the link, for a page on the web
 
-**A raw document** is a file or pasted text that is not clean markdown yet: a Word file, a PDF, an export, meeting notes, a transcript, an email. Run `/workdesk:context <file>` for each one before you save the epic. It writes a clean, correctly spelled copy and saves it. Then name that copy here as `#context:<id>`. Do not clean a raw document up here, and do not copy its text into the epic.
+**Everything else lives in Workdesk.** Never send the reader to a file in another place, such as the Downloads folder or the desktop: it may be gone tomorrow. Such a file is a raw document.
+
+**A raw document** is a file or pasted text that is not clean markdown yet: a Word file, a PDF, an export, meeting notes, a transcript, an email. For a folder, take each document in it. Run `/workdesk:context <file>` for each one before you save the epic, and tell it the epic's name. It writes a clean, correctly spelled copy, saves it, and keeps the raw file in the epic's raw folder. Then name the clean copy here as `#context:<id>`. Do not clean a raw document up here, and do not copy its text into the epic.
 
 **Notes.** One bullet for each note, newest first, such as `- **2026-12-16:** Billing caps requests at 50 a second.` `date +%F` prints today's day. What the user calls a note always goes here, also when it holds for the whole epic. What you read in a document goes under Background instead.
 
@@ -143,6 +161,7 @@ Put a screenshot in the document when it shows the reader something they need an
 
 - **It must be a file.** A picture you only saw in the conversation has no path. Take it again with a tool that writes a file.
 - `workdesk save` and `workdesk check` copy the file beside the document and change the path to the copy, so the original can be deleted.
+- **Any other document the text names,** such as a PDF in the Downloads folder, is copied into Workdesk too, and its path changed to the copy. Write its full path in backticks. A file that a repository keeps stays where it is.
 - Say between the square brackets what the screenshot shows. A session that reads the document later sees those words before it opens the picture.
 - Look at the picture before you add it. Leave it out when it shows a password, a token or someone's personal details.
 - To carry over a screenshot from an earlier document of the same kind, keep its line as it is. From another kind, give the full path of the picture.
@@ -167,7 +186,13 @@ When the command rejects the epic, it lists each problem. Fix exactly those and 
 
 When it is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
 
-Then tell the user the file, the goal, the repositories and the documents, in a few lines. End with the two things the user can do: `/workdesk:epic <note, document or repository>` adds to it, and `/workdesk:pickup epic` loads it in a new session, in any of its repositories.
+It also prints `Raw folder:`, the folder it made for the raw documents of this epic. A `Kept in Workdesk:` line means that the epic still named a document in another place. The command copied it there, so take it in as step 7 says.
+
+Then tell the user the file, the goal, the repositories and the documents, in a few lines. End with the three things the user can do:
+
+- drop documents into the raw folder, whose full path you give, and type `/workdesk:epic` to have them taken in
+- `/workdesk:epic <note, document or repository>` adds to the epic
+- `/workdesk:pickup epic` loads it in a new session, in any folder
 
 ## 6. Add to a saved epic, or change it
 
@@ -177,6 +202,7 @@ Read the epic with `workdesk show epic <id>`, and edit the file it names in plac
 - **A document** goes under `## Documents`. A raw one goes through `/workdesk:context <file>` first, as step 4 says.
 - **A repository** goes under `## Repositories`, in the form step 4 gives.
 - **An answer** to an open question goes under `## Background`, and the question leaves `## Open questions`.
+- **A folder that is not a repository,** such as the home folder, leaves `## Repositories`, also when nobody asks.
 - **Something that is no longer true** is corrected where it stands, also when a new note says so. Do not leave two lines that contradict each other.
 - A section that held `None.` loses that line when it gets its first item. One that loses its last item gets `None.`
 
@@ -187,3 +213,22 @@ workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/epic.json" "<file>"
 ```
 
 When the check lists problems, fix exactly those in the file and check again. Then tell the user in a line or two what was added.
+
+## 7. Take in the raw folder
+
+Each epic has a raw folder, such as `~/Documents/Workdesk/Raw/faster-checkout/`. The user drops documents into it, in any state, to have them taken in. That is the request: do not ask whether to do it.
+
+`workdesk raw` lists the files of each folder. When the documents of an epic still named files in another place, it also copies those into the raw folder, and says so with `Kept in Workdesk:`. The first time, it also finds the raw files of documents whose links were taken out before, such as links to files that were not in Workdesk. It puts those files in the raw folder too. Do not put the old links back: take the files in as below, and the epic names the clean copies.
+
+The word in front of each file says what to do:
+
+- **`waiting`:** nothing was made from it yet. Run `/workdesk:context <file>`, and name the result under `## Documents` as `#context:<id>`. When the epic names the file by its path, put the reference in the place of that path.
+- **`changed`:** the file is newer than the document made from it, which the line names. Run `/workdesk:context <file>`. It saves a newer version, so change the reference in the epic to the new id.
+- **`saved`:** done. When it is in this epic's folder and `## Documents` does not name its reference, add it.
+- **`missing`:** a document names a file that is no longer there. When a waiting file is clearly that file, do not take it in again: correct the path in the document the line names, and check that document with the layout of its kind. Otherwise tell the user which file is missing, and that dropping it into the raw folder repairs it. Do the same for a `Not kept in Workdesk:` line.
+
+A file directly in `Raw`, or in a folder that no epic has, belongs to the epic it is clearly about. With one epic saved, it is that one. Ask about all the unclear ones in one question.
+
+Leave every file where it is. Never move, rename or delete one, also when it is taken in: the documents name it by its path.
+
+Edit and check the epic as step 6 says, once for all the files together. Then tell the user which documents were taken in, what each is for, and every line under `## Unclear` of the new ones.

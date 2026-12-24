@@ -40,6 +40,7 @@ export const describeIndex = () => {
         project: document.project,
         id: document.id,
         title: document.title,
+        repositories: document.repositories.length === 0 ? undefined : document.repositories,
         isArchived: document.isArchived,
         branch: document.fields.branch === 'none' ? undefined : document.fields.branch,
         progress: documentProgress(document, kinds),

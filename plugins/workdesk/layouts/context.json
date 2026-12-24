@@ -8,11 +8,13 @@
   "attributesLabel": "Raw document",
   "titleGuidance": "<The document's own title, or a short one that says what it is about, in title case>",
   "isTitleCased": true,
+  "filedUnder": "Workdesk",
   "sections": [
     {
       "name": "Source",
-      "guidance": "<Where the raw document is: its full path, its link, or the words Pasted into the session. Then its date, and what its author does, when it gives them.>",
-      "isAttribute": true
+      "guidance": "<Where the raw document is: its full path in backticks, its link, or the words Pasted into the session. Then its date, and what its author does, when it gives them.>",
+      "isAttribute": true,
+      "isRawSource": true
     },
     {
       "name": "In short",

@@ -40,6 +40,24 @@ test('the list filters by kind and by project, and counts what each filter holds
   expect(screen.getByRole('link', { name: /All projects\s*2/ })).toHaveAttribute('href', '/')
 })
 
+test('a document of several repositories is listed under each of them', async () => {
+  const epic = { kind: 'epic', project: 'Workdesk', id: '2026-12-16-100000-faster-checkout', title: 'Faster Checkout', repositories: ['billing', 'shop-web'] }
+  const withEpic: IndexData = {
+    kinds: { ...index.kinds, epic: { label: 'Epic', pluralLabel: 'Epics', titleLabel: 'title', attributesLabel: 'Epic' } },
+    documents: [...index.documents, epic],
+  }
+  const { rerender } = render(<IndexPage index={withEpic} selection={{ project: 'shop-web' }} now={now} />)
+
+  expect(screen.getByRole('link', { name: /Faster Checkout/ })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /Shop Web\s*1/ })).toHaveAttribute('href', '/?project=shop-web')
+  expect(screen.getByRole('link', { name: /Billing\s*2/ })).toBeInTheDocument()
+
+  rerender(<IndexPage index={withEpic} selection={{}} now={now} />)
+  await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), 'shop web')
+  expect(screen.getByRole('link', { name: /Faster Checkout/ })).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: /Move sign-in/ })).not.toBeInTheDocument()
+})
+
 test('a project is named in title case, keeps its address, and is found by either name', async () => {
   render(<IndexPage index={index} selection={{ project: 'acme-api' }} now={now} />)
 

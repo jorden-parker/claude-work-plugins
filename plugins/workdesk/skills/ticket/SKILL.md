@@ -168,6 +168,7 @@ Put a screenshot in the document when it shows the reader something they need an
 
 - **It must be a file.** A picture you only saw in the conversation has no path. Take it again with a tool that writes a file.
 - `workdesk save` and `workdesk check` copy the file beside the document and change the path to the copy, so the original can be deleted.
+- **Any other document the text names,** such as a PDF in the Downloads folder, is copied into Workdesk too, and its path changed to the copy. Write its full path in backticks. A file that a repository keeps stays where it is.
 - Say between the square brackets what the screenshot shows. A session that reads the document later sees those words before it opens the picture.
 - Look at the picture before you add it. Leave it out when it shows a password, a token or someone's personal details.
 - To carry over a screenshot from an earlier document of the same kind, keep its line as it is. From another kind, give the full path of the picture.

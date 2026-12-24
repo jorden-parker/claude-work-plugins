@@ -42,6 +42,7 @@ export type DocumentSummary = {
   project: string
   id: string
   title: string
+  repositories?: string[]
   branch?: string
   isArchived?: boolean
   progress?: Progress

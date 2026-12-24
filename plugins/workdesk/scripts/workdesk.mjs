@@ -38,10 +38,20 @@ import {
   saveDocument,
   setArchived,
   setTaskDone,
+  splitByProject,
   tidyDocuments,
 } from './documents.mjs'
 import { describeDocument, describeIndex, pageAddressOf } from './api.mjs'
 import { moveChanges, recordChanges } from './changes.mjs'
+import {
+  describeRawFolders,
+  findRawFolderOwner,
+  keepFilesOfSavedDocuments,
+  keepNamedFiles,
+  makeRawFolder,
+  rawFolderNameOf,
+} from './kept-files.mjs'
+import { restoreLostFiles } from './lost-files.mjs'
 import { findName, findPossibleNames, replaceName } from './people.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
@@ -88,13 +98,14 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first (--all: every project, --since <day>, --history: replaced and archived ones too)" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics (--all: every project, --since <day>, --history: replaced and archived ones too)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
-  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --no-open: only save)' },
-  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images added to it, and open its page (--no-open: only check)' },
-  { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind' },
+  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
+  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
+  { name: 'raw', takes: '', purpose: 'list the raw documents dropped in the raw folder of each epic, and what was made from each' },
+  { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind, and copy in the documents it names elsewhere' },
   { name: 'names', takes: '[name] [words]', purpose: 'list the words in every saved document that may be the name of a person, print where one is, or write other words in its place' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
@@ -110,13 +121,16 @@ const SAVE_OPTIONS = {
   'no-open': { type: 'boolean' },
   replaces: { type: 'string' },
   in: { type: 'string' },
+  'raw-folder': { type: 'string' },
 }
-const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --in <folder> for the repository it belongs to, and --no-open.\n'
+const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
   history: { type: 'boolean', purpose: 'also list the documents that are archived or that a newer one replaces' },
   since: { type: 'string', purpose: 'only documents saved on or after this day, YYYY-MM-DD' },
 }
+const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic.\n'
+const EVERY_PROJECT_HEADING = 'For every project:'
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
   'list takes a kind, --all for every project, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
@@ -266,9 +280,21 @@ const refile = () => {
   }
 }
 
+const describeKeptFiles = ({ kept, failed }) =>
+  [
+    ...kept.map(({ path, copyPath }) => `Kept in Workdesk: ${path} -> ${copyPath}\n`),
+    ...failed.map(({ path, reason }) => `Not kept in Workdesk: ${path} (${reason})\n`),
+  ].join('')
+
+const describeRawFolder = (layout, documentFile) => {
+  const folderDir = makeRawFolder(layout, documentFile)
+
+  return folderDir === undefined ? '' : `Raw folder: ${folderDir}\n`
+}
+
 const save = (...saveArguments) => {
   const {
-    values: { replaces, in: projectDir },
+    values: { replaces, in: projectDir, 'raw-folder': rawFolderName },
     positionals: [layoutFile],
   } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE)
   const layout = readLayoutOrExit('save', layoutFile)
@@ -281,6 +307,7 @@ const save = (...saveArguments) => {
   }
   refile()
 
+  const rawFolderOwner = rawFolderName === undefined ? undefined : findRawFolderOwner(rawFolderName)
   const saved = saveDocument(layout, readFileSync(0, 'utf8'), replaces)
 
   if (saved.problems.length > 0) {
@@ -291,10 +318,14 @@ const save = (...saveArguments) => {
       )}\n\nEvery ${layout.kind} must follow this layout:\n\n${renderTemplate(layout)}`,
     )
   }
+
+  const keptFiles = keepNamedFiles(layout, saved.path, {
+    rawFolderName: rawFolderOwner === undefined ? rawFolderName : rawFolderNameOf(rawFolderOwner.path),
+  })
   recordChanges(readDocument(layout.kind, saved.project, saved.id))
 
   process.stdout.write(
-    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeOpening(saveArguments, saved.path)}`,
+    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeKeptFiles(keptFiles)}${describeRawFolder(layout, saved.path)}${describeOpening(saveArguments, saved.path)}`,
   )
 }
 
@@ -319,7 +350,8 @@ const check = (...checkArguments) => {
     )
   }
   finishCheckedFile(layout, documentFile)
-  process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeOpening(checkArguments, documentFile)}`)
+  const keptFiles = keepNamedFiles(layout, documentFile)
+  process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeKeptFiles(keptFiles)}${describeRawFolder(layout, documentFile)}${describeOpening(checkArguments, documentFile)}`)
 }
 
 const listFilesIn = (folderDir, isWanted = () => true) =>
@@ -330,8 +362,52 @@ const HANDOFF_KIND = 'handoff'
 const findLayoutsToTidy = () =>
   readPluginLayouts().filter(layout => layout.kind !== HANDOFF_KIND)
 
+const keepFilesOfSaved = () => {
+  const layouts = readPluginLayouts()
+  const results = [...restoreLostFiles(layouts), ...keepFilesOfSavedDocuments(layouts)]
+
+  process.stdout.write(
+    results
+      .filter(({ kept, failed }) => kept.length + failed.length > 0)
+      .map(result => `${result.path}\n${describeKeptFiles(result).replace(/^/gm, '  ').trimEnd()}\n`)
+      .join(''),
+  )
+}
+
+const describeMadeFrom = documents =>
+  documents.length === 0 ? '' : `  (${documents.map(({ kind, id }) => `#${kind}:${id}`).join(', ')})`
+
+const printRawFolders = (...rawArguments) => {
+  if (rawArguments.length > 0) {
+    exitWith(2, RAW_USAGE)
+  }
+  refile()
+  keepFilesOfSaved()
+
+  const { folders, missing } = describeRawFolders(readPluginLayouts(), resolveProjectName())
+
+  process.stdout.write(
+    folders
+      .map(({ folderDir, owner, files }) => {
+        const name = owner === undefined ? 'Raw folder for everything else' : `Raw folder of ${owner.title}, #${owner.kind}:${owner.id}`
+        const lines = files.map(({ state, path, documents }) => `  ${state}  ${path}${describeMadeFrom(documents)}\n`)
+
+        return `${name}: ${folderDir}\n${lines.length === 0 ? '  empty\n' : lines.join('')}`
+      })
+      .join(''),
+  )
+  if (missing.length > 0) {
+    process.stdout.write(
+      `Files that are no longer where a document says:\n${missing
+        .map(({ path, document }) => `  missing  ${path}${describeMadeFrom([document])}\n`)
+        .join('')}`,
+    )
+  }
+}
+
 const tidy = () => {
   refile()
+  keepFilesOfSaved()
 
   const results = findLayoutsToTidy().flatMap(tidyDocuments)
   const changed = results.filter(result => result.isChanged)
@@ -435,7 +511,8 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
     : findReferencedDocument(kind, project, idPart)
   const documents = elsewhere === undefined ? ofProject : listDocuments({ kind, project: elsewhere.project })
   const namedExactly = documents.filter(document => document.id === idPart)
-  const matching = idPart === '' ? pickNewestUnfinished(documents) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart))
+  const { ofProject: ownDocuments, ofEveryProject } = splitByProject(documents, project)
+  const matching = idPart === '' ? pickNewestUnfinished([...ownDocuments, ...ofEveryProject]) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart))
 
   if (documents.length === 0) {
     exitWith(1, `No ${kind} is saved for ${project}.\n`)
@@ -489,18 +566,24 @@ const list = (...listArguments) => {
       (since === undefined || (DATED_ID_PATTERN.test(document.id) && document.id >= since)),
   )
 
+  const describeListed = document => {
+    const progress = documentProgress(document, kinds)
+
+    return `${document.kind}  ${document.path}  ${document.title}${
+      progress === undefined ? '' : `  [${progress.done}/${progress.total}]`
+    }${document.replacedBy === undefined ? '' : `  (replaced by ${document.replacedBy})`}${document.isArchived ? '  (archived)' : ''}\n`
+  }
+  const { ofProject, ofEveryProject } =
+    project === undefined ? { ofProject: documents, ofEveryProject: [] } : splitByProject(documents, project)
+
   process.stdout.write(
     documents.length === 0
       ? `No documents saved${project === undefined ? '' : ` for ${project}`}${since === undefined ? '' : ` since ${since}`}.\n`
-      : documents
-          .map(document => {
-            const progress = documentProgress(document, kinds)
-
-            return `${document.kind}  ${document.path}  ${document.title}${
-              progress === undefined ? '' : `  [${progress.done}/${progress.total}]`
-            }${document.replacedBy === undefined ? '' : `  (replaced by ${document.replacedBy})`}${document.isArchived ? '  (archived)' : ''}\n`
-          })
-          .join(''),
+      : [
+          ...ofProject.map(describeListed),
+          ...(ofEveryProject.length === 0 ? [] : [`${EVERY_PROJECT_HEADING}\n`]),
+          ...ofEveryProject.map(describeListed),
+        ].join(''),
   )
 }
 
@@ -984,6 +1067,7 @@ const COMMANDS = {
   list,
   kinds: printKinds,
   show,
+  raw: printRawFolders,
   tidy,
   names,
   serve,

@@ -173,6 +173,8 @@ const PalsOnDesk = ({ documents, index }: { documents: DocumentSummary[]; index:
   </div>
 )
 
+const projectsOf = ({ project, repositories = [] }: DocumentSummary) => [project, ...repositories]
+
 const describeSelection = ({ kind, project }: Selection, index: IndexData) => {
   const what = kind === undefined ? 'Everything' : index.kinds[kind].pluralLabel
 
@@ -194,7 +196,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const kind = selection.kind !== undefined && Object.hasOwn(index.kinds, selection.kind) ? selection.kind : undefined
   const { project } = selection
   const isOfKind = (document: DocumentSummary) => kind === undefined || document.kind === kind
-  const isOfProject = (document: DocumentSummary) => project === undefined || document.project === project
+  const isOfProject = (document: DocumentSummary) => project === undefined || projectsOf(document).includes(project)
   const documents = index.documents.filter(document => showArchived || !document.isArchived)
   const archivedCount = index.documents.filter(
     document => document.isArchived && isOfKind(document) && isOfProject(document),
@@ -213,12 +215,13 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     }
     return (
       document.title.toLowerCase().includes(normalizedSearch) ||
-      document.project.toLowerCase().includes(normalizedSearch) ||
-      projectNameOf(document.project).toLowerCase().includes(normalizedSearch) ||
+      projectsOf(document).some(
+        name => name.toLowerCase().includes(normalizedSearch) || projectNameOf(name).toLowerCase().includes(normalizedSearch),
+      ) ||
       (document.branch ?? '').toLowerCase().includes(normalizedSearch)
     )
   })
-  const projects = [...new Set(index.documents.map(document => document.project))].sort()
+  const projects = [...new Set(index.documents.flatMap(projectsOf))].sort()
   const days = [...new Set(visible.map(document => describeSavedAt(document.id).day))]
   const selected = visible.filter(document => ticked.has(documentAddress(document)))
   const selectedToArchive = selected.filter(document => !document.isArchived)
@@ -300,7 +303,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             ...projects.map(listedProject => ({
               href: indexAddress({ kind, project: listedProject }),
               label: projectNameOf(listedProject),
-              count: ofKind.filter(document => document.project === listedProject).length,
+              count: ofKind.filter(document => projectsOf(document).includes(listedProject)).length,
               isCurrent: project === listedProject,
             })),
           ]}

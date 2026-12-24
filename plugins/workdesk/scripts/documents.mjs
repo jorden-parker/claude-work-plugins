@@ -8,6 +8,8 @@ import {
   renameSync,
   rmSync,
   rmdirSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -23,13 +25,14 @@ export const IMAGE_CONTENT_TYPES = {
   '.webp': 'image/webp',
 }
 const LAYOUT_FILE_NAME = 'layout.json'
+export const RAW_FOLDER_NAME = 'Raw'
 const FINDER_FILE_NAME = '.DS_Store'
 const MAX_TITLE_LENGTH = 100
 const MAX_SLUG_LENGTH = 50
 
 const TITLE_LINE_PATTERN = /^#\s+(.*)$/
-const SECTION_LINE_PATTERN = /^##(?!#)\s*(.*)$/
-const CODE_FENCE_PATTERN = /^(```|~~~)/
+export const SECTION_LINE_PATTERN = /^##(?!#)\s*(.*)$/
+export const CODE_FENCE_PATTERN = /^(```|~~~)/
 const PLACEHOLDER_PATTERN = /^<.*>$/
 const FIRST_NUMBERED_ITEM_PATTERN = /^1\.\s/
 const CHECKLIST_ITEM_PATTERN = /^[-*+]\s+\[[ xX]\]\s/
@@ -147,7 +150,10 @@ const describeKindFolders = () => {
   const builtInRootDirs = Object.values(BUILT_IN_KINDS).map(kind => kind.rootDir())
 
   return listFolderNames(workdeskRootDir(), KIND_FOLDER_NAME_PATTERN)
-    .filter(folderName => !builtInRootDirs.includes(join(workdeskRootDir(), folderName)))
+    .filter(
+      folderName =>
+        folderName !== RAW_FOLDER_NAME && !builtInRootDirs.includes(join(workdeskRootDir(), folderName)),
+    )
     .map(folderName => {
       const kindDir = join(workdeskRootDir(), folderName)
       const storedLayout = readStoredLayout(kindDir)
@@ -599,11 +605,13 @@ const resolveProjectDir = () => {
 
 export const resolveProjectName = () => projectNameOf(basename(resolveProjectDir()))
 
+// A document that belongs to no project says nothing about the folder it was saved from.
 const describeCheckout = ({ filedUnder }) =>
   filedUnder === undefined
     ? {
         branch: runGit('rev-parse', '--git-dir') === '' ? 'none' : runGit('branch', '--show-current') || 'detached',
         commit: runGit('rev-parse', '--short', 'HEAD') || 'none',
+        cwd: realpathSync(process.cwd()),
       }
     : { branch: 'none', commit: 'none' }
 
@@ -641,7 +649,7 @@ const findMissingFileProblems = (layout, sections) => {
   })
 }
 
-const slugify = (title, fallback) =>
+export const slugify = (title, fallback) =>
   title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -850,14 +858,15 @@ const collectImages = (markdown, searchDirs, savedImagesDir) => {
 
 const isKeptInGit = path => runGit('-C', dirname(path), 'ls-files', '--error-unmatch', basename(path)) !== ''
 
-const findCitedImageProblems = (sections, shownPictures) => {
+const findCitedImageProblems = (layout, sections, shownPictures) => {
+  const rawSourceNames = layout.sections.filter(section => section.isRawSource).map(section => section.name)
   const isShown = path => {
     const bytes = readFileOrNothing(path)
 
     return bytes === undefined || shownPictures.some(picture => picture.equals(bytes))
   }
 
-  return sections.flatMap(({ name, body }) => {
+  return sections.filter(section => !rawSourceNames.includes(section.name)).flatMap(({ name, body }) => {
     const text = rewriteImages(nonFencedBody(body), () => '')
     const namedImages = new Set(
       NAMED_IMAGE_PATTERNS.flatMap(pattern => Array.from(text.matchAll(pattern), ([, named]) => named.trim())).filter(
@@ -886,7 +895,7 @@ const writeImages = (imagesDir, images) => {
   images.forEach(({ name, bytes }) => writeFileSync(join(imagesDir, name), bytes))
 }
 
-const imagesDirOf = documentPath => documentPath.replace(/\.md$/, '')
+export const imagesDirOf = documentPath => documentPath.replace(/\.md$/, '')
 
 export const findSavedImage = (document, name) => {
   const path = join(imagesDirOf(document.path), name)
@@ -924,7 +933,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
     ...findLayoutProblems(layout, parsed),
     ...findBacktickedReferenceProblems(parsed.sections, project),
     ...images.problems,
-    ...findCitedImageProblems(parsed.sections, images.shownPictures),
+    ...findCitedImageProblems(layout, parsed.sections, images.shownPictures),
     ...findMissingFileProblems(layout, parsed.sections),
     ...(replacedId !== undefined && replaced === undefined
       ? [`--replaces names no ${layout.kind} saved for ${project}: ${replacedId}. Give the whole id, which is the name of its file without .md`]
@@ -936,7 +945,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
   }
 
   const { createdAt, fileTimestamp } = describeMoment(new Date())
-  const { branch, commit } = describeCheckout(layout)
+  const { branch, commit, cwd } = describeCheckout(layout)
   const frontMatter = [
     '---',
     `title: ${JSON.stringify(parsed.title)}`,
@@ -944,7 +953,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
     `branch: ${branch}`,
     `commit: ${commit}`,
     `created: ${createdAt}`,
-    `cwd: ${realpathSync(process.cwd())}`,
+    ...(cwd === undefined ? [] : [`cwd: ${cwd}`]),
     ...(replaced === undefined ? [] : [`replaces: ${replaced.id}`]),
     '---',
   ].join('\n')
@@ -1147,20 +1156,23 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
   return undefined
 }
 
+export const setFrontMatterField = (path, name, value) => {
+  const fileText = readFileSync(path, 'utf8').replace(/\r/g, '')
+  const [frontMatter, fieldLines] = FRONT_MATTER_PATTERN.exec(fileText) ?? ['']
+  const keptLines = (fieldLines?.split('\n') ?? []).filter(line => !line.startsWith(`${name}: `))
+  const lines = value === undefined ? keptLines : [...keptLines, `${name}: ${value}`]
+  const newFrontMatter = lines.length === 0 ? '' : `${['---', ...lines, '---'].join('\n')}\n`
+
+  writeFileSync(path, newFrontMatter + fileText.slice(frontMatter.length))
+}
+
 export const setArchived = (kind, project, id, isArchived) => {
   const document = readDocument(kind, project, id)
 
   if (document === undefined || document.isArchived === isArchived) {
     return document
   }
-
-  const fileText = readFileSync(document.path, 'utf8').replace(/\r/g, '')
-  const [frontMatter, fieldLines] = FRONT_MATTER_PATTERN.exec(fileText) ?? ['']
-  const keptLines = (fieldLines?.split('\n') ?? []).filter(line => !line.startsWith('archived: '))
-  const lines = isArchived ? [...keptLines, `archived: ${describeMoment(new Date()).createdAt}`] : keptLines
-  const newFrontMatter = lines.length === 0 ? '' : `${['---', ...lines, '---'].join('\n')}\n`
-
-  writeFileSync(document.path, newFrontMatter + fileText.slice(frontMatter.length))
+  setFrontMatterField(document.path, 'archived', isArchived ? describeMoment(new Date()).createdAt : undefined)
 
   return readDocument(kind, project, id)
 }
@@ -1175,6 +1187,7 @@ const moveDocument = (kindDir, project, id, filedUnder) => {
 
   try {
     mkdirSync(dirname(path), { recursive: true })
+    const { atime, mtime } = statSync(oldPath)
     renameSync(oldPath, path)
     if (existsSync(imagesDirOf(oldPath))) {
       renameSync(imagesDirOf(oldPath), imagesDirOf(path))
@@ -1185,8 +1198,10 @@ const moveDocument = (kindDir, project, id, filedUnder) => {
     const movedFrontMatter = frontMatter
       .replace(/^project: .*$/m, `project: ${filedUnder}`)
       .replace(/^(branch|commit): .*$/gm, '$1: none')
+      .replace(/^cwd: .*\n/m, '')
 
     writeFileSync(path, movedFrontMatter + fileText.slice(frontMatter.length))
+    utimesSync(path, atime, mtime)
   } catch {
     return existsSync(path) ? path : undefined
   }
@@ -1276,7 +1291,7 @@ export const findProblemsInFile = (layout, filePath) => {
     ...findLayoutProblems(layout, parsed),
     ...findBacktickedReferenceProblems(parsed.sections, project),
     ...images.problems,
-    ...findCitedImageProblems(parsed.sections, images.shownPictures),
+    ...findCitedImageProblems(layout, parsed.sections, images.shownPictures),
     ...(project === resolveProjectName() ? findMissingFileProblems(layout, parsed.sections) : []),
   ]
 }
@@ -1341,15 +1356,31 @@ const versionKeyOf = (kind, project, id) => [kind, project, id].join('/')
 
 export const isActive = ({ replacedBy, isArchived }) => replacedBy === undefined && !isArchived
 
+const isOfProject = ({ project, repositories }, name) => project === name || repositories.includes(name)
+
+/** Splits listed documents in those of the project and those that belong to no project, each newest first. */
+export const splitByProject = (documents, project) => {
+  const kinds = allKinds()
+  // A document that belongs to no project is kept up to date for months, so it is as new as its last change.
+  const momentOf = ({ kind, id, path }) =>
+    kinds[kind].filedUnder === undefined ? id : describeMoment(statSync(path).mtime).fileTimestamp
+  const newestFirst = documents
+    .map(document => ({ document, moment: momentOf(document) }))
+    .sort((earlier, later) => later.moment.localeCompare(earlier.moment))
+    .map(({ document }) => document)
+
+  return {
+    ofProject: newestFirst.filter(document => isOfProject(document, project)),
+    ofEveryProject: newestFirst.filter(document => !isOfProject(document, project)),
+  }
+}
+
 export const listDocuments = ({ kind, project } = {}) => {
   const kinds = allKinds()
   const canListRepositories = listedKind => kinds[listedKind].sections?.some(section => section.isRepositoryList) === true
   const isForEveryProject = listedKind => kinds[listedKind].filedUnder !== undefined
   const belongsToProject = document =>
-    project === undefined ||
-    document.project === project ||
-    isForEveryProject(document.kind) ||
-    repositoriesNamedIn(document.sections, kinds[document.kind].sections).includes(project)
+    project === undefined || isForEveryProject(document.kind) || isOfProject(document, project)
   const documents = Object.keys(kinds)
     .filter(listedKind => kind === undefined || listedKind === kind)
     .flatMap(listedKind =>
@@ -1367,6 +1398,10 @@ export const listDocuments = ({ kind, project } = {}) => {
           ),
         ),
     )
+    .map(document => ({
+      ...document,
+      repositories: repositoriesNamedIn(document.sections, kinds[document.kind].sections),
+    }))
     .sort((earlier, later) => later.id.localeCompare(earlier.id))
   const newestReplacement = new Map(
     documents
