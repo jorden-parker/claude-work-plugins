@@ -4,6 +4,7 @@ import {
   closeSync,
   constants,
   copyFileSync,
+  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -18,11 +19,11 @@ import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'nod
 import { fileURLToPath } from 'node:url'
 
 import {
-  CODE_FENCE_PATTERN,
   RAW_FOLDER_NAME,
   SECTION_LINE_PATTERN,
   allKinds,
   canReplace,
+  createFenceTracker,
   imagesDirOf,
   invalidateDocumentCache,
   isActive,
@@ -183,17 +184,15 @@ const rewritePathsInLine = (line, rewriteFile) =>
   })
 
 const rewritePaths = (markdown, isWantedSection, rewriteFile) => {
-  let isInCodeFence = false
+  const fences = createFenceTracker()
   let sectionName
 
   return markdown
     .split('\n')
     .map(line => {
-      if (CODE_FENCE_PATTERN.test(line)) {
-        isInCodeFence = !isInCodeFence
-        return line
-      }
-      if (isInCodeFence) {
+      const { isFenceLine, isInFence } = fences.step(line)
+
+      if (isFenceLine || isInFence) {
         return line
       }
       const startedSection = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
@@ -450,29 +449,45 @@ export const makeRawFolder = (layout, documentPath) => {
       const chainPaths = replacementChainPathsOf(documentPath, allDocs)
       const otherOwners = allDocs.filter(
         doc =>
-          isActive(doc) &&
           (doc.kind === layout.kind || kinds[doc.kind]?.hasRawFolder === true) &&
           !chainPaths.has(realPathOf(doc.path)),
       )
-      const usedSlugs = new Set(otherOwners.map(doc => slugify(rawFolderNameOf(doc.path), '')))
+      const chainFolderSlugs = new Set(
+        allDocs
+          .filter(doc => chainPaths.has(realPathOf(doc.path)) && realPathOf(doc.path) !== realPathOf(documentPath))
+          .map(doc => slugify(rawFolderNameOf(doc.path), ''))
+          .filter(Boolean),
+      )
+      const diskSlugs = existsSync(rawRootDir())
+        ? readdirSync(rawRootDir(), { withFileTypes: true })
+            .filter(entry => entry.isDirectory())
+            .map(entry => slugify(entry.name, ''))
+            .filter(slug => slug !== '' && !chainFolderSlugs.has(slug))
+        : []
+      const usedSlugs = new Set([...otherOwners.map(doc => slugify(rawFolderNameOf(doc.path), '')), ...diskSlugs])
       const baseSlug = slugify(rawFolderNameOf(documentPath), '')
 
-      if (baseSlug !== '' && usedSlugs.has(baseSlug)) {
-        const maxSlugLength = 50
-        let suffix = 2
-        let chosen = ''
+      if (baseSlug !== '') {
+        let chosen = baseSlug
 
-        while (true) {
-          const suffixPart = `-${suffix}`
-          const trimmedBase = baseSlug.slice(0, Math.max(1, maxSlugLength - suffixPart.length)).replace(/-+$/, '')
-          chosen = `${trimmedBase}${suffixPart}`
-          if (!usedSlugs.has(slugify(chosen, ''))) {
-            break
+        if (usedSlugs.has(baseSlug)) {
+          const maxSlugLength = 50
+          let suffix = 2
+
+          while (true) {
+            const suffixPart = `-${suffix}`
+            const trimmedBase = baseSlug.slice(0, Math.max(1, maxSlugLength - suffixPart.length)).replace(/-+$/, '')
+            chosen = `${trimmedBase}${suffixPart}`
+            if (!usedSlugs.has(slugify(chosen, ''))) {
+              break
+            }
+            suffix += 1
           }
-          suffix += 1
         }
 
-        setFrontMatterField(documentPath, 'raw_folder', chosen)
+        if (chosen !== fields.raw_folder) {
+          setFrontMatterField(documentPath, 'raw_folder', chosen)
+        }
       }
     }
   }

@@ -271,7 +271,7 @@ export const Markdown = ({
       if (!className?.includes('task-list-item') || task === undefined) {
         return <li className="pl-1 marker:text-muted-foreground" {...props}>{children}</li>
       }
-      if (hideCompleted && task.isTopLevel && task.isDone) {
+      if (hideCompleted && task.isTopLevel && task.isDone && !task.hasOpenSubtasks) {
         return null
       }
       const parts = Children.toArray(children)
@@ -288,7 +288,7 @@ export const Markdown = ({
         <li
           id={isStop && anchor !== undefined ? stepAnchor(anchor, task.stepNumber) : undefined}
           data-next-up={isNextUp ? 'true' : undefined}
-          data-stop={!isStop ? undefined : isNextUp ? 'here' : task.isDone ? 'done' : 'ahead'}
+          data-stop={!isStop ? undefined : isNextUp ? 'here' : task.isDone && !task.hasOpenSubtasks ? 'done' : 'ahead'}
           className={cn(isStop && 'trail-stop')}
           {...props}
         >

@@ -1,9 +1,17 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 
 import { recordChanges, rewriteChanges } from './changes.mjs'
-import { NOTHING_TO_RECORD, listDocuments, readDocument, splitFrontMatter, toTitleCase } from './documents.mjs'
+import {
+  NOTHING_TO_RECORD,
+  createFenceTracker,
+  invalidateDocumentCache,
+  listDocuments,
+  readDocument,
+  splitFrontMatter,
+  toTitleCase,
+  writeFileAtomic,
+} from './documents.mjs'
 
-const CODE_FENCE_PATTERN = /^\s*(```|~~~)/
 const SECTION_LINE_PATTERN = /^##(?!#)\s*(.*)$/
 const TITLE_LINE_PATTERN = /^#\s+(.*)$/
 const HEADING_PATTERN = /^#{1,6}\s/
@@ -33,17 +41,15 @@ const hasCapitalOfItsOwn = (line, prose, position) =>
   !isHeading(line) && !ENDS_A_CLAUSE_PATTERN.test(textBefore(prose, position))
 
 const mapProse = (body, sectionsWithNames, changeLine) => {
-  let isInCodeFence = false
+  const fences = createFenceTracker()
   let isAmongNames = false
 
   return body
     .split('\n')
     .map((line, index) => {
-      if (CODE_FENCE_PATTERN.test(line)) {
-        isInCodeFence = !isInCodeFence
-        return line
-      }
-      if (isInCodeFence) {
+      const { isFenceLine, isInFence } = fences.step(line)
+
+      if (isFenceLine || isInFence) {
         return line
       }
 
@@ -211,11 +217,18 @@ export const replaceName = (layouts, name, replacement) => {
       return newLine
     })
 
-    if (newBody !== body) {
-      writeFileSync(path, newFrontMatter + newBody)
+    const isDocumentChanged = newBody !== body || newFrontMatter !== frontMatter
+
+    if (isDocumentChanged) {
+      writeFileAtomic(path, newFrontMatter + newBody)
+      invalidateDocumentCache(path)
     }
-    rewriteChanges(document, text => replaceInLine(text, change).text)
-    recordChanges(readDocument(kind, project, id))
+
+    const isChangesRewritten = rewriteChanges(document, text => replaceInLine(text, change).text)
+
+    if (isDocumentChanged || isChangesRewritten) {
+      recordChanges(readDocument(kind, project, id))
+    }
   }
 
   return {

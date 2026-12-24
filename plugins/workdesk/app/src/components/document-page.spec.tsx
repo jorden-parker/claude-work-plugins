@@ -607,3 +607,216 @@ test('header includes 1-click Copy #ref and resume command buttons, and details 
 
   expect(screen.getByText('$0.42 (81% cache) · opus $0.28, sonnet $0.14')).toBeInTheDocument()
 })
+
+test('rapid sequential checkbox ticks with revision serialize and send the fresh revision from each previous save', async () => {
+  const initial = { ...plan('- [ ] First task\n- [ ] Second task', 0), revision: 'rev-1' }
+  const savedAfterFirst = { ...plan('- [x] First task\n- [ ] Second task', 1), revision: 'rev-2' }
+  const savedAfterSecond = { ...plan('- [x] First task\n- [x] Second task', 2), revision: 'rev-3' }
+
+  let resolveFirst!: (value: Response) => void
+  let resolveSecond!: (value: Response) => void
+  const firstResponse = new Promise<Response>(resolve => {
+    resolveFirst = resolve
+  })
+  const secondResponse = new Promise<Response>(resolve => {
+    resolveSecond = resolve
+  })
+
+  const putBodies: Array<{ address: string; body: unknown }> = []
+  const fetchMock = vi.fn((address: string, options?: RequestInit) => {
+    putBodies.push({
+      address,
+      body: typeof options?.body === 'string' ? JSON.parse(options.body) : undefined,
+    })
+    return putBodies.length === 1 ? firstResponse : secondResponse
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<DocumentPage initialDocument={initial} />)
+
+  await userEvent.click(screen.getByRole('checkbox', { name: 'First task' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Second task' }))
+
+  // Optimistic UI updates both immediately, while Request 2 waits for Request 1
+  expect(screen.getByRole('checkbox', { name: 'First task' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Second task' })).toBeChecked()
+  expect(putBodies).toEqual([
+    {
+      address: '/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/sections/1/tasks/0',
+      body: { isDone: true, revision: 'rev-1' },
+    },
+  ])
+
+  await act(async () => {
+    resolveFirst(new Response(JSON.stringify(savedAfterFirst), { status: 200 }))
+    await Promise.resolve()
+  })
+
+  await waitFor(() => expect(putBodies).toHaveLength(2))
+  expect(putBodies[1]).toEqual({
+    address: '/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/sections/1/tasks/1',
+    body: { isDone: true, revision: 'rev-2' },
+  })
+
+  await act(async () => {
+    resolveSecond(new Response(JSON.stringify(savedAfterSecond), { status: 200 }))
+    await Promise.resolve()
+  })
+
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(await within(screen.getByRole('region', { name: 'Steps' })).findByText('All done')).toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: 'First task' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Second task' })).toBeChecked()
+})
+
+test('a 409 conflict on the first queued tick aborts subsequent queued ticks and reverts all optimistic changes', async () => {
+  const initial = { ...plan('- [ ] First task\n- [ ] Second task', 0), revision: 'rev-1' }
+  let resolveFirst!: (value: Response) => void
+  const firstResponse = new Promise<Response>(resolve => {
+    resolveFirst = resolve
+  })
+  const fetchMock = vi.fn().mockReturnValueOnce(firstResponse)
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<DocumentPage initialDocument={initial} />)
+
+  await userEvent.click(screen.getByRole('checkbox', { name: 'First task' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Second task' }))
+
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    resolveFirst(
+      new Response(JSON.stringify({ error: 'The file changed on disk.' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    await Promise.resolve()
+  })
+
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('Document changed since you opened it')
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('checkbox', { name: 'First task' })).not.toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Second task' })).not.toBeChecked()
+})
+
+test('focus mode surfaces unchecked subtasks even when the parent step is ticked, and ticks subtasks before the parent', async () => {
+  const tickedParentBody = [
+    '- [x] 1. Add the middleware',
+    '  - [ ] Wire route guard',
+    '- [ ] 2. Remove the old check',
+  ].join('\n')
+  const tickedParentDoc: DocumentData = {
+    ...plan(tickedParentBody, 1),
+    sections: plan(tickedParentBody, 1).sections.map(section =>
+      section.name === 'Steps' ? { ...section, progress: { done: 1, total: 3 } } : section,
+    ),
+  }
+  const afterSubtaskDoc: DocumentData = {
+    ...tickedParentDoc,
+    sections: tickedParentDoc.sections.map(section =>
+      section.name === 'Steps'
+        ? { ...section, body: tickedParentBody.replace('  - [ ] Wire route guard', '  - [x] Wire route guard'), progress: { done: 2, total: 3 } }
+        : section,
+    ),
+  }
+
+  const untickedParentBody = [
+    '- [ ] 1. Add the middleware',
+    '  - [ ] Wire route guard',
+  ].join('\n')
+  const untickedParentInitial: DocumentData = {
+    ...plan(untickedParentBody, 0),
+    sections: plan(untickedParentBody, 0).sections.map(section =>
+      section.name === 'Steps' ? { ...section, progress: { done: 0, total: 2 } } : section,
+    ),
+  }
+  const untickedParentAfterSubtask: DocumentData = {
+    ...untickedParentInitial,
+    sections: untickedParentInitial.sections.map(section =>
+      section.name === 'Steps'
+        ? { ...section, body: untickedParentBody.replace('  - [ ] Wire route guard', '  - [x] Wire route guard'), progress: { done: 1, total: 2 } }
+        : section,
+    ),
+  }
+  const untickedParentAllDone: DocumentData = {
+    ...untickedParentAfterSubtask,
+    sections: untickedParentAfterSubtask.sections.map(section =>
+      section.name === 'Steps'
+        ? { ...section, body: untickedParentAfterSubtask.sections[1].body.replace('- [ ] 1.', '- [x] 1.'), progress: { done: 2, total: 2 } }
+        : section,
+    ),
+  }
+
+  const putPaths: string[] = []
+  const fetchMock = vi.fn(async (address: string) => {
+    putPaths.push(address)
+    const responseDoc =
+      putPaths.length === 1
+        ? afterSubtaskDoc
+        : putPaths.length === 2
+          ? untickedParentAfterSubtask
+          : untickedParentAllDone
+    return new Response(JSON.stringify(responseDoc), { status: 200 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const { unmount } = render(<DocumentPage initialDocument={tickedParentDoc} />)
+
+  const getFocusRegion = () => screen.getByRole('region', { name: 'Focus mode' })
+
+  await userEvent.click(screen.getByRole('button', { name: 'Focus' }))
+  expect(within(getFocusRegion()).queryByText('All done')).toBeNull()
+  expect(within(getFocusRegion()).getByText('Step 1 of 2')).toBeInTheDocument()
+  expect(within(getFocusRegion()).getByText('Remaining subtask')).toBeInTheDocument()
+  expect(within(getFocusRegion()).getAllByText('Wire route guard').length).toBeGreaterThan(0)
+
+  await userEvent.click(within(getFocusRegion()).getByRole('button', { name: 'Mark subtask done' }))
+  expect(putPaths[0]).toBe('/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/sections/1/tasks/1')
+  await waitFor(() => expect(within(getFocusRegion()).getByText('Step 2 of 2')).toBeInTheDocument())
+  expect(within(getFocusRegion()).getByRole('button', { name: 'Mark done' })).toBeInTheDocument()
+
+  unmount()
+
+  render(<DocumentPage initialDocument={untickedParentInitial} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Focus' }))
+
+  await userEvent.click(within(getFocusRegion()).getByRole('button', { name: 'Mark subtask done' }))
+  expect(putPaths[1]).toBe('/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/sections/1/tasks/1')
+  await waitFor(() => expect(within(getFocusRegion()).getByRole('button', { name: 'Mark done' })).toBeInTheDocument())
+
+  await userEvent.click(within(getFocusRegion()).getByRole('button', { name: 'Mark done' }))
+  expect(putPaths[2]).toBe('/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/sections/1/tasks/0')
+  await waitFor(() => expect(within(getFocusRegion()).getByText('All done')).toBeInTheDocument())
+})
+
+test('focus mode never shows All done when unticked tasks remain even if nextStep cannot be resolved', async () => {
+  const blockedBody = '- [ ] 1. Blocked step'
+  const blockedDoc: DocumentData = {
+    ...plan(blockedBody, 0),
+    sections: plan(blockedBody, 0).sections.map(section =>
+      section.name === 'Steps'
+        ? { ...section, progress: { done: 0, total: 1 }, stepDependencies: { 1: [1] } }
+        : section,
+    ),
+  }
+
+  // Start Focus Mode on an unblocked doc, then re-render with a doc that still has done < total
+  const unblockedDoc: DocumentData = {
+    ...plan('- [ ] 1. Open step', 0),
+    sections: plan('- [ ] 1. Open step', 0).sections.map(section =>
+      section.name === 'Steps' ? { ...section, progress: { done: 0, total: 1 } } : section,
+    ),
+  }
+
+  const { rerender } = render(<DocumentPage initialDocument={unblockedDoc} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Focus' }))
+  expect(screen.getByRole('region', { name: 'Focus mode' })).toHaveTextContent('Open step')
+
+  rerender(<DocumentPage initialDocument={blockedDoc} />)
+  const focusRegion = screen.getByRole('region', { name: 'Focus mode' })
+  expect(within(focusRegion).queryByText('All done')).toBeNull()
+  expect(within(focusRegion).getByText('Tasks remaining')).toBeInTheDocument()
+})

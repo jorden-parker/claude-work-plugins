@@ -4,6 +4,7 @@ import { recordChanges } from './changes.mjs'
 import {
   NOTHING_TO_RECORD,
   allKinds,
+  createFenceTracker,
   documentProgress,
   findReferencedDocument,
   isActive,
@@ -19,14 +20,14 @@ import { summarizeSpend } from './spend.mjs'
 const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
 const TASK_PATTERN = /^\[([ xX])\]\s+(.*)$/
 const TOP_LEVEL_CHECKLIST_PATTERN = /^[-*+]\s+\[([ xX])\]\s+(.*)$/
-const CODE_FENCE_PATTERN = /^(```|~~~)/
+const INDENTED_CHECKLIST_PATTERN = /^\s+(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+(.*)$/
 const INLINE_BACKTICKS_PATTERN = /(`+)[^\n]*?\1/g
 const REFERENCE_PATTERN = /(?<![\w/])#([a-z][a-z0-9-]*):([a-z0-9-]+)/g
 const MINUTES_IN_HOUR = 60
 const HOURS_IN_WORKDAY = 8
 const MAX_NON_DAY_MINUTES = MINUTES_IN_HOUR * HOURS_IN_WORKDAY
 const ESTIMATE_PATTERN =
-  /(?:(?:\babout\s+|\baround\s+|~\s*|\(|\bto\s+|[-–—:]\s*)(half an|half a|an?|\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|h|days?)|\b(half an|half a)\s+(hour|day))\b(?:,?\s*(?:and\s+)?(\d+)\s*min(?:ute)?s?\b)?/gi
+  /(?:(?:\babout\s+|\baround\s+|\btakes\s+|~\s*|\(|\bto\s+|[,–—:-]\s*)(half an|half a|an?|\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|h|days?)|\b(half an|half a)\s+(hour|day))\b(?:,?\s*(?:and\s+)?(\d+)\s*min(?:ute)?s?\b)?/gi
 const TRAILING_PAREN_PATTERN = /\s*\(([^()]*)\)\s*$/
 const MAX_NEXT_STEP_LENGTH = 120
 const MAX_SEARCH_RESULTS = 50
@@ -87,17 +88,34 @@ const cleanStepPreview = rawText => {
 
 const topLevelStepsOf = section => {
   const steps = []
+  const fences = createFenceTracker()
 
-  for (const line of section.contentLines) {
-    const match = TOP_LEVEL_CHECKLIST_PATTERN.exec(line)
+  for (const rawLine of section.body.split('\n')) {
+    const line = rawLine.trimEnd()
+    const { isFenceLine, isInFence } = fences.step(line)
 
-    if (match !== null) {
-      steps.push({ number: steps.length + 1, isDone: match[1] !== ' ', text: match[2].trim() })
+    if (isFenceLine || isInFence) {
+      continue
+    }
+
+    const topMatch = TOP_LEVEL_CHECKLIST_PATTERN.exec(line)
+
+    if (topMatch !== null) {
+      steps.push({ number: steps.length + 1, isDone: topMatch[1] !== ' ', text: topMatch[2].trim(), subtasks: [] })
+      continue
+    }
+
+    const subMatch = INDENTED_CHECKLIST_PATTERN.exec(line)
+
+    if (subMatch !== null && steps.length > 0) {
+      steps.at(-1).subtasks.push({ isDone: subMatch[1] !== ' ', text: subMatch[2].trim() })
     }
   }
 
   return steps
 }
+
+const isStepComplete = step => step.isDone && step.subtasks.every(subtask => subtask.isDone)
 
 const describeChecklistMeta = (document, kinds) => {
   const checklistNames = new Set(
@@ -112,7 +130,7 @@ const describeChecklistMeta = (document, kinds) => {
   }
 
   let nextStep
-  const untickedSteps = []
+  const remainingItems = []
 
   for (const section of checklistSections) {
     const steps = topLevelStepsOf(section)
@@ -121,27 +139,43 @@ const describeChecklistMeta = (document, kinds) => {
     if (nextStep === undefined) {
       const candidate = steps.find(
         step =>
-          !step.isDone &&
-          (dependencies[step.number] ?? []).every(needed => steps[needed - 1]?.isDone === true),
+          !isStepComplete(step) &&
+          (dependencies[step.number] ?? []).every(needed => {
+            const dependency = steps[needed - 1]
+            return dependency !== undefined && isStepComplete(dependency)
+          }),
       )
 
       if (candidate !== undefined) {
-        nextStep = { number: candidate.number, text: cleanStepPreview(candidate.text) }
+        const previewText = candidate.isDone
+          ? candidate.subtasks.find(subtask => !subtask.isDone)?.text ?? candidate.text
+          : candidate.text
+
+        nextStep = { number: candidate.number, text: cleanStepPreview(previewText) }
       }
     }
 
     for (const step of steps) {
       if (!step.isDone) {
-        untickedSteps.push(step)
+        const stepEstimate = estimateStepMinutes(step.text)
+        const openSubtasks = step.subtasks.filter(subtask => !subtask.isDone)
+
+        if (stepEstimate === undefined && openSubtasks.length > 0) {
+          remainingItems.push(...openSubtasks)
+        } else {
+          remainingItems.push(step)
+        }
+      } else {
+        remainingItems.push(...step.subtasks.filter(subtask => !subtask.isDone))
       }
     }
   }
 
-  const estimates = untickedSteps.map(step => estimateStepMinutes(step.text))
+  const estimates = remainingItems.map(item => estimateStepMinutes(item.text))
   const known = estimates.filter(minutes => minutes !== undefined)
   const totalMinutes = known.length === 0 ? 0 : Math.round(known.reduce((sum, minutes) => sum + minutes, 0))
   const minutesLeft = totalMinutes > 0 ? totalMinutes : undefined
-  const hasUnestimatedSteps = minutesLeft !== undefined && known.length < untickedSteps.length ? true : undefined
+  const hasUnestimatedSteps = minutesLeft !== undefined && known.length < remainingItems.length ? true : undefined
 
   return {
     ...(nextStep === undefined ? {} : { nextStep }),
@@ -274,16 +308,14 @@ const copyTextOf = (section, sectionLayout) =>
 export const pageAddressOf = (kind, project, id) => `/doc?${new URLSearchParams({ kind, project, id })}`
 
 const stripCodeAndBackticks = body => {
-  let isInCodeFence = false
+  const fences = createFenceTracker()
 
   return body
     .split('\n')
     .filter(line => {
-      if (CODE_FENCE_PATTERN.test(line)) {
-        isInCodeFence = !isInCodeFence
-        return false
-      }
-      return !isInCodeFence
+      const { isFenceLine, isInFence } = fences.step(line)
+
+      return !isFenceLine && !isInFence
     })
     .map(line => line.replace(INLINE_BACKTICKS_PATTERN, ' '))
     .join('\n')

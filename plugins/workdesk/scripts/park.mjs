@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { recordChanges } from './changes.mjs'
@@ -10,12 +10,15 @@ import {
   readDocument,
   tasksOf,
   workdeskRootDir,
+  writeFileAtomic,
 } from './documents.mjs'
 
 const PARKING_LOT_FOLDER = 'Parking Lot'
 const PARKING_LOT_PROJECT = 'Workdesk'
 const PARKING_LOT_ID = 'parking-lot'
 const PARKING_LOT_SECTION = 'Items'
+const MAX_PARK_TEXT_LENGTH = 500
+const SAFE_PROJECT_PATTERN = /^[A-Za-z0-9._ -]{1,100}$/
 
 const PARKING_LOT_LAYOUT = {
   kind: 'parking-lot',
@@ -48,8 +51,7 @@ const ensureLayoutFile = kindDir => {
   const layoutPath = join(kindDir, 'layout.json')
 
   if (!existsSync(layoutPath)) {
-    mkdirSync(kindDir, { recursive: true })
-    writeFileSync(layoutPath, `${JSON.stringify(PARKING_LOT_LAYOUT, null, 2)}\n`)
+    writeFileAtomic(layoutPath, `${JSON.stringify(PARKING_LOT_LAYOUT, null, 2)}\n`)
   }
 }
 
@@ -118,15 +120,24 @@ const appendToExistingDocument = (fileText, itemLine) => {
 }
 
 export const parkThought = (text, { project } = {}) => {
-  const cleanText = String(text ?? '')
-    .replace(/\s+/g, ' ')
-    .trim()
+  const cleanText = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''
 
-  if (cleanText === '') {
-    throw new Error('Cannot park an empty thought.')
+  if (cleanText === '' || cleanText.length > MAX_PARK_TEXT_LENGTH) {
+    throw new Error(`Thought must be 1 to ${MAX_PARK_TEXT_LENGTH} characters.`)
   }
 
-  const cleanProject = typeof project === 'string' ? project.replace(/\s+/g, ' ').trim() : ''
+  let cleanProject = ''
+
+  if (project !== undefined && project !== null && project !== '') {
+    if (typeof project !== 'string') {
+      throw new Error('Invalid project name.')
+    }
+    cleanProject = project.replace(/\s+/g, ' ').trim()
+    if (!SAFE_PROJECT_PATTERN.test(cleanProject) || cleanProject === '.' || cleanProject === '..') {
+      throw new Error('Invalid project name.')
+    }
+  }
+
   const now = new Date()
   const item = `${formatTimestamp(now)} ${cleanText}${cleanProject === '' ? '' : ` (${cleanProject})`}`
   const itemLine = `- [ ] ${item}`
@@ -144,9 +155,9 @@ export const parkThought = (text, { project } = {}) => {
     }
 
     const updatedText = appendToExistingDocument(readFileSync(filePath, 'utf8'), itemLine)
-    writeFileSync(filePath, updatedText)
+    writeFileAtomic(filePath, updatedText)
   } else {
-    writeFileSync(filePath, buildNewDocument(now, itemLine))
+    writeFileAtomic(filePath, buildNewDocument(now, itemLine))
   }
 
   invalidateDocumentCache(filePath)

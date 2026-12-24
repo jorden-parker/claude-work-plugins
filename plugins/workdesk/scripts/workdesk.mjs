@@ -44,7 +44,7 @@ import {
 } from './documents.mjs'
 import { describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs'
 import { moveChanges, recordChanges } from './changes.mjs'
-import { collectDay, digestDays } from './collectors.mjs'
+import { collectDay, digestDays, isValidCalendarDay } from './collectors.mjs'
 import {
   describeRawFolders,
   findRawFolderOwner,
@@ -665,9 +665,14 @@ const park = (...parkArguments) => {
     : projectOption !== undefined
       ? projectOption.trim() || undefined
       : resolveProjectName()
-  const parked = parkThought(text, { project })
 
-  process.stdout.write(`Parked: ${parked.item}\nFile: ${parked.path}\n`)
+  try {
+    const parked = parkThought(text, { project })
+
+    process.stdout.write(`Parked: ${parked.item}\nFile: ${parked.path}\n`)
+  } catch (error) {
+    exitWith(2, `${error.message}\n`)
+  }
 }
 
 const collectDayCommand = (...collectArguments) => {
@@ -677,7 +682,7 @@ const collectDayCommand = (...collectArguments) => {
 
   const [day] = collectArguments
 
-  if (day !== undefined && !DAY_PATTERN.test(day)) {
+  if (day !== undefined && !isValidCalendarDay(day)) {
     exitWith(2, COLLECT_DAY_USAGE)
   }
 
@@ -692,8 +697,8 @@ const digestDaysCommand = (...digestArguments) => {
 
   if (
     positionals.length > 0 ||
-    (since !== undefined && !DAY_PATTERN.test(since)) ||
-    (until !== undefined && !DAY_PATTERN.test(until))
+    (since !== undefined && !isValidCalendarDay(since)) ||
+    (until !== undefined && !isValidCalendarDay(until))
   ) {
     exitWith(2, DIGEST_DAYS_USAGE)
   }
@@ -852,6 +857,19 @@ const findChange = segments => {
       document: [kind, project, id],
       field: 'isDone',
       whenMissing: 'There is no box to tick at this address.',
+      validate: before => {
+        if (!WHOLE_NUMBER_PATTERN.test(sectionNumber)) {
+          return undefined
+        }
+        const targetSection = before.sections[Number(sectionNumber)]
+
+        if (targetSection === undefined) {
+          return undefined
+        }
+        const sectionLayout = allKinds()[before.kind]?.sections?.find(section => section.name === targetSection.name)
+
+        return sectionLayout?.isChecklist === true ? undefined : `Section "## ${targetSection.name}" is not a checklist.`
+      },
       apply: isDone =>
         WHOLE_NUMBER_PATTERN.test(sectionNumber) && WHOLE_NUMBER_PATTERN.test(taskNumber)
           ? setTaskDone(kind, project, id, {
@@ -901,7 +919,7 @@ const parseChange = (text, field) => {
   }
 }
 
-const routeChange = async (request, { document, field, whenMissing, apply }) => {
+const routeChange = async (request, { document, field, whenMissing, validate, apply }) => {
   if (request.headers.origin !== `http://${request.headers.host}`) {
     return asJson(403, { error: 'A document can be changed only from the Workdesk page.' })
   }
@@ -936,6 +954,11 @@ const routeChange = async (request, { document, field, whenMissing, apply }) => 
   }
 
   if (before !== undefined) {
+    const validationError = validate?.(before)
+
+    if (validationError !== undefined) {
+      return asJson(400, { error: validationError })
+    }
     recordChanges(before)
   }
 
@@ -982,10 +1005,12 @@ const routePark = async request => {
   let project
 
   if (parsed.project !== undefined && parsed.project !== null && parsed.project !== '') {
-    if (typeof parsed.project !== 'string' || !SAFE_PROJECT_PATTERN.test(parsed.project.trim())) {
+    const trimmedProject = typeof parsed.project === 'string' ? parsed.project.replace(/\s+/g, ' ').trim() : ''
+
+    if (!SAFE_PROJECT_PATTERN.test(trimmedProject) || trimmedProject === '.' || trimmedProject === '..') {
       return asJson(400, { error: 'Invalid project name.' })
     }
-    project = parsed.project.trim()
+    project = trimmedProject
   }
 
   const parked = parkThought(text, { project })
@@ -1301,7 +1326,9 @@ const updateLoco = (marketplace, expectedVersion) => {
   const pluginName = `${APP_NAME}@${marketplace}`
   const recordsFile = locoRecordsFileOf()
 
-  spawnSync('loco', ['marketplace', 'add', 'jorden-parker/claude-work-plugins'], { stdio: 'ignore' })
+  if (marketplace === 'claude-work-plugins') {
+    spawnSync('loco', ['marketplace', 'add', 'jorden-parker/claude-work-plugins'], { stdio: 'ignore' })
+  }
 
   const ranCommands = [
     ['marketplace', 'update', marketplace],
@@ -1309,7 +1336,7 @@ const updateLoco = (marketplace, expectedVersion) => {
     ['plugin', 'update', pluginName],
   ]
   const allSucceeded = ranCommands.every(
-    commandArguments => spawnSync('loco', commandArguments, { stdio: 'inherit' }).status === 0,
+    commandArguments => spawnSync('loco', commandArguments, { stdio: ['ignore', 'inherit', 'inherit'] }).status === 0,
   )
   const locoVersion = locoVersionHeld(recordsFile, pluginName, expectedVersion)
 

@@ -17,7 +17,19 @@ import { listParked } from './park.mjs'
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const LEADING_DAY_PATTERN = /^(\d{4}-\d{2}-\d{2})\b/
 const SUBHEADING_PATTERN = /^###\s+(.+)$/
-const BULLET_LINE_PATTERN = /^[-*+]\s+(.+)$/
+const TOP_LEVEL_ITEM_PATTERN = /^(?:[-*+]|\d+[.)])\s+(.+)$/
+const INDENTED_LINE_PATTERN = /^\s+\S/
+
+export const isValidCalendarDay = day => {
+  if (typeof day !== 'string' || !DAY_PATTERN.test(day)) {
+    return false
+  }
+
+  const [year, month, date] = day.split('-').map(Number)
+  const utc = new Date(Date.UTC(year, month - 1, date))
+
+  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === date
+}
 const EXCLUDED_DAY_DOC_KINDS = new Set(['day', 'goals', 'progress'])
 const MAX_TICKED_ITEMS = 10
 const MAX_ITEM_CHARS = 120
@@ -302,17 +314,18 @@ const summarizeObservedDocument = ({ doc, entries }, kinds) => {
 export const collectDay = dayInput => {
   const day = dayInput ?? todayLocalDate()
 
-  if (!DAY_PATTERN.test(day)) {
-    throw new Error(`collect-day takes a day formatted YYYY-MM-DD, got: ${day}`)
+  if (!isValidCalendarDay(day)) {
+    throw new Error(`collect-day takes a valid day formatted YYYY-MM-DD, got: ${day}`)
   }
 
   const kinds = allKinds()
   const allDocs = listDocuments()
   const goalsDoc = allDocs.find(doc => doc.kind === 'goals' && isActive(doc))
   const goalHeadings = extractGoalHeadings(goalsDoc)
-  const existingDayDoc = allDocs.find(
-    doc => doc.kind === 'day' && isActive(doc) && (doc.title.startsWith(day) || doc.id.startsWith(`${day}-`)),
-  )
+  const activeDayDocs = allDocs.filter(doc => doc.kind === 'day' && isActive(doc))
+  const existingDayDoc =
+    activeDayDocs.find(doc => doc.title.startsWith(day)) ??
+    activeDayDocs.find(doc => !LEADING_DAY_PATTERN.test(doc.title) && doc.id.startsWith(`${day}-`))
   const dayDocs = allDocs.filter(
     doc => doc.id.startsWith(`${day}-`) && !EXCLUDED_DAY_DOC_KINDS.has(doc.kind),
   )
@@ -424,6 +437,17 @@ export const collectDay = dayInput => {
 const dayOfRecord = document =>
   LEADING_DAY_PATTERN.exec(document.title)?.[1] ?? LEADING_DAY_PATTERN.exec(document.id)?.[1]
 
+const appendListLine = (items, rawLine) => {
+  const line = rawLine.trimEnd()
+  const match = TOP_LEVEL_ITEM_PATTERN.exec(line)
+
+  if (match !== null) {
+    items.push({ text: match[1].trim(), subLines: [] })
+  } else if (INDENTED_LINE_PATTERN.test(line) && items.length > 0) {
+    items.at(-1).subLines.push(line)
+  }
+}
+
 const parseWorkByGoal = body => {
   const groups = new Map()
 
@@ -445,10 +469,8 @@ const parseWorkByGoal = body => {
       continue
     }
 
-    const bulletMatch = BULLET_LINE_PATTERN.exec(line.trim())
-
-    if (currentGoal !== undefined && bulletMatch !== null) {
-      groups.get(currentGoal).push(bulletMatch[1].trim())
+    if (currentGoal !== undefined) {
+      appendListLine(groups.get(currentGoal), line)
     }
   }
 
@@ -460,14 +482,16 @@ const parseBullets = body => {
     return []
   }
 
-  return body
-    .split('\n')
-    .flatMap(line => {
-      const match = BULLET_LINE_PATTERN.exec(line.trim())
+  const items = []
 
-      return match === null ? [] : [match[1].trim()]
-    })
+  for (const rawLine of body.split('\n')) {
+    appendListLine(items, rawLine)
+  }
+
+  return items
 }
+
+const formatDigestItem = (day, { text, subLines }) => [`- ${day}: ${text}`, ...subLines].join('\n')
 
 const parseUtcDate = day => {
   const [year, month, date] = day.split('-').map(Number)
@@ -504,11 +528,11 @@ const findWeekdayGaps = (rangeStart, rangeEnd, recordedDays) => {
 }
 
 export const digestDays = ({ since, until } = {}) => {
-  if (since !== undefined && !DAY_PATTERN.test(since)) {
-    throw new Error(`--since must be formatted YYYY-MM-DD, got: ${since}`)
+  if (since !== undefined && !isValidCalendarDay(since)) {
+    throw new Error(`--since must be a valid date formatted YYYY-MM-DD, got: ${since}`)
   }
-  if (until !== undefined && !DAY_PATTERN.test(until)) {
-    throw new Error(`--until must be formatted YYYY-MM-DD, got: ${until}`)
+  if (until !== undefined && !isValidCalendarDay(until)) {
+    throw new Error(`--until must be a valid date formatted YYYY-MM-DD, got: ${until}`)
   }
 
   const allDocs = listDocuments()
@@ -517,7 +541,13 @@ export const digestDays = ({ since, until } = {}) => {
   const dayRecords = allDocs
     .filter(doc => doc.kind === 'day' && isActive(doc))
     .map(doc => ({ doc, day: dayOfRecord(doc) }))
-    .filter(({ day }) => day !== undefined && (since === undefined || day >= since) && (until === undefined || day <= until))
+    .filter(
+      ({ day }) =>
+        day !== undefined &&
+        isValidCalendarDay(day) &&
+        (since === undefined || day >= since) &&
+        (until === undefined || day <= until),
+    )
     .sort((one, other) => one.day.localeCompare(other.day))
 
   const byGoal = new Map(goalOrder.map(goal => [goal, []]))
@@ -530,19 +560,19 @@ export const digestDays = ({ since, until } = {}) => {
     const workSection = doc.sections.find(section => section.name === 'Work by goal')
     const goalGroups = parseWorkByGoal(workSection?.body)
 
-    for (const [goal, bullets] of goalGroups.entries()) {
+    for (const [goal, items] of goalGroups.entries()) {
       if (!byGoal.has(goal)) {
         byGoal.set(goal, [])
       }
-      for (const bullet of bullets) {
-        byGoal.get(goal).push(`- ${day}: ${bullet}`)
+      for (const item of items) {
+        byGoal.get(goal).push(formatDigestItem(day, item))
       }
     }
 
     const otherSection = doc.sections.find(section => section.name === 'Other work')
 
-    for (const bullet of parseBullets(otherSection?.body)) {
-      otherWork.push(`- ${day}: ${bullet}`)
+    for (const item of parseBullets(otherSection?.body)) {
+      otherWork.push(formatDigestItem(day, item))
     }
   }
 

@@ -211,10 +211,10 @@ test('clicking a link inside a checklist item does not toggle the checkbox', asy
   expect(onTick).toHaveBeenCalledWith(0, true)
 })
 
-test('highlightNextStep marks only the first unticked top-level task', () => {
-  const { container } = render(
+test('highlightNextStep marks the first incomplete top-level step, including one with open subtasks', () => {
+  const { container, rerender } = render(
     <Markdown
-      text={'- [x] Done\n  - [ ] Nested under done\n- [ ] Next top\n- [ ] Later top'}
+      text={'- [x] Done\n  - [x] Nested done\n- [ ] Next top\n- [ ] Later top'}
       highlightNextStep
     />,
   )
@@ -222,6 +222,18 @@ test('highlightNextStep marks only the first unticked top-level task', () => {
   const highlighted = container.querySelectorAll('[data-next-up="true"]')
   expect(highlighted).toHaveLength(1)
   expect(highlighted[0]).toHaveTextContent('Next top')
+
+  rerender(
+    <Markdown
+      text={'- [x] Done\n  - [ ] Nested under done\n- [ ] Next top\n- [ ] Later top'}
+      highlightNextStep
+    />,
+  )
+
+  const highlightedWithOpenSubtask = container.querySelectorAll('[data-next-up="true"]')
+  expect(highlightedWithOpenSubtask).toHaveLength(1)
+  expect(highlightedWithOpenSubtask[0]).toHaveTextContent('Done')
+  expect(highlightedWithOpenSubtask[0]).toHaveTextContent('Nested under done')
 })
 
 test('the next step to do is the first one whose needed steps are all ticked', () => {
@@ -264,6 +276,19 @@ test('hideCompleted hides checked top-level tasks while keeping exact original t
     [1, true],
     [4, true],
   ])
+})
+
+test('hideCompleted keeps a ticked top-level task visible while it still has open subtasks', () => {
+  render(
+    <Markdown
+      text={'- [x] Done with open child\n  - [ ] Still open\n- [x] Fully done'}
+      hideCompleted
+    />,
+  )
+
+  expect(screen.getByText('Done with open child')).toBeInTheDocument()
+  expect(screen.getByText('Still open')).toBeInTheDocument()
+  expect(screen.queryByText('Fully done')).toBeNull()
 })
 
 test('fenced code blocks render a copy button that copies the code text', async () => {

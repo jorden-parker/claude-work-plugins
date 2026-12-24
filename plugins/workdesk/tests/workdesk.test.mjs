@@ -1720,7 +1720,10 @@ test('the index page is the web app, and its data lists every document from ever
   assert.match(page.headers.get('content-type'), /^text\/html/)
   assert.ok(page.body.includes(WEB_APP_MARK))
   assert.equal(status, 200)
-  assert.deepEqual(listed.toSorted(), [`plan/acme-api/${planId}`, `ticket/acme-api/${ticketId}`, 'handoff/billing/2020-01-01-090000-old-billing-work'].toSorted())
+  assert.deepEqual(
+    [...listed].sort(),
+    [`plan/acme-api/${planId}`, `ticket/acme-api/${ticketId}`, 'handoff/billing/2020-01-01-090000-old-billing-work'].sort(),
+  )
   assert.equal(listed.at(-1), 'handoff/billing/2020-01-01-090000-old-billing-work', 'newest first')
   assert.equal(index.documents.at(-1).title, 'Old billing work')
   assert.equal(index.documents.at(-1).branch, 'feature/login')
@@ -1862,7 +1865,7 @@ test('ticking is refused from another site, without JSON, or for a box that is n
   assert.equal((await tick(firstTask, true, { body: 'not json' })).status, 400)
   assert.equal((await tick(firstTask, true, { body: JSON.stringify({ isDone: true, padding: 'x'.repeat(2000) }) })).status, 413)
   assert.equal((await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 4), true)).status, 404)
-  assert.equal((await tick(tickUrl(baseUrl, planId, 0, 0), true)).status, 404)
+  assert.equal((await tick(tickUrl(baseUrl, planId, 0, 0), true)).status, 400)
   assert.equal((await tick(tickUrl(baseUrl, planId, 99, 0), true)).status, 404)
   assert.equal((await tick(tickUrl(baseUrl, '2020-01-01-000000-missing', STEPS_SECTION_NUMBER, 0), true)).status, 404)
   assert.equal((await tick(`${baseUrl}/api/doc/plan/acme-api/${planId}/sections/x/tasks/0`, true)).status, 404)
@@ -3873,7 +3876,6 @@ test('update says to restart Claude Code, and also updates and checks loco when 
   const unchecked = runWorkdesk(['update'], { script: installedScript, env: envWithLoco })
   assert.equal(unchecked.status, 0, unchecked.stderr)
   assert.deepEqual(loco.readCalls(), [
-    'marketplace add jorden-parker/claude-work-plugins',
     'marketplace update some-market',
     'plugin install workdesk@some-market',
     'plugin update workdesk@some-market',

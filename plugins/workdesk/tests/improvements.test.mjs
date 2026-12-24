@@ -10,7 +10,17 @@ import { fileURLToPath } from 'node:url'
 import { describeDocument, describeIndex, estimateStepMinutes, searchDocuments } from '../scripts/api.mjs'
 import { readChanges, recordChanges } from '../scripts/changes.mjs'
 import { collectDay, digestDays } from '../scripts/collectors.mjs'
-import { invalidateDocumentCache, isActive, listDocuments, readDocument, revisionOf, setTaskDone } from '../scripts/documents.mjs'
+import {
+  invalidateDocumentCache,
+  isActive,
+  listDocuments,
+  readDocument,
+  refileDocuments,
+  revisionOf,
+  setArchived,
+  setTaskDone,
+  tasksOf,
+} from '../scripts/documents.mjs'
 import { rawFolderNameOf } from '../scripts/kept-files.mjs'
 import { listParked, parkThought, parkingLotPath } from '../scripts/park.mjs'
 import { summarizeSpend } from '../scripts/spend.mjs'
@@ -1262,4 +1272,369 @@ test('scripts remain Node 18 compatible without Node 20+ array copy methods', ()
     assert.doesNotMatch(source, /\.toSpliced\(/, `${fileName} must not use .toSpliced()`)
     assert.doesNotMatch(source, /\.findLast\(/, `${fileName} must not use .findLast()`)
   }
+})
+
+test('indented and nested code fences with checklist examples are skipped by tasksOf, setTaskDone, and describeIndex', () => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const id = '2026-12-24-130000-nested-fence-plan'
+  const steps = [
+    '- [x] 1. Document fence examples, takes 20 min',
+    '  - [ ] Write markdown parser note, 15 mins',
+    '  ````markdown',
+    '  ```',
+    '  - [ ] Fake task inside nested backtick fence (~30 min)',
+    '  ```',
+    '  ~~~',
+    '  - [ ] Fake task inside tilde fence (~45 min)',
+    '  ~~~',
+    '  ````',
+    '- [ ] 2. Real second step (about 10 minutes)',
+    '  - Done when: real second step passes.',
+  ].join('\n')
+  const filePath = writeDocFile('Plans', 'acme-api', id, makePlanDoc({ title: 'Nested Fence Plan', steps }))
+
+  const doc = readDocument('plan', 'acme-api', id)
+  const stepsSection = doc.sections.find(section => section.name === 'Steps')
+  assert.deepEqual(
+    tasksOf(stepsSection.body),
+    [
+      { text: '1. Document fence examples, takes 20 min', isDone: true },
+      { text: 'Write markdown parser note, 15 mins', isDone: false },
+      { text: '2. Real second step (about 10 minutes)', isDone: false },
+    ],
+  )
+
+  assert.equal(estimateStepMinutes('Document fence examples, takes 20 min'), 20)
+  assert.equal(estimateStepMinutes('Write markdown parser note, 15 mins'), 15)
+
+  const indexBefore = describeIndex()
+  const entryBefore = indexBefore.documents.find(item => item.id === id)
+  assert.deepEqual(entryBefore.nextStep, { number: 1, text: 'Write markdown parser note, 15 mins' })
+  assert.equal(entryBefore.minutesLeft, 25)
+
+  // Task index 2 is the real second step (skipping the fenced examples)
+  const updated = setTaskDone('plan', 'acme-api', id, { sectionNumber: 4, taskNumber: 2, isDone: true })
+  assert.ok(updated)
+  const saved = readFileSync(filePath, 'utf8')
+  assert.match(saved, /- \[x\] 2\. Real second step/)
+  assert.match(saved, /- \[ \] Fake task inside nested backtick fence/)
+  assert.match(saved, /- \[ \] Fake task inside tilde fence/)
+})
+
+test('corrupt .changes sidecar is quarantined without throwing and document remains readable', () => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const id = '2026-12-24-131000-corrupt-changes'
+  writeDocFile('Plans', 'acme-api', id, makePlanDoc({ title: 'Corrupt Sidecar Plan' }))
+
+  const changesDir = join(sandbox.storeDir, '.changes', 'plan', 'acme-api')
+  mkdirSync(changesDir, { recursive: true })
+  const logFile = join(changesDir, `${id}.json`)
+  writeFileSync(
+    logFile,
+    JSON.stringify({
+      seen: { title: 'Corrupt Sidecar Plan', isArchived: false, sections: [null] },
+      entries: [],
+    }),
+  )
+
+  const doc = readDocument('plan', 'acme-api', id)
+  assert.ok(doc, 'document stays readable')
+  assert.deepEqual(readChanges(doc), [])
+  assert.equal(existsSync(logFile), false, 'corrupt sidecar was moved out of the way')
+  assert.ok(
+    readdirSync(changesDir).some(name => name.startsWith(`${id}.json.corrupt.`)),
+    'quarantined corrupt file exists',
+  )
+
+  // Recording changes rebuilds a clean sidecar
+  const entries = recordChanges(doc)
+  assert.equal(entries.length, 1)
+  assert.deepEqual(entries[0].changes, ['Saved'])
+  assert.equal(existsSync(logFile), true)
+})
+
+test('archiving an epic and creating a same-title epic isolates raw folders even after restoring both', () => {
+  writeLayout('Epics', EPIC_LAYOUT)
+  const makeEpicBody = title =>
+    [
+      `# ${title}`,
+      '',
+      '## Epic link',
+      '',
+      'None.',
+      '',
+      '## Goal',
+      '',
+      'Consolidate invoice exports.',
+      '',
+      '## Background',
+      '',
+      '- Legacy exporter needs replacement.',
+      '',
+      '## Repositories',
+      '',
+      '- `acme-api`: invoice service.',
+      '',
+      '## Documents',
+      '',
+      'None.',
+      '',
+      '## Notes',
+      '',
+      'None.',
+      '',
+      '## Open questions',
+      '',
+      'None.',
+      '',
+    ].join('\n')
+
+  const save1 = runWorkdesk(['save', '--no-open', LAYOUT_OF('epic')], { input: makeEpicBody('Invoice Export') })
+  assert.equal(save1.status, 0, save1.stderr)
+  const epic1Path = /^Saved epic: (.+)$/m.exec(save1.stdout)?.[1]
+  assert.ok(epic1Path)
+  const epic1Id = epic1Path.split('/').at(-1).replace(/\.md$/, '')
+  const epic1RawDir = join(sandbox.storeDir, 'Raw', rawFolderNameOf(epic1Path))
+  writeFileSync(join(epic1RawDir, 'old-spec.txt'), 'old spec\n')
+
+  // Archive Epic 1
+  const archived = setArchived('epic', 'Workdesk', epic1Id, true)
+  assert.equal(archived.isArchived, true)
+
+  // Create Epic 2 with the exact same title
+  const save2 = runWorkdesk(['save', '--no-open', LAYOUT_OF('epic')], { input: makeEpicBody('Invoice Export') })
+  assert.equal(save2.status, 0, save2.stderr)
+  const epic2Path = /^Saved epic: (.+)$/m.exec(save2.stdout)?.[1]
+  assert.ok(epic2Path)
+  const epic2Id = epic2Path.split('/').at(-1).replace(/\.md$/, '')
+  const epic2Folder = rawFolderNameOf(epic2Path)
+  assert.notEqual(epic2Folder, rawFolderNameOf(epic1Path))
+  const epic2RawDir = join(sandbox.storeDir, 'Raw', epic2Folder)
+  writeFileSync(join(epic2RawDir, 'new-spec.txt'), 'new spec\n')
+
+  // Restore Epic 1 and confirm both keep isolated raw folders and attachments
+  const restored = setArchived('epic', 'Workdesk', epic1Id, false)
+  assert.equal(restored.isArchived, false)
+  assert.equal(rawFolderNameOf(epic1Path), 'invoice-export')
+  assert.equal(rawFolderNameOf(epic2Path), 'invoice-export-2')
+  assert.equal(existsSync(join(epic1RawDir, 'old-spec.txt')), true)
+  assert.equal(existsSync(join(epic1RawDir, 'new-spec.txt')), false)
+  assert.equal(existsSync(join(epic2RawDir, 'new-spec.txt')), true)
+  assert.equal(existsSync(join(epic2RawDir, 'old-spec.txt')), false)
+  assert.notEqual(epic1Id, epic2Id)
+})
+
+test('CRLF file refiling rewrites front matter cleanly', () => {
+  writeLayout('Epics', EPIC_LAYOUT)
+  const epicId = '2026-12-24-132000-crlf-epic'
+  const crlfEpic = [
+    '---',
+    'title: "CRLF Epic"',
+    'project: acme-api',
+    'branch: feat/crlf',
+    'commit: abc1234',
+    'created: 2026-12-24T13:20:00+0000',
+    `cwd: ${sandbox.repoDir}`,
+    '---',
+    '',
+    '# CRLF Epic',
+    '',
+    '## Epic link',
+    '',
+    'None.',
+    '',
+    '## Goal',
+    '',
+    'Verify CRLF refiling.',
+    '',
+    '## Background',
+    '',
+    '- Saved from repository.',
+    '',
+    '## Repositories',
+    '',
+    '- `acme-api`: main service.',
+    '',
+    '## Documents',
+    '',
+    'None.',
+    '',
+    '## Notes',
+    '',
+    'None.',
+    '',
+    '## Open questions',
+    '',
+    'None.',
+    '',
+  ].join('\r\n')
+  const oldPath = writeDocFile('Epics', 'acme-api', epicId, crlfEpic)
+
+  const moved = refileDocuments(EPIC_LAYOUT)
+  assert.equal(moved.length, 1)
+  assert.equal(existsSync(oldPath), false)
+  assert.equal(moved[0].project, 'Workdesk')
+
+  const movedText = readFileSync(moved[0].path, 'utf8')
+  assert.match(movedText, /^project: Workdesk$/m)
+  assert.match(movedText, /^branch: none$/m)
+  assert.match(movedText, /^commit: none$/m)
+  assert.doesNotMatch(movedText, /^cwd:/m)
+})
+
+test('backdated day record does not collide with today collect-day and invalid calendar dates are rejected', () => {
+  writeLayout('Day Records', DAY_LAYOUT)
+  writeDocFile(
+    'Day Records',
+    'Workdesk',
+    '2026-12-23-090000-yesterday-summary',
+    [
+      '---',
+      'title: "2026-12-22: Yesterday work recorded today"',
+      'project: Workdesk',
+      'branch: none',
+      'commit: none',
+      'created: 2026-12-23T09:00:00+0000',
+      '---',
+      '',
+      '# 2026-12-22: Yesterday work recorded today',
+      '',
+      '## Summary',
+      '',
+      'Backdated record.',
+      '',
+      '## Work by goal',
+      '',
+      'None.',
+      '',
+      '## Other work',
+      '',
+      'None.',
+      '',
+      '## Not checked',
+      '',
+      'None.',
+      '',
+    ].join('\n'),
+  )
+
+  const dec23 = collectDay('2026-12-23')
+  assert.match(dec23, /## Existing day record\n\nNone\./)
+
+  const dec22 = collectDay('2026-12-22')
+  assert.match(dec22, /## Existing day record\n\n- `#day:2026-12-23-090000-yesterday-summary`: 2026-12-22: Yesterday work recorded today/)
+
+  assert.throws(() => collectDay('2026-02-31'), /valid day/)
+  assert.throws(() => digestDays({ since: '2026-02-31' }), /valid date/)
+  assert.throws(() => digestDays({ until: '2026-04-31' }), /valid date/)
+  assert.equal(runWorkdesk(['collect-day', '2026-02-31']).status, 2)
+})
+
+test('digestDays preserves indented sub-bullets and numbered items under goals', () => {
+  writeLayout('Goals', GOALS_LAYOUT)
+  writeLayout('Day Records', DAY_LAYOUT)
+  writeDocFile(
+    'Goals',
+    'Workdesk',
+    '2026-10-01-090000-goals',
+    [
+      '---',
+      'title: "Q4 Goals"',
+      'project: Workdesk',
+      'branch: none',
+      'commit: none',
+      'created: 2026-10-01T09:00:00+0000',
+      '---',
+      '',
+      '# Q4 Goals',
+      '',
+      '## Period',
+      '',
+      '2026-10-01 to 2026-12-31',
+      '',
+      '## Goals',
+      '',
+      '### Faster Checkout',
+      '',
+      'Speed up checkout.',
+      '',
+    ].join('\n'),
+  )
+  writeDocFile(
+    'Day Records',
+    'Workdesk',
+    '2026-12-22-170000-work',
+    [
+      '---',
+      'title: "2026-12-22: Work"',
+      'project: Workdesk',
+      'branch: none',
+      'commit: none',
+      'created: 2026-12-22T17:00:00+0000',
+      '---',
+      '',
+      '# 2026-12-22: Work',
+      '',
+      '## Summary',
+      '',
+      'Worked on checkout.',
+      '',
+      '## Work by goal',
+      '',
+      '### Faster Checkout',
+      '',
+      '1. Optimized cart query.',
+      '  - Cut SQL round-trips in half.',
+      '  - Added query timing metric.',
+      '',
+      '## Other work',
+      '',
+      '- Reviewed team PRs.',
+      '  - Left notes on retry backoff.',
+      '',
+      '## Not checked',
+      '',
+      'None.',
+      '',
+    ].join('\n'),
+  )
+
+  const digest = digestDays({ since: '2026-12-22', until: '2026-12-22' })
+  assert.match(
+    digest,
+    /### Faster Checkout\n\n- 2026-12-22: Optimized cart query\.\n  - Cut SQL round-trips in half\.\n  - Added query timing metric\./,
+  )
+  assert.match(
+    digest,
+    /## Other work\n\n- 2026-12-22: Reviewed team PRs\.\n  - Left notes on retry backoff\./,
+  )
+  assert.doesNotMatch(digest, /- 2026-12-22: Cut SQL round-trips/)
+  assert.doesNotMatch(digest, /- 2026-12-22: Left notes on retry backoff/)
+})
+
+test('PUT task toggle rejects non-checklist sections with 400 and leaves file untouched', async t => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const id = '2026-12-24-133000-non-checklist-put'
+  const filePath = writeDocFile(
+    'Plans',
+    'acme-api',
+    id,
+    makePlanDoc({
+      title: 'Non Checklist Toggle Guard',
+      goal: '- [ ] Pretend checkbox inside Goal section.',
+    }),
+  )
+  const bytesBefore = readFileSync(filePath)
+  const baseUrl = await startServer(t)
+
+  // Section 0 is ## Goal (not a checklist section)
+  const resp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${id}/sections/0/tasks/0`, {
+    method: 'PUT',
+    headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isDone: true }),
+  })
+  assert.equal(resp.status, 400)
+  const body = await resp.json()
+  assert.match(body.error, /not a checklist/i)
+  assert.equal(readFileSync(filePath).equals(bytesBefore), true)
 })

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -33,7 +33,61 @@ const MAX_SLUG_LENGTH = 50
 
 const TITLE_LINE_PATTERN = /^#\s+(.*)$/
 export const SECTION_LINE_PATTERN = /^##(?!#)\s*(.*)$/
-export const CODE_FENCE_PATTERN = /^(```|~~~)/
+export const CODE_FENCE_PATTERN = /^\s*(`{3,}|~{3,})/
+const CODE_FENCE_CLOSING_PATTERN = /^\s*(`{3,}|~{3,})\s*$/
+
+export const createFenceTracker = () => {
+  let activeFence
+
+  return {
+    step(line) {
+      if (activeFence === undefined) {
+        const match = CODE_FENCE_PATTERN.exec(line)
+
+        if (match !== null) {
+          const fence = match[1]
+          const rest = line.slice(match[0].length)
+
+          if (fence[0] !== '`' || !rest.includes('`')) {
+            activeFence = { char: fence[0], length: fence.length }
+            return { isFenceLine: true, isInFence: true }
+          }
+        }
+
+        return { isFenceLine: false, isInFence: false }
+      }
+
+      const closeMatch = CODE_FENCE_CLOSING_PATTERN.exec(line)
+
+      if (closeMatch !== null && closeMatch[1][0] === activeFence.char && closeMatch[1].length >= activeFence.length) {
+        activeFence = undefined
+        return { isFenceLine: true, isInFence: false }
+      }
+
+      return { isFenceLine: false, isInFence: true }
+    },
+    isOpen() {
+      return activeFence !== undefined
+    },
+  }
+}
+
+export const writeFileAtomic = (filePath, content) => {
+  mkdirSync(dirname(filePath), { recursive: true })
+  const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+
+  try {
+    writeFileSync(tempPath, content)
+    renameSync(tempPath, filePath)
+  } catch (error) {
+    try {
+      rmSync(tempPath, { force: true })
+    } catch {
+      // Best-effort cleanup of temp file.
+    }
+    throw error
+  }
+}
 const PLACEHOLDER_PATTERN = /^<.*>$/
 const FIRST_NUMBERED_ITEM_PATTERN = /^1\.\s/
 const CHECKLIST_ITEM_PATTERN = /^[-*+]\s+\[[ xX]\]\s/
@@ -220,6 +274,7 @@ export const parseDocument = markdown => {
     sections: [],
     isCodeFenceLeftOpen: false,
   }
+  const fences = createFenceTracker()
   let currentSection
 
   const noteContent = line => {
@@ -232,7 +287,7 @@ export const parseDocument = markdown => {
 
   for (const rawLine of markdown.split('\n')) {
     const line = rawLine.trimEnd()
-    const isCodeFenceLine = CODE_FENCE_PATTERN.test(line)
+    const { isFenceLine, isInFence } = fences.step(line)
     const isBlank = line === ''
     const isFirstLine = parsed.firstLine === undefined && !isBlank
 
@@ -243,12 +298,9 @@ export const parseDocument = markdown => {
     if (isFirstLine && parsed.title !== undefined) {
       continue
     }
-    if (parsed.isCodeFenceLeftOpen || isCodeFenceLine) {
-      if (!parsed.isCodeFenceLeftOpen) {
+    if (isFenceLine || isInFence) {
+      if (isFenceLine && isInFence) {
         noteContent(line)
-      }
-      if (isCodeFenceLine) {
-        parsed.isCodeFenceLeftOpen = !parsed.isCodeFenceLeftOpen
       }
       currentSection?.lines.push(line)
       continue
@@ -268,6 +320,8 @@ export const parseDocument = markdown => {
       }
     }
   }
+
+  parsed.isCodeFenceLeftOpen = fences.isOpen()
 
   return {
     ...parsed,
@@ -431,18 +485,16 @@ const isNumberedChecklist = sectionLayout => sectionLayout?.isChecklist === true
 
 const numberSteps = (layout, markdown) => {
   const numberedNames = layout.sections.filter(isNumberedChecklist).map(section => section.name)
+  const fences = createFenceTracker()
   let isInNumberedChecklist = false
-  let isInCodeFence = false
   let stepNumber = 0
 
   return markdown
     .split('\n')
     .map(line => {
-      if (CODE_FENCE_PATTERN.test(line)) {
-        isInCodeFence = !isInCodeFence
-        return line
-      }
-      if (isInCodeFence) {
+      const { isFenceLine, isInFence } = fences.step(line)
+
+      if (isFenceLine || isInFence) {
         return line
       }
 
@@ -705,18 +757,19 @@ const writeToUnusedPath = (pathWithoutExtension, fileTextFor) => {
 
 export const normalizeMarkdown = markdown => {
   const stripped = markdown.replace(/\r/g, '').replace(/^(?:[ \t]*\n)+/, '')
-  let isInCodeFence = false
+  const fences = createFenceTracker()
   let blankRun = 0
   const lines = []
 
   for (const line of stripped.split('\n')) {
-    if (CODE_FENCE_PATTERN.test(line)) {
-      isInCodeFence = !isInCodeFence
+    const { isFenceLine, isInFence } = fences.step(line)
+
+    if (isFenceLine) {
       blankRun = 0
       lines.push(line)
       continue
     }
-    if (isInCodeFence) {
+    if (isInFence) {
       lines.push(line)
       continue
     }
@@ -739,16 +792,14 @@ export const normalizeMarkdown = markdown => {
 }
 
 const nonFencedBody = body => {
-  let isInCodeFence = false
+  const fences = createFenceTracker()
 
   return body
     .split('\n')
     .filter(line => {
-      if (CODE_FENCE_PATTERN.test(line)) {
-        isInCodeFence = !isInCodeFence
-        return false
-      }
-      return !isInCodeFence
+      const { isFenceLine, isInFence } = fences.step(line)
+
+      return !isFenceLine && !isInFence
     })
     .join('\n')
 }
@@ -773,16 +824,14 @@ const findBacktickedReferenceProblems = (sections, project) => {
 }
 
 const rewriteImages = (markdown, rewriteImage) => {
-  let isInCodeFence = false
+  const fences = createFenceTracker()
 
   return markdown
     .split('\n')
     .map(line => {
-      if (CODE_FENCE_PATTERN.test(line)) {
-        isInCodeFence = !isInCodeFence
-        return line
-      }
-      return isInCodeFence
+      const { isFenceLine, isInFence } = fences.step(line)
+
+      return isFenceLine || isInFence
         ? line
         : line.replace(IMAGE_OR_INLINE_CODE_PATTERN, (written, backticks, altText, writtenTarget) => {
             if (backticks !== undefined) {
@@ -1033,14 +1082,12 @@ const tidyFile = (layout, filePath) => {
   const prefix = fileText.slice(0, fileText.length - body.length)
   const project = fields.project ?? basename(dirname(filePath))
   const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name)
+  const fences = createFenceTracker()
   let isInChecklist = false
-  let isInCodeFence = false
   const tidiedLines = body.split('\n').map(line => {
-    if (CODE_FENCE_PATTERN.test(line)) {
-      isInCodeFence = !isInCodeFence
-      return line
-    }
-    if (isInCodeFence) {
+    const { isFenceLine, isInFence } = fences.step(line)
+
+    if (isFenceLine || isInFence) {
       return line
     }
 
@@ -1078,16 +1125,17 @@ export const tidyDocuments = layout => {
 }
 
 export const tasksOf = body => {
-  let isInCodeFence = false
+  const fences = createFenceTracker()
 
   return body.split('\n').flatMap(line => {
-    if (CODE_FENCE_PATTERN.test(line)) {
-      isInCodeFence = !isInCodeFence
+    const { isFenceLine, isInFence } = fences.step(line.trimEnd())
+
+    if (isFenceLine || isInFence) {
       return []
     }
     const [writtenMark, , mark] = TASK_LINE_PATTERN.exec(line) ?? []
 
-    return isInCodeFence || mark === undefined
+    return mark === undefined
       ? []
       : [{ text: line.slice(writtenMark.length).trim(), isDone: mark !== ' ' }]
   })
@@ -1095,11 +1143,18 @@ export const tasksOf = body => {
 
 export const withoutTaskNumber = text => text.replace(TASK_NUMBER_PATTERN, '')
 
-export const withoutTaskMarks = body =>
-  body
+export const withoutTaskMarks = body => {
+  const fences = createFenceTracker()
+
+  return body
     .split('\n')
-    .map(line => line.replace(TASK_LINE_PATTERN, '$1 $3'))
+    .map(line => {
+      const { isFenceLine, isInFence } = fences.step(line.trimEnd())
+
+      return isFenceLine || isInFence ? line : line.replace(TASK_LINE_PATTERN, '$1 $3')
+    })
     .join('\n')
+}
 
 export const progressOf = body => {
   const tasks = tasksOf(body)
@@ -1130,10 +1185,10 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
   const fileText = readFileSync(document.path, 'utf8')
   const lines = fileText.split('\n')
   const bodyStart = (RAW_FRONT_MATTER_PATTERN.exec(fileText)?.[0] ?? '').length
+  const fences = createFenceTracker()
   let lineStart = 0
   let currentSectionNumber = -1
   let currentTaskNumber = 0
-  let isInCodeFence = false
 
   for (const [position, line] of lines.entries()) {
     const isInBody = lineStart >= bodyStart
@@ -1142,11 +1197,8 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
     if (!isInBody) {
       continue
     }
-    if (CODE_FENCE_PATTERN.test(line.trimEnd())) {
-      isInCodeFence = !isInCodeFence
-      continue
-    }
-    if (isInCodeFence) {
+    const { isFenceLine, isInFence } = fences.step(line.trimEnd())
+    if (isFenceLine || isInFence) {
       continue
     }
     if (SECTION_LINE_PATTERN.test(line.trimEnd())) {
@@ -1163,7 +1215,7 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
 
       if ((currentMark !== ' ') !== isDone) {
         lines[position] = line.replace(TASK_LINE_PATTERN, `$1${wantedMark}$3`)
-        writeFileSync(document.path, lines.join('\n'))
+        writeFileAtomic(document.path, lines.join('\n'))
         invalidateDocumentCache(document.path)
       }
 
@@ -1182,7 +1234,7 @@ export const setFrontMatterField = (path, name, value) => {
   const lines = value === undefined ? keptLines : [...keptLines, `${name}: ${value}`]
   const newFrontMatter = lines.length === 0 ? '' : `${['---', ...lines, '---'].join('\n')}\n`
 
-  writeFileSync(path, newFrontMatter + fileText.slice(frontMatter.length))
+  writeFileAtomic(path, newFrontMatter + fileText.slice(frontMatter.length))
   invalidateDocumentCache(path)
 }
 
@@ -1213,14 +1265,14 @@ const moveDocument = (kindDir, project, id, filedUnder) => {
       renameSync(imagesDirOf(oldPath), imagesDirOf(path))
     }
 
-    const fileText = readFileSync(path, 'utf8')
+    const fileText = readFileSync(path, 'utf8').replace(/\r\n?/g, '\n')
     const [frontMatter] = FRONT_MATTER_PATTERN.exec(fileText) ?? ['']
     const movedFrontMatter = frontMatter
       .replace(/^project: .*$/m, `project: ${filedUnder}`)
       .replace(/^(branch|commit): .*$/gm, '$1: none')
       .replace(/^cwd: .*\n/m, '')
 
-    writeFileSync(path, movedFrontMatter + fileText.slice(frontMatter.length))
+    writeFileAtomic(path, movedFrontMatter + fileText.slice(frontMatter.length))
     utimesSync(path, atime, mtime)
     invalidateDocumentCache(oldPath)
     invalidateDocumentCache(path)

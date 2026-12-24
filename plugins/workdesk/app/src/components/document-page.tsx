@@ -47,12 +47,11 @@ import { Markdown, linkClass } from '@/lib/markdown'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
 import { pairShortSections } from '@/lib/sheet-layout'
 import { formatDocumentSpend } from '@/lib/spend'
-import { extractStepBlock, readTaskLines, stepAnchor } from '@/lib/task-lines'
+import { extractStepBlock, nextCodeFenceState, readTaskLines, stepAnchor, type CodeFence, type Subtask } from '@/lib/task-lines'
 import { describeTimeLeft, estimateMinutesOf } from '@/lib/time-left'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
-const CODE_FENCE_PATTERN = /^\s*(```|~~~)/
 const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
 const DEFAULT_FOCUS_MINUTES = 15
 
@@ -61,13 +60,13 @@ const isEditableTarget = (target: EventTarget | null) =>
   (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
 
 const withTaskMarked = (section: Section, taskNumber: number, isDone: boolean): Section => {
-  let isInCodeFence = false
+  let fence: CodeFence | undefined
   let taskCount = 0
   const lines = section.body.split('\n').map(line => {
-    if (CODE_FENCE_PATTERN.test(line)) {
-      isInCodeFence = !isInCodeFence
-    }
-    if (isInCodeFence || !TASK_LINE_PATTERN.test(line)) {
+    const nextFence = nextCodeFenceState(line, fence)
+    const isFenceBoundary = nextFence !== fence
+    fence = nextFence
+    if (fence !== undefined || isFenceBoundary || !TASK_LINE_PATTERN.test(line)) {
       return line
     }
 
@@ -197,6 +196,7 @@ type FocusStepCardProps = {
   stepNumber: number
   totalSteps: number
   stepLineNumber: number
+  nextSubtask?: Subtask
   estimatedMinutes: number
   stepAnchors: Record<string, string>
   onMarkDone: () => void
@@ -208,6 +208,7 @@ const FocusStepCard = ({
   stepNumber,
   totalSteps,
   stepLineNumber,
+  nextSubtask,
   estimatedMinutes,
   stepAnchors,
   onMarkDone,
@@ -275,6 +276,18 @@ const FocusStepCard = ({
               />
             </div>
           )}
+          {nextSubtask === undefined ? null : (
+            <div className="grid grid-cols-1 gap-1 rounded-lg border border-ds-amber-700/40 bg-ds-amber-100 p-3 text-sm">
+              <span className="text-xs font-medium text-ds-amber-900">Remaining subtask</span>
+              <Markdown
+                text={nextSubtask.text}
+                links={section.links}
+                linkDetails={section.linkDetails}
+                images={section.images}
+                stepAnchors={stepAnchors}
+              />
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-2 rounded-lg border bg-background p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">
@@ -322,7 +335,7 @@ const FocusStepCard = ({
         <CardFooter className="flex flex-wrap items-center justify-between gap-2">
           <Button type="button" onClick={onMarkDone}>
             <CheckIcon data-icon="inline-start" />
-            Mark done
+            {nextSubtask === undefined ? 'Mark done' : 'Mark subtask done'}
           </Button>
           <Button type="button" variant="outline" size="sm" onClick={onExit}>
             Exit focus (Esc)
@@ -520,6 +533,8 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const [isFocusMode, setIsFocusMode] = useState(false)
   const pendingTicksRef = useRef(0)
   const confirmedDocumentRef = useRef(initialDocument)
+  const tickQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const queueEpochRef = useRef(0)
 
   useEffect(() => {
     const isSameIdentity =
@@ -528,7 +543,9 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
       confirmedDocumentRef.current.id === initialDocument.id
 
     if (!isSameIdentity) {
+      queueEpochRef.current += 1
       pendingTicksRef.current = 0
+      tickQueueRef.current = Promise.resolve()
       confirmedDocumentRef.current = initialDocument
       setDocument(initialDocument)
       setTimesFinished(0)
@@ -569,6 +586,8 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
       : readTaskLines(firstUnfinished.section.body, firstUnfinished.section.stepDependencies)
   const nextStep = unfinishedTasks?.nextStep
   const nextStepNumber = unfinishedTasks?.nextStepNumber
+  const nextSubtask = unfinishedTasks?.nextSubtask
+  const hasRemainingTasks = progress.total > 0 && progress.done < progress.total
   const canFocus = !isArchived && firstUnfinished !== undefined && nextStep !== undefined
   const canResume =
     !isArchived &&
@@ -612,8 +631,8 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   }
   const outgoingLinks = [...outgoingByHref.values()]
 
-  const tick = async (sectionNumber: number, taskNumber: number, isDone: boolean) => {
-    const before = confirmedDocumentRef.current
+  const tick = (sectionNumber: number, taskNumber: number, isDone: boolean) => {
+    const epoch = queueEpochRef.current
 
     pendingTicksRef.current += 1
     setFailure(undefined)
@@ -623,34 +642,53 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
         position === sectionNumber ? withTaskMarked(section, taskNumber, isDone) : section,
       ),
     }))
-    try {
-      const saved = await saveTick(before, sectionNumber, taskNumber, isDone)
 
-      pendingTicksRef.current = Math.max(0, pendingTicksRef.current - 1)
-      if (pendingTicksRef.current === 0) {
-        const wasAllDone = isAllDone(totalProgressOf(confirmedDocumentRef.current.sections))
-        confirmedDocumentRef.current = saved
-        setDocument(saved)
-        if (!wasAllDone && isAllDone(totalProgressOf(saved.sections))) {
-          setTimesFinished(was => was + 1)
-        }
-      }
-    } catch (thrown) {
-      pendingTicksRef.current = Math.max(0, pendingTicksRef.current - 1)
-      if (isConflictError(thrown)) {
-        setDocument(confirmedDocumentRef.current)
-        setFailure({ title: 'Document changed since you opened it', reason: reasonOf(thrown) })
-        void reloadDocument(before)
+    const run = async () => {
+      if (queueEpochRef.current !== epoch) {
         return
       }
-      setDocument(current => ({
-        ...current,
-        sections: current.sections.map((section, position) =>
-          position === sectionNumber ? withTaskMarked(section, taskNumber, !isDone) : section,
-        ),
-      }))
-      setFailure({ title: 'The tick was not saved', reason: reasonOf(thrown) })
+      const before = confirmedDocumentRef.current
+      try {
+        const saved = await saveTick(before, sectionNumber, taskNumber, isDone)
+        if (queueEpochRef.current !== epoch) {
+          return
+        }
+        const wasAllDone = isAllDone(totalProgressOf(confirmedDocumentRef.current.sections))
+        confirmedDocumentRef.current = saved
+        pendingTicksRef.current = Math.max(0, pendingTicksRef.current - 1)
+        if (pendingTicksRef.current === 0) {
+          setDocument(saved)
+          if (!wasAllDone && isAllDone(totalProgressOf(saved.sections))) {
+            setTimesFinished(was => was + 1)
+          }
+        }
+      } catch (thrown) {
+        if (queueEpochRef.current !== epoch) {
+          return
+        }
+        if (isConflictError(thrown)) {
+          queueEpochRef.current += 1
+          pendingTicksRef.current = 0
+          tickQueueRef.current = Promise.resolve()
+          setDocument(confirmedDocumentRef.current)
+          setFailure({ title: 'Document changed since you opened it', reason: reasonOf(thrown) })
+          void reloadDocument(before)
+          return
+        }
+        pendingTicksRef.current = Math.max(0, pendingTicksRef.current - 1)
+        setDocument(current => ({
+          ...current,
+          sections: current.sections.map((section, position) =>
+            position === sectionNumber ? withTaskMarked(section, taskNumber, !isDone) : section,
+          ),
+        }))
+        setFailure({ title: 'The tick was not saved', reason: reasonOf(thrown) })
+      }
     }
+
+    const next = tickQueueRef.current.then(run, run)
+    tickQueueRef.current = next
+    return next
   }
 
   const archive = async () => {
@@ -766,11 +804,30 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             stepNumber={nextStepNumber}
             totalSteps={unfinishedTasks.steps.length}
             stepLineNumber={nextStep.lineNumber}
+            nextSubtask={nextSubtask}
             estimatedMinutes={estimateMinutesOf(nextStep.text) ?? DEFAULT_FOCUS_MINUTES}
             stepAnchors={stepAnchors}
-            onMarkDone={() => tick(firstUnfinished.sectionNumber, nextStep.taskNumber, true)}
+            onMarkDone={() =>
+              tick(firstUnfinished.sectionNumber, nextSubtask === undefined ? nextStep.taskNumber : nextSubtask.taskNumber, true)
+            }
             onExit={() => setIsFocusMode(false)}
           />
+        ) : hasRemainingTasks ? (
+          <section aria-label="Focus mode" className="reveal mx-auto my-8 w-full max-w-2xl">
+            <Card>
+              <CardContent className="grid justify-items-center gap-4 py-6 text-center">
+                <div className="grid gap-1">
+                  <p className="font-heading text-xl font-semibold">Tasks remaining</p>
+                  <p className="text-sm text-muted-foreground">
+                    Some unticked items remain in this {kindInfo.label.toLowerCase()}. Exit focus to review the checklist.
+                  </p>
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={() => setIsFocusMode(false)}>
+                  Exit focus (Esc)
+                </Button>
+              </CardContent>
+            </Card>
+          </section>
         ) : (
           <section aria-label="Focus mode" className="reveal mx-auto my-8 w-full max-w-2xl">
             <Card>
