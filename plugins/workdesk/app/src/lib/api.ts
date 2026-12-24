@@ -262,8 +262,15 @@ const fetchSpend = async (address: string): Promise<WeeklySpend | undefined> => 
   }
 }
 
-export const useSpend = (days = 7) =>
-  useSWR<WeeklySpend | undefined>(`/api/spend?days=${days}`, fetchSpend, {
+export const useSpend = (days = 7, project?: string) => {
+  const params = new URLSearchParams({ days: String(days) })
+  if (project !== undefined) {
+    params.set('project', project)
+  }
+
+  return useSWR<WeeklySpend | undefined>(`/api/spend?${params}`, fetchSpend, {
     shouldRetryOnError: false,
     revalidateOnFocus: true,
+    keepPreviousData: false,
   })
+}

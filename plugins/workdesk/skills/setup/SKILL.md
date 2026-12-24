@@ -3,21 +3,20 @@ name: setup
 description: Set up Workdesk interactively: CLI command, tone of voice, goals, epics, and tools you build. Use when asked to set up, configure, get started with Workdesk, or add epics, tools and goals.
 argument-hint: "[what to set up: command, voice, goals, epics or tools]"
 model: sonnet
-context: fork
-allowed-tools: Bash(workdesk *) Bash(command -v workdesk) Bash(git rev-parse *) Bash(git remote get-url *) Bash(ls *)
+allowed-tools: Bash(workdesk *) Bash(command -v workdesk) AskUserQuestion Read
 ---
 
-# Set Workdesk up with questions and answers
+# Set Workdesk up
 
-Ask the user a few short questions, and do the work yourself from the answers. The user should not have to know a command, a layout or a folder.
+Use what the user already provided and the context that each Workdesk command can discover. Ask only the questions that are needed. The user should not have to know a layout, a folder or the details of their repository.
 
 What the user gave: $ARGUMENTS
 
-- Nothing: go through every part below.
-- The name of a part, such as `epics`: do step 1, then only that part.
-- Anything else is an answer given early. Use it, and do not ask for it again.
+- Nothing: offer the parts that still need setting up.
+- The name of a part, such as `epics`, with or without further arguments: do step 1, then only that part. Forward the rest of the arguments, including paths, names and links, to its command. Treat ordinary requests to set up a single epic or tool as their respective part.
+- Otherwise use the supplied context to infer the intended part when clear. If the request is ambiguous, ask only which part the user wants. Keep every fact that was supplied. Do not ask for it again.
 
-This command only asks, and hands each answer to the command that saves it. It writes no document itself. Running it again is safe: it skips what is there and offers to add to it.
+This command coordinates the setup and hands the request to the command that saves each part. It writes no document itself. Invoke the other skills in this same conversation with the Skill tool, so they can read the supplied context and ask the user directly. Running setup again is safe: it skips what is there unless the user asks to add or update it.
 
 ## 1. See what is there already
 
@@ -28,25 +27,23 @@ workdesk list voice
 workdesk list goals --all
 workdesk list epic
 workdesk list tool
-git rev-parse --show-toplevel
-ls ..
 ```
+
+When a part has been selected, check the command and only the relevant saved documents. The epic and tool skills inspect supplied paths, including bare repositories and registered worktrees, in their own discovery steps.
 
 - `list takes one of` means that nothing of that kind is saved yet. That is not a failure.
 - **`The Workdesk plugin is no longer installed in Claude Code`** means that an old copy of the command is first on the path. Until that is repaired, run every `workdesk` command below as `"${CLAUDE_PLUGIN_ROOT}/bin/workdesk"`, and tell the other commands you run to do so too. The terminal command in step 3 repairs it.
-- The folders beside this repository are only suggestions for the question about repositories. Do not open them yet.
 
 ## 2. How to ask
 
-- Use the question tool of this session when it has one, with choices the user can click. Otherwise ask in plain text with numbered choices.
-- **One part at a time, at most three questions at once,** each short and in plain words. Start each part with one line that says what it is for.
-- Put the choice you would make first and mark it as recommended. Every part can be skipped.
-- Offer what you found as choices, such as the name of a repository. Never offer a made-up goal, epic, tool, person or date.
-- Take the answers as they come: half a sentence, a pasted page or a list of files. Correct the spelling and grammar yourself, and write the names of projects, epics and tools in title case, such as Checkout Web, also in your questions. Ask again only when you cannot tell what was meant.
+- In this conversation, call `AskUserQuestion` if a choice is necessary, with short questions and clickable options based on evidence. Put a justified recommendation first, when there is one. Use `multiSelect: true` only for independent selections, and single-select for alternatives. Allow Skip and custom answers through the tool's Other option.
+- If the tool is unavailable or fails, ask the essential question in a short chat message and wait. A cancellation is a request to stop, not permission to choose for the user or repeat the question.
+- **At most three questions at once,** each short and in plain words. Every part can be skipped. Never offer a made-up goal, epic, tool, person or date.
+- Take answers as they come: half a sentence, a pasted page or a list of files. Correct spelling and grammar yourself, and write project, epic and tool names in title case. Ask again only when the meaning is unclear and it matters.
 - **Save each part before you ask about the next,** so that nothing is lost when the user stops halfway.
 - Wait for the answers. Never answer a question for the user.
 
-First ask which parts to set up, all of them recommended, and leave out the ones that are done: the terminal command, tone of voice, goals, epics, tools.
+Only when no part was specified or inferred, ask which parts still need setting up: command, voice, goals, epics, tools. Recommend those that are missing and offer independent selections. When there are more choices than the tool allows in one question, group related parts into separate questions in the same call. Act on parts already chosen, skip declined parts, and do not ask the user to repeat their choices.
 
 ## 3. The terminal command
 
@@ -76,41 +73,20 @@ Ask whether they have goals for a review period, and to paste them or name the f
 
 ## 6. Epics
 
-Ask which epics or larger projects they are working on now. Then take them one at a time, the most important first. For each one, ask:
+Run `/workdesk:epic` through the Skill tool in this conversation with the user's original request, including the epic or initiative, any project paths, ticket links, notes, and files. If the user selected epics and did not give a name, ask the skill to set up an epic from the current conversation and relevant repository context; its discovery step identifies what is known before asking. Do not require the user to name repositories, describe the goal, provide a completion criterion or supply documents before the skill explores.
 
-1. **What is it for,** and how will they know it is done? Ask for its link in the ticket tool too, if it has one.
-2. **Which repositories does it touch?** Offer this one, when it is a repository, and the folders beside it that are repositories, with several choices allowed. None is a fine answer, because an epic is found from every folder. Ask what each one does for the epic when its name does not say.
-3. **What should Claude read or know?** Files, links, pasted text and loose notes, in any state. Say that raw files are fine, because they are turned into clean markdown, and that Workdesk keeps a copy of each.
-
-Then run `/workdesk:epic` with everything they gave for that epic. It turns each raw document into clean markdown with `/workdesk:context`, and saves the epic. When it is saved, ask whether there is another epic. Stop asking when they say no.
-
-For an epic that is saved already, ask only whether there is something to add.
-
-When the first epic is saved, tell the user its raw folder, which the command printed: documents dropped there are taken in the next time they type `/workdesk:epic`.
+The epic skill checks for an existing document, reads the relevant project evidence, and handles any unresolved material choices through `AskUserQuestion`. It also runs `/workdesk:context` for supplied raw files. Use its result and give the raw folder if it was saved. If the user supplied more than one epic, run the skill for each supplied one. Do not ask whether there is another unless the user is explicitly setting up several and the list is unclear.
 
 ## 7. Tools
 
-Ask which tools of their own they build and share with teammates, such as a developer tool. An epic that the team plans and tracks belongs to step 6. Then take them one at a time, the most important first. For each one, ask:
+Run `/workdesk:tool` through the Skill tool in this conversation with the user's original request, including the tool, any host project or component paths, links, notes, and files. If the user selected tools and did not give a name, ask the skill to set up a tool from the current conversation and relevant repository context; its discovery step identifies what is known before asking. Do not require the user to supply the purpose, audience, repository details, install or usage commands before the skill explores.
 
-1. **What is it for, and who uses it?** Ask for the teams or roles, and for the link where a teammate finds it, if it has one.
-2. **Which repositories hold it, and how does a teammate install and use it?** Offer this repository, when it is one, and the folders beside it that are repositories, with several choices allowed. None is a fine answer to either.
-3. **What should Claude read or know?** Files, links, pasted text and loose notes, in any state, as for an epic.
+The tool skill checks for an existing document, reads the relevant project evidence, and handles any unresolved material choices through `AskUserQuestion`. It also runs `/workdesk:context` for supplied raw files. Use its result and give the raw folder if it was saved. If the user supplied more than one tool, run the skill for each supplied one. Do not ask whether there is another unless the user is explicitly setting up several and the list is unclear.
 
-Then run `/workdesk:tool` with everything they gave for that tool. It turns each raw document into clean markdown with `/workdesk:context`, and saves the tool's document. When it is saved, ask whether there is another tool. Stop asking when they say no.
-
-For a tool that is saved already, ask only whether there is something to add.
-
-When the first tool is saved, tell the user its raw folder, which the command printed: documents dropped there are taken in the next time they type `/workdesk:tool`.
+An epic records a larger initiative. A tool records a project the user builds and shares with teammates. When the request makes that distinction clear, route to the correct skill without making the user pick.
 
 ## 8. Finish
 
-When a part was saved, open the list once with `workdesk open` (if that fails, carry on).
+When the user set up several parts, open the list once with `workdesk open` (if that fails, carry on). A single epic or tool save already opens its own document page.
 
-Then tell the user, in a short list:
-
-- what is set up now, with the name of each epic and tool and its repositories
-- what was skipped, and that `/workdesk:setup <part>` does it later
-- anything that failed, with what the command said
-- every open question the epics, the tools and their documents still have
-
-End with the three commands to remember: `/workdesk:epic <note>` adds to an epic, and without a note takes in what was dropped in its raw folder, `/workdesk:pickup epic` loads one in a new session (for a tool, both work the same with `tool` in the place of `epic`), and `/workdesk:plan <work>` plans the next piece of work.
+Give a short result: the parts set up, the saved references and raw folders, and any important unresolved question or failure. Mention a skipped part only when it matters. Do not ask the user to confirm the result again.

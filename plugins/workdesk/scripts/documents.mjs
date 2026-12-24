@@ -16,6 +16,9 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { projectNameOf, resolveProjectDir, resolveProjectName } from './projects.mjs'
+
+export { resolveProjectName }
 
 export const NOTHING_TO_RECORD = 'None.'
 export const IMAGE_CONTENT_TYPES = {
@@ -517,8 +520,6 @@ const numberSteps = (layout, markdown) => {
     .join('\n')
 }
 
-const projectNameOf = folderName => folderName.replace(/[^A-Za-z0-9._-]/g, '-')
-
 const findRepositoryListProblems = ({ name, contentLines }) => {
   const items = contentLines.filter(line => TOP_LEVEL_LIST_ITEM_PATTERN.test(line))
 
@@ -662,17 +663,6 @@ const runGit = (...gitArguments) => {
 
   return ran.status === 0 ? ran.stdout.trim() : ''
 }
-
-const repositoryDirOf = gitCommonDir =>
-  basename(gitCommonDir).startsWith('.') ? dirname(gitCommonDir) : gitCommonDir.replace(/\.git$/, '')
-
-const resolveProjectDir = () => {
-  const gitCommonDir = runGit('rev-parse', '--git-common-dir')
-
-  return gitCommonDir === '' ? realpathSync(process.cwd()) : repositoryDirOf(realpathSync(resolve(gitCommonDir)))
-}
-
-export const resolveProjectName = () => projectNameOf(basename(resolveProjectDir()))
 
 const normalizeRepoUrl = rawUrl => {
   const trimmed = rawUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '')

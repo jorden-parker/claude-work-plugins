@@ -519,10 +519,9 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const parkNoticeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   const undoTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   const closeFilters = () => setAreFiltersOpen(false)
-  const { data: spend } = useSpend(7)
-
   const kind = selection.kind !== undefined && Object.hasOwn(index.kinds, selection.kind) ? selection.kind : undefined
   const { project } = selection
+  const { data: spend } = useSpend(7, project)
   const normalizedSearch = search.trim().toLowerCase()
   const searchKey = `${normalizedSearch}\0${showArchived ? '1' : '0'}`
   const activeSnippets = normalizedSearch !== '' && bodyMatches.key === searchKey ? bodyMatches.snippets : new Map<string, string>()
@@ -792,10 +791,11 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
 
   const filterState: FilterState = { search, hideAllDone, quickWinOnly, showArchived }
   const title = describeSelection({ kind, project }, index)
+  const spendScope = project === undefined ? 'All projects' : projectNameOf(project)
   const showSpendPill =
     spend !== undefined &&
     typeof spend.totalUsd === 'number' &&
-    (spend.totalUsd > 0 || (spend.unpricedTokens ?? 0) > 0)
+    (project !== undefined || spend.totalUsd > 0 || (spend.unpricedTokens ?? 0) > 0)
 
   return (
     <div className="grid grid-cols-1 gap-6 sm:gap-8">
@@ -810,7 +810,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
               title={SPEND_ESTIMATE_TOOLTIP}
               className="inline-flex w-fit items-center rounded-full border bg-card/80 px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
             >
-              {formatWeeklySpend(spend)}
+              {spendScope} · {formatWeeklySpend(spend)}
             </span>
           ) : null}
         </div>

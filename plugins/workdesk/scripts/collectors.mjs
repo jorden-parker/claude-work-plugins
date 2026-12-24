@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 
 import { readChanges } from './changes.mjs'
 import {
@@ -13,6 +13,7 @@ import {
   tasksOf,
 } from './documents.mjs'
 import { listParked } from './park.mjs'
+import { projectNameOf, resolveProjectDir } from './projects.mjs'
 
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const LEADING_DAY_PATTERN = /^(\d{4}-\d{2}-\d{2})\b/
@@ -68,31 +69,42 @@ const collectGitCommits = (day, candidateDirs) => {
   const repos = new Map()
   const notChecked = []
 
-  for (const dir of candidateDirs) {
-    if (!dir || !existsSync(dir)) {
-      continue
-    }
-
-    const top = runProcess('git', ['-C', dir, 'rev-parse', '--show-toplevel'])
-
-    if (top.error?.code === 'ENOENT') {
-      notChecked.push('Git commits: git is not installed.')
-      return { commits: [], notChecked }
-    }
-    if (top.status !== 0 || !top.stdout.trim()) {
-      continue
-    }
-
-    let realRoot
+  for (const dir of new Set(candidateDirs.filter(Boolean))) {
+    let projectDir
 
     try {
-      realRoot = realpathSync(top.stdout.trim())
+      projectDir = resolveProjectDir(dir)
     } catch {
-      realRoot = top.stdout.trim()
+      continue
     }
 
-    if (!repos.has(realRoot)) {
-      repos.set(realRoot, basename(realRoot))
+    for (const candidate of new Set([dir, projectDir, join(projectDir, '.bare')])) {
+      if (!existsSync(candidate)) {
+        continue
+      }
+
+      const common = runProcess('git', ['-C', candidate, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
+
+      if (common.error?.code === 'ENOENT') {
+        notChecked.push('Git commits: git is not installed.')
+        return { commits: [], notChecked }
+      }
+      if (common.status !== 0 || !common.stdout.trim()) {
+        continue
+      }
+
+      let commonDir
+
+      try {
+        commonDir = realpathSync(common.stdout.trim())
+      } catch {
+        continue
+      }
+
+      if (!repos.has(commonDir)) {
+        repos.set(commonDir, projectNameOf(basename(projectDir)))
+      }
+      break
     }
   }
 
@@ -101,14 +113,43 @@ const collectGitCommits = (day, candidateDirs) => {
     return { commits: [], notChecked }
   }
 
-  const seenShas = new Set()
   const commits = []
 
   for (const [repoRoot, repoName] of repos.entries()) {
-    const emailRun = runProcess('git', ['-C', repoRoot, 'config', 'user.email'])
-    const email = emailRun.status === 0 ? emailRun.stdout.trim() : ''
+    // --all also reaches detached HEADs of linked worktrees. Include both shared
+    // and worktree-specific author email settings, without logging each checkout.
+    const worktrees = runProcess('git', ['-C', repoRoot, 'worktree', 'list', '--porcelain', '-z'])
+    const checkoutDirs = worktrees.status === 0
+      ? worktrees.stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => line.slice(9))
+      : []
+    const emails = new Set()
 
-    if (email === '') {
+    for (const dir of new Set([repoRoot, ...checkoutDirs])) {
+      if (!existsSync(dir)) {
+        continue
+      }
+
+      const common = runProcess('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
+      if (common.status !== 0 || !common.stdout.trim()) {
+        continue
+      }
+
+      try {
+        if (realpathSync(common.stdout.trim()) !== repoRoot) {
+          continue
+        }
+      } catch {
+        continue
+      }
+
+      const result = runProcess('git', ['-C', dir, 'config', 'user.email'])
+
+      if (result.status === 0 && result.stdout.trim() !== '') {
+        emails.add(result.stdout.trim())
+      }
+    }
+
+    if (emails.size === 0) {
       notChecked.push(`Git commits in ${repoName}: git user.email is not configured.`)
       continue
     }
@@ -119,7 +160,8 @@ const collectGitCommits = (day, candidateDirs) => {
       'log',
       '--all',
       '--no-merges',
-      `--author=${email}`,
+      '--fixed-strings',
+      ...[...emails].map(email => `--author=<${email}>`),
       `--since=${day} 00:00`,
       `--until=${day} 23:59:59`,
       '--format=%H%x09%h%x09%s',
@@ -137,8 +179,7 @@ const collectGitCommits = (day, candidateDirs) => {
       const [sha, shortHash, ...subjectParts] = line.split('\t')
       const subject = subjectParts.join('\t').trim()
 
-      if (sha && !seenShas.has(sha)) {
-        seenShas.add(sha)
+      if (sha) {
         commits.push({ repo: repoName, shortHash, subject })
       }
     }

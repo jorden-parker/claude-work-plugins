@@ -56,7 +56,7 @@ If you find something new on the way, say so: "add to the handoff that checkout 
 
 ### An epic
 
-1. Run `/workdesk:epic <the epic>` in any folder. Give it what you have: the goal, notes, files, links and repositories.
+1. Run `/workdesk:epic <the epic>` in any folder. Give it what you have: the goal, notes, files, links and repositories. With a repository path, such as `/workdesk:epic Faster Checkout in "/Users/sam/work projects/checkout"`, Claude reads the repository first and asks about what is still unclear, with choices you can click when available.
 2. Add to it whenever you learn something: `/workdesk:epic billing caps requests at 50 a second`, or `/workdesk:epic add ~/Downloads/brief.docx`.
 3. Drop documents into the epic's raw folder, such as `~/Documents/Workdesk/Raw/faster-checkout/`, and type `/workdesk:epic`. Claude takes in every new or changed one.
 4. In a new session, in any folder, ask about the epic by its name, run `/workdesk:pickup epic`, or type `#epic` and pick it.
@@ -65,7 +65,7 @@ A raw file is turned into clean markdown first, as `/workdesk:context` does, and
 
 ### A tool you build
 
-`/workdesk:tool <the tool>` does the same for a project of your own that serves your work, such as a developer tool you share with teammates. Its document also says who the tool is for and how to install and use it. Everything under [An epic](#an-epic) works the same way: `/workdesk:tool the installer needs Node 18` adds a note, `/workdesk:tool` alone takes in its raw folder, and `/workdesk:pickup tool` or `#tool` loads it in a new session.
+`/workdesk:tool <the tool>` does the same for a project of your own that serves your work, such as a developer tool you share with teammates. Its document also says who the tool is for and how to install and use it. Start from an existing checkout with `/workdesk:tool Release Helper in "/Users/sam/work tools/dev-tools"` or `/workdesk:setup tools Release Helper in "/Users/sam/work tools/dev-tools"` from any folder. Everything under [An epic](#an-epic) works the same way: `/workdesk:tool the installer needs Node 18` adds a note, `/workdesk:tool` alone takes in its raw folder, and `/workdesk:pickup tool` or `#tool` loads it in a new session.
 
 ### A message, a comment or an email
 
@@ -435,13 +435,15 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
 | `workdesk digest-days` | Group saved day records by goal for a period (`--since`, `--until`)  |
-| `workdesk spend [id]` | Summarize recent Claude Code token spend from local session logs (`--days 7`, `--top`) |
+| `workdesk spend [id]` | Summarize recent Claude Code token spend from local session logs (`--days 7`, `--top`, `--project <name or folder>`) |
 | `workdesk raw`       | List what is in the raw folder of each epic and tool, and what was made from it |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout, and copy in the files they name elsewhere |
 | `workdesk names`     | List the words in your documents that may be the name of a person     |
 | `workdesk update`    | Update the plugin through Claude Code, install the command again, and restart the web app if it is running |
 | `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
 | `workdesk help`      | Print every command                                                   |
+
+`workdesk spend --project .` estimates spend for the repository you are in, including its main checkout and linked worktrees. You can also give the project's folder path or its main folder name. Write relative folder paths with a slash, such as `--project ./feature`, since a bare word selects a project by name. If unrelated repositories share a folder name, use the full folder path. The project filter in the web app uses the project name, as the document list does. Spend comes from local session logs and published token prices, so it is an estimate. Older logs whose project cannot be determined are included in the total for all projects.
 
 `install` writes four files and nothing else:
 
@@ -585,7 +587,8 @@ workdesk mark-verified <file> [commit]
 workdesk park [<thought> | --list] [--all] [--project <name> | --no-project]
 workdesk collect-day [YYYY-MM-DD]
 workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]
-workdesk spend [--days <number>] [--top] [document-id]
+workdesk spend [--days <number>] [--project <name or folder>] [--top [limit] | --audit | document-id]
+workdesk spend --current [--json]
 workdesk template <layout>
 workdesk save [--replaces <id>] [--in <folder>] [--raw-folder <name>] [--no-open] <layout> < document.md
 workdesk check [--no-open] <layout> <file>

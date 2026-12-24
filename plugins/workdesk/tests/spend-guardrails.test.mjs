@@ -87,7 +87,7 @@ test('prices Bedrock, proxy, and 5.x model IDs across legacy and modern tiers', 
           },
         },
       }),
-      // Modern Opus 5.6 EU Bedrock: 100k in ($0.50) + 10k out ($0.25) = $0.75
+      // Modern Opus 5.6 EU Bedrock: 100k in ($0.40) + 10k out ($0.20) = $0.60
       JSON.stringify({
         type: 'assistant',
         timestamp: nowIso,
@@ -97,7 +97,7 @@ test('prices Bedrock, proxy, and 5.x model IDs across legacy and modern tiers', 
           usage: { input_tokens: 100_000, output_tokens: 10_000 },
         },
       }),
-      // Modern Haiku 5.5 global Bedrock: 100k in ($0.10) + 100k out ($0.50) = $0.60
+      // Modern Haiku 5.5 global Bedrock, exactly 100k prompt: 100k in ($0.01) + 100k out ($0.05) = $0.06
       JSON.stringify({
         type: 'assistant',
         timestamp: nowIso,
@@ -137,7 +137,7 @@ test('prices Bedrock, proxy, and 5.x model IDs across legacy and modern tiers', 
           usage: { input_tokens: 100_000, output_tokens: 10_000 },
         },
       }),
-      // Bare 5.x models: claude-opus-5-6 ($0.75) + claude-haiku-5-5 ($0.60)
+      // Bare 5.x models: claude-opus-5-6 ($0.60) + claude-haiku-5-5 ($0.06)
       JSON.stringify({
         type: 'assistant',
         timestamp: nowIso,
@@ -179,25 +179,25 @@ test('prices Bedrock, proxy, and 5.x model IDs across legacy and modern tiers', 
   )
 
   const summary = summarizeSpend({ days: 7 })
-  // opus: 0.8625 + 0.75 + 2.25 + 0.75 = 4.6125
+  // opus: 0.8625 + 0.60 + 2.25 + 0.60 = 4.3125
   // sonnet: 0.45
-  // haiku: 0.60 + 0.48 + 0.60 = 1.68
-  // total = 6.7425
-  assert.equal(summary.totalUsd, 6.7425)
-  assert.equal(summary.byModel.opus.usd, 4.6125)
+  // haiku: 0.06 + 0.48 + 0.06 = 0.60
+  // total = 5.3625
+  assert.equal(summary.totalUsd, 5.3625)
+  assert.equal(summary.byModel.opus.usd, 4.3125)
   assert.equal(summary.byModel.sonnet.usd, 0.45)
-  assert.equal(summary.byModel.haiku.usd, 1.68)
+  assert.equal(summary.byModel.haiku.usd, 0.6)
   assert.equal(summary.unpricedTokens, 4_500)
   assert.deepEqual(summary.unpricedModels, ['<synthetic>', 'qwen3-coder'])
   // Priced input+cache = (50k+50k+100k) + 100k*7 = 900,000; cacheRead = 100,000 -> 0.1111
   assert.equal(summary.cacheHitRate, 0.1111)
 
   const audit = auditSpend({ days: 7 })
-  assert.equal(audit.totalUsd, 6.7425)
+  assert.equal(audit.totalUsd, 5.3625)
   assert.equal(audit.over200kTurns, 0)
 })
 
-test('applies 2x input/cache and 1.5x output surcharge for Opus and Sonnet turns over 200k prompt tokens', () => {
+test('prices modern 4.6 at standard rates and legacy Sonnet 4.5 long context at its premium tier', () => {
   const sessionsDir = join(sandbox.claudeConfigDir, 'projects', 'long-ctx')
   mkdirSync(sessionsDir, { recursive: true })
 
@@ -216,8 +216,8 @@ test('applies 2x input/cache and 1.5x output surcharge for Opus and Sonnet turns
           usage: { input_tokens: 100_000, cache_read_input_tokens: 100_000, output_tokens: 10_000 },
         },
       }),
-      // Opus 4.6 at 250,000 prompt tokens (>200k) -> 2x input/cache, 1.5x output:
-      // 50k in * $10/M ($0.50) + 150k read * $1/M ($0.15) + 50k 1h * $20/M ($1.00) + 20k out * $37.50/M ($0.75) = $2.40
+      // Modern Opus 4.6 at 250,000 prompt tokens uses standard pricing:
+      // 50k in ($0.25) + 150k read ($0.075) + 50k 1h ($0.50) + 20k out ($0.50) = $1.325
       JSON.stringify({
         type: 'assistant',
         timestamp: nowIso,
@@ -259,18 +259,19 @@ test('applies 2x input/cache and 1.5x output surcharge for Opus and Sonnet turns
   )
 
   const audit = auditSpend({ days: 7 })
-  assert.equal(audit.over200kTurns, 2)
-  assert.equal(audit.over200kUsd, 2.805) // 2.40 + 0.405
-  assert.equal(audit.totalUsd, 3.725) // 0.80 + 2.40 + 0.405 + 0.12
+  assert.equal(audit.over200kTurns, 3)
+  assert.equal(audit.over200kUsd, 1.85) // 1.325 + 0.405 + 0.12
+  assert.equal(audit.totalUsd, 2.65) // 0.80 + 1.325 + 0.405 + 0.12
+  assert.equal(summarizeSpend({ days: 7 }).totalUsd, 2.65)
   assert.deepEqual(audit.byBucket, {
-    input: 1.11, // 0.50 + 0.50 + 0.06 + 0.05
+    input: 0.86, // 0.50 + 0.25 + 0.06 + 0.05
     cacheWrite5m: 0,
-    cacheWrite1h: 1,
-    cacheRead: 0.34, // 0.05 + 0.15 + 0.12 + 0.02
-    output: 1.275, // 0.25 + 0.75 + 0.225 + 0.05
+    cacheWrite1h: 0.5,
+    cacheRead: 0.265, // 0.05 + 0.075 + 0.12 + 0.02
+    output: 1.025, // 0.25 + 0.50 + 0.225 + 0.05
   })
   assert.equal(audit.topSessions[0].maxContextTokens, 250_000)
-  assert.equal(audit.topSessions[0].over200kTurns, 2)
+  assert.equal(audit.topSessions[0].over200kTurns, 3)
 })
 
 test('auditSpend and workdesk spend --top report buckets, idle rewrites, subagents, top sessions, and tips', () => {
@@ -311,7 +312,7 @@ test('auditSpend and workdesk spend --top report buckets, idle rewrites, subagen
           usage: { input_tokens: 1_000, cache_creation_input_tokens: 50_000, output_tokens: 1_000 },
         },
       }),
-      // Turn 3 (8m later > 5m): 250k prompt with 100k 5m cache write -> >200k (2x) => cacheWriteUsd = $1.25 (> $0.02)
+      // Turn 3 (8m later > 5m): 250k standard-rated prompt with 100k 5m cache write ($0.625 > $0.02)
       JSON.stringify({
         type: 'assistant',
         timestamp: t10m,
@@ -384,7 +385,7 @@ test('auditSpend and workdesk spend --top report buckets, idle rewrites, subagen
   assert.equal(audit.subagentSessions, 1)
   assert.equal(audit.subagentUsd, 0.15)
   assert.equal(audit.idleRewriteCount, 1)
-  assert.equal(audit.idleRewriteUsd, 1.25)
+  assert.equal(audit.idleRewriteUsd, 0.625)
   assert.equal(audit.over200kTurns, 1)
   assert.equal(audit.unpricedTokens, 10_000)
   assert.deepEqual(audit.unpricedModels, ['local-llama'])
@@ -401,13 +402,13 @@ test('auditSpend and workdesk spend --top report buckets, idle rewrites, subagen
   assert.match(cliTop.stdout, /By model: opus \$/)
   assert.match(cliTop.stdout, /Buckets: cacheRead \$.*cacheWrite1h \$.*cacheWrite5m \$.*output \$.*input \$/)
   assert.match(cliTop.stdout, /Over 200k context turns: 1/)
-  assert.match(cliTop.stdout, /Idle >5m cache rewrites: 1 \(\$1\.25\)/)
+  assert.match(cliTop.stdout, /Idle >5m cache rewrites: 1 \(\$0\.63\)/)
   assert.match(cliTop.stdout, /Subagents: 1 session \(\$0\.15\)/)
   assert.match(cliTop.stdout, /Unpriced tokens: 10000 \(local-llama\)/)
   assert.match(cliTop.stdout, /Top sessions:/)
   assert.match(cliTop.stdout, /MAIN\s+alpha-repo\s+opus/)
   assert.match(cliTop.stdout, /Tip: Switching default \/model to sonnet cuts routine session cost ~2-3x\./)
-  assert.match(cliTop.stdout, /Tip: Handoff \+ \/clear before 200k tokens avoids the 2x long-context tier\./)
+  assert.doesNotMatch(cliTop.stdout, /avoids the 2x long-context tier/)
 
   // Also check --audit alias and --top with no numeric argument
   const cliAudit = runWorkdesk(['spend', '--audit'])
@@ -489,8 +490,8 @@ test('readCurrentSessionHealth and workdesk spend --current --json resolve activ
           usage: { input_tokens: 50_000, cache_read_input_tokens: 50_000, output_tokens: 10_000 },
         },
       }),
-      // Turn 2: 220k prompt tokens (>200k surcharge!)
-      // 20k in * $10/M ($0.20) + 180k read * $1/M ($0.18) + 20k 5m * $12.50/M ($0.25) + 10k out * $37.50/M ($0.375) = $1.005
+      // Turn 2: 220k prompt tokens at current Opus 4.6 pricing
+      // 20k in ($0.10) + 180k read ($0.09) + 20k 5m ($0.125) + 10k out ($0.25) = $0.565
       JSON.stringify({
         type: 'assistant',
         timestamp: new Date(now - 1 * 60 * 1000).toISOString(),
@@ -524,7 +525,7 @@ test('readCurrentSessionHealth and workdesk spend --current --json resolve activ
   assert.deepEqual(health, {
     sessionId: 'sess-new-id',
     contextTokens: 220_000,
-    totalUsd: 1.53,
+    totalUsd: 1.09,
     turns: 2,
     model: 'us.anthropic.claude-opus-4-6-v1:0',
     family: 'opus',
@@ -544,5 +545,91 @@ test('readCurrentSessionHealth and workdesk spend --current --json resolve activ
 
   const cliText = runWorkdesk(['spend', '--current'], { cwd: sandbox.repoDir })
   assert.equal(cliText.status, 0, cliText.stderr)
-  assert.match(cliText.stdout, /Current session sess-new-id: 220k ctx \(220000 tokens\), \$1\.53, 2 turns, us\.anthropic\.claude-opus-4-6-v1:0/)
+  assert.match(cliText.stdout, /Current session sess-new-id: 220k ctx \(220000 tokens\), \$1\.09, 2 turns, us\.anthropic\.claude-opus-4-6-v1:0/)
+})
+
+test('the same Opus 5.5 long-context turn costs $0.465 for document, summary, audit and current session', () => {
+  const sessionsDir = join(sandbox.claudeConfigDir, 'projects', encodeFolder(sandbox.repoDir))
+  mkdirSync(sessionsDir, { recursive: true })
+  const timestamp = new Date().toISOString()
+  const docId = '2026-12-24-120000-pricing-plan'
+  writeFileSync(join(sessionsDir, 'session.jsonl'), [
+    JSON.stringify({ type: 'user', timestamp, cwd: sandbox.repoDir, sessionId: 'session', message: { role: 'user', content: `Run #plan:${docId}` } }),
+    JSON.stringify({
+      type: 'assistant', timestamp, cwd: sandbox.repoDir, sessionId: 'session',
+      message: {
+        id: 'message', model: 'claude-opus-5-5',
+        usage: { input_tokens: 25_000, cache_creation_input_tokens: 25_000, cache_read_input_tokens: 200_000, output_tokens: 10_000 },
+      },
+    }),
+  ].join('\n') + '\n')
+
+  // $4/M input, $5/M cache write, $0.20/M cache read, $20/M output.
+  assert.equal(summarizeSpend({ days: 7 }).totalUsd, 0.465)
+  assert.equal(summarizeSpend({ documentId: docId }).totalUsd, 0.465)
+  const audit = auditSpend({ days: 7 })
+  assert.equal(audit.totalUsd, 0.465)
+  assert.equal(audit.over200kTurns, 1)
+  assert.equal(audit.over200kUsd, 0.465)
+  assert.deepEqual(audit.byBucket, { input: 0.1, cacheWrite5m: 0.125, cacheWrite1h: 0, cacheRead: 0.04, output: 0.2 })
+  assert.equal(readCurrentSessionHealth({ cwd: sandbox.repoDir })?.totalUsd, 0.465)
+  const result = runWorkdesk(['spend', '--current', '--json'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).totalUsd, 0.465)
+})
+
+test('historical 4.6 premium and Haiku 5.5 input tiers use their own boundaries', () => {
+  const sessionsDir = join(sandbox.claudeConfigDir, 'projects', 'model-tiers')
+  mkdirSync(sessionsDir, { recursive: true })
+  const opusUsage = { input_tokens: 25_000, cache_creation_input_tokens: 25_000, cache_read_input_tokens: 200_000, output_tokens: 10_000 }
+  const timestamp = new Date().toISOString()
+  const entry = (id, model, usage, time = timestamp) => JSON.stringify({
+    type: 'assistant', timestamp: time, message: { id, model, usage },
+  })
+  writeFileSync(join(sessionsDir, 'history.jsonl'), [
+    entry('old', 'claude-opus-4-6', opusUsage, '2026-03-12T23:59:59Z'),
+    entry('new', 'claude-opus-4-6', opusUsage, '2026-03-13T00:00:00Z'),
+    // At exactly 100k prompt, $0.1/M input and $0.5/M output apply. At 101k the 5x tier applies.
+    entry('haiku-low', 'claude-haiku-5-5', { input_tokens: 100_000, output_tokens: 10_000 }),
+    entry('haiku-high', 'claude-haiku-5-5', { input_tokens: 100_000, cache_read_input_tokens: 1_000, output_tokens: 10_000 }),
+    entry('unknown', 'local-opus-custom', { input_tokens: 2_000, output_tokens: 100 }),
+  ].join('\n') + '\n')
+  const days = Math.max(7, Math.ceil((Date.now() - Date.parse('2026-03-12T00:00:00Z')) / 86400000) + 1)
+  const result = summarizeSpend({ days })
+  assert.equal(result.byModel.opus.usd, 1.7688) // old $1.1375 + new $0.63125
+  assert.equal(result.byModel.haiku.usd, 0.0901) // low $0.015 + high $0.07505
+  assert.deepEqual(result.unpricedModels, ['local-opus-custom'])
+  assert.equal(result.unpricedTokens, 2100)
+  assert.equal(auditSpend({ days }).totalUsd, result.totalUsd)
+})
+
+test('diverging copies and resumed history count shared requests once and retain each unique charged turn', () => {
+  const projectFolder = encodeFolder(sandbox.repoDir)
+  const primaryDir = join(sandbox.claudeConfigDir, 'projects', projectFolder)
+  const copiedDir = join(sandbox.env.LOCO_HOME, 'claude-code', 'projects', projectFolder)
+  const timestamp = new Date().toISOString()
+  const entry = (sessionId, requestId, id, input, output = 0) => ({
+    type: 'assistant', timestamp, cwd: sandbox.repoDir, sessionId, requestId,
+    message: { id, model: 'claude-sonnet-4-5', usage: { input_tokens: input, output_tokens: output } },
+  })
+  const writeSession = (dir, file, entries) => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, file), entries.map(value => JSON.stringify(value)).join('\n') + '\n')
+  }
+
+  const partialShared = entry('main', 'shared-request', 'shared-message', 10_000)
+  const finalShared = entry('main', 'shared-request', 'shared-message', 10_000, 1000)
+  writeSession(primaryDir, 'main.jsonl', [partialShared, entry('main', 'local-request', 'turn-a', 20_000)])
+  writeSession(copiedDir, 'main.jsonl', [finalShared, entry('main', 'copy-request', 'turn-b', 30_000)])
+  // A resumed transcript carries the old history and a distinct request with a repeated message ID.
+  writeSession(copiedDir, 'fork.jsonl', [finalShared, entry('fork', 'fork-request', 'turn-a', 40_000)])
+
+  for (const options of [{ days: 7 }, { days: 7, project: sandbox.repoDir }]) {
+    const summary = summarizeSpend(options)
+    assert.equal(summary.sessions, 2)
+    assert.equal(summary.totalUsd, 0.315) // 0.045 shared + 0.06 + 0.09 + 0.12 unique requests
+    assert.equal(summary.byModel.sonnet.inputTokens, 100_000)
+    assert.equal(summary.byModel.sonnet.outputTokens, 1000)
+    assert.equal(auditSpend(options).totalUsd, 0.315)
+  }
 })

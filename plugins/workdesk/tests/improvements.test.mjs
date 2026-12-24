@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -23,7 +23,7 @@ import {
 } from '../scripts/documents.mjs'
 import { rawFolderNameOf } from '../scripts/kept-files.mjs'
 import { listParked, parkThought, parkingLotPath } from '../scripts/park.mjs'
-import { summarizeSpend } from '../scripts/spend.mjs'
+import { auditSpend, summarizeSpend } from '../scripts/spend.mjs'
 
 const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
 const WORKDESK_SCRIPT = join(PLUGIN_DIR, 'scripts', 'workdesk.mjs')
@@ -53,6 +53,7 @@ const createSandbox = () => {
     CLAUDE_WORKDESK_DIR: storeDir,
     CLAUDE_HANDOFFS_DIR: handoffsDir,
     LOCO_HOME: join(homeDir, '.loco'),
+    XDG_CONFIG_HOME: join(homeDir, '.config'),
     WORKDESK_BROWSER: 'true',
     WORKDESK_NO_GH: '1',
   }
@@ -187,6 +188,7 @@ beforeEach(() => {
     CLAUDE_WORKDESK_DIR: process.env.CLAUDE_WORKDESK_DIR,
     CLAUDE_HANDOFFS_DIR: process.env.CLAUDE_HANDOFFS_DIR,
     LOCO_HOME: process.env.LOCO_HOME,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
     WORKDESK_NO_GH: process.env.WORKDESK_NO_GH,
   }
   process.env.HOME = sandbox.homeDir
@@ -194,6 +196,7 @@ beforeEach(() => {
   process.env.CLAUDE_WORKDESK_DIR = sandbox.storeDir
   process.env.CLAUDE_HANDOFFS_DIR = sandbox.handoffsDir
   process.env.LOCO_HOME = sandbox.env.LOCO_HOME
+  process.env.XDG_CONFIG_HOME = sandbox.env.XDG_CONFIG_HOME
   process.env.WORKDESK_NO_GH = '1'
   invalidateDocumentCache()
 })
@@ -854,7 +857,7 @@ test('spend tracker deduplicates streamed chunks, computes costs, serves /api/sp
         },
       }),
       // Chunk 2 of msg-1 (final output_tokens: 20_000)
-      // Sonnet cost: 0.1*3 + 0.9*0.30 + 0.02*15 = 0.30 + 0.27 + 0.30 = 0.87
+      // Legacy Sonnet 4.5 long-context tier: 0.1*6 + 0.9*0.60 + 0.02*22.50 = 0.60 + 0.54 + 0.45 = 1.59
       JSON.stringify({
         type: 'assistant',
         message: {
@@ -903,7 +906,7 @@ test('spend tracker deduplicates streamed chunks, computes costs, serves /api/sp
   )
 
   // Direct summarizeSpend across all recent sessions
-  // Sonnet (msg-1): 0.1*3 + 0.9*0.30 + 0.02*15 = 0.87
+  // Sonnet (msg-1): 0.1*6 + 0.9*0.60 + 0.02*22.50 = 1.59
   // Opus 4.5 (msg-2): 0.05*5 + 0.05*6.25 + 0.01*25 = 0.8125
   // Haiku 4.5 (msg-h1): 0.5*1 + 0.5*0.10 + 0.1*5 = 1.05
   // Local (msg-local): unpriced, 200_000 tokens
@@ -911,12 +914,12 @@ test('spend tracker deduplicates streamed chunks, computes costs, serves /api/sp
   assert.equal(allSpend.days, 7)
   assert.equal(allSpend.isEstimate, true)
   assert.equal(allSpend.sessions, 2)
-  assert.equal(allSpend.totalUsd, 2.7325) // 0.87 + 0.8125 + 1.05
+  assert.equal(allSpend.totalUsd, 3.4525) // 1.59 + 0.8125 + 1.05
   assert.equal(allSpend.unattributedUsd, 1.05)
   assert.equal(allSpend.unpricedTokens, 200_000)
   assert.deepEqual(allSpend.unpricedModels, ['local-llama'])
   assert.deepEqual(allSpend.byModel, {
-    sonnet: { usd: 0.87, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 900_000, cacheWriteTokens: 0 },
+    sonnet: { usd: 1.59, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 900_000, cacheWriteTokens: 0 },
     opus: { usd: 0.8125, inputTokens: 50_000, outputTokens: 10_000, cacheReadTokens: 0, cacheWriteTokens: 50_000 },
     haiku: { usd: 1.05, inputTokens: 500_000, outputTokens: 100_000, cacheReadTokens: 500_000, cacheWriteTokens: 0 },
   })
@@ -927,43 +930,152 @@ test('spend tracker deduplicates streamed chunks, computes costs, serves /api/sp
   const docSpend = summarizeSpend({ documentId: trackedDocId })
   assert.equal(docSpend.isEstimate, true)
   assert.equal(docSpend.sessions, 1)
-  assert.equal(docSpend.totalUsd, 1.6825) // 0.87 + 0.8125
+  assert.equal(docSpend.totalUsd, 2.4025) // 1.59 + 0.8125
   assert.equal(docSpend.unattributedUsd, 0)
   assert.equal(docSpend.unpricedTokens, 0)
   assert.deepEqual(docSpend.unpricedModels, [])
   assert.deepEqual(docSpend.byModel, {
-    sonnet: { usd: 0.87, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 900_000, cacheWriteTokens: 0 },
+    sonnet: { usd: 1.59, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 900_000, cacheWriteTokens: 0 },
     opus: { usd: 0.8125, inputTokens: 50_000, outputTokens: 10_000, cacheReadTokens: 0, cacheWriteTokens: 50_000 },
   })
 
   // CLI workdesk spend
   const cliSpend = runWorkdesk(['spend', '--days', '7'])
   assert.equal(cliSpend.status, 0, cliSpend.stderr)
-  assert.match(cliSpend.stdout, /\$2\.7325 across 2 sessions/)
+  assert.match(cliSpend.stdout, /\$3\.4525 across 2 sessions/)
   assert.match(cliSpend.stdout, /Cache hit rate: 66\.7%/)
 
   const cliDocSpend = runWorkdesk(['spend', trackedDocId])
   assert.equal(cliDocSpend.status, 0, cliDocSpend.stderr)
-  assert.match(cliDocSpend.stdout, /\$1\.6825 across 1 session/)
+  assert.match(cliDocSpend.stdout, /\$2\.4025 across 1 session/)
 
   // HTTP /api/spend and /api/doc spend attribution
   const baseUrl = await startServer(t)
   const spendResp = await fetch(`${baseUrl}/api/spend?days=7`)
   assert.equal(spendResp.status, 200)
   const spendJson = await spendResp.json()
-  assert.equal(spendJson.totalUsd, 2.7325)
+  assert.equal(spendJson.totalUsd, 3.4525)
   assert.equal(spendJson.sessions, 2)
 
   const trackedResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${trackedDocId}`)
   assert.equal(trackedResp.status, 200)
   const trackedJson = await trackedResp.json()
-  assert.equal(trackedJson.spend?.totalUsd, 1.6825)
+  assert.equal(trackedJson.spend?.totalUsd, 2.4025)
   assert.equal(trackedJson.spend?.sessions, 1)
 
   const untrackedResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${untrackedDocId}`)
   assert.equal(untrackedResp.status, 200)
   const untrackedJson = await untrackedResp.json()
   assert.equal(Object.hasOwn(untrackedJson, 'spend'), false, 'omits spend when no sessions reference document')
+})
+
+test('project spend follows a bare repository and all its worktrees across CLI and API, without double-counting sessions', async t => {
+  const baseDir = realpathSync(sandbox.dir)
+  const project = join(baseDir, 'work trees', 'release-helper')
+  const bare = join(project, '.bare')
+  const main = join(project, 'main')
+  const feature = join(project, 'feature', 'logs')
+  const featureSubdir = join(feature, 'src')
+  const retired = join(project, 'retired')
+  const alias = join(baseDir, 'alias checkout')
+  const other = join(baseDir, 'other company', 'release-helper')
+  const unrelated = join(baseDir, 'release-helper-tools')
+
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
+      cwd, env: sandbox.env, encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  for (const dir of [other, unrelated]) {
+    mkdirSync(dir, { recursive: true })
+    git(dir, 'init', '-q', '-b', 'main')
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'initial')
+  }
+  mkdirSync(project, { recursive: true })
+  git(project, 'clone', '-q', '--bare', other, bare)
+  git(bare, 'remote', 'set-url', 'origin', 'https://example.com/our/release-helper.git')
+  writeFileSync(join(project, '.git'), 'gitdir: ./.bare\n')
+  git(project, 'worktree', 'add', '-q', main, 'main')
+  git(project, 'worktree', 'add', '-q', '-b', 'feature/logs', feature)
+  git(project, 'worktree', 'add', '-q', '-b', 'retired', retired)
+  git(project, 'worktree', 'remove', retired)
+  mkdirSync(featureSubdir)
+  symlinkSync(feature, alias)
+
+  const timestamp = new Date().toISOString()
+  const oldTimestamp = new Date(Date.now() - 12 * 86400000).toISOString()
+  const projectFolder = cwd => cwd.replace(/[^a-zA-Z0-9]/g, '-')
+  const docId = '2026-12-24-100000-bare-plan'
+  const usage = (sessionId, cwd, inputTokens, { time = timestamp, id = 'message', model = 'claude-sonnet-4-5' } = {}) => ({
+    type: 'assistant', sessionId, cwd, timestamp: time,
+    message: { id, role: 'assistant', model, usage: { input_tokens: inputTokens, output_tokens: 0 } },
+  })
+  const writeTranscript = (dir, file, entries) => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, file), `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n`)
+  }
+  const sessionsDir = cwd => join(sandbox.claudeConfigDir, 'projects', projectFolder(cwd))
+  const mainEntries = [
+    usage('main', main, 100_000, { time: oldTimestamp, id: 'old' }),
+    { type: 'user', sessionId: 'main', cwd: main, timestamp, message: { role: 'user', content: `Work on #plan:${docId}` } },
+    usage('main', main, 1_000), // superseded by the final streamed chunk
+    usage('main', main, 10_000),
+  ]
+  writeTranscript(sessionsDir(main), 'main.jsonl', mainEntries)
+  // A copied transcript under another configured root is the same session and charge.
+  writeTranscript(join(sandbox.env.LOCO_HOME, 'claude-code', 'projects', projectFolder(main)), 'main.jsonl', mainEntries)
+  for (const [id, cwd, tokens] of [
+    ['feature', feature, 20_000], ['subdirectory', featureSubdir, 30_000], ['parent', project, 40_000],
+    ['bare', bare, 50_000], ['retired', retired, 60_000], ['alias', alias, 70_000],
+    ['other', other, 80_000], ['unrelated', unrelated, 90_000],
+  ]) {
+    const entries = [usage(id, cwd, tokens)]
+    if (id === 'feature') entries.push(usage(id, cwd, 4_000, { id: 'local', model: 'local-model' }))
+    writeTranscript(sessionsDir(cwd), `${id}.jsonl`, entries)
+  }
+  // No cwd in a subagent is normal; use its parent session in the worktree.
+  writeTranscript(join(sessionsDir(main), 'main', 'subagents'), 'agent.jsonl', [
+    usage('main', undefined, 80_000, { id: 'subagent', model: 'claude-haiku-4-5' }),
+  ])
+  // Legacy encoded folder names without cwd do not prove an absolute repository path.
+  writeTranscript(sessionsDir(join(baseDir, 'old location', 'release-helper')), 'legacy.jsonl', [usage('legacy', undefined, 100_000)])
+
+  for (const selector of [project, bare, main, feature, featureSubdir, alias]) {
+    const summary = summarizeSpend({ days: 7, project: selector })
+    assert.equal(summary.totalUsd, 0.92, selector) // 280k Sonnet input ($0.84) + 80k Haiku input ($0.08)
+    assert.equal(summary.sessions, 8, selector)
+    assert.equal(summary.unpricedTokens, 4_000, selector)
+    assert.equal(summary.byModel.sonnet.inputTokens, 280_000, selector)
+  }
+  assert.equal(summarizeSpend({ days: 7, project: other }).totalUsd, 0.24, 'the same folder name in another checkout is distinct')
+  assert.equal(summarizeSpend({ days: 7, project: unrelated }).totalUsd, 0.27)
+  assert.equal(summarizeSpend({ days: 7 }).totalUsd, 1.73, 'global totals still include unrelated and legacy transcripts')
+  assert.equal(summarizeSpend({ documentId: docId }).totalUsd, 0.11, 'document spend stays independently attributed')
+  const audit = auditSpend({ days: 7, project })
+  assert.equal(audit.totalUsd, 0.92)
+  assert.equal(audit.sessions, 8)
+  assert.equal(audit.subagentUsd, 0.08)
+
+  for (const cwd of [project, featureSubdir]) {
+    const result = runWorkdesk(['spend', '--project', cwd, '--days', '7'], { cwd })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /\$0\.9200 across 8 sessions/)
+  }
+  const baseUrl = await startServer(t)
+  const projectResponse = await fetch(`${baseUrl}/api/spend?days=7&project=${encodeURIComponent(project)}`)
+  assert.equal(projectResponse.status, 200)
+  assert.equal((await projectResponse.json()).totalUsd, 0.92)
+  const allResponse = await fetch(`${baseUrl}/api/spend?days=7`)
+  assert.equal(allResponse.status, 200)
+  assert.equal((await allResponse.json()).totalUsd, 1.73)
+
+  // A legacy transcript without cwd can also be attributed when its exact folder is a registered worktree.
+  const legacyCheckout = join(project, 'legacy checkout')
+  git(project, 'worktree', 'add', '-q', '-b', 'legacy', legacyCheckout)
+  writeTranscript(sessionsDir(legacyCheckout), 'legacy-worktree.jsonl', [usage('legacy-worktree', undefined, 10_000)])
+  assert.equal(summarizeSpend({ days: 7, project }).totalUsd, 0.95)
+  assert.equal(summarizeSpend({ days: 7, project }).sessions, 9)
 })
 
 test('spend engine filters by event timestamp, isolates active document turns, prices 4.5/1h models, and attributes subagents', () => {
@@ -1880,16 +1992,16 @@ test('PUT task toggle rejects non-checklist sections with 400 and leaves file un
   assert.equal(readFileSync(filePath).equals(bytesBefore), true)
 })
 
-test('standalone skills fork context, log stays on session model, park is zero-system-cost, and voice trims unused gh pr view while prompting on gh api', () => {
+test('standalone skills fork context, interactive skills remain inline, log stays on session model, and park and voice limit tool costs', () => {
   const readSkill = name => readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
   const frontMatterOf = text => /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ''
 
-  const standaloneSkills = ['context', 'goals', 'progress', 'pr-guide', 'review', 'tidy', 'voice', 'epic', 'tool', 'setup']
+  const standaloneSkills = ['context', 'goals', 'progress', 'pr-guide', 'review', 'tidy', 'voice']
   for (const name of standaloneSkills) {
     assert.match(frontMatterOf(readSkill(name)), /^context: fork$/m, `${name} sets context: fork`)
   }
 
-  const inlineSkills = ['handoff', 'pickup', 'plan', 'build', 'log', 'day', 'draft', 'ticket']
+  const inlineSkills = ['handoff', 'pickup', 'plan', 'build', 'log', 'day', 'draft', 'ticket', 'epic', 'tool', 'setup']
   for (const name of inlineSkills) {
     assert.doesNotMatch(frontMatterOf(readSkill(name)), /^context:\s*fork$/m, `${name} remains inline`)
   }

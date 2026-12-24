@@ -113,7 +113,7 @@ const COMMAND_GUIDE = [
   { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
-  { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --top [n], --current [--json], or for one document id)' },
+  { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --project <name or path such as . or ./feature>, --top [n], --current [--json], or for one document id)' },
   { name: 'raw', takes: '', purpose: 'list the raw documents dropped in the raw folder of each epic and tool, and what was made from each' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind, and copy in the documents it names elsewhere' },
   { name: 'names', takes: '[name] [words]', purpose: 'list the words in every saved document that may be the name of a person, print where one is, or write other words in its place' },
@@ -156,13 +156,14 @@ const DIGEST_DAYS_OPTIONS = {
 const DIGEST_DAYS_USAGE = 'digest-days takes optional --since <YYYY-MM-DD> and --until <YYYY-MM-DD>.\n'
 const SPEND_OPTIONS = {
   days: { type: 'string' },
+  project: { type: 'string' },
   top: { type: 'boolean' },
   audit: { type: 'boolean' },
   current: { type: 'boolean' },
   json: { type: 'boolean' },
 }
 const SPEND_USAGE =
-  'spend takes optional --days <number>, --top [limit], --audit, --current [--json], or an optional document id.\n'
+  'spend takes optional --days <number>, --project <name or path such as . or ./feature>, --top [limit], --audit, --current [--json], or an optional document id.\n'
 const SHOW_OPTIONS = {
   step: { type: 'string' },
 }
@@ -801,7 +802,7 @@ const extractSpendTopLimit = spendArguments => {
 const spendCommand = (...spendArguments) => {
   const { normalizedArgs, topLimit } = extractSpendTopLimit(spendArguments)
   const {
-    values: { days: daysOption, top, audit, current, json },
+    values: { days: daysOption, project, top, audit, current, json },
     positionals,
   } = readOptions(normalizedArgs, SPEND_OPTIONS, SPEND_USAGE)
 
@@ -809,6 +810,7 @@ const spendCommand = (...spendArguments) => {
 
   if (
     (isTop && current) ||
+    (project !== undefined && (current || project.trim() === '')) ||
     (json && !current) ||
     ((isTop || current) && positionals.length > 0) ||
     (!isTop && !current && positionals.length > 1) ||
@@ -818,6 +820,7 @@ const spendCommand = (...spendArguments) => {
   }
 
   const days = daysOption === undefined ? 7 : Number(daysOption)
+  const projectLabel = project === undefined ? '' : `, project ${project}`
 
   if (!Number.isFinite(days) || days <= 0) {
     exitWith(2, SPEND_USAGE)
@@ -846,7 +849,7 @@ const spendCommand = (...spendArguments) => {
 
   if (isTop) {
     const limit = topLimit ?? 10
-    const report = auditSpend({ days, limit })
+    const report = auditSpend({ days, limit, project })
     const cachePct = (report.cacheHitRate * 100).toFixed(1)
     const models = [...Object.entries(report.byModel)]
       .sort((a, b) => b[1].usd - a[1].usd)
@@ -894,13 +897,9 @@ const spendCommand = (...spendArguments) => {
     if (report.totalUsd > 0 && opusUsd / report.totalUsd >= 0.7) {
       tips.push('Tip: Switching default /model to sonnet cuts routine session cost ~2-3x.')
     }
-    if (report.over200kTurns > 0) {
-      tips.push('Tip: Handoff + /clear before 200k tokens avoids the 2x long-context tier.')
-    }
-
     process.stdout.write(
       [
-        `Estimated spend (last ${report.days} day${report.days === 1 ? '' : 's'}): $${formatUsd(report.totalUsd)} across ${report.sessions} session${report.sessions === 1 ? '' : 's'} (${cachePct}% cache)`,
+        `Estimated spend (last ${report.days} day${report.days === 1 ? '' : 's'}${projectLabel}): $${formatUsd(report.totalUsd)} across ${report.sessions} session${report.sessions === 1 ? '' : 's'} (${cachePct}% cache)`,
         ...(models === '' ? [] : [`By model: ${models}`]),
         bucketsLine,
         ...highlights,
@@ -912,8 +911,8 @@ const spendCommand = (...spendArguments) => {
   }
 
   const [documentId] = positionals
-  const summary = summarizeSpend({ days, documentId })
-  const scope = documentId === undefined ? `last ${summary.days} day${summary.days === 1 ? '' : 's'}` : documentId
+  const summary = summarizeSpend({ days: daysOption === undefined ? undefined : days, documentId, project })
+  const scope = (documentId === undefined ? `last ${summary.days} day${summary.days === 1 ? '' : 's'}` : documentId) + projectLabel
   const models = Object.entries(summary.byModel)
     .map(([model, entry]) => {
       const usd = typeof entry === 'number' ? entry : entry.usd
@@ -1037,8 +1036,9 @@ const routeRead = ({ pathname, searchParams, segments }) => {
     const rawDays = searchParams.get('days')
     const parsedDays = rawDays === null || rawDays === '' ? 7 : Number(rawDays)
     const days = Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : 7
+    const project = searchParams.get('project') ?? undefined
 
-    return asJson(200, summarizeSpend({ days }))
+    return asJson(200, summarizeSpend({ days, project }))
   }
   if (area === 'api' && rest[0] === 'doc' && rest.length === 4) {
     const document = readDocument(...rest.slice(1))

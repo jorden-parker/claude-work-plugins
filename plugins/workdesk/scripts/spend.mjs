@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { projectNameOf, resolveProjectDir, worktreeDirsOf } from './projects.mjs'
 
 const SESSION_FILE_PATTERN = /\.jsonl$/
 const SUBAGENT_PATH_PATTERN = /(?:^|[/\\])([^/\\]+)[/\\]subagents[/\\][^/\\]+\.jsonl$/
@@ -20,12 +21,38 @@ const FILE_TOOL_DOC_PATTERN = new RegExp(`(?:^|[/\\\\])(${DOC_ID_SOURCE})\\.md$`
 const BASH_DOC_PATTERN = new RegExp(`\\bworkdesk(?:\\.mjs)?\\s+(?:show|save|check)\\b[^\\n;|&]*?(${DOC_ID_SOURCE})`)
 const TOOL_RESULT_DOC_PATTERN = new RegExp(`^(?:File|Saved [a-z-]+): .*[/\\\\](${DOC_ID_SOURCE})\\.md$`)
 
+// Standard Claude API list rates, in USD per million tokens, checked 2026-12-24.
+// https://platform.claude.com/docs/en/about-claude/pricing
+// The 4.6 long-context beta premium ended on 2026-03-13:
+// https://platform.claude.com/docs/en/release-notes/overview#march-13-2026
+const LONG_CONTEXT_4_6_STANDARD_FROM = Date.parse('2026-03-13T00:00:00Z')
 const PRICING_PER_MTOK = {
-  opusLatest: { family: 'opus', input: 5, output: 25, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5 },
+  opus5_5: { family: 'opus', input: 4, output: 20, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2 },
+  opus4_5: { family: 'opus', input: 5, output: 25, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5 },
+  opus4_6: {
+    family: 'opus', input: 5, output: 25, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5,
+    premiumContextUntil: LONG_CONTEXT_4_6_STANDARD_FROM,
+  },
   opusLegacy: { family: 'opus', input: 15, output: 75, cacheWrite5m: 18.75, cacheWrite1h: 30, cacheRead: 1.5 },
-  sonnet: { family: 'sonnet', input: 3, output: 15, cacheWrite5m: 3.75, cacheWrite1h: 6, cacheRead: 0.3 },
-  haiku4: { family: 'haiku', input: 1, output: 5, cacheWrite5m: 1.25, cacheWrite1h: 2, cacheRead: 0.1 },
-  haikuLegacy: { family: 'haiku', input: 0.8, output: 4, cacheWrite5m: 1.0, cacheWrite1h: 1.6, cacheRead: 0.08 },
+  sonnet5_5: { family: 'sonnet', input: 2, output: 10, cacheWrite5m: 2.5, cacheWrite1h: 4, cacheRead: 0.1 },
+  sonnet5: { family: 'sonnet', input: 2, output: 10, cacheWrite5m: 2.5, cacheWrite1h: 4, cacheRead: 0.2 },
+  sonnetLegacy: { family: 'sonnet', input: 3, output: 15, cacheWrite5m: 3.75, cacheWrite1h: 6, cacheRead: 0.3 },
+  sonnet4_6: {
+    family: 'sonnet', input: 3, output: 15, cacheWrite5m: 3.75, cacheWrite1h: 6, cacheRead: 0.3,
+    premiumContextUntil: LONG_CONTEXT_4_6_STANDARD_FROM,
+  },
+  sonnet4_5: {
+    family: 'sonnet', input: 3, output: 15, cacheWrite5m: 3.75, cacheWrite1h: 6, cacheRead: 0.3,
+    // A successful >200k request recorded for the legacy model used its premium context tier.
+    premiumContextUntil: Infinity,
+  },
+  haiku5_5: {
+    family: 'haiku', input: 0.1, output: 0.5, cacheWrite5m: 0.125, cacheWrite1h: 0.2, cacheRead: 0.01,
+    highPromptTokens: 100_000, highPromptMultiplier: 5,
+  },
+  haiku4_5: { family: 'haiku', input: 1, output: 5, cacheWrite5m: 1.25, cacheWrite1h: 2, cacheRead: 0.1 },
+  haiku3_5: { family: 'haiku', input: 0.8, output: 4, cacheWrite5m: 1, cacheWrite1h: 1.6, cacheRead: 0.08 },
+  haiku3: { family: 'haiku', input: 0.25, output: 1.25, cacheWrite5m: 0.3125, cacheWrite1h: 0.5, cacheRead: 0.025 },
 }
 
 const sessionSummaryCache = new Map()
@@ -67,7 +94,7 @@ const listSessionFiles = (dir, sinceMs) => {
         return []
       }
 
-      return [{ path, mtimeNs: stats.mtimeNs, size: stats.size }]
+      return [{ path, mtimeNs: stats.mtimeNs, size: stats.size, identity: `${stats.dev}:${stats.ino}` }]
     })
   } catch {
     return []
@@ -87,51 +114,52 @@ const normalizeModelId = modelName => {
 
   normalized = normalized.replace(/^(?:(?:[a-z]{2,3}|global)\.)?anthropic\./, '')
   normalized = normalized.replace(/(?:-v\d+)?:\d+$/, '')
+  normalized = normalized.replace(/[-@]\d{8}$/, '').replace(/(\d)[_.](?=\d)/g, '$1-')
 
   return normalized
 }
 
-const extractModelVersion = (normalized, family) => {
-  const afterMatch = new RegExp(`${family}[-_.]?(\\d{1,2})(?![0-9])(?:[-_.](\\d{1,2})(?![0-9]))?`).exec(normalized)
-
-  if (afterMatch !== null) {
-    return { major: Number(afterMatch[1]), minor: afterMatch[2] === undefined ? 0 : Number(afterMatch[2]) }
-  }
-
-  const beforeMatch = new RegExp(`(?:^|[-_.])(\\d{1,2})(?:[-_.](\\d{1,2}))?(?![0-9])[-_.]?${family}`).exec(
-    normalized,
-  )
-
-  if (beforeMatch !== null) {
-    return { major: Number(beforeMatch[1]), minor: beforeMatch[2] === undefined ? 0 : Number(beforeMatch[2]) }
-  }
-
-  return null
-}
-
 const resolveModelPricing = modelName => {
-  const normalized = normalizeModelId(modelName)
-
-  if (normalized === '') {
-    return null
+  switch (normalizeModelId(modelName)) {
+    case 'claude-opus-5-5':
+    case 'claude-opus-5-6':
+      return PRICING_PER_MTOK.opus5_5
+    case 'claude-opus-5':
+    case 'claude-opus-4-8':
+    case 'claude-opus-4-7':
+    case 'claude-opus-4-5':
+      return PRICING_PER_MTOK.opus4_5
+    case 'claude-opus-4-6':
+      return PRICING_PER_MTOK.opus4_6
+    case 'claude-opus-4':
+    case 'claude-opus-4-1':
+    case 'claude-3-opus':
+      return PRICING_PER_MTOK.opusLegacy
+    case 'claude-sonnet-5-5':
+    case 'claude-sonnet-5-6':
+      return PRICING_PER_MTOK.sonnet5_5
+    case 'claude-sonnet-5':
+      return PRICING_PER_MTOK.sonnet5
+    case 'claude-sonnet-4-6':
+      return PRICING_PER_MTOK.sonnet4_6
+    case 'claude-sonnet-4-5':
+    case 'claude-sonnet-4':
+      return PRICING_PER_MTOK.sonnet4_5
+    case 'claude-3-sonnet':
+    case 'claude-3-5-sonnet':
+    case 'claude-3-7-sonnet':
+      return PRICING_PER_MTOK.sonnetLegacy
+    case 'claude-haiku-5-5':
+      return PRICING_PER_MTOK.haiku5_5
+    case 'claude-haiku-4-5':
+      return PRICING_PER_MTOK.haiku4_5
+    case 'claude-3-5-haiku':
+      return PRICING_PER_MTOK.haiku3_5
+    case 'claude-3-haiku':
+      return PRICING_PER_MTOK.haiku3
+    default:
+      return null
   }
-  if (normalized.includes('opus')) {
-    const version = extractModelVersion(normalized, 'opus')
-    const isModern = version !== null && (version.major >= 5 || (version.major === 4 && version.minor >= 5))
-
-    return isModern ? PRICING_PER_MTOK.opusLatest : PRICING_PER_MTOK.opusLegacy
-  }
-  if (normalized.includes('sonnet')) {
-    return PRICING_PER_MTOK.sonnet
-  }
-  if (normalized.includes('haiku')) {
-    const version = extractModelVersion(normalized, 'haiku')
-    const isModern = version !== null && version.major >= 4
-
-    return isModern ? PRICING_PER_MTOK.haiku4 : PRICING_PER_MTOK.haikuLegacy
-  }
-
-  return null
 }
 
 const safeNumber = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0)
@@ -246,7 +274,9 @@ const parseSessionText = (text, filePath, fallbackMs) => {
   const byMessageId = new Map()
   const unkeyed = []
   const docTimeline = []
+  const cwdTimeline = []
   let activeDocId = null
+  let activeCwd = null
   let sessionId = null
 
   const recordDocSwitch = (docId, timestampInfo) => {
@@ -279,6 +309,12 @@ const parseSessionText = (text, filePath, fallbackMs) => {
     }
 
     const timestampInfo = parseEntryTimestampMs(entry, fallbackMs)
+
+    if (typeof entry?.cwd === 'string' && isAbsolute(entry.cwd) && activeCwd !== entry.cwd) {
+      activeCwd = entry.cwd
+      cwdTimeline.push({ value: activeCwd, ...timestampInfo })
+    }
+
     const role = entry?.message?.role ?? entry?.type
     const content = entry?.message?.content ?? entry?.content
 
@@ -316,11 +352,18 @@ const parseSessionText = (text, filePath, fallbackMs) => {
     const model = typeof rawModel === 'string' && rawModel.trim() !== '' ? rawModel : null
     const pricing = resolveModelPricing(model)
     const { cacheWrite5m, cacheWrite1h } = extractCacheWriteTokens(usage)
+    const messageId = typeof message?.id === 'string' && message.id !== '' ? message.id : null
+    const entryId = typeof entry.uuid === 'string' && entry.uuid !== '' ? entry.uuid : null
+    const requestId = typeof entry.requestId === 'string' && entry.requestId !== '' ? entry.requestId : null
 
     const event = {
       timestampMs: timestampInfo.timestampMs,
       hasValidTimestamp: timestampInfo.hasValidTimestamp,
       docId: activeDocId,
+      cwd: activeCwd,
+      transcriptEventId: messageId ?? entryId,
+      recordId: requestId !== null && messageId !== null ? `${requestId}/${messageId}` : entryId,
+      recordedSessionId: typeof entry.sessionId === 'string' ? entry.sessionId : null,
       model,
       pricing,
       input: safeNumber(usage.input_tokens),
@@ -330,8 +373,8 @@ const parseSessionText = (text, filePath, fallbackMs) => {
       cacheWrite1h,
     }
 
-    if (typeof message?.id === 'string' && message.id !== '') {
-      byMessageId.set(message.id, event)
+    if (event.transcriptEventId !== null) {
+      byMessageId.set(event.transcriptEventId, event)
     } else {
       unkeyed.push(event)
     }
@@ -355,12 +398,14 @@ const parseSessionText = (text, filePath, fallbackMs) => {
   return {
     events: [...byMessageId.values(), ...unkeyed],
     sessionId: sessionId ?? (isSubagentPath ? null : fileStem),
+    transcriptId: sessionId === null ? null : `${sessionId}/${isSubagentPath ? 'subagents/' : ''}${fileStem}`,
     fileStem,
     isSubagent: isSubagentPath,
     project,
     parentSessionId,
     parentCandidatePath,
     docTimeline,
+    cwdTimeline,
     lastActiveDocId: activeDocId,
   }
 }
@@ -450,7 +495,7 @@ const emptyAudit = days => ({
   topSessions: [],
 })
 
-const computeEventCost = (event, { applyLongContext = false } = {}) => {
+const computeEventCost = event => {
   const promptTokens = event.input + event.cacheRead + event.cacheWrite5m + event.cacheWrite1h
 
   if (event.pricing === null) {
@@ -467,12 +512,11 @@ const computeEventCost = (event, { applyLongContext = false } = {}) => {
   }
 
   const { pricing } = event
-  const isLongContext =
-    applyLongContext &&
-    (pricing.family === 'opus' || pricing.family === 'sonnet') &&
-    promptTokens > LONG_CONTEXT_THRESHOLD_TOKENS
-  const inputMultiplier = isLongContext ? 2 : 1
-  const outputMultiplier = isLongContext ? 1.5 : 1
+  const isLongContext = promptTokens > LONG_CONTEXT_THRESHOLD_TOKENS
+  const usesLegacyPremium = isLongContext && event.timestampMs < (pricing.premiumContextUntil ?? 0)
+  const highPromptMultiplier = promptTokens > pricing.highPromptTokens ? pricing.highPromptMultiplier : 1
+  const inputMultiplier = usesLegacyPremium ? 2 : highPromptMultiplier
+  const outputMultiplier = usesLegacyPremium ? 1.5 : highPromptMultiplier
 
   const inputUsd = (event.input * pricing.input * inputMultiplier) / TOKENS_PER_MILLION
   const cacheWrite5mUsd = (event.cacheWrite5m * pricing.cacheWrite5m * inputMultiplier) / TOKENS_PER_MILLION
@@ -492,40 +536,110 @@ const computeEventCost = (event, { applyLongContext = false } = {}) => {
   }
 }
 
+const mergeTranscriptCopies = (first, copy) => {
+  const keyed = new Map()
+  const unkeyed = []
+
+  for (const event of [...first.events, ...copy.events]) {
+    if (event.transcriptEventId === null) {
+      unkeyed.push(event)
+      continue
+    }
+
+    const previous = keyed.get(event.transcriptEventId)
+    const preferred = previous === undefined || event.output > previous.output ? event : previous
+    keyed.set(event.transcriptEventId, { ...preferred, cwd: preferred.cwd ?? previous?.cwd ?? event.cwd })
+  }
+
+  const sortByTimestamp = (a, b) => a.timestampMs - b.timestampMs
+
+  return {
+    ...first,
+    events: [...keyed.values(), ...unkeyed],
+    docTimeline: [...first.docTimeline, ...copy.docTimeline].sort(sortByTimestamp),
+    cwdTimeline: [...first.cwdTimeline, ...copy.cwdTimeline].sort(sortByTimestamp),
+  }
+}
+
+// A forked or copied log can carry an earlier session's recorded turns. An
+// explicit request/message pair or record UUID proves that history is shared.
+const withoutCopiedRecords = parsedSessions => {
+  const owners = new Map()
+
+  for (const session of parsedSessions) {
+    for (const event of session.events) {
+      if (event.recordId === null) {
+        continue
+      }
+
+      const owner = owners.get(event.recordId)
+      const isOriginal = event.recordedSessionId === session.fileStem
+
+      if (owner === undefined || (isOriginal && !owner.isOriginal)) {
+        owners.set(event.recordId, { event, isOriginal })
+      }
+    }
+  }
+
+  return parsedSessions.map(session => ({
+    ...session,
+    events: session.events.filter(event => event.recordId === null || owners.get(event.recordId).event === event),
+  }))
+}
+
 const loadParsedSessions = (sinceMs, { resolveParents = false } = {}) => {
-  const seenPaths = new Set()
+  const seenFiles = new Set()
+  const transcriptIndexes = new Map()
   const files = sessionRootDirs()
     .flatMap(dir => listSessionFiles(dir, sinceMs))
-    .filter(({ path }) => {
-      if (seenPaths.has(path)) {
+    .filter(({ identity }) => {
+      if (seenFiles.has(identity)) {
         return false
       }
-      seenPaths.add(path)
+      seenFiles.add(identity)
       return true
     })
+    // Keep the fullest copy when a session appears in more than one configuration folder.
+    .sort((a, b) => (a.size === b.size ? 0 : a.size > b.size ? -1 : 1))
 
-  const parsedSessions = []
+  const copiesMerged = []
   const parentsBySessionId = new Map()
 
   for (const file of files) {
     try {
       const parsed = readParsedSession(file)
-      parsedSessions.push(parsed)
 
-      if (resolveParents && !parsed.isSubagent) {
-        if (parsed.fileStem && !parentsBySessionId.has(parsed.fileStem)) {
-          parentsBySessionId.set(parsed.fileStem, parsed)
+      if (parsed.transcriptId !== null) {
+        const index = transcriptIndexes.get(parsed.transcriptId)
+
+        if (index !== undefined) {
+          copiesMerged[index] = mergeTranscriptCopies(copiesMerged[index], parsed)
+          continue
         }
-        if (parsed.sessionId && !parentsBySessionId.has(parsed.sessionId)) {
-          parentsBySessionId.set(parsed.sessionId, parsed)
-        }
+        transcriptIndexes.set(parsed.transcriptId, copiesMerged.length)
       }
+
+      copiesMerged.push(parsed)
     } catch {
       continue
     }
   }
 
+  const parsedSessions = withoutCopiedRecords(copiesMerged)
+
   if (resolveParents) {
+    for (const parsed of parsedSessions.filter(session => !session.isSubagent)) {
+      if (parsed.fileStem && !parentsBySessionId.has(parsed.fileStem)) {
+        parentsBySessionId.set(parsed.fileStem, parsed)
+      }
+    }
+
+    for (const parsed of parsedSessions.filter(session => !session.isSubagent)) {
+      if (parsed.sessionId && !parentsBySessionId.has(parsed.sessionId)) {
+        parentsBySessionId.set(parsed.sessionId, parsed)
+      }
+    }
+
     for (const parsed of parsedSessions) {
       if (
         parsed.parentSessionId !== null &&
@@ -553,6 +667,118 @@ const loadParsedSessions = (sinceMs, { resolveParents = false } = {}) => {
   return { parsedSessions, parentsBySessionId }
 }
 
+const cwdAt = (parsed, timestampMs) => {
+  const known = new Set(parsed.cwdTimeline.map(entry => entry.value))
+
+  if (known.size === 1) {
+    return known.values().next().value
+  }
+
+  for (let index = parsed.cwdTimeline.length - 1; index >= 0; index -= 1) {
+    const entry = parsed.cwdTimeline[index]
+
+    if (entry.hasValidTimestamp && entry.timestampMs <= timestampMs) {
+      return entry.value
+    }
+  }
+
+  return undefined
+}
+
+const projectScopeOf = project => {
+  if (project === undefined || project === null || project === '') {
+    return undefined
+  }
+
+  const path = project.replace(/^~(?=\/)/, homedir())
+
+  return path.includes('/') || path === '.' || path === '..'
+    ? { dir: resolveProjectDir(path) }
+    : { name: projectNameOf(project) }
+}
+
+const projectLookupFor = (parsedSessions, parentsBySessionId, scope) => {
+  const byCwd = new Map()
+  const byLogFolder = new Map()
+  const knownProjects = new Map()
+
+  const recordAlias = (folder, info) => {
+    const known = byLogFolder.get(folder) ?? new Map()
+    known.set(info.dir, info)
+    byLogFolder.set(folder, known)
+    knownProjects.set(info.dir, info)
+  }
+
+  const fromCwd = cwd => {
+    if (!byCwd.has(cwd)) {
+      try {
+        const dir = resolveProjectDir(cwd)
+        byCwd.set(cwd, { dir, name: projectNameOf(basename(dir)) })
+      } catch {
+        byCwd.set(cwd, undefined)
+      }
+    }
+
+    return byCwd.get(cwd)
+  }
+
+  for (const parsed of parsedSessions) {
+    for (const { value } of parsed.cwdTimeline) {
+      const info = fromCwd(value)
+
+      if (info !== undefined) {
+        recordAlias(parsed.project, info)
+      }
+    }
+  }
+
+  // An explicit path supplies evidence even when every older log lacks cwd.
+  if (scope?.dir !== undefined && !knownProjects.has(scope.dir)) {
+    knownProjects.set(scope.dir, { dir: scope.dir, name: projectNameOf(basename(scope.dir)) })
+  }
+
+  if (parsedSessions.some(parsed => parsed.events.some(event => event.cwd === null))) {
+    for (const info of knownProjects.values()) {
+      for (const path of [info.dir, ...worktreeDirsOf(info.dir)]) {
+        recordAlias(encodeProjectFolder(path), info)
+
+        try {
+          recordAlias(encodeProjectFolder(realpathSync(path)), info)
+        } catch {
+          // A registered worktree may no longer exist on disk.
+        }
+      }
+    }
+  }
+
+  return (parsed, event) => {
+    const cwd = event.cwd ?? cwdAt(parsed, event.timestampMs)
+
+    if (cwd !== undefined && cwd !== null) {
+      return fromCwd(cwd)
+    }
+
+    if (parsed.cwdTimeline.length === 0 && parsed.parentSessionId !== null) {
+      const parent = parentsBySessionId.get(parsed.parentSessionId)
+      const parentCwd = parent === undefined ? undefined : cwdAt(parent, event.timestampMs)
+
+      if (parentCwd !== undefined) {
+        return fromCwd(parentCwd)
+      }
+    }
+
+    // Old logs sometimes omit cwd. An unambiguous log-folder mapping can be
+    // learned from other recorded cwd values; the encoded name is otherwise
+    // kept only as a label because its path separators cannot be recovered.
+    const known = byLogFolder.get(parsed.project)
+
+    return known?.size === 1 ? known.values().next().value : { name: parsed.project }
+  }
+}
+
+const matchesProject = (info, scope) =>
+  scope === undefined || (scope.dir !== undefined ? info?.dir === scope.dir : info?.name === scope.name)
+
 const formatByModel = byModelRaw =>
   Object.fromEntries(
     Object.entries(byModelRaw)
@@ -569,13 +795,15 @@ const formatByModel = byModelRaw =>
       ]),
   )
 
-export const summarizeSpend = ({ days, documentId } = {}) => {
+export const summarizeSpend = ({ days, documentId, project } = {}) => {
   const safeDays = typeof days === 'number' && Number.isFinite(days) && days > 0 ? days : 7
   const applyDaysFilter = documentId === undefined || (days !== undefined && days !== null)
 
   try {
     const sinceMs = applyDaysFilter ? Date.now() - safeDays * MS_PER_DAY : undefined
     const { parsedSessions, parentsBySessionId } = loadParsedSessions(sinceMs, { resolveParents: true })
+    const scope = projectScopeOf(project)
+    const projectOf = scope === undefined ? undefined : projectLookupFor(parsedSessions, parentsBySessionId, scope)
 
     let totalUsd = 0
     let unattributedUsd = 0
@@ -596,6 +824,10 @@ export const summarizeSpend = ({ days, documentId } = {}) => {
           continue
         }
 
+        if (projectOf !== undefined && !matchesProject(projectOf(parsed, event), scope)) {
+          continue
+        }
+
         const docId =
           event.docId !== null ? event.docId : parent !== undefined ? resolveParentDocId(parent, event.timestampMs) : null
 
@@ -607,7 +839,7 @@ export const summarizeSpend = ({ days, documentId } = {}) => {
 
         if (event.pricing !== null) {
           const cacheWriteTokens = event.cacheWrite5m + event.cacheWrite1h
-          const { usd } = computeEventCost(event, { applyLongContext: false })
+          const { usd } = computeEventCost(event)
 
           totalUsd += usd
           if (docId === null) {
@@ -665,13 +897,15 @@ export const summarizeSpend = ({ days, documentId } = {}) => {
   }
 }
 
-export const auditSpend = ({ days = 7, limit = 10 } = {}) => {
+export const auditSpend = ({ days = 7, limit = 10, project } = {}) => {
   const safeDays = typeof days === 'number' && Number.isFinite(days) && days > 0 ? days : 7
   const safeLimit = typeof limit === 'number' && Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 10
 
   try {
     const sinceMs = Date.now() - safeDays * MS_PER_DAY
-    const { parsedSessions } = loadParsedSessions(sinceMs)
+    const { parsedSessions, parentsBySessionId } = loadParsedSessions(sinceMs, { resolveParents: true })
+    const scope = projectScopeOf(project)
+    const projectOf = projectLookupFor(parsedSessions, parentsBySessionId, scope)
 
     let totalUsd = 0
     let pricedInputTokens = 0
@@ -699,6 +933,7 @@ export const auditSpend = ({ days = 7, limit = 10 } = {}) => {
       let maxContextTokens = 0
       let sessionOver200kTurns = 0
       const sessionModels = new Set()
+      const sessionProjects = new Set()
 
       for (const event of orderedEvents) {
         const hadPrevTimestamp = prevTimestampMs
@@ -712,10 +947,17 @@ export const auditSpend = ({ days = 7, limit = 10 } = {}) => {
           continue
         }
 
+        const projectInfo = projectOf(parsed, event)
+
+        if (!matchesProject(projectInfo, scope)) {
+          continue
+        }
+
         contributed = true
         sessionTurns += 1
+        sessionProjects.add(projectInfo?.name ?? parsed.project)
 
-        const cost = computeEventCost(event, { applyLongContext: true })
+        const cost = computeEventCost(event)
 
         if (cost.promptTokens > maxContextTokens) {
           maxContextTokens = cost.promptTokens
@@ -781,7 +1023,7 @@ export const auditSpend = ({ days = 7, limit = 10 } = {}) => {
           subagentUsd += sessionUsd
         }
         sessionSummaries.push({
-          project: parsed.project,
+          project: [...sessionProjects].sort().join(', '),
           isSubagent: parsed.isSubagent,
           usd: round4(sessionUsd),
           turns: sessionTurns,
@@ -917,7 +1159,7 @@ export const readCurrentSessionHealth = ({ cwd = process.cwd(), maxAgeMs = DEFAU
       let totalUsd = 0
 
       for (const event of orderedEvents) {
-        totalUsd += computeEventCost(event, { applyLongContext: true }).usd
+        totalUsd += computeEventCost(event).usd
       }
 
       let modelEvent = null

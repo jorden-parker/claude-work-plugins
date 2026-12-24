@@ -42,6 +42,8 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 3. When you want to stop, run `/workdesk:handoff`.
 4. In a new session, run `/workdesk:pickup` to carry on.
 
+To set up a tool from an existing repository, run `/workdesk:tool Release Helper in "/Users/sam/work tools/dev-tools"`, or `/workdesk:setup tools Release Helper in "/Users/sam/work tools/dev-tools"`, from any folder. Claude reads the repository first and asks only about details it cannot find, with choices you can click when available. The same works for epics with `/workdesk:epic` or `/workdesk:setup epics`.
+
 The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type for everything else: epics, tools you build, raw documents, tickets, pull requests, your days and performance reviews.
 
 ### The commands of workdesk
@@ -70,7 +72,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 
 Type `#` in a message to refer to a saved document: `#handoff:<id>`, `#plan:<id>` and so on for every kind. Claude reads it beside your message.
 
-In a terminal, `workdesk spend --top` lists your costliest recent sessions. In Claude Code, Workdesk also runs an automatic **Pit-Stop** guardrail before long sessions burn through context (default `120000` tokens or `$3.00`, configurable via `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`; set `0` to disable).
+In a terminal, `workdesk spend --top` lists your costliest recent sessions. Run `workdesk spend --project .` from a repository or one of its worktrees to see the project's estimated spend across its worktrees. In Claude Code, Workdesk also runs an automatic **Pit-Stop** guardrail before long sessions burn through context (default `120000` tokens or `$3.00`, configurable via `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`; set `0` to disable).
 
 Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether or not the web app is running: the app is only where you read it.
 

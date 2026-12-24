@@ -485,9 +485,72 @@ test('weekly spend pill appears in the desk header when /api/spend returns posit
     </SWRConfig>,
   )
 
-  const spendPill = await screen.findByText('7d est: $1.42 · 84% cache')
+  const spendPill = await screen.findByText('All projects · 7d est: $1.42 · 84% cache')
   expect(spendPill).toBeInTheDocument()
   expect(spendPill).toHaveAttribute('title', expect.stringMatching(/estimate/i))
+})
+
+test('weekly spend changes with the project filter and late responses stay under their own project', async () => {
+  const pending = new Map<string, (response: Response) => void>()
+  vi.stubGlobal('fetch', vi.fn((address: string) => {
+    if (address.startsWith('/api/spend')) {
+      return new Promise<Response>(resolve => pending.set(address, resolve))
+    }
+
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 404 }))
+  }))
+  const response = (totalUsd: number, cacheHitRate: number, unpricedTokens = 0) => new Response(JSON.stringify({
+    days: 7, totalUsd, cacheHitRate, sessions: 1, byModel: {}, unpricedTokens,
+  }), { status: 200 })
+  const config = { provider: () => new Map() }
+  const page = (project?: string) => (
+    <SWRConfig value={config}>
+      <IndexPage index={index} selection={{ project }} now={now} />
+    </SWRConfig>
+  )
+  const { rerender } = render(page())
+  const globalRequest = '/api/spend?days=7'
+  const billingRequest = '/api/spend?days=7&project=billing'
+  const apiRequest = '/api/spend?days=7&project=acme-api'
+  await waitFor(() => expect(pending.has(globalRequest)).toBe(true))
+  await act(async () => pending.get(globalRequest)?.(response(8.12, 0.8)))
+  const globalLabel = 'All projects · 7d est: $8.12 · 80% cache'
+  expect(await screen.findByText(globalLabel)).toBeInTheDocument()
+
+  rerender(page('billing'))
+  await waitFor(() => expect(pending.has(billingRequest)).toBe(true))
+  expect(screen.queryByText(globalLabel)).not.toBeInTheDocument()
+  rerender(page('acme-api'))
+  await waitFor(() => expect(pending.has(apiRequest)).toBe(true))
+  await act(async () => pending.get(apiRequest)?.(response(3.25, 0.95, 5000)))
+  const apiLabel = 'Acme API · 7d est: $3.25 · 95% cache · + 5k unpriced'
+  expect(await screen.findByText(apiLabel)).toBeInTheDocument()
+
+  await act(async () => pending.get(billingRequest)?.(response(0.72, 0.2)))
+  const billingLabel = 'Billing · 7d est: $0.72 · 20% cache'
+  expect(screen.getByText(apiLabel)).toBeInTheDocument()
+  expect(screen.queryByText(billingLabel)).not.toBeInTheDocument()
+
+  rerender(page('billing'))
+  expect(await screen.findByText(billingLabel)).toBeInTheDocument()
+  expect(screen.queryByText(apiLabel)).not.toBeInTheDocument()
+  rerender(page())
+  expect(await screen.findByText(globalLabel)).toBeInTheDocument()
+})
+
+test('weekly spend requests encode the selected project and display its zero reported charge', async () => {
+  const project = 'api & services'
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+    days: 7, totalUsd: 0, cacheHitRate: 0, sessions: 0, byModel: {},
+  }), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+  render(
+    <SWRConfig value={{ provider: () => new Map() }}>
+      <IndexPage index={index} selection={{ project }} now={now} />
+    </SWRConfig>,
+  )
+  expect(await screen.findByText(/7d est: \$0\.00 · 0% cache/)).toBeInTheDocument()
+  expect(fetchMock).toHaveBeenCalledWith('/api/spend?days=7&project=api+%26+services')
 })
 
 test('parking-lot documents are excluded from Up next even when most recently updated', () => {

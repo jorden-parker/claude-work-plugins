@@ -1293,6 +1293,58 @@ test('a tool belongs to Workdesk, is found from every folder and comes first in 
   assert.deepEqual(index.documents.find(({ id }) => id === idOf(releaseHelper)).repositories, ['acme-api', 'billing'])
 })
 
+test('repository paths outside the session provide evidence to distinguish a saved tool from a new one', () => {
+  const knownRepo = createBilling('work trees/release-helper')
+  const newRepo = join(sandbox.dir, 'work trees', 'log-viewer')
+  const bareDir = join(newRepo, '.bare')
+  const mainDir = join(newRepo, 'main')
+  const featureDir = join(newRepo, 'feature branch')
+  const remote = repo => `https://example.com/acme/${basename(repo)}.git`
+  assert.equal(runGit(knownRepo, 'remote', 'add', 'origin', remote(knownRepo)).status, 0)
+  mkdirSync(newRepo, { recursive: true })
+  assert.equal(runGit(newRepo, 'clone', '-q', '--bare', knownRepo, bareDir).status, 0)
+  assert.equal(runGit(bareDir, 'remote', 'set-url', 'origin', remote(newRepo)).status, 0)
+  writeFileSync(join(newRepo, '.git'), 'gitdir: ./.bare\n')
+  assert.equal(runGit(bareDir, 'worktree', 'add', '-q', mainDir, 'main').status, 0)
+  assert.equal(runGit(bareDir, 'worktree', 'add', '-q', '-b', 'feature', featureDir).status, 0)
+  writeFileSync(join(mainDir, 'README.md'), '# Log Viewer\n\nFind errors in developer build logs.\n')
+
+  const knownDocument = VALID_TOOL.replace(
+    /## Repositories\n[\s\S]*?\n## Documents/,
+    `## Repositories\n\n- \`release-helper\`: holds the command.\n  - Path: \`${knownRepo}\`\n  - Remote: \`${remote(knownRepo)}\`\n\n## Documents`,
+  )
+  const saved = save('tool', knownDocument, { cwd: homeDir() })
+  assert.equal(saved.status, 0, saved.stderr)
+
+  // The skill runs in the original session, so use explicit git paths and the whole saved id.
+  const listed = runWorkdesk(['list', 'tool'])
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.equal(listed.stdout, `For every project:\ntool  ${savedFileOf(saved)}  Release Helper\n`)
+  const shown = runWorkdesk(['show', 'tool', idOf(saved)])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.ok(shown.stdout.includes(`Path: \`${knownRepo}\``))
+  assert.ok(shown.stdout.includes(`Remote: \`${remote(knownRepo)}\``))
+
+  const root = runGit(sandbox.repositoryDir, '-C', knownRepo, 'rev-parse', '--show-toplevel')
+  assert.equal(root.status, 0, root.stderr)
+  assert.equal(root.stdout.trim(), knownRepo)
+  assert.notEqual(runGit(newRepo, 'rev-parse', '--show-toplevel').status, 0, 'the main folder contains a bare repo instead of a checkout')
+  for (const path of [newRepo, bareDir, mainDir, featureDir]) {
+    const common = runGit(sandbox.repositoryDir, '-C', path, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    assert.equal(common.status, 0, common.stderr)
+    assert.equal(common.stdout.trim(), bareDir)
+    const origin = runGit(sandbox.repositoryDir, '-C', path, 'remote', 'get-url', 'origin')
+    assert.equal(origin.status, 0, origin.stderr)
+    assert.equal(origin.stdout.trim(), remote(newRepo))
+  }
+  const worktrees = runGit(sandbox.repositoryDir, '-C', bareDir, 'worktree', 'list', '--porcelain')
+  assert.equal(worktrees.status, 0, worktrees.stderr)
+  assert.ok(worktrees.stdout.includes(`worktree ${mainDir}\n`))
+  assert.ok(worktrees.stdout.includes(`worktree ${featureDir}\n`))
+  assert.ok(!shown.stdout.includes(newRepo), 'a single saved tool is not proof the other repository belongs to it')
+  assert.match(readFileSync(join(mainDir, 'README.md'), 'utf8'), /# Log Viewer\n\nFind errors in developer build logs\./)
+})
+
 test('a tool that was filed under a project moves to Workdesk', () => {
   const tool = saveAsBefore('tool', VALID_TOOL, homeDir())
   assert.ok(savedFileOf(tool).endsWith(`/Tools/home/${idOf(tool)}.md`))
@@ -1326,7 +1378,41 @@ test('the epic and tool skills each take in only their own raw folders, and only
     assert.ok(skill.includes(`**Take in only the folders of ${kind}s.**`), kind)
     assert.ok(skill.includes(`Leave those: \`/workdesk:${other}\` takes them in.`), kind)
     assert.ok(skill.includes('/workdesk:context <file>'), 'one command cleans raw documents')
-    assert.match(skill, /^model: sonnet\ncontext: fork$/m)
+  }
+})
+
+test('interactive setup, epic and tool skills request actual user choices and can fall back to chat', () => {
+  for (const kind of ['setup', 'epic', 'tool']) {
+    const skill = readFileSync(join(PLUGIN_DIR, 'skills', kind, 'SKILL.md'), 'utf8')
+    const [, frontMatter, instructions] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(skill)
+
+    // A context: fork subagent cannot call AskUserQuestion, even if it is in allowed-tools.
+    assert.doesNotMatch(frontMatter, /^context:\s*fork$/m, kind)
+    assert.match(frontMatter, /^model: sonnet$/m, kind)
+    assert.match(frontMatter, /^allowed-tools:.*\bAskUserQuestion\b/m, kind)
+    assert.match(instructions, /call `AskUserQuestion`/, kind)
+    assert.match(instructions, /`multiSelect: true`/, kind)
+    assert.match(instructions, /unavailable or fails[^\n]*\bwait\b/, kind)
+  }
+})
+
+test('epic and tool skills collect evidence from the supplied path before asking', () => {
+  for (const kind of ['epic', 'tool']) {
+    const skill = readFileSync(SKILL_FILES[kind], 'utf8')
+    const [, discovery] = /^## 2\.[^\n]*\n([\s\S]*?)^## 3\./m.exec(skill)
+
+    assert.match(skill, /^allowed-tools:.*\bRead\b.*\bGlob\b.*\bGrep\b/m, kind)
+    assert.match(skill, /^allowed-tools:.*Bash\(git -C \* rev-parse \*\).*Bash\(git -C \* remote get-url \*\).*Bash\(git -C \* worktree list --porcelain\)/m, kind)
+    for (const command of ['rev-parse --show-toplevel', 'rev-parse --path-format=absolute --git-common-dir', 'remote get-url origin', 'worktree list --porcelain']) {
+      assert.ok(discovery.includes(command), `${kind}: ${command}`)
+    }
+    assert.ok(discovery.includes('`.bare`'), kind)
+    const question = discovery.indexOf('call `AskUserQuestion`')
+    assert.ok(question > 0, kind)
+    for (const evidence of ['README', `workdesk show ${kind} <id>`]) {
+      assert.ok(discovery.indexOf(evidence) >= 0 && discovery.indexOf(evidence) < question, `${kind} checks ${evidence} before asking`)
+    }
+    assert.match(discovery, /unknown optional fields[^\n]*`None\.`/, kind)
   }
 })
 
@@ -1702,6 +1788,10 @@ test('the setup skill asks, waits, and leaves the saving to the commands that do
   assert.ok(!skill.includes('workdesk save'), 'it writes no document itself')
   assert.ok(skill.includes('Never answer a question for the user'))
   assert.ok(skill.includes('Save each part before you ask about the next'), 'stopping halfway loses nothing')
+  assert.match(skill, /Forward the rest of the arguments[^\n]*paths/)
+  for (const kind of ['epic', 'tool']) {
+    assert.match(skill, new RegExp(`Run \`/workdesk:${kind}\` through the Skill tool[^\\n]*original request`))
+  }
 })
 
 test('the typeahead offers exactly the parts that the setup skill takes', () => {
