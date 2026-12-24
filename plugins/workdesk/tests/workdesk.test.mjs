@@ -5,13 +5,17 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -235,6 +239,135 @@ const runWorkdesk = (
 
 const save = (kind, document, options) =>
   runWorkdesk(['save', '--no-open', LAYOUT_FILES[kind]], { input: document, ...options })
+
+const draftEnv = () => ({ ...sandbox.env, CLAUDE_CODE_TMPDIR: sandbox.dir })
+const allocateDraft = () => {
+  const allocated = runWorkdesk(['plan-draft', '--in', sandbox.repositoryDir], { env: draftEnv(), cwd: sandbox.dir })
+  assert.equal(allocated.status, 0, allocated.stderr)
+  return /^Draft: (.+)$/m.exec(allocated.stdout)[1]
+}
+const draftSaveArgs = (draft, extra = []) => ['save', '--no-open', '--in', sandbox.repositoryDir,
+  '--from-draft', draft, ...extra, LAYOUT_FILES.plan]
+const saveDraft = (draft, extra = [], options = {}) =>
+  runWorkdesk(draftSaveArgs(draft, extra), { env: draftEnv(), cwd: sandbox.dir, ...options })
+
+test('plan draft validation can be repaired and saved once without repeating the body', () => {
+  const draft = allocateDraft()
+  assert.equal(lstatSync(dirname(draft)).mode & 0o777, 0o700)
+  assert.equal(existsSync(draft), false, 'the native Write tool can create the file')
+  writeFileSync(draft, '# Incomplete\n', { mode: 0o600 })
+  const rejected = saveDraft(draft)
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /rejected, nothing was saved/)
+  assert.equal(readFileSync(draft, 'utf8'), '# Incomplete\n')
+
+  const script = 'Literal shell text: `$(touch never-executed)` and $HOME.'
+  writeFileSync(draft, VALID_PLAN.replace('None.\n\n## Checks', `${script}\n\n## Checks`))
+  const saved = saveDraft(draft)
+  assert.equal(saved.status, 0, saved.stderr)
+  const path = /^Saved plan: (.+)$/m.exec(saved.stdout)[1]
+  assert.equal(existsSync(draft), false)
+  assert.equal(existsSync(join(sandbox.repositoryDir, 'never-executed')), false)
+  assert.ok(readFileSync(path, 'utf8').includes(script))
+  assert.equal(runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, path]).status, 0)
+  const repeated = saveDraft(draft)
+  assert.equal(repeated.status, 0, repeated.stderr)
+  assert.equal(/^Saved plan: (.+)$/m.exec(repeated.stdout)[1], path)
+  assert.deepEqual(readdirSync(dirname(path)).filter(name => name.endsWith('.md')), [basename(path)])
+  const renamed = readFileSync(path, 'utf8').replace('# Move sign-in to the gateway', '# Change the saved plan title')
+  writeFileSync(path, renamed)
+  assert.equal(runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, path]).status, 0)
+  assert.equal(saveDraft(draft).status, 0)
+  const shown = runWorkdesk(['show', 'plan', basename(path, '.md')])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.ok(shown.stdout.includes('# Change the saved plan title'))
+
+  writeFileSync(draft, 'Another file at this path')
+  assert.equal(saveDraft(draft, ['--replaces', 'different']).status, 1)
+  assert.equal(saveDraft(draft).status, 0)
+  assert.equal(readFileSync(draft, 'utf8'), 'Another file at this path')
+  const moved = join(dirname(path), `${basename(path, '.md')}-moved.md`)
+  renameSync(path, moved)
+  assert.match(saveDraft(draft).stderr, /moved or was removed/)
+  assert.equal(existsSync(path), false)
+  assert.equal(existsSync(moved), true)
+})
+
+test('a simplified plan draft keeps the old version and its replacement on retry', () => {
+  const older = save('plan', VALID_PLAN)
+  assert.equal(older.status, 0, older.stderr)
+  const olderFile = /^Saved plan: (.+)$/m.exec(older.stdout)[1]
+  const original = readFileSync(olderFile, 'utf8')
+  const draft = allocateDraft()
+  writeFileSync(draft, VALID_PLAN.replace('Move sign-in to the gateway', 'Simplify sign-in'))
+  const replace = ['--replaces', basename(olderFile, '.md')]
+  const saved = saveDraft(draft, replace)
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.ok(saved.stdout.includes(`Replaces: ${olderFile}`))
+  assert.equal(saveDraft(draft, replace).stdout, saved.stdout)
+  assert.equal(readFileSync(olderFile, 'utf8'), original)
+  assert.equal(readdirSync(dirname(olderFile)).filter(name => name.endsWith('.md')).length, 2)
+})
+
+test('a plan draft refuses paths, links and contexts that were not allocated for it', () => {
+  const draft = allocateDraft()
+  const outside = join(sandbox.dir, 'outside.md')
+  writeFileSync(outside, VALID_PLAN)
+  assert.equal(saveDraft(outside).status, 1)
+  symlinkSync(outside, draft)
+  assert.equal(saveDraft(draft).status, 1)
+  rmSync(draft)
+  linkSync(outside, draft)
+  assert.equal(saveDraft(draft).status, 1)
+  rmSync(draft)
+  writeFileSync(draft, VALID_PLAN)
+  assert.equal(runWorkdesk(['save', '--from-draft', draft, '--no-open', LAYOUT_FILES.plan], { env: draftEnv() }).status, 2)
+  assert.equal(saveDraft(draft, [], { env: { ...draftEnv(), CLAUDE_WORKDESK_DIR: join(sandbox.dir, 'other-store') } }).status, 1)
+  assert.equal(runWorkdesk(['save', '--from-draft', draft, '--in', sandbox.dir, '--no-open', LAYOUT_FILES.plan], { env: draftEnv() }).status, 1)
+
+  // A forged reservation must not turn the draft into an arbitrary write.
+  writeFileSync(join(dirname(draft), 'reservation.json'), JSON.stringify({ id: '../outside', replaces: null }))
+  assert.match(saveDraft(draft).stderr, /invalid saved plan id/)
+  assert.equal(readFileSync(outside, 'utf8'), VALID_PLAN)
+  assert.equal(readFileSync(draft, 'utf8'), VALID_PLAN)
+})
+
+test('a published draft can finish a retry without creating another plan, even after a partial save', () => {
+  const draft = allocateDraft()
+  writeFileSync(draft, VALID_PLAN)
+  const saved = saveDraft(draft)
+  assert.equal(saved.status, 0, saved.stderr)
+  const path = /^Saved plan: (.+)$/m.exec(saved.stdout)[1]
+  // Model a process that published the document but stopped before it recorded the receipt.
+  rmSync(join(dirname(draft), 'saved.json'))
+  writeFileSync(draft, VALID_PLAN)
+  assert.equal(saveDraft(draft).stdout, saved.stdout)
+  assert.equal(readdirSync(dirname(path)).filter(name => name.endsWith('.md')).length, 1)
+
+  rmSync(join(dirname(draft), 'saved.json'))
+  writeFileSync(draft, VALID_PLAN)
+  rmSync(path)
+  assert.match(saveDraft(draft).stderr, /published, but the saved plan moved or was removed/)
+  assert.equal(existsSync(path), false)
+  assert.equal(existsSync(draft), true)
+})
+
+test('concurrent attempts to save the same plan draft produce a single document', async () => {
+  const draft = allocateDraft()
+  writeFileSync(draft, VALID_PLAN)
+  const attempt = () => new Promise(resolve => {
+    const child = spawn(process.execPath, [WORKDESK_SCRIPT, ...draftSaveArgs(draft)], { cwd: sandbox.dir, env: draftEnv() })
+    let output = ''
+    child.stdout.on('data', chunk => { output += chunk })
+    child.on('close', status => resolve({ status, output }))
+  })
+  const outcomes = await Promise.all([attempt(), attempt()])
+  assert.ok(outcomes.some(({ status }) => status === 0))
+  const replay = saveDraft(draft)
+  assert.equal(replay.status, 0, replay.stderr)
+  const path = /^Saved plan: (.+)$/m.exec(replay.stdout)[1]
+  assert.equal(readdirSync(dirname(path)).filter(name => name.endsWith('.md')).length, 1)
+})
 
 const FOLDER_OF_KIND = {
   handoff: 'Handoffs',
@@ -2410,7 +2543,13 @@ for (const kind of KINDS) {
 
     assert.match(skill, new RegExp(`^name: ${kind}$`, 'm'))
     assert.ok(skill.includes(runWorkdesk(['template', LAYOUT_FILES[kind]]).stdout))
-    assert.ok(skill.includes(`workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/${kind}.json" <<'WORKDESK'`))
+    if (kind === 'plan') {
+      assert.ok(skill.includes('workdesk plan-draft --in "<absolute checkout>"'))
+      assert.ok(skill.includes(`workdesk save --in "<absolute checkout>" --from-draft "<draft path>" "\${CLAUDE_PLUGIN_ROOT}/layouts/plan.json"`))
+      assert.ok(!skill.includes("<<'WORKDESK'"), 'a saved plan uses a private draft, not a second generated shell body')
+    } else {
+      assert.ok(skill.includes(`workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/${kind}.json" <<'WORKDESK'`))
+    }
     assert.ok(skill.includes(`workdesk check "\${CLAUDE_PLUGIN_ROOT}/layouts/${kind}.json" "<file>"`))
     assert.ok(!skill.includes('"<file>"\nworkdesk open "<file>"'), 'check opens the page itself')
     assert.ok(!skill.includes('Open it in'), 'save opens the page itself')
@@ -2548,7 +2687,7 @@ test('the plan skill can make a saved plan again from proven facts, and tidy nam
   assert.ok(section.includes('**Prove every fact again,**'), 'the old plan is no proof')
   assert.ok(section.includes('**Keep what the user decided:**'), 'simpler steps, not a smaller goal')
   assert.ok(section.includes('**Check each ticked step.**'))
-  assert.ok(section.includes(`workdesk save --replaces <id> "\${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'`), 'the old plan is kept')
+  assert.ok(section.includes(`workdesk save --in "<absolute checkout>" --from-draft "<draft path>" --replaces <id> "\${CLAUDE_PLUGIN_ROOT}/layouts/plan.json"`), 'the old plan is kept')
   assert.ok(tidySkill.includes('`/workdesk:plan simplify <id>`'))
 })
 
@@ -3168,6 +3307,7 @@ const COMMAND_NAMES = [
   'digest-days',
   'spend',
   'template',
+  'plan-draft',
   'save',
   'check',
   'mark-verified',

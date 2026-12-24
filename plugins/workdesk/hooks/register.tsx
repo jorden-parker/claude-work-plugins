@@ -95,6 +95,7 @@ const REFERENCE_PATTERN = /(?<![\w/])#([a-z][a-z0-9-]*):([a-z0-9-]+)/g
 const REFERENCE_TYPED_SO_FAR_PATTERN = /^#(?:([a-z][a-z0-9-]*)(?::([a-z0-9-]*))?)?$/
 const EXIT_CODE_WHEN_NOT_A_KIND = 2
 const DOCUMENT_PATH_PATTERN = /\/(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md/g
+const PLAN_DRAFT_PATH_PATTERN = /^(?:\/|[A-Za-z]:[\\/])(?:[^\\/]+[\\/])*workdesk-plan-draft-[A-Za-z0-9]{6}[\\/]plan\.md$/
 const OPENED_LINE_PATTERN = /^(?:File|Saved [a-z-]+): .*\/([^/]+)\.md$/gm
 const OPENING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:show|save)\b/
 const SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+save\b/
@@ -272,7 +273,8 @@ const isRecordKeepingBash = (command: string): boolean => {
 const isWork = (e: ToolCallInput, isReadOnly: boolean): boolean =>
   e.tool === 'Bash'
     ? !isReadOnly && !isRecordKeepingBash(e.command)
-    : FILE_CHANGING_TOOLS.includes(e.tool) && idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length === 0
+    : FILE_CHANGING_TOOLS.includes(e.tool) && idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length === 0 &&
+      !((e.tool === 'Write' || e.tool === 'Edit') && PLAN_DRAFT_PATH_PATTERN.test(e.file_path))
 
 const hasItemsLeft = (progress: string): boolean => {
   const [done, total] = progress.split('/')

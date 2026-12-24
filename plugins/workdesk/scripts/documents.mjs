@@ -1029,7 +1029,7 @@ export const listSavedImages = (document, markdown) => {
   return [...images.values()]
 }
 
-export const saveDocument = (layout, markdown, replacedIdOrFile) => {
+export const saveDocument = (layout, markdown, replacedIdOrFile, draft) => {
   const body = numberSteps(layout, normalizeMarkdown(markdown))
   const parsed = parseDocument(body)
   const project = layout.filedUnder ?? resolveProjectName()
@@ -1065,15 +1065,22 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
     ...(cwd === undefined ? [] : [`cwd: ${cwd}`]),
     ...(repo === undefined ? [] : [`repo: ${repo}`]),
     ...(replaced === undefined ? [] : [`replaces: ${replaced.id}`]),
+    ...(draft === undefined ? [] : [`plan_draft: ${draft.token}`]),
     '---',
   ].join('\n')
 
   mkdirSync(projectDir, { recursive: true })
   storeLayout(kindDir, layout)
-  const path = writeToUnusedPath(
-    join(projectDir, `${fileTimestamp}-${slugify(parsed.title, layout.kind)}`),
-    id => `${frontMatter}\n\n${images.linkFrom(id)}`,
-  )
+  const idBase = `${fileTimestamp}-${slugify(parsed.title, layout.kind)}`
+  const fileTextFor = id => `${frontMatter}\n\n${images.linkFrom(id)}`
+  let path
+  if (draft === undefined) {
+    path = writeToUnusedPath(join(projectDir, idBase), fileTextFor)
+  } else {
+    const id = draft.reserve(idBase)
+    path = join(projectDir, `${id}.md`)
+    draft.publish(path, fileTextFor(id))
+  }
   writeImages(imagesDirOf(path), images.newImages)
 
   return { problems, path, project, id: basename(path, '.md'), replacedPath: replaced?.path }

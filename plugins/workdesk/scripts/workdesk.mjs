@@ -63,6 +63,7 @@ import { restoreLostFiles } from './lost-files.mjs'
 import { listParked, parkThought } from './park.mjs'
 import { findName, findPossibleNames, replaceName } from './people.mjs'
 import { auditSpend, readCurrentSessionHealth, summarizeSpend } from './spend.mjs'
+import { allocatePlanDraft, withPlanDraft } from './plan-draft.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -110,7 +111,8 @@ const COMMAND_GUIDE = [
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies)" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
-  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
+  { name: 'plan-draft', takes: '--in <folder>', purpose: 'allocate a private temporary plan file path for writing a plan once before saving' },
+  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
   { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
   { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
@@ -137,8 +139,9 @@ const SAVE_OPTIONS = {
   replaces: { type: 'string' },
   in: { type: 'string' },
   'raw-folder': { type: 'string' },
+  'from-draft': { type: 'string' },
 }
-const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, and --no-open.\n'
+const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, --from-draft <path> for an allocated private plan draft (requires --in), and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
   fast: { type: 'boolean', purpose: 'list without refiling or updating change logs' },
@@ -345,10 +348,15 @@ const describeRawFolder = (layout, documentFile) => {
 
 const save = (...saveArguments) => {
   const {
-    values: { replaces, in: projectDir, 'raw-folder': rawFolderName },
+    values: { replaces, in: projectDir, 'raw-folder': rawFolderName, 'from-draft': draftPath },
     positionals: [layoutFile],
   } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE)
   const layout = readLayoutOrExit('save', layoutFile)
+
+  if (draftPath !== undefined && (projectDir === undefined || rawFolderName !== undefined ||
+    realpathSync(layoutFile) !== realpathSync(join(PLUGIN_DIR, 'layouts', 'plan.json')))) {
+    exitWith(2, 'Save a private plan draft with the Workdesk plan layout, --from-draft and --in.\n')
+  }
 
   if (projectDir !== undefined) {
     if (statSync(projectDir, { throwIfNoEntry: false })?.isDirectory() !== true) {
@@ -356,10 +364,31 @@ const save = (...saveArguments) => {
     }
     process.chdir(projectDir)
   }
-  refile()
-
-  const rawFolderOwner = rawFolderName === undefined ? undefined : findRawFolderOwner(rawFolderName)
-  const saved = saveDocument(layout, readFileSync(0, 'utf8'), replaces)
+  const perform = draft => {
+    if (draft?.completed !== undefined) return { saved: draft.completed, details: '' }
+    refile()
+    const rawFolderOwner = rawFolderName === undefined ? undefined : findRawFolderOwner(rawFolderName)
+    const saved = saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft)
+    if (saved.problems.length > 0) return { saved }
+    const rawFolderOutput = describeRawFolder(layout, saved.path)
+    const keptFiles = keepNamedFiles(layout, saved.path, {
+      rawFolderName: rawFolderOwner === undefined ? rawFolderName : rawFolderNameOf(rawFolderOwner.path),
+    })
+    recordChanges(readDocument(layout.kind, saved.project, saved.id))
+    draft?.complete(saved)
+    return { saved, details: `${describeKeptFiles(keptFiles)}${rawFolderOutput}` }
+  }
+  let result
+  if (draftPath === undefined) {
+    result = perform()
+  } else {
+    try {
+      result = withPlanDraft(draftPath, projectDir, replaces, perform)
+    } catch (error) {
+      exitWith(1, `Could not save the plan draft: ${error.message}\n`)
+    }
+  }
+  const { saved, details } = result
 
   if (saved.problems.length > 0) {
     exitWith(
@@ -370,15 +399,19 @@ const save = (...saveArguments) => {
     )
   }
 
-  const rawFolderOutput = describeRawFolder(layout, saved.path)
-  const keptFiles = keepNamedFiles(layout, saved.path, {
-    rawFolderName: rawFolderOwner === undefined ? rawFolderName : rawFolderNameOf(rawFolderOwner.path),
-  })
-  recordChanges(readDocument(layout.kind, saved.project, saved.id))
-
   process.stdout.write(
-    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(saveArguments, saved.path)}`,
+    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${details}${describeOpening(saveArguments, saved.path)}`,
   )
+}
+
+const planDraft = (...args) => {
+  const { values: { in: checkout }, positionals } = readOptions(args, { in: { type: 'string' } }, 'plan-draft takes --in <absolute checkout directory>.\n')
+  if (checkout === undefined || positionals.length > 0) exitWith(2, 'plan-draft takes --in <absolute checkout directory>.\n')
+  try {
+    process.stdout.write(`Draft: ${allocatePlanDraft(checkout)}\n`)
+  } catch (error) {
+    exitWith(1, `Could not allocate a private plan draft: ${error.message}\n`)
+  }
 }
 
 const printTemplate = layoutFile => {
@@ -1693,6 +1726,7 @@ const printUsage = () => process.stdout.write(USAGE)
 
 const COMMANDS = {
   save,
+  'plan-draft': planDraft,
   template: printTemplate,
   check,
   'mark-verified': markVerified,

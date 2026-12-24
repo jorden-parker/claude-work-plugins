@@ -11,7 +11,7 @@ Plan a piece of work with the user, write the plan in one fixed layout, save it 
 
 The work to plan: $ARGUMENTS
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Plans/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
+When `workdesk` cannot run at all before any save, because the shell cannot find it, write the document to `~/Documents/Workdesk/Plans/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder. If a private draft already exists, copy its bytes to that path. Tell the user that it was saved without the layout check, and what the command said. On a denied or uncertain save, retain the draft and follow section 6 to avoid creating a second plan.
 
 When the user asks to change a saved plan or to add something to it, go to step 7. When they ask to simplify, redo or rebuild one, such as `simplify gateway`, go to step 8.
 
@@ -26,7 +26,7 @@ Never do the work in the plan, not even a small part of it. This holds for this 
 - **Feedback changes the plan.** An answer, a correction, an opinion or a new idea goes into the plan, and nowhere else. This is so even when it reads like an order to build: "put it in `invoice.js`" and "add a test for that" say what the plan must hold. Change the saved plan as step 7 says, tell the user what changed, and stop.
 - **Approval is not a start.** "Looks good", "yes" and "that makes sense" mean that the plan is right. Say how to start the work, and stop.
 - **The user starts the work** by typing `/workdesk:build`. When they ask in words to start, tell them to type it, because it runs on a cheaper model only when they type it. Do the work here only when they say to do it in this session.
-- Until then, change no file but the plan. Write no code, no test and no fix, not even to try an idea. Reading and running what is there is fine.
+- Until then, change only the private plan draft and its saved plan. Write no code, no test and no fix, not even to try an idea. Reading and running what is there is fine.
 
 When you are not sure whether a message starts the work, it does not.
 
@@ -279,21 +279,19 @@ Put a screenshot in the document when it shows the reader something they need an
 
 ## 6. Save it and show it
 
-Pipe the plan to the `workdesk` command on standard input, with a quoted heredoc so nothing in it is expanded:
+Before writing the plan, identify the absolute active checkout path, even if discovery took you into a sibling. Allocate its private draft with this short standalone command:
 
 ```bash
-workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'
-# Move sign-in to the gateway
-
-## Goal
-
-...
-WORKDESK
+workdesk plan-draft --in "<absolute checkout>"
 ```
 
-The command picks the folder and file name. Do not write the file any other way.
+It prints `Draft:` with the exact absolute path. Use the native Write tool to write the complete plan Markdown there once. Keep the draft private. If allocation or Write is denied, seek approval for that operation if available, or report the block and retain any existing draft. Then save from that file with a separate short command, replacing both placeholders with their actual paths:
 
-When the command rejects the plan, it lists each problem. Fix exactly those and run it again.
+```bash
+workdesk save --in "<absolute checkout>" --from-draft "<draft path>" "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json"
+```
+
+The save command chooses the final file and checks its layout. It removes the private Markdown draft after saving successfully. Keep the plan text out of shell commands and heredocs. Once Write succeeds, edit the existing draft for any corrections. The short save command is safe to retry with the same draft path. When validation rejects the plan, edit just the listed problems in that draft and retry the same command. For a permission denial, seek approval for that same command if available. If saving remains unavailable, tell the user where the private draft is and leave it for retry. When a save's outcome is uncertain, retry the same short command or check the saved plan before taking further action.
 
 When it is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
 
@@ -355,12 +353,10 @@ Make a new plan from a saved one: the same goal, in simple steps that rest on fa
    - It holds: the step is done. Write what now exists as one bullet in `## Background`, and leave the step out.
    - It does not hold: the work is not done. It becomes a step again, and you tell the user.
 5. **Write the steps new,** from the goal and the proven facts, as sections 3 to 5 say. Do not reword the old steps one by one, because that keeps what made the plan hard to follow.
-6. **Save it in place of the old one.** The old plan is kept as an earlier version, with its ticks and pictures:
+6. **Save it in place of the old one.** Allocate and write the private draft once as section 6 says. The old plan is kept as an earlier version, with its ticks and pictures. Use the same short save command with the old id:
 
 ```bash
-workdesk save --replaces <id> "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'
-...
-WORKDESK
+workdesk save --in "<absolute checkout>" --from-draft "<draft path>" --replaces <id> "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json"
 ```
 
 Then test the new plan, as "Test the plan before you show it" says.

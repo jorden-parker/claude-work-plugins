@@ -186,6 +186,7 @@ A plan goes wrong when it rests on a guess, or when its steps are too vague to f
 - **What only the work can show becomes step 1.** The plan then ends where the answer starts to matter.
 - **Each step is one small change** that a small model such as Haiku could make without deciding or looking for anything. It says what changes and how to tell that it is done. Three to seven steps is usual, and above ten the plan covers only the first useful part.
 - **Haiku reads the plan before you do.** The subagent `workdesk:plan-reader` sees only the plan and the repository, and reports each step it could not do without guessing. Claude looks at each finding and corrects the plan.
+- **The plan is written once.** Workdesk allocates a private draft, Claude writes the Markdown using its file tool, and a short `workdesk save` command validates and saves it. If the save is denied or validation fails, the draft can be corrected or retried without generating the whole plan again. The same workflow is used when simplifying a plan.
 - **The planner reads build lessons first.** It runs on your selected session model, including Opus when you select it. It uses earlier escalations and verification findings from the repository to spot assumptions, missing cases and underspecified steps, and checks those observations against the current code. When refining a plan, it also reads the lessons from that plan and its earlier versions.
 - **Steps are in the order to do them,** and `save` refuses a plan where they are not.
 - **A change touches only what it is about.** The other steps keep their words and their order, and Claude tells you which ones changed.
@@ -627,7 +628,9 @@ workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]
 workdesk spend [--days <number>] [--project <name or folder>] [--top [limit] | --audit | document-id]
 workdesk spend --current [--json]
 workdesk template <layout>
+workdesk plan-draft --in <absolute checkout>
 workdesk save [--replaces <id>] [--in <folder>] [--raw-folder <name>] [--no-open] <layout> < document.md
+workdesk save --in <absolute checkout> --from-draft <draft path> [--replaces <id>] [--no-open] <plan layout>
 workdesk check [--no-open] <layout> <file>
 workdesk raw [--all]
 workdesk tidy
@@ -644,6 +647,7 @@ workdesk help
 - `save` and `check` copy each image file a document names into the document's own folder, and change its path to the copy. An image already in that folder is left as it is. `check` also copies a changed title into the front matter, which is where the lists read it. `save` looks for a relative path in the project's folder of saved documents, then in the current folder. `check` looks beside the file.
 - `save --replaces <id>` saves the document in place of an earlier one of the same kind and project. `<id>` is the earlier file's name without `.md`, or the file itself. The earlier file is not changed. It is refused, and nothing is saved, when no such document exists. This works for every kind. To undo it, delete the `replaces` line from the new file's front matter.
 - `save --in <folder>` saves the document as if the command ran in that folder, so with that repository's project, branch and commit. Give images their full path.
+- `plan-draft --in <absolute checkout>` allocates a private temporary directory and prints the path for a new plan file. The directory is inside `CLAUDE_CODE_TMPDIR` when set, or the system temporary directory. Write the Markdown there once, then use `save --in <same checkout> --from-draft <path> <plan layout>`. This accepts only the allocated private draft and the bundled plan layout, still applies the normal layout checks, and supports `--replaces`. A rejected draft stays available to edit and retry. On a successful save Workdesk removes the draft Markdown, leaving small private metadata and a receipt in the temporary directory so an exact retry returns the existing saved plan, even if the first response was lost. The receipt has no plan text. A recorded save never recreates a plan that was later removed or moved. Drafts and receipts last until the temporary directory is cleaned up. The original standard-input save is still supported.
 - `save` and `check` also copy each document a text names in another place into Workdesk, as [Documents a document names](#documents-a-document-names) says. `save --raw-folder <name>` names the folder in `Raw` for the raw file of a context document, such as the name of its epic or tool. Without it the file goes into `Raw` itself. A file that is in the raw folder with the same content already is not copied again.
 - `raw` prints the raw folder of each epic and tool, the ones that list this repository first, then `Raw` itself, with the files in each. It makes a folder that is not there yet, and first does what `tidy` does for the files that saved documents name.
 - `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. A document of another project whose list of repositories names this one is listed too. After the line `For every project:` come the documents that belong to no project, the one that was changed last first. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. An archived document is left out in the same way, and its line ends with `(archived)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
@@ -656,7 +660,7 @@ workdesk help
 
 ## Adding a kind of document
 
-Inside this plugin, a kind is two files: `layouts/<kind>.json` and `skills/<kind>/SKILL.md`. The skill pipes the document to `workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json"`, and after editing a saved file runs `workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json" "<file>"`. The tests check that each skill shows the layout it saves with.
+Inside this plugin, a kind is two files: `layouts/<kind>.json` and `skills/<kind>/SKILL.md`. The skill saves with `workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json"` (using the private draft for plans, standard input for the other kinds), and after editing a saved file runs `workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json" "<file>"`. The tests check that each skill shows the layout it saves with.
 
 Another plugin can save through Workdesk the same way: it lists `"dependencies": ["workdesk"]` in its `plugin.json` and ships its own layout file.
 

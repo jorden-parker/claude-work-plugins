@@ -724,6 +724,23 @@ test('work that ticks nothing in an opened plan is sent back once, naming the pl
   expect(afterThat.block).toBeUndefined()
 })
 
+test('writing or correcting an allocated private plan draft is not implementation work', async ($, on) => {
+  sessionWithPlan(on)
+  await $.tool.call(SHOW_PLAN)
+  const path = '/private/tmp/workdesk-plan-draft-aB1cD2/plan.md'
+  await $.tool.call({ tool: 'Write', file_path: path, content: '# Draft' })
+  await $.tool.call({ tool: 'Edit', file_path: path, old_string: 'Draft', new_string: 'Plan' })
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  // Existing normal source edits still trigger the checklist reminder.
+  for (const file_path of ['/code/plan.md', '/tmp/workdesk-plan-draft-aB1cD2/other.md', 'workdesk-plan-draft-aB1cD2/plan.md']) {
+    await $.tool.call(SHOW_PLAN)
+    await $.tool.call({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b' })
+    expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain(PLAN_ID)
+    await $.classic.Stop({ stop_hook_active: true })
+  }
+})
+
 test('work through Bash counts, and so does a plan opened by a # reference, a save or a read of its file', async ($, on) => {
   const plan = sessionWithPlan(on)
   const waysToOpen = [
