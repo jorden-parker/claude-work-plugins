@@ -3,6 +3,7 @@ name: epic
 description: Keep an epic's notes, context documents, and repositories in one place across folders. Use when asked to start, update, show, or query an epic, or ingest its raw folder.
 argument-hint: "[the epic, or a note, document or repository to add. Nothing: take in the raw folder]"
 model: sonnet
+context: fork
 allowed-tools: Bash(workdesk *) Bash(date *) Bash(ls *) Bash(git remote get-url *) Bash(git rev-parse *)
 ---
 
@@ -20,12 +21,11 @@ This command only records context. It does not plan the epic, start its work or 
 
 ```bash
 workdesk list epic
-workdesk raw
 ```
 
-The first prints every saved epic, whatever folder you are in. The epics that list this repository come first, and the others follow the line `For every project:`. In both groups the one that was changed last comes first. When it answers `list takes one of`, no epic has been saved yet. That is not a failure.
+This prints every saved epic, whatever folder you are in. The epics that list this repository come first, and the others follow the line `For every project:`. In both groups the one that was changed last comes first. When it answers `list takes one of`, no epic has been saved yet. That is not a failure.
 
-The second prints the raw folder of each epic, with the documents the user dropped in it.
+Avoid running `workdesk raw` on read-only epic questions or quick one-line notes. Run `workdesk raw` only when taking in or checking raw files (step 7 or when the user asks about raw files).
 
 **Which epic is meant.** Take the first of these that settles it, and say in your answer which epic it is:
 
@@ -37,10 +37,10 @@ The second prints the raw folder of each epic, with the documents the user dropp
 
 When none of them does, ask. Never leave an epic out because it lists other repositories.
 
-- **The user names an epic that is saved, or gives a note, repository, or specific item to add:** go ONLY to step 6 (do not automatically trigger step 7 raw-folder ingestion and interrupt their flow). After checking in step 6, if `workdesk raw` showed `waiting` or `changed` files for that epic, add one quiet line at the end: `<N> raw file(s) waiting — run /workdesk:epic when ready to take them in.`
+- **The user names an epic that is saved, or gives a note, repository, or specific item to add:** go ONLY to step 6 (do not run `workdesk raw` or trigger step 7 raw-folder ingestion and interrupt their flow).
 - **The user asks something about an epic:** read it with `workdesk show epic <id>`, and the documents it names that the question needs with `workdesk show <kind> <id>`. Answer from them, say which document the answer is from, and stop. Change nothing.
 - **The user names an epic that is not saved:** make a new one, from step 2 on. Look for it under another name in the list first, so that you do not make a second one.
-- **The user explicitly asks to take in raw files, or gives nothing:** when epics are saved, first take in their raw folders as step 7 says. Then, when no arguments were given, open the epic that is meant, or else the first one listed, with `workdesk open "<file>"` (if that fails, carry on), tell the user its goal, its repositories, its documents and its open questions in a few lines, name its raw folder and the other epics, and stop. When none is saved, ask which epic it is and what it is for, and stop.
+- **The user explicitly asks to take in or check raw files, or gives nothing:** run `workdesk raw` first. When epics are saved, take in their raw folders as step 7 says. Then, when no arguments were given, open the epic that is meant, or else the first one listed, with `workdesk open "<file>"` (if that fails, carry on), tell the user its goal, its repositories, its documents and its open questions in a few lines, name its raw folder and the other epics, and stop. When none is saved, ask which epic it is and what it is for, and stop.
 
 ## 2. Collect what is known
 

@@ -3,6 +3,7 @@ name: pr-guide
 description: Write a guide explaining a pull request, what it changes, why, and reading order. Use when asked to explain, walk through, or summarise a PR or branch before review.
 argument-hint: "[PR number, URL or branch]"
 model: sonnet
+context: fork
 allowed-tools: Bash(workdesk *) Bash(gh pr view *) Bash(gh pr diff *) Bash(gh pr list *) Bash(git diff *) Bash(git log *) Bash(git show *)
 ---
 
@@ -24,18 +25,20 @@ The pull request: $ARGUMENTS
 
 ```bash
 gh pr view <pr> --json number,title,url,body,baseRefName,headRefName,files,commits
-gh pr diff <pr> --name-only
+gh pr diff <pr> --stat
 ```
 
-Check the changed file list first. When inspecting a large diff, filter out noisy generated or lock files (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `*.snap`, `dist/`, `web/` build artifacts) instead of dumping them into context:
+Check `--stat` first so you see diff size before pulling patches. Exclude lockfiles, snapshots, minified/source-map files, and generated or build output (`.next/`, `build/`, `out/`, `dist/`, `web/`, `*.min.*`, `*.map`, `*.snap`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`):
 
 ```bash
-gh pr diff <pr> -- . ':!package-lock.json' ':!pnpm-lock.yaml' ':!yarn.lock' ':!*.snap' ':!dist' ':!web'
+gh pr diff <pr> -- . ':!package-lock.json' ':!pnpm-lock.yaml' ':!yarn.lock' ':!*.snap' ':!*.min.*' ':!*.map' ':!.next' ':!build' ':!out' ':!dist' ':!web'
 ```
 
-Without a pull request, run `git diff --stat <base>...HEAD` first, then `git log --oneline <base>..HEAD` and `git diff <base>...HEAD -- . ':!package-lock.json' ':!pnpm-lock.yaml' ':!yarn.lock' ':!*.snap' ':!dist' ':!web'`.
+If `--stat` shows an oversized diff (hundreds of lines across many files), inspect it file-by-file (`gh pr diff <pr> -- <path>`) instead of dumping the whole diff at once.
 
-Read the files around each change too, so the guide explains how the new code fits the code that was already there. When `gh` is missing or not signed in, say so in one line and fall back to `git diff`.
+Without a pull request, run `git diff --stat <base>...HEAD` first, then `git log --oneline <base>..HEAD` and `git diff <base>...HEAD -- . ':!package-lock.json' ':!pnpm-lock.yaml' ':!yarn.lock' ':!*.snap' ':!*.min.*' ':!*.map' ':!.next' ':!build' ':!out' ':!dist' ':!web'` (or file-by-file for oversized diffs).
+
+Search before reading large surrounding files (`rg` or `grep`), and read only the relevant functions or lines around each change so the guide explains how the new code fits the code that was already there. When `gh` is missing or not signed in, say so in one line and fall back to `git diff`.
 
 ## 2. What goes in each section
 

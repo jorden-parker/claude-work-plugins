@@ -2,7 +2,6 @@
 name: log
 description: Write a work log of this session with evidence and remaining work. Use when asked for a work log, work summary, status update, or record of what remains.
 argument-hint: "[focus]"
-model: sonnet
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 ---
 

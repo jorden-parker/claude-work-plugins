@@ -3,6 +3,7 @@ name: context
 description: Turn a raw file, link, PDF, Word doc, transcript, email, or notes into clean markdown. Use when asked to clean up, convert, or import a raw doc or process Raw/.
 argument-hint: "[the file, link or pasted text. Nothing: what waits in the raw folder]"
 model: sonnet
+context: fork
 allowed-tools: Bash(workdesk *) Bash(textutil *) Bash(pandoc *)
 ---
 

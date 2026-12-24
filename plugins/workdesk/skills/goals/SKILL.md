@@ -3,6 +3,7 @@ name: goals
 description: Save or update goals that day records and progress reports file under. Use when asked to set, save, update, or show goals, objectives, or OKRs for a review period.
 argument-hint: "[the goals, or the file that holds them]"
 model: haiku
+context: fork
 allowed-tools: Bash(workdesk *)
 ---
 

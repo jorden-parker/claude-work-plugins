@@ -6,6 +6,8 @@ export type SessionActivity = {
   hasPlanned: boolean
   isBuildActive: boolean
   hasNudgedCheckpoint: boolean
+  fromPickup?: boolean
+  lastTurnAt?: number
 }
 
 declare module 'claude-code' {

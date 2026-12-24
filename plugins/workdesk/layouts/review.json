@@ -11,7 +11,7 @@
   "sections": [
     {
       "name": "Pull request",
-      "guidance": "<The pull request's URL, or the branch compared with its base when there is no pull request.>",
+      "guidance": "<The pull request's URL (or branch compared with its base) and Base/Head commit SHAs.>",
       "isAttribute": true
     },
     {

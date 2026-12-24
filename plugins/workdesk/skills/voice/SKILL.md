@@ -3,7 +3,8 @@ name: voice
 description: Learn how the user writes from work PRs, reviews, comments, and sample texts into a voice profile. Use when asked to learn, update, or show tone of voice.
 argument-hint: "[texts or files you wrote, voice notes, or what to change]"
 model: sonnet
-allowed-tools: Bash(workdesk *) Bash(gh auth status) Bash(gh pr view *)
+context: fork
+allowed-tools: Bash(workdesk *) Bash(gh auth status)
 ---
 
 # Learn the user's tone of voice
@@ -45,7 +46,7 @@ gh auth status
 ```
 
 ```bash
-gh api graphql -f query='query { viewer { login } search(query: "is:pr involves:@me sort:updated-desc", type: ISSUE, first: 100) {
+gh api graphql -f query='query { viewer { login } search(query: "is:pr involves:@me sort:updated-desc", type: ISSUE, first: 50) {
   nodes { ... on PullRequest { repository { owner { login __typename } } } } } }' --jq '{login: .data.viewer.login,
   owners: ([.data.search.nodes[].repository.owner | "\(.login) (\(.__typename))"] | group_by(.) | map({(.[0]): length}) | add)}'
 ```
@@ -59,11 +60,11 @@ Then read what the user wrote there, once for each work owner. The command keeps
 
 ```bash
 gh api graphql -F filter='is:pr involves:@me user:<owner> sort:updated-desc' -f query='query($filter: String!) {
-  search(query: $filter, type: ISSUE, first: 25) { issueCount nodes { ... on PullRequest {
+  search(query: $filter, type: ISSUE, first: 15) { issueCount nodes { ... on PullRequest {
     title body createdAt url viewerDidAuthor
-    comments(last: 40) { nodes { body createdAt viewerDidAuthor } }
-    reviews(last: 20) { nodes { body createdAt viewerDidAuthor } }
-    reviewThreads(last: 40) { nodes { comments(first: 10) { nodes { body createdAt viewerDidAuthor } } } } } } } }' --jq 'def mine: [.[] | select(.viewerDidAuthor and .body != "") | {body, createdAt}];
+    comments(last: 20) { nodes { body createdAt viewerDidAuthor } }
+    reviews(last: 15) { nodes { body createdAt viewerDidAuthor } }
+    reviewThreads(last: 20) { nodes { comments(first: 10) { nodes { body createdAt viewerDidAuthor } } } } } } } }' --jq 'def mine: [.[] | select(.viewerDidAuthor and .body != "") | {body, createdAt}];
   .data.search | {found: .issueCount, pullRequests: [.nodes[] | {url,
     description: (if .viewerDidAuthor and (.body | test("Generated with|Co-Authored-By: (Claude|Copilot|Cursor)"; "i") | not) then {title, body, createdAt} else null end),
     comments: (.comments.nodes | mine),

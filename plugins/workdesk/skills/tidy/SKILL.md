@@ -3,6 +3,7 @@ name: tidy
 description: Tidy saved Workdesk documents, link plans on handoffs, rewrite old plans/handoffs with --replaces, and strip people's names. Use when asked to tidy docs or remove names.
 argument-hint: "[kind] [id | all | names]"
 model: sonnet
+context: fork
 allowed-tools: Bash(workdesk *)
 ---
 
@@ -47,7 +48,7 @@ Choose which documents to look at from `$ARGUMENTS`:
 - **No arguments**: the project's newest handoff, plus any `#plan:<id>` it links (or the newest plan if the project has no handoffs).
 - **`plan` or `handoff`** (with optional `<id>`): the newest active document of that kind, or the one matching `<id>`.
 - **An `<id>` alone** (not `plan`, `handoff` or `all`): the handoff matching `<id>`, plus any `#plan:<id>` it links.
-- **`all`**: every active (non-replaced) handoff and plan in the project.
+- **`all`**: up to 5 active (non-replaced) handoffs and plans per run, newest first. If more remain, say how many were left for another `/workdesk:tidy all` run so a large backlog never overflows context in one turn.
 - **`names`**: none. Go to step 5.
 
 Read each selected document:

@@ -32,12 +32,12 @@
     },
     {
       "name": "Before the review",
-      "guidance": "<Checklist: one line per gap to close before the review, written - [ ] task: a goal with little recorded, working days with no record, a result with no evidence.>",
+      "guidance": "<Checklist: one line per gap to close before the review, written - [ ] task: a goal with little recorded, at most one optional item for missing working days, or a result with no evidence.>",
       "isChecklist": true
     },
     {
       "name": "Sources",
-      "guidance": "<Bullets: how many day records were read, the first and last day they cover, and the goals document used.>",
+      "guidance": "<Bullets: how many day records were read, one compact working-day coverage line, the first and last day they cover, and the goals document used.>",
       "emphasis": "reference"
     }
   ]

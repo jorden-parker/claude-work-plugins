@@ -4,10 +4,17 @@ import type { EngineInterface, PromptAutocompleteInput, PromptAutocompleteSugges
 import type { OpenChecklist, SavedDocument, SessionActivity } from '../types'
 
 const PICKUP_COMMAND = 'workdesk:pickup'
+const PARK_COMMAND = 'workdesk:park'
 // Each command that works on one saved document, as it is typed when it names none.
 const COMMANDS_THAT_PICK = [
   { command: 'workdesk:build', typed: '', kind: 'plan', verb: 'Build', activityUpdate: { isBuildActive: true } },
-  { command: 'workdesk:plan', typed: 'simplify', kind: 'plan', verb: 'Simplify', activityUpdate: { hasPlanned: true } },
+  {
+    command: 'workdesk:plan',
+    typed: 'simplify',
+    kind: 'plan',
+    verb: 'Simplify',
+    activityUpdate: { fromPickup: false, hasPlanned: true, isBuildActive: false },
+  },
 ] as const
 // Each command whose first word is one of a few, which the typeahead lists while that word is typed.
 const COMMANDS_WITH_WORDS = [
@@ -21,10 +28,44 @@ const COMMANDS_WITH_WORDS = [
       { text: 'epics', description: 'the epics you work on, with their notes and repositories' },
     ],
   },
+  {
+    typedAs: ['/workdesk:plan', '/plan'],
+    words: [{ text: 'simplify', description: 'redo a saved plan into smaller, proven steps' }],
+  },
+  {
+    typedAs: ['/workdesk:tidy', '/tidy'],
+    words: [
+      { text: 'all', description: 'tidy all saved plans and handoffs' },
+      { text: 'names', description: "find and strip people's names from saved documents" },
+      { text: 'plan', description: 'tidy saved plans' },
+      { text: 'handoff', description: 'tidy saved handoffs' },
+    ],
+  },
+  {
+    typedAs: ['/workdesk:pickup', '/pickup'],
+    words: [
+      { text: 'list', description: 'list saved documents' },
+      { text: 'handoff', description: 'pick up the newest unfinished handoff' },
+      { text: 'plan', description: 'pick up a saved plan' },
+      { text: 'log', description: 'pick up a saved work log' },
+      { text: 'epic', description: 'load a saved epic' },
+      { text: 'context', description: 'load a saved context document' },
+      { text: 'ticket', description: 'load a saved ticket draft' },
+      { text: 'review', description: 'load a saved review' },
+      { text: 'pr-guide', description: 'load a saved PR guide' },
+      { text: 'day', description: 'load a saved day record' },
+      { text: 'goals', description: 'load saved goals' },
+      { text: 'progress', description: 'load a saved progress report' },
+      { text: 'draft', description: 'load a saved draft' },
+      { text: 'voice', description: 'load your saved voice profile' },
+    ],
+  },
 ] as const
 const HARD_STEP_AGENT = 'workdesk:hard-step'
 const PLAN_READER_AGENT = 'workdesk:plan-reader'
 const STRONG_MODEL_PATTERN = /opus|fable/i
+const LOCAL_MODEL_PATTERN = /local|qwen|llama|deepseek|mistral|ollama|gemma/i
+const NON_LOCAL_CLAUDE_MODEL_PATTERN = /sonnet|haiku/i
 const DO_THE_HARD_STEP_HERE =
   'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
 const PICKER_PANE = 'workdesk-picker'
@@ -41,7 +82,8 @@ const OPENING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:show|save)\b/
 const SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+save\b/
 const CHECKING_OR_SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:save|check)\b/
 const RECORD_KEEPING_COMMAND_PATTERN =
-  /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b/
+  /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b|^\s*cd(?:\s|$)/
+const PARK_LIST_FLAGS_PATTERN = /^--(?:list|all)(?:\s+--(?:list|all))*$/
 const BUILD_COMMAND_TEXT_PATTERN = /^\/(?:workdesk:)?build(?:\s|$)/
 const FILE_CHANGING_TOOLS = ['Edit', 'Write', 'NotebookEdit']
 const HOTKEYS = '123456789'
@@ -49,6 +91,8 @@ const MAX_PICKER_ROWS = 14
 const AUTOCOMPLETE_CACHE_TTL_MS = 4000
 const DIRTY_SESSION_WORK_CALLS = 8
 const CHECKPOINT_NUDGE_WORK_CALLS = 25
+const CACHE_COOLING_WORK_CALLS = 12
+const CACHE_COOLING_IDLE_MS = 5 * 60 * 1000
 
 const INITIAL_SESSION_ACTIVITY: SessionActivity = {
   workCalls: 0,
@@ -56,6 +100,7 @@ const INITIAL_SESSION_ACTIVITY: SessionActivity = {
   hasPlanned: false,
   isBuildActive: false,
   hasNudgedCheckpoint: false,
+  fromPickup: false,
 }
 
 const savedDocuments = atom(
@@ -87,6 +132,8 @@ const parseListedDocuments = (listOutput: string): ListedDocument[] =>
       : []
   })
 
+const nowMs = ($: EngineInterface): Promise<number> => $.clock.now().catch(() => Date.now())
+
 const describeSavedAt = (documentId: string): string =>
   `${documentId.slice(0, 10)} ${documentId.slice(11, 13)}:${documentId.slice(13, 15)}`
 
@@ -102,6 +149,10 @@ const idsNamedIn = (text: string, pattern: RegExp): string[] =>
 const pathOrCommandOf = (e: ToolCallInput): string => {
   if (e.tool === 'Bash') {
     return e.command.split('<<')[0] ?? ''
+  }
+
+  if (e.tool === 'NotebookEdit') {
+    return 'notebook_path' in e && typeof e.notebook_path === 'string' ? e.notebook_path : ''
   }
 
   return e.tool === 'Read' || e.tool === 'Edit' || e.tool === 'Write' ? e.file_path : ''
@@ -125,9 +176,18 @@ const isSaveCommand = (e: ToolCallInput): boolean =>
 const isSaveOrCheckCommand = (e: ToolCallInput): boolean =>
   e.tool === 'Bash' && CHECKING_OR_SAVING_COMMAND_PATTERN.test(pathOrCommandOf(e))
 
+const isRecordKeepingBash = (command: string): boolean => {
+  const segments = command
+    .split(/&&|\|\||;|\|/)
+    .map(segment => segment.trim())
+    .filter(Boolean)
+
+  return segments.every(segment => RECORD_KEEPING_COMMAND_PATTERN.test(segment))
+}
+
 const isWork = (e: ToolCallInput, isReadOnly: boolean): boolean =>
   e.tool === 'Bash'
-    ? !isReadOnly && !RECORD_KEEPING_COMMAND_PATTERN.test(e.command)
+    ? !isReadOnly && !isRecordKeepingBash(e.command)
     : FILE_CHANGING_TOOLS.includes(e.tool) && idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length === 0
 
 const hasItemsLeft = (progress: string): boolean => {
@@ -297,29 +357,47 @@ export const register: Register = on => {
 
   on('classic.Stop', async ($, e, next) => {
     const answer = await next(e)
-    const checklists = await read($, openChecklists)
 
-    if (answer.block !== undefined || !checklists.some(checklist => checklist.isWorkedOn)) {
+    if (answer.block !== undefined) {
       return answer
     }
 
-    const listed = await listSavedDocuments($)
-    const stillOpen = checklists.flatMap(checklist => {
-      const document = listed.find(({ id }) => id === checklist.id)
+    const checklists = await read($, openChecklists)
+    let resetBuildActive = false
 
-      return document?.progress === undefined ? [] : [{ ...checklist, document, progressNow: document.progress }]
-    })
-    const isChanged = stillOpen.some(({ progress, progressNow }) => progress !== progressNow)
-    const leftUnticked = stillOpen.filter(({ isWorkedOn }) => isWorkedOn && !isChanged)
+    if (checklists.some(checklist => checklist.isWorkedOn)) {
+      const listed = await listSavedDocuments($)
+      const stillOpen = checklists.flatMap(checklist => {
+        const document = listed.find(({ id }) => id === checklist.id)
 
-    if (leftUnticked.length > 0 && !e.stop_hook_active) {
-      return { ...answer, block: askToTick(leftUnticked.map(({ document }) => document)) }
+        return document?.progress === undefined ? [] : [{ ...checklist, document, progressNow: document.progress }]
+      })
+      const leftUnticked = stillOpen.filter(
+        ({ isWorkedOn, progress, progressNow }) => isWorkedOn && progress === progressNow,
+      )
+
+      if (leftUnticked.length > 0 && !e.stop_hook_active) {
+        return { ...answer, block: askToTick(leftUnticked.map(({ document }) => document)) }
+      }
+
+      const settled = stillOpen
+        .filter(checklist => !leftUnticked.includes(checklist) && hasItemsLeft(checklist.progressNow))
+        .map(({ id, progressNow }) => ({ id, progress: progressNow, isWorkedOn: false }))
+      await update($, openChecklists, () => settled, { lasts: 'transcript' })
+      resetBuildActive = settled.length === 0
     }
 
-    const settled = stillOpen
-      .filter(checklist => !leftUnticked.includes(checklist) && hasItemsLeft(checklist.progressNow))
-      .map(({ id, progressNow }) => ({ id, progress: progressNow, isWorkedOn: false }))
-    await update($, openChecklists, () => settled, { lasts: 'transcript' })
+    const now = await nowMs($)
+    await update(
+      $,
+      sessionActivity,
+      activity => ({
+        ...activity,
+        lastTurnAt: now,
+        ...(resetBuildActive ? { isBuildActive: false } : {}),
+      }),
+      { lasts: 'transcript' },
+    )
 
     return answer
   }).catch(($, e, next) => next(e))
@@ -330,11 +408,19 @@ export const register: Register = on => {
     const references = loaded.flat()
     await rememberOpened($, idsNamedIn(references.join('\n'), OPENED_LINE_PATTERN))
 
-    const [activity, checklists] = await Promise.all([read($, sessionActivity), read($, openChecklists)])
+    const [activity, checklists, now] = await Promise.all([
+      read($, sessionActivity),
+      read($, openChecklists),
+      nowMs($),
+    ])
     const trimmedText = e.text.trim()
     const notes: string[] = []
 
-    if (BUILD_COMMAND_TEXT_PATTERN.test(trimmedText) && (activity.hasPlanned || activity.workCalls >= DIRTY_SESSION_WORK_CALLS)) {
+    if (
+      BUILD_COMMAND_TEXT_PATTERN.test(trimmedText) &&
+      activity.fromPickup !== true &&
+      (activity.hasPlanned || activity.workCalls >= DIRTY_SESSION_WORK_CALLS)
+    ) {
       notes.push(
         'Note: This session already holds prior exploration context; briefly remind the user that typing `/clear` before `/workdesk:build` saves tokens.',
       )
@@ -346,17 +432,36 @@ export const register: Register = on => {
       )
     }
 
-    if (activity.callsSinceCheckpoint >= CHECKPOINT_NUDGE_WORK_CALLS && !activity.hasNudgedCheckpoint) {
-      await update(
-        $,
-        sessionActivity,
-        current => ({ ...current, hasNudgedCheckpoint: true }),
-        { lasts: 'transcript' },
-      )
+    const shouldNudgeCheckpoint =
+      activity.callsSinceCheckpoint >= CHECKPOINT_NUDGE_WORK_CALLS && !activity.hasNudgedCheckpoint
+
+    if (shouldNudgeCheckpoint) {
       notes.push(
         `Note: ${activity.callsSinceCheckpoint} work tool calls since the last Workdesk save or checklist edit; suggest a quick \`/workdesk:handoff\` or checklist tick before context grows costly.`,
       )
     }
+
+    if (
+      !trimmedText.startsWith('/') &&
+      activity.workCalls >= CACHE_COOLING_WORK_CALLS &&
+      activity.lastTurnAt !== undefined &&
+      now - activity.lastTurnAt >= CACHE_COOLING_IDLE_MS
+    ) {
+      notes.push(
+        'Note: Prompt cache likely expired after 5+ min idle on a large session; mention that /workdesk:handoff + /clear can save tokens if continuing.',
+      )
+    }
+
+    await update(
+      $,
+      sessionActivity,
+      current => ({
+        ...current,
+        lastTurnAt: now,
+        ...(shouldNudgeCheckpoint ? { hasNudgedCheckpoint: true } : {}),
+      }),
+      { lasts: 'transcript' },
+    )
 
     const extraContext = [...references, ...notes]
 
@@ -405,23 +510,39 @@ export const register: Register = on => {
     return { suggestions: [...wordsToComplete(e), ...beneath.suggestions] }
   }).catch(($, e, next) => next(e))
 
+  on('command.run', { command: PARK_COMMAND }, async ($, e) => {
+    const trimmed = e.args.trim()
+    const parkArgs =
+      trimmed === ''
+        ? ['--list']
+        : PARK_LIST_FLAGS_PATTERN.test(trimmed)
+          ? trimmed.split(/\s+/)
+          : [trimmed]
+    const ran = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'park', ...parkArgs])
+
+    return {
+      text: (ran.exitCode === 0 ? ran.stdout : ran.stderr || ran.stdout).trim() || 'Parked.',
+      isTextDisplayOnly: true,
+    }
+  }).catch(($, e, next) => next(e))
+
   on('command.run', { command: PICKUP_COMMAND }, async ($, e, next) => {
     const words = e.args.trim().split(/\s+/).filter(Boolean)
-
-    if (words.length > 1) {
-      return next(e)
-    }
-
     const [kind = KIND_PICKED_WITH_NO_ARGUMENTS] = words
-    const picked = await pickDocument($, kind, 'Pick up')
+    const picked = words.length > 1 ? 'nothing to pick' : await pickDocument($, kind, 'Pick up')
 
-    if (picked === 'nothing to pick') {
-      return next(e)
+    if (picked === 'nothing picked') {
+      return { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
     }
 
-    return picked === 'nothing picked'
-      ? { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
-      : next({ ...e, args: `${kind} ${picked.id}` })
+    await update(
+      $,
+      sessionActivity,
+      activity => ({ ...activity, fromPickup: true, isBuildActive: false }),
+      { lasts: 'transcript' },
+    )
+
+    return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${kind} ${picked.id}` })
   }).catch(($, e, next) => next(e))
 
   for (const { command, typed, kind, verb, activityUpdate } of COMMANDS_THAT_PICK) {
@@ -438,13 +559,19 @@ export const register: Register = on => {
     }).catch(($, e, next) => next(e))
   }
 
-  on('agent.spawn', ($, e, next) => {
+  on('agent.spawn', async ($, e, next) => {
     if (e.subagentType !== HARD_STEP_AGENT || e.resume !== undefined) {
       return next(e)
     }
 
+    const isStrongOrLocal =
+      STRONG_MODEL_PATTERN.test(e.parentModel) ||
+      LOCAL_MODEL_PATTERN.test(e.parentModel) ||
+      (!NON_LOCAL_CLAUDE_MODEL_PATTERN.test(e.parentModel) &&
+        (await $.env.get('LOCO_HOME').catch(() => undefined)) !== undefined)
+
     // A background subagent ends the turn, and the model that build sets lasts only for that turn.
-    return STRONG_MODEL_PATTERN.test(e.parentModel) ? { deny: DO_THE_HARD_STEP_HERE } : next({ ...e, background: false })
+    return isStrongOrLocal ? { deny: DO_THE_HARD_STEP_HERE } : next({ ...e, background: false })
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PICKER_PANE }, async ($, e) => {

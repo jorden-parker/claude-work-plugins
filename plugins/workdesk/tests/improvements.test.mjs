@@ -1879,3 +1879,32 @@ test('PUT task toggle rejects non-checklist sections with 400 and leaves file un
   assert.match(body.error, /not a checklist/i)
   assert.equal(readFileSync(filePath).equals(bytesBefore), true)
 })
+
+test('standalone skills fork context, log stays on session model, park is zero-system-cost, and voice trims unused gh pr view while prompting on gh api', () => {
+  const readSkill = name => readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
+  const frontMatterOf = text => /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ''
+
+  const standaloneSkills = ['context', 'goals', 'progress', 'pr-guide', 'review', 'tidy', 'voice', 'epic', 'setup']
+  for (const name of standaloneSkills) {
+    assert.match(frontMatterOf(readSkill(name)), /^context: fork$/m, `${name} sets context: fork`)
+  }
+
+  const inlineSkills = ['handoff', 'pickup', 'plan', 'build', 'log', 'day', 'draft', 'ticket']
+  for (const name of inlineSkills) {
+    assert.doesNotMatch(frontMatterOf(readSkill(name)), /^context:\s*fork$/m, `${name} remains inline`)
+  }
+
+  assert.doesNotMatch(frontMatterOf(readSkill('log')), /^model:\s*sonnet$/m, 'log stays on warm session model')
+
+  const parkFrontMatter = frontMatterOf(readSkill('park'))
+  assert.match(parkFrontMatter, /^name: park$/m)
+  assert.match(parkFrontMatter, /^disable-model-invocation: true$/m)
+  assert.match(parkFrontMatter, /^allowed-tools: Bash\(workdesk \*\)$/m)
+
+  const voiceSkill = readSkill('voice')
+  assert.doesNotMatch(frontMatterOf(voiceSkill), /^allowed-tools:.*gh api/m, 'voice prompts before gh api')
+  assert.doesNotMatch(frontMatterOf(voiceSkill), /Bash\(gh pr view \*\)/, 'voice removes unused gh pr view *')
+  assert.match(voiceSkill, /first: 50/)
+  assert.match(voiceSkill, /first: 15/)
+  assert.match(voiceSkill, /comments\(last: 20\)/)
+})

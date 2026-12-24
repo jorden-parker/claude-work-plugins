@@ -215,7 +215,7 @@ When you add a step that was found later, the place where it was found, and the 
 - Put it directly above the first unticked step that needs it. When no step needs it, place it by the rules above.
 - Make it a step of its own. It is a subtask only when it is part of finishing that one step.
 - Leave every other step where it is and as it is written. Move one only when the new step makes its place wrong, and never move a ticked one.
-- Then number the steps again from the top, and correct everything that names or counts them: each `Depends on:`, each step number in another section, and the total of the estimates.
+- Then number the steps again from the top, and correct everything that names or counts them: each `Depends on:`, each step number in another section, and any total of the estimates.
 
 The command rejects a step whose `Depends on:` names itself, a step that is not there, or an unticked step further down.
 

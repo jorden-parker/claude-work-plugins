@@ -1,5 +1,5 @@
 import type { AgentSpawnInput, AgentSpawnResult, On, PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 const NEWER_ID = '2026-03-05-101500-newer-work'
@@ -1006,3 +1006,249 @@ test('hyperfocus checkpoint nudge fires once after 25 work calls and resets afte
   expect(promptThatEntered?.context).toHaveLength(1)
   expect(promptThatEntered?.context?.[0]).toContain('/workdesk:handoff')
 })
+
+test('/workdesk:park captures a thought with zero model tokens and displays output directly', async ($, on) => {
+  const argvCalls: (readonly string[])[] = []
+  let hasSkillRun = false
+  on('process.run', (_, e) => {
+    argvCalls.push(e.argv.slice(1))
+
+    return exitedWith(0, 'Parked: 2026-12-24 13:00 check timeout edge case\nFile: /store/Parking Lot/Workdesk/parking-lot.md\n')
+  })
+  on('command.run', () => {
+    hasSkillRun = true
+
+    return { text: 'skill ran' }
+  })
+
+  const parked = await $.command.run(typedCommand('workdesk:park', '  check timeout edge case  '))
+
+  expect(hasSkillRun).toBe(false)
+  expect(argvCalls).toEqual([['park', 'check timeout edge case']])
+  expect(parked.isTextDisplayOnly).toBe(true)
+  expect(parked.text).toContain('Parked: 2026-12-24 13:00 check timeout edge case')
+})
+
+test('/workdesk:park with empty args or --list / --all runs park listing without invoking the model', async ($, on) => {
+  const argvCalls: (readonly string[])[] = []
+  let hasSkillRun = false
+  on('process.run', (_, e) => {
+    argvCalls.push(e.argv.slice(1))
+
+    return exitedWith(0, '- [ ] 2026-12-24 13:00 check timeout edge case\n')
+  })
+  on('command.run', () => {
+    hasSkillRun = true
+
+    return { text: 'skill ran' }
+  })
+
+  const empty = await $.command.run(typedCommand('workdesk:park', '   '))
+  const listed = await $.command.run(typedCommand('workdesk:park', '--list'))
+  const all = await $.command.run(typedCommand('workdesk:park', '--list --all'))
+
+  expect(hasSkillRun).toBe(false)
+  expect(argvCalls).toEqual([['park', '--list'], ['park', '--list'], ['park', '--list', '--all']])
+  expect(empty.isTextDisplayOnly).toBe(true)
+  expect(listed.isTextDisplayOnly).toBe(true)
+  expect(all.isTextDisplayOnly).toBe(true)
+  expect(empty.text).toContain('check timeout edge case')
+})
+
+test('isBuildActive resets when checklists settle or when pickup or plan runs', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  const plan = { listed: planListedAt('1/3') }
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') {
+      return exitedWith(0, plan.listed)
+    }
+
+    return exitedWith(0, `File: ${PLAN_PATH}\n\n# Gateway plan\n`)
+  })
+  on('tool.call', () => ({ result: `File: ${PLAN_PATH}\n\n# Gateway plan\n`, text: `File: ${PLAN_PATH}\n\n# Gateway plan\n` }) as never)
+  on('classic.Stop', () => ({}))
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+  plan.listed = planListedAt('3/3')
+  await $.classic.Stop({ stop_hook_active: false })
+
+  await $.prompt.submit(typedPrompt('All done?'))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  plan.listed = planListedAt('1/3')
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call(SHOW_PLAN)
+  await $.command.run(typedPickup(''))
+
+  await $.prompt.submit(typedPrompt('Continuing handoff'))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call(SHOW_PLAN)
+  await $.command.run(typedPlan(''))
+
+  await $.prompt.submit(typedPrompt('Planning next'))
+  expect(promptThatEntered?.context).toBeUndefined()
+})
+
+test('classic.Stop checks each open checklist independently so ticking one does not mask another', async ($, on) => {
+  const SECOND_ID = '2026-03-06-110000-second-plan'
+  const SECOND_PATH = `/store/Plans/acme-api/${SECOND_ID}.md`
+  const docs = {
+    plan1: '1/3',
+    plan2: '0/2',
+  }
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') {
+      return exitedWith(
+        0,
+        [
+          `plan  ${PLAN_PATH}  Gateway plan  [${docs.plan1}]`,
+          `plan  ${SECOND_PATH}  Second plan  [${docs.plan2}]`,
+          '',
+        ].join('\n'),
+      )
+    }
+
+    return exitedWith(0, `File: ${PLAN_PATH}\n\n# Gateway plan\n`)
+  })
+  on('classic.Stop', () => ({}))
+  on('tool.call', (_, e) => {
+    const text = e.tool === 'Read' ? 'read ok' : 'ok'
+
+    return { result: text, text } as never
+  })
+
+  await $.tool.call({ tool: 'Read', file_path: PLAN_PATH })
+  await $.tool.call({ tool: 'Read', file_path: SECOND_PATH })
+  await $.tool.call(EDIT_CODE)
+  docs.plan1 = '2/3'
+
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+
+  expect(stopped.block).toContain(`#plan:${SECOND_ID}`)
+  expect(stopped.block).not.toContain(`#plan:${PLAN_ID}`)
+})
+
+test('chained Bash command like npm test && git status and NotebookEdit count as work', async ($, on) => {
+  sessionWithPlan(on)
+
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call({ tool: 'Bash', command: 'npm test && git status' })
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain(PLAN_ID)
+  await $.classic.Stop({ stop_hook_active: true })
+
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call({ tool: 'NotebookEdit', notebook_path: '/code/analysis.ipynb', new_source: 'print(1)' } as never)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain(PLAN_ID)
+})
+
+test('fromPickup suppresses the /clear reminder before /workdesk:build, and /workdesk:plan restores it', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  on('process.run', listedBy(ONE_HANDOFF_LISTED))
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.command.run(typedPickup(''))
+  for (let i = 0; i < 8; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
+
+  await $.prompt.submit(typedPrompt(`/workdesk:build ${PLAN_ID}`))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  await $.command.run(typedPlan(''))
+  await $.prompt.submit(typedPrompt(`/workdesk:build ${PLAN_ID}`))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('/clear')
+})
+
+for (const parentModel of ['qwen2.5-coder:32b', 'llama-3.3-70b', 'ollama/deepseek-r1']) {
+  test(`a build on local model ${parentModel} denies workdesk:hard-step`, async ($, on) => {
+    const { started, deny } = await spawnedFrom($, on, parentModel)
+
+    expect(started).toBeUndefined()
+    expect(deny).toContain('Do this step here yourself')
+  })
+}
+
+test('a build under LOCO_HOME with a non-sonnet/haiku model denies workdesk:hard-step', async ($, on) => {
+  mock.env(on, { LOCO_HOME: '/tmp/loco' })
+  const { started, deny } = await spawnedFrom($, on, 'custom-gateway-model')
+
+  expect(started).toBeUndefined()
+  expect(deny).toContain('Do this step here yourself')
+})
+
+test('a build under LOCO_HOME on sonnet still spawns workdesk:hard-step', async ($, on) => {
+  mock.env(on, { LOCO_HOME: '/tmp/loco' })
+  const { started, deny } = await spawnedFrom($, on, 'claude-sonnet-5-6')
+
+  expect(deny).toBeUndefined()
+  expect(started).toEqual({ background: false })
+})
+
+test('5-minute cache-cooling note fires once after idle gap on a 12+ work-call session', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  let promptThatEntered: EnteredPrompt | undefined
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('classic.Stop', () => ({}))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  for (let i = 0; i < 12; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
+
+  await $.classic.Stop({ stop_hook_active: false })
+
+  await clock.advance(4 * 60 * 1000)
+  await $.prompt.submit(typedPrompt('Still warm'))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  await clock.advance(5 * 60 * 1000)
+  await $.prompt.submit(typedPrompt('/workdesk:status'))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  await clock.advance(5 * 60 * 1000)
+  await $.prompt.submit(typedPrompt('Continuing after break'))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('Prompt cache likely expired')
+  expect(promptThatEntered?.context?.[0]).toContain('/workdesk:handoff + /clear')
+
+  await $.prompt.submit(typedPrompt('Immediate follow-up'))
+  expect(promptThatEntered?.context).toBeUndefined()
+})
+
+for (const [typedBefore, token, expected] of [
+  ['/workdesk:plan ', 's', ['simplify']],
+  ['/plan ', 's', ['simplify']],
+  ['/workdesk:tidy ', 'a', ['all']],
+  ['/tidy ', 'n', ['names']],
+  ['/workdesk:pickup ', 'l', ['list', 'log']],
+  ['/pickup ', 'p', ['plan', 'pr-guide', 'progress']],
+] as const) {
+  test(`"${typedBefore}${token}" autocompletes to ${expected.join(', ')}`, async ($, on) => {
+    on('prompt.autocomplete', () => ({ suggestions: [] }))
+
+    const suggestions = await suggestionsWhileTyping($, token, typedBefore)
+
+    expect(suggestions.map(suggestion => suggestion.text)).toEqual([...expected])
+  })
+}

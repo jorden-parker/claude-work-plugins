@@ -39,7 +39,7 @@ Tell the user in two lines which plan this is, how many steps are left, and whic
 
 ## 2. Do each step in order
 
-Do the steps one at a time, from the top. A step with a `Depends on:` line starts only once every step it names is ticked: until then, leave it and do the first unticked step that can start. Call each step by the number in its line. If the plan has zero `Needs judgement:` steps and `plan-reader` passed, running `/model haiku` or keeping Sonnet stays ultra-cheap.
+Do the steps one at a time, from the top. A step with a `Depends on:` line starts only once every step it names is ticked: until then, leave it and do the first unticked step that can start. Call each step by the number in its line. If the plan has zero `Needs judgement:` steps and `plan-reader` passed, Sonnet handles every routine step directly here without spawning subagents.
 
 When the user named the steps to do and one of them depends on a step that is not ticked, say which, and ask before you do either.
 

@@ -3,6 +3,7 @@ name: setup
 description: Set up Workdesk interactively: CLI command, tone of voice, goals, and epics. Use when asked to set up, configure, get started with Workdesk, or add epics and goals.
 argument-hint: "[what to set up: command, voice, goals or epics]"
 model: sonnet
+context: fork
 allowed-tools: Bash(workdesk *) Bash(command -v workdesk) Bash(git rev-parse *) Bash(git remote get-url *) Bash(ls *)
 ---
 
