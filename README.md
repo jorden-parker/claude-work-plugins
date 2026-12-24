@@ -65,6 +65,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:context`   | A raw document, such as a Word file, a PDF or pasted notes, as clean and correctly spelled markdown |
 | `/workdesk:draft`     | A message, comment, email or document in your own tone of voice, saved with its project. Nothing is sent |
 | `/workdesk:voice`     | How you write, learned from your own pull requests and comments at work. The first draft sets it up |
+| `/workdesk:park [thought]` | 0-token quick capture to the Parking Lot, hidden from Claude's system prompt (`--list` shows open items) |
 
 Type `#` in a message to refer to a saved document: `#handoff:<id>`, `#plan:<id>` and so on for every kind. Claude reads it beside your message.
 
@@ -91,7 +92,7 @@ tests/install.test.sh              the installer's tests
 ## Checks
 
 ```
-node --test plugins/workdesk/tests/workdesk.test.mjs
+node --test plugins/workdesk/tests/*.test.mjs
 claude plugin test plugins/workdesk
 claude plugin validate .
 claude plugin validate plugins/workdesk

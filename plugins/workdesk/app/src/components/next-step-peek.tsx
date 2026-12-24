@@ -11,19 +11,30 @@ export const NextStepPeek = ({ anchor, stepNumber, ...pal }: NextStepPeekProps) 
   const [outOfSight, setOutOfSight] = useState<'above' | 'below'>()
 
   useEffect(() => {
+    let frame = 0
     const look = () => {
       const { top, bottom } = document.getElementById(anchor)?.getBoundingClientRect() ?? { top: 0, bottom: 1 }
 
       setOutOfSight(bottom <= 0 ? 'above' : top >= window.innerHeight ? 'below' : undefined)
     }
+    const scheduleLook = () => {
+      if (frame !== 0) {
+        return
+      }
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        look()
+      })
+    }
 
     look()
-    window.addEventListener('scroll', look, { passive: true })
-    window.addEventListener('resize', look)
+    window.addEventListener('scroll', scheduleLook, { passive: true })
+    window.addEventListener('resize', scheduleLook)
 
     return () => {
-      window.removeEventListener('scroll', look)
-      window.removeEventListener('resize', look)
+      cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', scheduleLook)
+      window.removeEventListener('resize', scheduleLook)
     }
   }, [anchor])
 

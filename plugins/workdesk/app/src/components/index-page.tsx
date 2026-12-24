@@ -1,6 +1,6 @@
 'use client'
 
-import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CircleAlertIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CircleAlertIcon, PinIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useEffect, useRef, useState, ViewTransition, type FormEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -39,6 +39,140 @@ const STALE_QUIET_DAYS = 14
 const UP_NEXT_LIMIT = 5
 const SEARCH_DEBOUNCE_MS = 200
 const PARK_CONFIRM_MS = 3000
+const UNDO_TOAST_MS = 5000
+const PINNED_STORAGE_KEY = 'workdesk-pinned-doc'
+const PARKING_LOT_ADDRESS = documentAddress({ kind: 'parking-lot', project: 'Workdesk', id: 'parking-lot' })
+
+type FilterState = { search: string; hideAllDone: boolean; quickWinOnly: boolean; showArchived: boolean }
+
+const filterHref = (selection: Selection, { search, hideAllDone, quickWinOnly, showArchived }: FilterState) => {
+  const base = indexAddress(selection)
+  const params = new URLSearchParams(base.includes('?') ? base.slice(base.indexOf('?') + 1) : '')
+  const trimmed = search.trim()
+
+  if (trimmed !== '') {
+    params.set('q', trimmed)
+  }
+  if (hideAllDone) {
+    params.set('hideDone', '1')
+  }
+  if (quickWinOnly) {
+    params.set('quickWin', '1')
+  }
+  if (showArchived) {
+    params.set('archived', '1')
+  }
+
+  const query = params.toString()
+
+  return query === '' ? '/' : `/?${query}`
+}
+
+const readPinnedAddress = () => {
+  if (typeof window === 'undefined') {
+    return undefined
+  }
+  try {
+    return window.localStorage.getItem(PINNED_STORAGE_KEY) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+const writePinnedAddress = (address: string | undefined) => {
+  if (typeof window === 'undefined') {
+    return
+  }
+  try {
+    if (address === undefined) {
+      window.localStorage.removeItem(PINNED_STORAGE_KEY)
+    } else {
+      window.localStorage.setItem(PINNED_STORAGE_KEY, address)
+    }
+  } catch {
+    // Storage unavailable (private mode or quota exceeded).
+  }
+}
+
+type UpNextEntry = {
+  document: DocumentSummary
+  pairedDocument?: DocumentSummary
+  sortKey: string
+}
+
+const summaryKey = ({ kind, project, id }: Pick<DocumentSummary, 'kind' | 'project' | 'id'>) => `${kind}/${project}/${id}`
+
+const isUpNextCandidate = (document: DocumentSummary) =>
+  !document.isArchived &&
+  document.kind !== 'parking-lot' &&
+  document.progress !== undefined &&
+  document.progress.done < document.progress.total
+
+const buildUpNextEntries = (visible: DocumentSummary[], pinnedAddress: string | undefined): UpNextEntry[] => {
+  const candidates = visible.filter(isUpNextCandidate)
+  const bySummaryKey = new Map(candidates.map(doc => [summaryKey(doc), doc]))
+  const pairedHandoffsByPlan = new Map<string, DocumentSummary[]>()
+  const absorbedHandoffs = new Set<string>()
+
+  for (const doc of candidates) {
+    if (doc.kind === 'handoff' && doc.linkedPlanAddress !== undefined && bySummaryKey.has(doc.linkedPlanAddress)) {
+      const existing = pairedHandoffsByPlan.get(doc.linkedPlanAddress) ?? []
+      existing.push(doc)
+      pairedHandoffsByPlan.set(doc.linkedPlanAddress, existing)
+      absorbedHandoffs.add(summaryKey(doc))
+    }
+  }
+
+  const sortValueOf = (doc: DocumentSummary) => doc.updatedAt ?? doc.id
+  const entries: UpNextEntry[] = []
+
+  for (const doc of candidates) {
+    const key = summaryKey(doc)
+
+    if (absorbedHandoffs.has(key)) {
+      const plan = doc.linkedPlanAddress === undefined ? undefined : bySummaryKey.get(doc.linkedPlanAddress)
+
+      if (
+        pinnedAddress !== undefined &&
+        documentAddress(doc) === pinnedAddress &&
+        plan !== undefined &&
+        documentAddress(plan) !== pinnedAddress
+      ) {
+        const sortKey = sortValueOf(doc) >= sortValueOf(plan) ? sortValueOf(doc) : sortValueOf(plan)
+        entries.push({ document: doc, pairedDocument: plan, sortKey })
+      }
+      continue
+    }
+
+    const linkedHandoffs = pairedHandoffsByPlan.get(key)
+    if (linkedHandoffs !== undefined && linkedHandoffs.length > 0) {
+      const pinnedHandoff = linkedHandoffs.find(
+        handoff => pinnedAddress !== undefined && documentAddress(handoff) === pinnedAddress,
+      )
+      if (pinnedHandoff !== undefined && documentAddress(doc) !== pinnedAddress) {
+        continue
+      }
+      const primaryHandoff = [...linkedHandoffs].sort((a, b) => sortValueOf(b).localeCompare(sortValueOf(a)))[0]
+      const sortKey =
+        sortValueOf(doc) >= sortValueOf(primaryHandoff) ? sortValueOf(doc) : sortValueOf(primaryHandoff)
+      entries.push({ document: doc, pairedDocument: primaryHandoff, sortKey })
+    } else {
+      entries.push({ document: doc, sortKey: sortValueOf(doc) })
+    }
+  }
+
+  entries.sort((a, b) => b.sortKey.localeCompare(a.sortKey))
+
+  if (pinnedAddress !== undefined) {
+    const pinnedIndex = entries.findIndex(entry => documentAddress(entry.document) === pinnedAddress)
+    if (pinnedIndex > 0) {
+      const [pinnedEntry] = entries.splice(pinnedIndex, 1)
+      entries.unshift(pinnedEntry)
+    }
+  }
+
+  return entries.slice(0, UP_NEXT_LIMIT)
+}
 
 const isEditableTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
@@ -108,10 +242,12 @@ type DocumentRowProps = {
   index: IndexData
   isTicked: boolean
   snippet?: string
+  canPin?: boolean
   onTick: (isTicked: boolean) => void
+  onPin?: (address: string) => void
 }
 
-const DocumentRow = ({ document, index, isTicked, snippet, onTick }: DocumentRowProps) => {
+const DocumentRow = ({ document, index, isTicked, snippet, canPin = false, onTick, onPin }: DocumentRowProps) => {
   const kindInfo = index.kinds[document.kind]
   const progress = document.progress
   const address = documentAddress(document)
@@ -164,11 +300,33 @@ const DocumentRow = ({ document, index, isTicked, snippet, onTick }: DocumentRow
           <span className="w-10 text-right font-mono text-xs text-muted-foreground tabular-nums">{describeSavedAt(document.id).time}</span>
         </div>
       </Link>
+      {canPin && onPin !== undefined ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-pressed={false}
+          aria-label={`Pin ${document.title}`}
+          title="Pin to top of Up next"
+          onClick={() => onPin(address)}
+          className="mt-4.5 mr-3 shrink-0 text-muted-foreground"
+        >
+          <PinIcon />
+        </Button>
+      ) : null}
     </li>
   )
 }
 
-const UpNextStrip = ({ documents, index, now }: { documents: DocumentSummary[]; index: IndexData; now: Date }) => (
+type UpNextStripProps = {
+  entries: UpNextEntry[]
+  index: IndexData
+  now: Date
+  pinnedAddress?: string
+  onTogglePin: (address: string) => void
+}
+
+const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }: UpNextStripProps) => (
   <section aria-labelledby="up-next-heading">
     <Card className="gap-0 py-0">
       <CardHeader className="border-b py-3">
@@ -179,9 +337,10 @@ const UpNextStrip = ({ documents, index, now }: { documents: DocumentSummary[]; 
         </CardTitle>
       </CardHeader>
       <ul className="divide-y">
-        {documents.map(document => {
+        {entries.map(({ document, pairedDocument }) => {
           const address = documentAddress(document)
           const kindInfo = index.kinds[document.kind]
+          const isPinned = pinnedAddress === address
           const timeLeft =
             document.minutesLeft === undefined
               ? undefined
@@ -197,15 +356,32 @@ const UpNextStrip = ({ documents, index, now }: { documents: DocumentSummary[]; 
               <div className="flex min-w-[min(100%,14rem)] flex-1 items-start gap-3">
                 <PaperPal seed={address} tone={kindInfo?.tone} mood={moodOf(document)} className="h-9 shrink-0" />
                 <div className="grid min-w-0 flex-1 gap-0.5">
-                  <Link
-                    href={address}
-                    transitionTypes={NAV_FORWARD}
-                    onPointerEnter={() => fetchDocumentAhead(document)}
-                    onFocus={() => fetchDocumentAhead(document)}
-                    className="font-medium underline-offset-4 hover:underline"
-                  >
-                    {document.title}
-                  </Link>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href={address}
+                      transitionTypes={NAV_FORWARD}
+                      onPointerEnter={() => fetchDocumentAhead(document)}
+                      onFocus={() => fetchDocumentAhead(document)}
+                      className="font-medium underline-offset-4 hover:underline"
+                    >
+                      {document.title}
+                    </Link>
+                    {pairedDocument === undefined ? null : (
+                      <Badge variant="outline" asChild className="bg-card">
+                        <Link
+                          href={documentAddress(pairedDocument)}
+                          transitionTypes={NAV_FORWARD}
+                          onPointerEnter={() => fetchDocumentAhead(pairedDocument)}
+                          onFocus={() => fetchDocumentAhead(pairedDocument)}
+                        >
+                          <ToneDot tone={index.kinds[pairedDocument.kind]?.tone} />
+                          <span>
+                            Paired {index.kinds[pairedDocument.kind]?.label.toLowerCase() ?? pairedDocument.kind}: {pairedDocument.title}
+                          </span>
+                        </Link>
+                      </Badge>
+                    )}
+                  </div>
                   {document.nextStep === undefined ? null : (
                     <p className="text-xs text-muted-foreground">{document.nextStep.text}</p>
                   )}
@@ -222,6 +398,18 @@ const UpNextStrip = ({ documents, index, now }: { documents: DocumentSummary[]; 
                     {staleDays}d quiet
                   </Badge>
                 )}
+                <Button
+                  type="button"
+                  variant={isPinned ? 'secondary' : 'ghost'}
+                  size="sm"
+                  aria-pressed={isPinned}
+                  aria-label={`${isPinned ? 'Pinned' : 'Pin'} ${document.title}`}
+                  title={isPinned ? 'Unpin from Up next' : 'Pin to top of Up next'}
+                  onClick={() => onTogglePin(address)}
+                >
+                  <PinIcon data-icon="inline-start" />
+                  {isPinned ? 'Pinned' : 'Pin'}
+                </Button>
                 <CopyButton
                   text={resumeCommand}
                   label="Resume"
@@ -310,14 +498,17 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const [hideAllDone, setHideAllDone] = useState(initialFilters.hideAllDone)
   const [quickWinOnly, setQuickWinOnly] = useState(initialFilters.quickWinOnly)
   const [showArchived, setShowArchived] = useState(initialFilters.showArchived)
+  const [pinnedAddress, setPinnedAddress] = useState<string | undefined>(readPinnedAddress)
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set())
   const [isSaving, setIsSaving] = useState(false)
   const [failure, setFailure] = useState<{ title: string; reasons: string[] }>()
+  const [undoAction, setUndoAction] = useState<{ docs: DocumentSummary[]; isArchived: boolean; message: string }>()
   const [areFiltersOpen, setAreFiltersOpen] = useState(false)
   const [bodyMatches, setBodyMatches] = useState<{ key: string; snippets: Map<string, string> }>({
     key: '',
     snippets: new Map(),
   })
+  const [searchError, setSearchError] = useState<{ key: string; message: string }>()
   const [parkText, setParkText] = useState('')
   const [isParking, setIsParking] = useState(false)
   const [parkNotice, setParkNotice] = useState<string>()
@@ -326,6 +517,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const parkInputRef = useRef<HTMLInputElement>(null)
   const parkNoticeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   const closeFilters = () => setAreFiltersOpen(false)
   const { data: spend } = useSpend(7)
 
@@ -334,8 +526,45 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const normalizedSearch = search.trim().toLowerCase()
   const searchKey = `${normalizedSearch}\0${showArchived ? '1' : '0'}`
   const activeSnippets = normalizedSearch !== '' && bodyMatches.key === searchKey ? bodyMatches.snippets : new Map<string, string>()
+  const activeSearchWarning = normalizedSearch !== '' && searchError?.key === searchKey ? searchError.message : undefined
 
-  useEffect(() => () => clearTimeout(parkNoticeTimerRef.current), [])
+  useEffect(
+    () => () => {
+      clearTimeout(parkNoticeTimerRef.current)
+      clearTimeout(undoTimerRef.current)
+    },
+    [],
+  )
+
+  const pinnedDoc =
+    pinnedAddress === undefined
+      ? undefined
+      : index.documents.find(document => documentAddress(document) === pinnedAddress)
+  const isPinnedDocActive =
+    pinnedDoc !== undefined && !pinnedDoc.isArchived && !isAllDone(pinnedDoc.progress)
+  const activePinnedAddress = isPinnedDocActive ? pinnedAddress : undefined
+
+  if (pinnedAddress !== undefined && !isPinnedDocActive) {
+    setPinnedAddress(undefined)
+  }
+
+  useEffect(() => {
+    writePinnedAddress(activePinnedAddress)
+  }, [activePinnedAddress])
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readInitialFilters()
+      setSearch(next.search)
+      setHideAllDone(next.hideAllDone)
+      setQuickWinOnly(next.quickWinOnly)
+      setShowArchived(next.showArchived)
+    }
+
+    window.addEventListener('popstate', onPopState)
+
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -370,7 +599,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     if (nextSearch !== window.location.search) {
       window.history.replaceState(null, '', `${window.location.pathname}${nextSearch}${window.location.hash}`)
     }
-  }, [search, hideAllDone, quickWinOnly, showArchived])
+  }, [search, hideAllDone, quickWinOnly, showArchived, kind, project])
 
   useEffect(() => {
     if (normalizedSearch === '') {
@@ -386,9 +615,15 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             snippets.set(documentAddress(result), result.snippet ?? '')
           }
           setBodyMatches({ key: searchKey, snippets })
+          setSearchError(undefined)
         }
       } catch {
-        // Non-fatal: client-side title/project/branch filter stays active.
+        if (!controller.signal.aborted) {
+          setSearchError({
+            key: searchKey,
+            message: 'Full-text search unavailable; showing title, project, and branch matches.',
+          })
+        }
       }
     }, SEARCH_DEBOUNCE_MS)
 
@@ -468,13 +703,17 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
 
     return matchesClient || activeSnippets.has(documentAddress(document))
   })
-  const upNext =
-    normalizedSearch !== ''
-      ? []
-      : visible
-          .filter(document => !document.isArchived && document.progress !== undefined && document.progress.done < document.progress.total)
-          .toSorted((a, b) => (b.updatedAt ?? b.id).localeCompare(a.updatedAt ?? a.id))
-          .slice(0, UP_NEXT_LIMIT)
+  const upNextEntries = normalizedSearch !== '' ? [] : buildUpNextEntries(visible, activePinnedAddress)
+  const upNextAddresses = new Set(
+    upNextEntries.flatMap(({ document, pairedDocument }) =>
+      pairedDocument === undefined ? [documentAddress(document)] : [documentAddress(document), documentAddress(pairedDocument)],
+    ),
+  )
+  const togglePin = (address: string) => {
+    const next = activePinnedAddress === address ? undefined : address
+    setPinnedAddress(next)
+    writePinnedAddress(next)
+  }
   const projects = [...new Set(index.documents.flatMap(projectsOf))].sort()
   const days = [...new Set(visible.map(document => describeSavedAt(document.id).day))]
   const active = visible.filter(document => !document.isArchived)
@@ -493,15 +732,39 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   }
   const archive = async (documents: DocumentSummary[], isArchived: boolean) => {
     setFailure(undefined)
+    clearTimeout(undoTimerRef.current)
+    setUndoAction(undefined)
     setIsSaving(true)
     const failures = await saveAllArchived(documents, isArchived)
     const failed = failures.map(({ document }) => document)
+    const succeeded = documents.filter(document => !failed.includes(document))
 
-    tick(documents.filter(document => !failed.includes(document)), false)
+    tick(succeeded, false)
     setIsSaving(false)
+    if (succeeded.length > 0) {
+      const noun = succeeded.length === 1 ? 'document' : 'documents'
+      const message = `${isArchived ? 'Archived' : 'Restored'} ${succeeded.length} ${noun}.`
+
+      setUndoAction({ docs: succeeded, isArchived, message })
+      undoTimerRef.current = setTimeout(() => setUndoAction(undefined), UNDO_TOAST_MS)
+    }
     if (failures.length > 0) {
       setFailure({
         title: `${failures.length} of ${documents.length} not ${isArchived ? 'archived' : 'restored'}`,
+        reasons: failures.map(({ document, reason }) => `${document.title}: ${reason}`),
+      })
+    }
+  }
+  const undoArchive = async (action: { docs: DocumentSummary[]; isArchived: boolean }) => {
+    clearTimeout(undoTimerRef.current)
+    setUndoAction(undefined)
+    setFailure(undefined)
+    setIsSaving(true)
+    const failures = await saveAllArchived(action.docs, !action.isArchived)
+    setIsSaving(false)
+    if (failures.length > 0) {
+      setFailure({
+        title: `${failures.length} of ${action.docs.length} not ${!action.isArchived ? 'archived' : 'restored'}`,
         reasons: failures.map(({ document, reason }) => `${document.title}: ${reason}`),
       })
     }
@@ -527,6 +790,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     }
   }
 
+  const filterState: FilterState = { search, hideAllDone, quickWinOnly, showArchived }
   const title = describeSelection({ kind, project }, index)
   const showSpendPill =
     spend !== undefined &&
@@ -579,9 +843,9 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             heading="Kind"
             onPick={closeFilters}
             links={[
-              { href: indexAddress({ project }), label: 'All kinds', count: ofProject.length, isCurrent: kind === undefined },
+              { href: filterHref({ project }, filterState), label: 'All kinds', count: ofProject.length, isCurrent: kind === undefined },
               ...Object.entries(index.kinds).map(([listedKind, kindInfo]) => ({
-                href: indexAddress({ kind: listedKind, project }),
+                href: filterHref({ kind: listedKind, project }, filterState),
                 label: kindInfo.pluralLabel,
                 tone: kindInfo.tone ?? 'none',
                 count: ofProject.filter(document => document.kind === listedKind).length,
@@ -593,9 +857,9 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             heading="Project"
             onPick={closeFilters}
             links={[
-              { href: indexAddress({ kind }), label: 'All projects', count: ofKind.length, isCurrent: project === undefined },
+              { href: filterHref({ kind }, filterState), label: 'All projects', count: ofKind.length, isCurrent: project === undefined },
               ...projects.map(listedProject => ({
-                href: indexAddress({ kind, project: listedProject }),
+                href: filterHref({ kind, project: listedProject }, filterState),
                 label: projectNameOf(listedProject),
                 count: ofKind.filter(document => projectsOf(document).includes(listedProject)).length,
                 isCurrent: project === listedProject,
@@ -613,17 +877,27 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   value={parkText}
                   onChange={event => setParkText(event.target.value)}
                   aria-label="Park a thought for later"
-                  placeholder="Park a thought for later…"
+                  placeholder="Park a thought for later… (n)"
                   className="h-8 min-w-0 flex-1 basis-56 rounded-lg border border-input bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base"
                 />
-                <Button type="submit" variant="outline" size="sm" disabled={isParking || parkText.trim() === ''}>
+                <Button type="submit" variant="outline" size="sm" title="Park thought (n)" disabled={isParking || parkText.trim() === ''}>
                   <PlusIcon data-icon="inline-start" />
                   Park
+                  <kbd aria-hidden="true" className="ml-1 hidden rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline">
+                    n
+                  </kbd>
                 </Button>
               </form>
               {parkNotice === undefined ? null : (
-                <p role="status" className="text-xs text-muted-foreground">
-                  {parkNotice}
+                <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span>{parkNotice}</span>
+                  <Link
+                    href={PARKING_LOT_ADDRESS}
+                    transitionTypes={NAV_FORWARD}
+                    className="font-medium text-foreground underline underline-offset-4 hover:text-primary"
+                  >
+                    Open Parking Lot
+                  </Link>
                 </p>
               )}
               {parkError === undefined ? null : (
@@ -644,10 +918,17 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                     value={search}
                     onChange={event => setSearch(event.target.value)}
                     aria-label="Filter documents"
-                    placeholder="Filter by title, project, branch or text…"
+                    placeholder="Filter by title, project, branch or text… (/)"
                     className="h-8 w-full rounded-lg border border-input bg-background pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
                   />
-                  {search === '' ? null : (
+                  {search === '' ? (
+                    <kbd
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline"
+                    >
+                      /
+                    </kbd>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => setSearch('')}
@@ -697,7 +978,21 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                 ) : null}
               </div>
             ) : null}
-            {upNext.length === 0 ? null : <UpNextStrip documents={upNext} index={index} now={now} />}
+            {activeSearchWarning === undefined ? null : (
+              <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <CircleAlertIcon className="size-3.5 shrink-0" />
+                <span>{activeSearchWarning}</span>
+              </p>
+            )}
+            {upNextEntries.length === 0 ? null : (
+              <UpNextStrip
+                entries={upNextEntries}
+                index={index}
+                now={now}
+                pinnedAddress={activePinnedAddress}
+                onTogglePin={togglePin}
+              />
+            )}
             {shown.length === 0 && archivedCount > 0 ? (
               <Card>
                 <CardContent>
@@ -746,7 +1041,9 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                               index={index}
                               isTicked={ticked.has(address)}
                               snippet={activeSnippets.get(address)}
+                              canPin={isUpNextCandidate(document) && !upNextAddresses.has(address)}
                               onTick={isTicked => tick([document], isTicked)}
+                              onPin={togglePin}
                             />
                           )
                         })}
@@ -765,6 +1062,32 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   ))}
                 </AlertDescription>
               </Alert>
+            )}
+            {undoAction === undefined ? null : (
+              <div
+                role="status"
+                aria-live="polite"
+                className="reveal sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-3 shadow-lg"
+              >
+                <span className="text-sm">{undoAction.message}</span>
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => undoArchive(undoAction)}>
+                    Undo
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="Dismiss"
+                    onClick={() => {
+                      clearTimeout(undoTimerRef.current)
+                      setUndoAction(undefined)
+                    }}
+                  >
+                    <XIcon />
+                  </Button>
+                </div>
+              </div>
             )}
             {selected.length === 0 ? null : (
               <section

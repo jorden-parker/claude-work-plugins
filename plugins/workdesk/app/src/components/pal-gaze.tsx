@@ -6,7 +6,10 @@ const FULL_LOOK_DISTANCE = 160
 
 export const PalGaze = () => {
   useEffect(() => {
+    const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     let frame = 0
+    let isListening = false
+
     const lookAt = ({ clientX, clientY }: PointerEvent) => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
@@ -21,11 +24,27 @@ export const PalGaze = () => {
       })
     }
 
-    window.addEventListener('pointermove', lookAt, { passive: true })
+    const syncListener = () => {
+      const shouldReduce = motionQuery?.matches ?? false
+      if (shouldReduce && isListening) {
+        cancelAnimationFrame(frame)
+        window.removeEventListener('pointermove', lookAt)
+        isListening = false
+      } else if (!shouldReduce && !isListening) {
+        window.addEventListener('pointermove', lookAt, { passive: true })
+        isListening = true
+      }
+    }
+
+    syncListener()
+    motionQuery?.addEventListener?.('change', syncListener)
 
     return () => {
       cancelAnimationFrame(frame)
-      window.removeEventListener('pointermove', lookAt)
+      if (isListening) {
+        window.removeEventListener('pointermove', lookAt)
+      }
+      motionQuery?.removeEventListener?.('change', syncListener)
     }
   }, [])
 

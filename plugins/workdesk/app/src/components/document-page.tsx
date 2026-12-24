@@ -54,6 +54,8 @@ import { cn } from '@/lib/utils'
 
 const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
 const DEFAULT_FOCUS_MINUTES = 15
+const EXTEND_SECONDS = 5 * 60
+const ARCHIVE_TOAST_MS = 5000
 
 const isEditableTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
@@ -215,29 +217,81 @@ const FocusStepCard = ({
   onExit,
 }: FocusStepCardProps) => {
   const totalSeconds = Math.max(60, Math.round(estimatedMinutes * 60))
+  const [boxTotalSeconds, setBoxTotalSeconds] = useState(totalSeconds)
   const [remainingSeconds, setRemainingSeconds] = useState(totalSeconds)
   const [isRunning, setIsRunning] = useState(false)
+  const targetEndMsRef = useRef<number | null>(null)
+  const savedTitleRef = useRef<string | null>(null)
   const { title: stepTitle, details: stepDetails } = extractStepBlock(section.body, stepLineNumber)
 
   useEffect(() => {
-    if (!isRunning || remainingSeconds <= 0) {
+    if (!isRunning) {
       return
     }
-    const interval = setInterval(() => {
-      setRemainingSeconds(previous => {
-        if (previous <= 1) {
-          setIsRunning(false)
-          return 0
-        }
+    const sync = () => {
+      if (targetEndMsRef.current === null) {
+        return
+      }
+      const next = Math.max(0, Math.ceil((targetEndMsRef.current - Date.now()) / 1000))
+      setRemainingSeconds(next)
+      if (next <= 0) {
+        targetEndMsRef.current = null
+        setIsRunning(false)
+      }
+    }
 
-        return previous - 1
-      })
-    }, 1000)
+    sync()
+    const interval = setInterval(sync, 1000)
+    window.document.addEventListener('visibilitychange', sync)
 
-    return () => clearInterval(interval)
-  }, [isRunning, remainingSeconds])
+    return () => {
+      clearInterval(interval)
+      window.document.removeEventListener('visibilitychange', sync)
+    }
+  }, [isRunning])
 
-  const elapsedPercent = ((totalSeconds - remainingSeconds) / totalSeconds) * 100
+  useEffect(() => {
+    if (!isRunning) {
+      if (savedTitleRef.current !== null) {
+        window.document.title = savedTitleRef.current
+        savedTitleRef.current = null
+      }
+      return
+    }
+    if (savedTitleRef.current === null) {
+      savedTitleRef.current = window.document.title
+    }
+    window.document.title = `⏱ ${formatClock(remainingSeconds)} · Step ${stepNumber} — Workdesk`
+  }, [isRunning, remainingSeconds, stepNumber])
+
+  useEffect(
+    () => () => {
+      if (savedTitleRef.current !== null) {
+        window.document.title = savedTitleRef.current
+        savedTitleRef.current = null
+      }
+    },
+    [],
+  )
+
+  const elapsedPercent = Math.min(100, Math.max(0, ((boxTotalSeconds - remainingSeconds) / boxTotalSeconds) * 100))
+
+  const extendFiveMinutes = () => {
+    if (isRunning && targetEndMsRef.current !== null) {
+      targetEndMsRef.current += EXTEND_SECONDS * 1000
+      const next = Math.max(0, Math.ceil((targetEndMsRef.current - Date.now()) / 1000))
+      setRemainingSeconds(next)
+      setBoxTotalSeconds(previous => previous + EXTEND_SECONDS)
+    } else if (remainingSeconds === 0) {
+      targetEndMsRef.current = Date.now() + EXTEND_SECONDS * 1000
+      setRemainingSeconds(EXTEND_SECONDS)
+      setBoxTotalSeconds(EXTEND_SECONDS)
+      setIsRunning(true)
+    } else {
+      setRemainingSeconds(previous => previous + EXTEND_SECONDS)
+      setBoxTotalSeconds(previous => previous + EXTEND_SECONDS)
+    }
+  }
 
   return (
     <section aria-label="Focus mode" className="reveal mx-auto my-8 w-full max-w-2xl">
@@ -290,11 +344,15 @@ const FocusStepCard = ({
           )}
           <div className="grid grid-cols-1 gap-2 rounded-lg border bg-background p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">
-                {remainingSeconds === 0
-                  ? 'Time box complete — take a breath or keep going.'
-                  : `Time box (${Math.round(estimatedMinutes)} min)`}
-              </span>
+              {remainingSeconds === 0 ? (
+                <span role="status" aria-live="polite" className="text-xs text-muted-foreground">
+                  Time box complete — take a breath or keep going.
+                </span>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  Time box ({Math.round(estimatedMinutes)} min)
+                </span>
+              )}
               <span aria-label="Time remaining" className="font-mono text-sm font-medium tabular-nums">
                 {formatClock(remainingSeconds)}
               </span>
@@ -306,23 +364,41 @@ const FocusStepCard = ({
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  if (remainingSeconds === 0) {
+                  if (isRunning) {
+                    const left =
+                      targetEndMsRef.current === null
+                        ? remainingSeconds
+                        : Math.max(0, Math.ceil((targetEndMsRef.current - Date.now()) / 1000))
+                    targetEndMsRef.current = null
+                    setRemainingSeconds(left)
+                    setIsRunning(false)
+                  } else if (remainingSeconds === 0) {
+                    targetEndMsRef.current = Date.now() + totalSeconds * 1000
+                    setBoxTotalSeconds(totalSeconds)
                     setRemainingSeconds(totalSeconds)
                     setIsRunning(true)
                   } else {
-                    setIsRunning(was => !was)
+                    targetEndMsRef.current = Date.now() + remainingSeconds * 1000
+                    setIsRunning(true)
                   }
                 }}
               >
                 {isRunning ? <PauseIcon data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
                 {isRunning ? 'Pause' : 'Start'}
               </Button>
+              {remainingSeconds <= EXTEND_SECONDS ? (
+                <Button type="button" variant="outline" size="sm" onClick={extendFiveMinutes}>
+                  +5 min
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => {
+                  targetEndMsRef.current = null
                   setIsRunning(false)
+                  setBoxTotalSeconds(totalSeconds)
                   setRemainingSeconds(totalSeconds)
                 }}
               >
@@ -459,6 +535,7 @@ const useSectionInView = (anchors: string[]) => {
 
   useEffect(() => {
     const anchorList = watched === '' ? [] : watched.split(' ')
+    let frame = 0
     const findCurrent = () => {
       if (anchorList.length === 0) {
         return
@@ -481,13 +558,23 @@ const useSectionInView = (anchors: string[]) => {
       })
       setCurrent(passed.at(-1) ?? anchorList[0])
     }
+    const scheduleFindCurrent = () => {
+      if (frame !== 0) {
+        return
+      }
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        findCurrent()
+      })
+    }
 
     findCurrent()
-    window.addEventListener('scroll', findCurrent, { passive: true })
+    window.addEventListener('scroll', scheduleFindCurrent, { passive: true })
     window.addEventListener('hashchange', findCurrent)
 
     return () => {
-      window.removeEventListener('scroll', findCurrent)
+      cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', scheduleFindCurrent)
       window.removeEventListener('hashchange', findCurrent)
     }
   }, [watched])
@@ -531,10 +618,14 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const [failure, setFailure] = useState<{ title: string; reason: string }>()
   const [timesFinished, setTimesFinished] = useState(0)
   const [isFocusMode, setIsFocusMode] = useState(false)
+  const [archiveToast, setArchiveToast] = useState<{ wasArchived: boolean }>()
   const pendingTicksRef = useRef(0)
   const confirmedDocumentRef = useRef(initialDocument)
   const tickQueueRef = useRef<Promise<void>>(Promise.resolve())
   const queueEpochRef = useRef(0)
+  const archiveToastTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
+
+  useEffect(() => () => clearTimeout(archiveToastTimerRef.current), [])
 
   useEffect(() => {
     const isSameIdentity =
@@ -547,6 +638,8 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
       pendingTicksRef.current = 0
       tickQueueRef.current = Promise.resolve()
       confirmedDocumentRef.current = initialDocument
+      clearTimeout(archiveToastTimerRef.current)
+      setArchiveToast(undefined)
       setDocument(initialDocument)
       setTimesFinished(0)
       setFailure(undefined)
@@ -589,10 +682,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const nextSubtask = unfinishedTasks?.nextSubtask
   const hasRemainingTasks = progress.total > 0 && progress.done < progress.total
   const canFocus = !isArchived && firstUnfinished !== undefined && nextStep !== undefined
-  const canResume =
-    !isArchived &&
-    firstUnfinished !== undefined &&
-    (document.kind === 'plan' || document.kind === 'handoff' || document.kind === 'log')
+  const canResume = !isArchived && firstUnfinished !== undefined
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -693,12 +783,32 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
 
   const archive = async () => {
     setFailure(undefined)
+    const targetArchived = !isArchived
     try {
-      const saved = await saveArchived(document, !isArchived)
+      const saved = await saveArchived(document, targetArchived)
+      confirmedDocumentRef.current = saved
+      setDocument(saved)
+      setArchiveToast({ wasArchived: isArchived })
+      clearTimeout(archiveToastTimerRef.current)
+      archiveToastTimerRef.current = setTimeout(() => setArchiveToast(undefined), ARCHIVE_TOAST_MS)
+    } catch (thrown) {
+      setFailure({ title: `The ${kindInfo.label.toLowerCase()} was not ${isArchived ? 'restored' : 'archived'}`, reason: reasonOf(thrown) })
+    }
+  }
+
+  const undoArchive = async (targetArchived: boolean) => {
+    setFailure(undefined)
+    clearTimeout(archiveToastTimerRef.current)
+    setArchiveToast(undefined)
+    try {
+      const saved = await saveArchived(document, targetArchived)
       confirmedDocumentRef.current = saved
       setDocument(saved)
     } catch (thrown) {
-      setFailure({ title: `The ${kindInfo.label.toLowerCase()} was not ${isArchived ? 'restored' : 'archived'}`, reason: reasonOf(thrown) })
+      setFailure({
+        title: `The ${kindInfo.label.toLowerCase()} was not ${targetArchived ? 'archived' : 'restored'}`,
+        reason: reasonOf(thrown),
+      })
     }
   }
 
@@ -736,10 +846,16 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                   variant={isFocusMode ? 'secondary' : 'outline'}
                   size="sm"
                   aria-pressed={isFocusMode}
+                  title={isFocusMode ? 'Exit focus (Esc)' : 'Focus mode (f)'}
                   onClick={() => setIsFocusMode(was => !was)}
                 >
                   <CrosshairIcon data-icon="inline-start" />
                   {isFocusMode ? 'Exit focus' : 'Focus'}
+                  {isFocusMode ? null : (
+                    <kbd aria-hidden="true" className="ml-1 rounded border bg-muted px-1 font-mono text-[0.6875rem] text-muted-foreground">
+                      f
+                    </kbd>
+                  )}
                 </Button>
               ) : null}
               <Button type="button" variant="outline" size="sm" onClick={archive}>
@@ -985,6 +1101,18 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           stepNumber={nextStepNumber}
           {...pal}
         />
+      )}
+      {archiveToast === undefined ? null : (
+        <div
+          role="status"
+          aria-live="polite"
+          className="reveal fixed right-4 bottom-4 z-30 flex items-center gap-3 rounded-lg border bg-card px-4 py-2.5 text-sm shadow-lg"
+        >
+          <span>{archiveToast.wasArchived ? 'Restored' : 'Archived'}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void undoArchive(archiveToast.wasArchived)}>
+            Undo
+          </Button>
+        </div>
       )}
     </article>
   )

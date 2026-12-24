@@ -117,6 +117,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:context [file, link or text]` | Turn a raw document into clean, correctly spelled markdown, and save it. With nothing named: what waits in the raw folder |
 | `/workdesk:draft <what to write>` | Draft a text in your own tone of voice, and save it with the project it is about. Nothing is sent |
 | `/workdesk:voice [texts, notes, or what to change]` | Learn how you write, or show or correct what was learned                |
+| `/workdesk:park [thought]`     | 0-token quick capture to the Parking Lot, hidden from Claude's system prompt (`--list` shows open items) |
 
 - Each command that writes a document saves it and opens its page in the web app.
 - Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.
@@ -419,6 +420,8 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk list`      | List the documents of the project you are in, then the epics and other documents that belong to no project (`--fast` skips refiling and change log updates) |
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
+| `workdesk show plan <id> --step <n>` | Focus a saved plan on step `n` and its dependencies             |
+| `workdesk mark-verified <file> [commit]` | Record the commit at which a saved plan passed all verification checks |
 | `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
 | `workdesk digest-days` | Group saved day records by goal for a period (`--since`, `--until`)  |
@@ -565,7 +568,8 @@ workdesk serve
 workdesk stop
 workdesk list [kind] [--all] [--fast] [--history] [--since <YYYY-MM-DD>]
 workdesk kinds
-workdesk show <kind> [id]
+workdesk show <kind> [id] [--step <N>]
+workdesk mark-verified <file> [commit]
 workdesk park [<thought> | --list] [--all] [--project <name> | --no-project]
 workdesk collect-day [YYYY-MM-DD]
 workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]
@@ -665,7 +669,7 @@ Until version 1.0.0 these commands lived in five more plugins. The documents and
 ## Tests
 
 ```
-node --test tests/workdesk.test.mjs
+node --test tests/*.test.mjs
 claude plugin test .
 ```
 

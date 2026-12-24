@@ -38,8 +38,13 @@ test('every theme can be picked', () => {
   }
 })
 
-test('the look popover has an accessible close button', () => {
+test('the look popover has dialog semantics, heading, and an accessible close button', () => {
   render(<LookControls />)
+
+  const dialog = screen.getByRole('dialog', { hidden: true })
+  expect(dialog).toHaveAttribute('aria-label', 'Desk look and theme')
+  expect(dialog).toHaveAttribute('popover', 'auto')
+  expect(screen.getByRole('heading', { level: 2, name: 'Look', hidden: true })).toBeInTheDocument()
 
   const close = screen.getByRole('button', { name: 'Close', hidden: true })
   expect(close).toHaveAttribute('popovertarget', 'look')

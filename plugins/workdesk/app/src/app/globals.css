@@ -934,6 +934,9 @@
 }
 @utility trail-pal {
   display: none;
+  @supports not (anchor-name: --row) {
+    display: none;
+  }
   @supports (anchor-name: --stop) {
     @container (width >= 16rem) {
       display: block;

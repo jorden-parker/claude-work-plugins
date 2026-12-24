@@ -22,12 +22,14 @@ export const LookControls = () => {
       </Button>
       <div
         id="look"
+        role="dialog"
+        aria-label="Desk look and theme"
         popover="auto"
         className="look-drawer w-[min(24rem,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-2xl"
       >
         <div className="grid grid-cols-1 gap-5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold">Look</span>
+            <h2 className="text-sm font-semibold">Look</h2>
             <Button
               type="button"
               variant="ghost"

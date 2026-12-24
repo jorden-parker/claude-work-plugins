@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Children, isValidElement, useId, useState, type ReactNode } from 'react'
+import { Children, isValidElement, useId, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -173,6 +173,7 @@ export const Markdown = ({
   stepAnchors = {},
 }: MarkdownProps) => {
   const idPrefix = useId()
+  const suppressedTaskRef = useRef<number | null>(null)
   const { taskByLine, nextStep } = readTaskLines(text, stepDependencies)
   const nextStepLine = nextStep?.lineNumber
 
@@ -298,13 +299,38 @@ export const Markdown = ({
               aria-labelledby={labelId}
               checked={task.isDone}
               disabled={onTick === undefined}
+              onClickCapture={event => {
+                if (suppressedTaskRef.current === task.number) {
+                  suppressedTaskRef.current = null
+                  event.preventDefault()
+                }
+              }}
               onCheckedChange={isChecked => onTick?.(task.number, isChecked === true)}
               className={isStop ? 'trail-station size-6 border-2' : 'mt-[0.2rem]'}
             />
             <label
               id={labelId}
+              htmlFor={id}
+              onClickCapture={event => {
+                if (event.target instanceof Element && event.target.closest('a, button')) {
+                  suppressedTaskRef.current = task.number
+                  queueMicrotask(() => {
+                    if (suppressedTaskRef.current === task.number) {
+                      suppressedTaskRef.current = null
+                    }
+                  })
+                }
+              }}
               onClick={event => {
-                if (onTick !== undefined && !(event.target as Element).closest('a, button')) {
+                if ((event.target as Element).closest('a, button')) {
+                  return
+                }
+                if ((window.getSelection()?.toString().trim() ?? '') !== '') {
+                  event.preventDefault()
+                  return
+                }
+                if (onTick !== undefined) {
+                  event.preventDefault()
                   onTick(task.number, !task.isDone)
                 }
               }}

@@ -8,6 +8,7 @@ import { DEFAULT_PERCENT, LARGEST_PERCENT, SMALLEST_PERCENT, TEXT_SIZE_STORAGE_K
 
 const STEP_PERCENT = 10
 const sizeListeners = new Set<() => void>()
+let fallbackPercent = DEFAULT_PERCENT
 
 const listenToSize = (listener: () => void) => {
   sizeListeners.add(listener)
@@ -16,9 +17,13 @@ const listenToSize = (listener: () => void) => {
 }
 
 const readSavedPercent = () => {
-  const saved = Number(localStorage.getItem(TEXT_SIZE_STORAGE_KEY))
+  try {
+    const saved = Number(localStorage.getItem(TEXT_SIZE_STORAGE_KEY))
 
-  return Number.isFinite(saved) && saved >= SMALLEST_PERCENT && saved <= LARGEST_PERCENT ? saved : DEFAULT_PERCENT
+    return Number.isFinite(saved) && saved >= SMALLEST_PERCENT && saved <= LARGEST_PERCENT ? saved : DEFAULT_PERCENT
+  } catch {
+    return fallbackPercent
+  }
 }
 
 export const TextSizeControls = () => {
@@ -30,7 +35,12 @@ export const TextSizeControls = () => {
 
   const changeTo = (wantedPercent: number) => {
     const nextPercent = Math.min(LARGEST_PERCENT, Math.max(SMALLEST_PERCENT, wantedPercent))
-    localStorage.setItem(TEXT_SIZE_STORAGE_KEY, String(nextPercent))
+    fallbackPercent = nextPercent
+    try {
+      localStorage.setItem(TEXT_SIZE_STORAGE_KEY, String(nextPercent))
+    } catch {
+      // Storage may be blocked in sandboxed or private contexts.
+    }
     sizeListeners.forEach(listener => listener())
   }
 

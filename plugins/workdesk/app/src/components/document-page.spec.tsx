@@ -31,7 +31,10 @@ const plan = (stepsBody: string, done: number): DocumentData => ({
 const respondWith = (status: number, body: unknown) =>
   vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 test('a checklist shows how much is done, and ticking a box saves it', async () => {
   const initial = { ...plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1), revision: 'rev-1' }
@@ -444,33 +447,41 @@ test('a checklist with estimates says how much time is left', () => {
   expect(within(screen.getByRole('region', { name: 'Steps' })).getByText('About 45 min left')).toBeInTheDocument()
 })
 
-test('while the next step is out of sight, the pal peeks in with a link to it', () => {
-  const scrollStepTo = (top: number) =>
-    act(() => {
+test('while the next step is out of sight, the pal peeks in with a link to it', async () => {
+  const scrollStepTo = async (top: number) =>
+    act(async () => {
       vi.spyOn(document.querySelector('[data-stop="here"]')!, 'getBoundingClientRect').mockReturnValue({ top, bottom: top + 40 } as DOMRect)
       window.dispatchEvent(new Event('scroll'))
+      await new Promise<void>(resolve => {
+        requestAnimationFrame(() => resolve())
+      })
     })
 
   render(<DocumentPage initialDocument={withRisk('None.')} />)
-  scrollStepTo(200)
+  await scrollStepTo(200)
   expect(screen.queryByRole('link', { name: 'Go to step 2, next up' })).toBeNull()
 
-  scrollStepTo(2000)
+  await scrollStepTo(2000)
   const link = screen.getByRole('link', { name: 'Go to step 2, next up' })
   expect(document.getElementById(link.getAttribute('href')!.slice(1))).toHaveTextContent('Remove the old check')
 
-  scrollStepTo(-20)
+  await scrollStepTo(-20)
   expect(screen.queryByRole('link', { name: 'Go to step 2, next up' })).toBeNull()
 })
 
-test('scrolling does not draw the sections again, so what is focused or highlighted stays', () => {
+test('scrolling does not draw the sections again, so what is focused or highlighted stays', async () => {
   render(<DocumentPage initialDocument={withRisk('- Step 2 breaks sign-in.')} />)
   const step = document.querySelector('[data-stop="here"]')
 
   for (const heading of screen.getAllByRole('region')) {
     vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue({ top: -100, bottom: -50 } as DOMRect)
   }
-  act(() => void window.dispatchEvent(new Event('scroll')))
+  await act(async () => {
+    window.dispatchEvent(new Event('scroll'))
+    await new Promise<void>(resolve => {
+      requestAnimationFrame(() => resolve())
+    })
+  })
 
   expect(screen.getByRole('link', { name: 'Risks' })).toHaveAttribute('aria-current', 'location')
   expect(document.querySelector('[data-stop="here"]')).toBe(step)
@@ -864,4 +875,112 @@ test('focus mode never shows All done when unticked tasks remain even if nextSte
   const focusRegion = screen.getByRole('region', { name: 'Focus mode' })
   expect(within(focusRegion).queryByText('All done')).toBeNull()
   expect(within(focusRegion).getByText('Tasks remaining')).toBeInTheDocument()
+})
+
+test('focus mode uses wall-clock timer, updates and restores document.title, announces completion, and offers +5 min', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const originalTitle = document.title
+  document.title = 'Move sign-in — Workdesk'
+
+  try {
+    const doc = plan('- [ ] 1. Ship auth middleware (about 10 minutes)', 0)
+    doc.sections[1].progress = { done: 0, total: 1 }
+
+    const { unmount } = render(<DocumentPage initialDocument={doc} />)
+
+    const focusButton = screen.getByRole('button', { name: 'Focus' })
+    expect(focusButton.querySelector('kbd')).toHaveTextContent('f')
+
+    await userEvent.click(focusButton)
+    const focusRegion = screen.getByRole('region', { name: 'Focus mode' })
+    expect(within(focusRegion).getByLabelText('Time remaining')).toHaveTextContent('10:00')
+    expect(within(focusRegion).queryByRole('button', { name: '+5 min' })).toBeNull()
+
+    await userEvent.click(within(focusRegion).getByRole('button', { name: 'Start' }))
+    expect(document.title).toBe('⏱ 10:00 · Step 1 — Workdesk')
+
+    // Simulate background tab sleeping for 6 minutes (wall-clock target prevents drift)
+    await act(async () => {
+      vi.advanceTimersByTime(6 * 60 * 1000)
+    })
+    expect(within(focusRegion).getByLabelText('Time remaining')).toHaveTextContent('04:00')
+    expect(document.title).toBe('⏱ 04:00 · Step 1 — Workdesk')
+    expect(within(focusRegion).getByRole('button', { name: '+5 min' })).toBeInTheDocument()
+
+    // Pause restores previous document.title
+    await userEvent.click(within(focusRegion).getByRole('button', { name: 'Pause' }))
+    expect(document.title).toBe('Move sign-in — Workdesk')
+
+    // Resume and let timer finish
+    await userEvent.click(within(focusRegion).getByRole('button', { name: 'Start' }))
+    expect(document.title).toBe('⏱ 04:00 · Step 1 — Workdesk')
+
+    await act(async () => {
+      vi.advanceTimersByTime(4 * 60 * 1000)
+    })
+
+    const status = within(focusRegion).getByRole('status')
+    expect(status).toHaveAttribute('aria-live', 'polite')
+    expect(status).toHaveTextContent('Time box complete — take a breath or keep going.')
+    expect(document.title).toBe('Move sign-in — Workdesk')
+
+    // +5 min extends and resumes countdown
+    await userEvent.click(within(focusRegion).getByRole('button', { name: '+5 min' }))
+    expect(within(focusRegion).getByLabelText('Time remaining')).toHaveTextContent('05:00')
+    expect(document.title).toBe('⏱ 05:00 · Step 1 — Workdesk')
+
+    // Unmounting while running restores document.title
+    unmount()
+    expect(document.title).toBe('Move sign-in — Workdesk')
+  } finally {
+    document.title = originalTitle
+  }
+})
+
+test('Copy resume is available on any unfinished document kind with a checklist (e.g. pr-guide)', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+  const prGuide: DocumentData = {
+    ...plan('- [ ] Check auth diff', 0),
+    kind: 'pr-guide',
+    id: '2026-12-16-090000-review-guide',
+    kindInfo: { label: 'PR guide', pluralLabel: 'PR guides', tone: 'blue', titleLabel: 'title', attributesLabel: 'Fields' },
+  }
+  prGuide.sections[1].progress = { done: 0, total: 1 }
+
+  render(<DocumentPage initialDocument={prGuide} />)
+
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Copy resume command /workdesk:pickup pr-guide 2026-12-16-090000-review-guide' }),
+  )
+  expect(writeText).toHaveBeenCalledWith('/workdesk:pickup pr-guide 2026-12-16-090000-review-guide')
+})
+
+test('archiving shows a 5-second Undo toast that restores the document in one click', async () => {
+  const active = plan('- [ ] Add the middleware.', 0)
+  const archived = { ...active, isArchived: true }
+  const fetchMock = vi.fn(async (_address: string, options?: RequestInit) =>
+    new Response(JSON.stringify(options?.body === JSON.stringify({ isArchived: true }) ? archived : active), { status: 200 }),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<DocumentPage initialDocument={active} />)
+
+  await userEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+  const undoButton = await screen.findByRole('button', { name: 'Undo' })
+  const toast = undoButton.closest('[role="status"]')
+  expect(toast).not.toBeNull()
+  expect(toast).toHaveAttribute('aria-live', 'polite')
+  expect(toast).toHaveTextContent('Archived')
+
+  await userEvent.click(undoButton)
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument())
+  expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/archived',
+    expect.objectContaining({ method: 'PUT', body: JSON.stringify({ isArchived: false }) }),
+  )
 })

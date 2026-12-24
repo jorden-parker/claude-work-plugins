@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  scripts-and-installer:
+    name: Scripts & Installer (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node-version: [18, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Run workdesk tests
+        run: node --test plugins/workdesk/tests/*.test.mjs
+      - name: Run installer tests
+        run: bash tests/install.test.sh
+
+  web-app:
+    name: Web App (Node 22)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: plugins/workdesk/app/package-lock.json
+      - name: Install dependencies
+        run: npm --prefix plugins/workdesk/app ci
+      - name: Lint web app
+        run: npm --prefix plugins/workdesk/app run lint
+      - name: Test web app
+        run: npm --prefix plugins/workdesk/app test
+      - name: Build web app and verify committed output
+        run: npm --prefix plugins/workdesk/app run build && git diff --exit-code plugins/workdesk/web

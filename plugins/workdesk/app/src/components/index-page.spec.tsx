@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SWRConfig } from 'swr'
 
@@ -197,6 +197,7 @@ const answerChanges = (failingId?: string) => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  window.localStorage.removeItem('workdesk-pinned-doc')
   window.history.replaceState(null, '', '/')
 })
 
@@ -410,6 +411,10 @@ test('quick park form posts to /api/park with optional project, clears input, an
     }),
   )
   expect(await screen.findByText('Parked to Parking Lot.')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Open Parking Lot' })).toHaveAttribute(
+    'href',
+    '/doc?kind=parking-lot&project=Workdesk&id=parking-lot',
+  )
   expect(input).toHaveValue('')
 })
 
@@ -483,4 +488,212 @@ test('weekly spend pill appears in the desk header when /api/spend returns posit
   const spendPill = await screen.findByText('7d est: $1.42 · 84% cache')
   expect(spendPill).toBeInTheDocument()
   expect(spendPill).toHaveAttribute('title', expect.stringMatching(/estimate/i))
+})
+
+test('parking-lot documents are excluded from Up next even when most recently updated', () => {
+  const withParkingLot: IndexData = {
+    kinds: {
+      ...index.kinds,
+      'parking-lot': { label: 'Parking lot', pluralLabel: 'Parking Lot', tone: 'amber', titleLabel: 'title', attributesLabel: 'Fields' },
+    },
+    documents: [
+      {
+        kind: 'parking-lot',
+        project: 'Workdesk',
+        id: 'parking-lot',
+        title: 'Parking Lot',
+        progress: { done: 0, total: 3 },
+        updatedAt: '2026-12-24T12:00:00Z',
+        nextStep: { number: 1, text: 'Random parked distraction' },
+      },
+      {
+        kind: 'plan',
+        project: 'acme-api',
+        id: '2026-12-16-090000-move-sign-in',
+        title: 'Move sign-in to the gateway',
+        progress: { done: 2, total: 5 },
+        updatedAt: '2026-12-16T09:00:00Z',
+        nextStep: { number: 3, text: 'Remove legacy middleware' },
+      },
+    ],
+  }
+
+  const { container } = render(<IndexPage index={withParkingLot} selection={{}} now={now} />)
+
+  const upNext = screen.getByRole('region', { name: 'Up next' })
+  expect(within(upNext).getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  expect(within(upNext).queryByText('Parking Lot')).toBeNull()
+  expect(within(dayCardsOf(container)).getByText('Parking Lot')).toBeInTheDocument()
+})
+
+test('pinning keeps a document #1 in Up next across newer updates and clears when completed or archived', async () => {
+  const sixDocs: IndexData = {
+    ...index,
+    documents: [
+      { kind: 'plan', project: 'acme-api', id: '2026-12-10-090000-oldest-plan', title: 'Oldest plan', progress: { done: 1, total: 4 }, updatedAt: '2026-12-10T09:00:00Z' },
+      { kind: 'plan', project: 'acme-api', id: '2026-12-11-090000-plan-2', title: 'Plan two', progress: { done: 1, total: 4 }, updatedAt: '2026-12-11T09:00:00Z' },
+      { kind: 'plan', project: 'acme-api', id: '2026-12-12-090000-plan-3', title: 'Plan three', progress: { done: 1, total: 4 }, updatedAt: '2026-12-12T09:00:00Z' },
+      { kind: 'plan', project: 'acme-api', id: '2026-12-13-090000-plan-4', title: 'Plan four', progress: { done: 1, total: 4 }, updatedAt: '2026-12-13T09:00:00Z' },
+      { kind: 'plan', project: 'acme-api', id: '2026-12-14-090000-plan-5', title: 'Plan five', progress: { done: 1, total: 4 }, updatedAt: '2026-12-14T09:00:00Z' },
+      { kind: 'plan', project: 'acme-api', id: '2026-12-15-090000-newest-plan', title: 'Newest plan', progress: { done: 1, total: 4 }, updatedAt: '2026-12-15T09:00:00Z' },
+    ],
+  }
+
+  const { rerender } = render(<IndexPage index={sixDocs} selection={{}} now={now} />)
+
+  // Initially Oldest plan is outside top 5 in Up next, so pin it from its row
+  const upNext = screen.getByRole('region', { name: 'Up next' })
+  expect(within(upNext).queryByText('Oldest plan')).toBeNull()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Pin Oldest plan' }))
+  expect(window.localStorage.getItem('workdesk-pinned-doc')).toBe(
+    '/doc?kind=plan&project=acme-api&id=2026-12-10-090000-oldest-plan',
+  )
+
+  const itemsAfterPin = within(upNext).getAllByRole('listitem')
+  expect(itemsAfterPin).toHaveLength(5)
+  expect(itemsAfterPin[0]).toHaveTextContent('Oldest plan')
+  expect(itemsAfterPin[0]).toHaveTextContent('Pinned')
+
+  // Even when a newer document is added, Oldest plan stays #1
+  rerender(
+    <IndexPage
+      index={{
+        ...sixDocs,
+        documents: [
+          ...sixDocs.documents,
+          { kind: 'plan', project: 'acme-api', id: '2026-12-16-110000-brand-new', title: 'Brand new plan', progress: { done: 0, total: 2 }, updatedAt: '2026-12-16T11:00:00Z' },
+        ],
+      }}
+      selection={{}}
+      now={now}
+    />,
+  )
+  expect(within(upNext).getAllByRole('listitem')[0]).toHaveTextContent('Oldest plan')
+
+  // Completing the pinned document clears the pin from localStorage
+  rerender(
+    <IndexPage
+      index={{
+        ...sixDocs,
+        documents: sixDocs.documents.map(doc =>
+          doc.id === '2026-12-10-090000-oldest-plan' ? { ...doc, progress: { done: 4, total: 4 } } : doc,
+        ),
+      }}
+      selection={{}}
+      now={now}
+    />,
+  )
+  await waitFor(() => expect(window.localStorage.getItem('workdesk-pinned-doc')).toBeNull())
+
+  // Pinning Plan two and then archiving it also clears the pin
+  await userEvent.click(within(upNext).getByRole('button', { name: /Pin Plan two/ }))
+  expect(window.localStorage.getItem('workdesk-pinned-doc')).toBe(
+    '/doc?kind=plan&project=acme-api&id=2026-12-11-090000-plan-2',
+  )
+  rerender(
+    <IndexPage
+      index={{
+        ...sixDocs,
+        documents: sixDocs.documents.map(doc =>
+          doc.id === '2026-12-11-090000-plan-2' ? { ...doc, isArchived: true } : doc,
+        ),
+      }}
+      selection={{}}
+      now={now}
+    />,
+  )
+  await waitFor(() => expect(window.localStorage.getItem('workdesk-pinned-doc')).toBeNull())
+})
+
+test('linked handoff and plan pairs are grouped into one Up next card with a link to the paired document', () => {
+  const pairedIndex: IndexData = {
+    ...index,
+    documents: [
+      {
+        kind: 'plan',
+        project: 'acme-api',
+        id: '2026-12-16-090000-move-sign-in',
+        title: 'Move sign-in to the gateway',
+        progress: { done: 2, total: 5 },
+        updatedAt: '2026-12-16T09:00:00Z',
+        nextStep: { number: 3, text: 'Remove legacy middleware' },
+      },
+      {
+        kind: 'handoff',
+        project: 'acme-api',
+        id: '2026-12-16-120000-gateway-handoff',
+        title: 'Gateway handoff',
+        progress: { done: 1, total: 2 },
+        updatedAt: '2026-12-16T12:00:00Z',
+        linkedPlanAddress: 'plan/acme-api/2026-12-16-090000-move-sign-in',
+      },
+      {
+        kind: 'handoff',
+        project: 'billing',
+        id: '2026-12-16-100000-other-handoff',
+        title: 'Other billing work',
+        progress: { done: 0, total: 2 },
+        updatedAt: '2026-12-16T10:00:00Z',
+      },
+    ],
+  }
+
+  render(<IndexPage index={pairedIndex} selection={{}} now={now} />)
+
+  const upNext = screen.getByRole('region', { name: 'Up next' })
+  const items = within(upNext).getAllByRole('listitem')
+  expect(items).toHaveLength(2)
+  expect(items[0]).toHaveTextContent('Move sign-in to the gateway')
+  expect(within(items[0]).getByRole('link', { name: /Paired handoff: Gateway handoff/ })).toHaveAttribute(
+    'href',
+    '/doc?kind=handoff&project=acme-api&id=2026-12-16-120000-gateway-handoff',
+  )
+  expect(items[1]).toHaveTextContent('Other billing work')
+})
+
+test('archive shows a 5-second undo toast that restores the archived document when clicked', async () => {
+  const changesSent = answerChanges()
+  render(<IndexPage index={index} selection={{}} now={now} />)
+
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Move sign-in to the gateway' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Archive 1' }))
+
+  const toast = (await screen.findByText('Archived 1 document.')).closest('[role="status"]') as HTMLElement
+  expect(toast).not.toBeNull()
+  expect(toast).toHaveAttribute('aria-live', 'polite')
+
+  await userEvent.click(within(toast).getByRole('button', { name: 'Undo' }))
+
+  expect(changesSent()).toEqual([
+    [PLAN_ARCHIVED_ADDRESS, '{"isArchived":true}'],
+    [PLAN_ARCHIVED_ADDRESS, '{"isArchived":false}'],
+  ])
+  await waitFor(() => expect(screen.queryByText('Archived 1 document.')).toBeNull())
+})
+
+test('filter links preserve active query params and popstate restores URL filter state', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ error: 'Search index down' }), { status: 500 })),
+  )
+
+  render(<IndexPage index={index} selection={{}} now={now} />)
+
+  await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), 'gateway')
+  await userEvent.click(screen.getByRole('button', { name: 'Hide all done' }))
+
+  expect(await screen.findByText('Full-text search unavailable; showing title, project, and branch matches.')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /Plans/ })).toHaveAttribute('href', '/?kind=plan&q=gateway&hideDone=1')
+
+  // Simulate browser Back to cleared URL
+  act(() => {
+    window.history.pushState(null, '', '/?q=billing')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+
+  await waitFor(() => {
+    expect(screen.getByRole('searchbox', { name: 'Filter documents' })).toHaveValue('billing')
+    expect(screen.getByRole('button', { name: 'Hide all done' })).toBeInTheDocument()
+  })
 })

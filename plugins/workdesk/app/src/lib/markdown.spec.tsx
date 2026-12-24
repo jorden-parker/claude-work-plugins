@@ -406,3 +406,27 @@ test('a step named in the text links to that step, but not in code, in a link, o
     ['Step 2 of the guide', 'https://example.com'],
   ])
 })
+
+test('checklist labels bind htmlFor to their checkbox and ignore clicks when text is selected', async () => {
+  const onTick = vi.fn()
+  const { container } = render(<Markdown text="- [ ] Deploy service" onTick={onTick} />)
+
+  const checkbox = screen.getByRole('checkbox', { name: 'Deploy service' })
+  const label = container.querySelector('label')
+  expect(label).not.toBeNull()
+  expect(label).toHaveAttribute('for', checkbox.id)
+
+  const getSelectionSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+    toString: () => 'Deploy',
+  } as Selection)
+
+  await userEvent.click(label!)
+  expect(onTick).not.toHaveBeenCalled()
+
+  getSelectionSpy.mockReturnValue({ toString: () => '   ' } as Selection)
+  await userEvent.click(label!)
+  expect(onTick).toHaveBeenCalledTimes(1)
+  expect(onTick).toHaveBeenCalledWith(0, true)
+
+  getSelectionSpy.mockRestore()
+})

@@ -101,6 +101,7 @@ export type DocumentSummary = {
   nextStep?: NextStepSummary
   minutesLeft?: number
   hasUnestimatedSteps?: boolean
+  linkedPlanAddress?: string
 }
 
 export type IndexData = {

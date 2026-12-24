@@ -36,7 +36,11 @@ export const readMode = () => (root().getAttribute('data-mode') ?? DEFAULT_LOOK.
 export const applyLook = (look: Partial<Look>) => {
   for (const [part, value] of Object.entries(look) as [keyof Look, string][]) {
     root().setAttribute(`data-${part}`, value)
-    localStorage.setItem(STORAGE_KEYS[part], value)
+    try {
+      localStorage.setItem(STORAGE_KEYS[part], value)
+    } catch {
+      // Storage may be blocked in sandboxed or private contexts.
+    }
   }
   listeners.forEach(listener => listener())
 }

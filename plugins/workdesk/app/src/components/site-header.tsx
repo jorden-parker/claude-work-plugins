@@ -1,17 +1,26 @@
 'use client'
 
+import { PlusIcon, XIcon } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
-import { Suspense } from 'react'
+import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { LookControls } from '@/components/look-controls'
 import { PaperPal } from '@/components/paper-pal'
 import { TextSizeControls } from '@/components/text-size-controls'
+import { Button } from '@/components/ui/button'
 import { indexAddress, readDocumentIdentity } from '@/lib/addresses'
-import { fetchIndexAhead, useDocument } from '@/lib/api'
+import { fetchIndexAhead, parkThought, reasonOf, useDocument } from '@/lib/api'
 import { projectNameOf } from '@/lib/project-name'
 import { NAV_BACK } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
+
+const PARK_CONFIRM_MS = 3000
+const PARKING_LOT_HREF = '/doc?kind=parking-lot&project=Workdesk&id=parking-lot'
+
+const isEditableTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
 
 const DocumentCrumbs = () => {
   const pathname = usePathname()
@@ -50,6 +59,136 @@ const DocumentCrumbs = () => {
   )
 }
 
+const HeaderQuickPark = () => {
+  const pathname = usePathname()
+  const query = useSearchParams()
+  const [isOpen, setIsOpen] = useState(false)
+  const [text, setText] = useState('')
+  const [isParking, setIsParking] = useState(false)
+  const [isParked, setIsParked] = useState(false)
+  const [error, setError] = useState<string>()
+  const inputRef = useRef<HTMLInputElement>(null)
+  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
+
+  const rawProject = pathname === '/doc' ? query?.get('project') : undefined
+  const currentProject = rawProject && rawProject !== 'Workdesk' ? rawProject : undefined
+
+  useEffect(() => () => clearTimeout(timerRef.current), [])
+
+  useEffect(() => {
+    if (isOpen) {
+      inputRef.current?.focus()
+    }
+  }, [isOpen])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && isOpen) {
+        event.preventDefault()
+        setIsOpen(false)
+        return
+      }
+      if (
+        event.key === 'n' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isEditableTarget(event.target) &&
+        document.getElementById('quick-park') === null
+      ) {
+        event.preventDefault()
+        setIsOpen(true)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isOpen])
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const trimmed = text.trim()
+    if (trimmed === '' || isParking) {
+      return
+    }
+    setError(undefined)
+    setIsParking(true)
+    try {
+      await parkThought(trimmed, currentProject)
+      setText('')
+      setIsParked(true)
+      clearTimeout(timerRef.current)
+      timerRef.current = setTimeout(() => setIsParked(false), PARK_CONFIRM_MS)
+    } catch (thrown) {
+      setError(reasonOf(thrown))
+    } finally {
+      setIsParking(false)
+    }
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant={isOpen ? 'secondary' : 'ghost'}
+        size="sm"
+        title="Park a thought (n)"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen(was => !was)}
+      >
+        <PlusIcon data-icon="inline-start" />
+        Park
+      </Button>
+      {isOpen || isParked ? (
+        <div
+          className="order-last mt-2 flex basis-full flex-wrap items-center gap-2 border-t pt-2"
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              setIsOpen(false)
+            }
+          }}
+        >
+          {isOpen ? (
+            <form onSubmit={handleSubmit} aria-label="Quick park" className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <input
+                ref={inputRef}
+                type="text"
+                value={text}
+                onChange={event => setText(event.target.value)}
+                aria-label="Park a thought for later"
+                placeholder="Park a thought for later…"
+                className="h-8 min-w-0 flex-1 basis-52 rounded-lg border border-input bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base"
+              />
+              <Button type="submit" variant="outline" size="sm" disabled={isParking || text.trim() === ''}>
+                Save
+              </Button>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label="Close quick park" onClick={() => setIsOpen(false)}>
+                <XIcon />
+              </Button>
+            </form>
+          ) : null}
+          {isParked ? (
+            <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span>Parked</span>
+              <Link href={PARKING_LOT_HREF} className="font-medium text-foreground underline underline-offset-4 hover:text-ds-blue-900">
+                Parking Lot
+              </Link>
+            </span>
+          ) : null}
+          {error === undefined ? null : (
+            <span role="alert" className="text-xs text-destructive">
+              {error}
+            </span>
+          )}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 export const SiteHeader = () => (
   <header className="site-header sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
     <nav aria-label="Breadcrumb" className="mx-auto flex min-h-14 max-w-page flex-wrap items-center gap-x-2 px-4 py-2 text-sm sm:px-6">
@@ -67,6 +206,9 @@ export const SiteHeader = () => (
         <DocumentCrumbs />
       </Suspense>
       <TextSizeControls />
+      <Suspense>
+        <HeaderQuickPark />
+      </Suspense>
       <LookControls />
     </nav>
   </header>

@@ -184,29 +184,69 @@ const describeChecklistMeta = (document, kinds) => {
   }
 }
 
+const isUnfinished = progress => progress !== undefined && progress.done < progress.total
+
+const findLinkedPlanAddress = (document, kinds, resolveRef, activeUnfinishedPlans) => {
+  const checklistNames = new Set(
+    (kinds[document.kind]?.sections ?? []).filter(section => section.isChecklist).map(section => section.name),
+  )
+  const orderedSections = [
+    ...document.sections.filter(section => checklistNames.has(section.name) && section.body !== NOTHING_TO_RECORD),
+    ...document.sections.filter(section => !checklistNames.has(section.name) && section.body !== NOTHING_TO_RECORD),
+  ]
+
+  for (const section of orderedSections) {
+    for (const [, refKind, refId] of stripCodeAndBackticks(section.body).matchAll(REFERENCE_PATTERN)) {
+      if (refKind !== 'plan') {
+        continue
+      }
+      const target = resolveRef('plan', document.project, refId)
+      const targetKey = target === undefined ? undefined : `${target.kind}/${target.project}/${target.id}`
+
+      if (targetKey !== undefined && activeUnfinishedPlans.has(targetKey)) {
+        return targetKey
+      }
+    }
+  }
+
+  return undefined
+}
+
 export const describeIndex = () => {
   const kinds = allKinds()
+  const activeDocuments = listDocuments().filter(document => document.replacedBy === undefined)
+  const resolveRef = buildReferenceLookup(activeDocuments)
+  const progressByDoc = new Map(activeDocuments.map(document => [document, documentProgress(document, kinds)]))
+  const activeUnfinishedPlans = new Set(
+    activeDocuments
+      .filter(document => document.kind === 'plan' && !document.isArchived && isUnfinished(progressByDoc.get(document)))
+      .map(document => `${document.kind}/${document.project}/${document.id}`),
+  )
 
   return {
     kinds: Object.fromEntries(Object.entries(kinds).map(([kind, details]) => [kind, describeKind(details)])),
-    documents: listDocuments()
-      .filter(document => document.replacedBy === undefined)
-      .map(document => {
-        const updatedAt = updatedAtOf(document.path)
+    documents: activeDocuments.map(document => {
+      const updatedAt = updatedAtOf(document.path)
+      const progress = progressByDoc.get(document)
+      const linkedPlanAddress =
+        document.kind === 'handoff' && !document.isArchived && isUnfinished(progress)
+          ? findLinkedPlanAddress(document, kinds, resolveRef, activeUnfinishedPlans)
+          : undefined
 
-        return {
-          kind: document.kind,
-          project: document.project,
-          id: document.id,
-          title: document.title,
-          repositories: document.repositories.length === 0 ? undefined : document.repositories,
-          isArchived: document.isArchived,
-          branch: document.fields.branch === 'none' ? undefined : document.fields.branch,
-          progress: documentProgress(document, kinds),
-          ...(updatedAt === undefined ? {} : { updatedAt }),
-          ...describeChecklistMeta(document, kinds),
-        }
-      }),
+      return {
+        kind: document.kind,
+        project: document.project,
+        id: document.id,
+        title: document.title,
+        repositories: document.repositories.length === 0 ? undefined : document.repositories,
+        isArchived: document.isArchived,
+        branch: document.fields.branch === 'none' ? undefined : document.fields.branch,
+        progress,
+        ...(updatedAt === undefined ? {} : { updatedAt }),
+        ...(linkedPlanAddress === undefined ? {} : { linkedPlanAddress }),
+        ...describeChecklistMeta(document, kinds),
+      }
+    }),
   }
 }
 
