@@ -54,6 +54,7 @@ Move the check behind the gateway's middleware.
 
 - [ ] Add the middleware. Done when \`npm test\` passes. About 30 minutes.
 - [ ] Remove the old check. About 10 minutes.
+  - Done when: \`npm test\` passes.
 
 ## Risks
 
@@ -894,8 +895,8 @@ const tick = (url, isDone, { origin = new URL(url).origin, contentType = 'applic
   })
 
 const PLAN_WITH_MORE_TASKS = VALID_PLAN.replace(
-  '- [ ] Remove the old check. About 10 minutes.',
-  '- [ ] Remove the old check. About 10 minutes.\n  - [ ] Delete `src/auth.ts`.\n\n```\n- [ ] not a task\n```\n\n- [X] Tell the team.',
+  '- [ ] Remove the old check. About 10 minutes.\n',
+  '- [ ] Remove the old check. About 10 minutes. Done when `npm test` passes.\n  - [ ] Delete `src/auth.ts`.\n\n```\n- [ ] not a task\n```\n\n- [X] Tell the team.\n',
 )
 const STEPS_SECTION_NUMBER = 4
 
@@ -1369,6 +1370,23 @@ test('the build skill puts an after screenshot in the plan, so the plan can be r
   assert.ok(section.includes('`No screenshot:`'), 'a missing picture is explained')
   assert.ok(section.includes('`## Background`'), 'it matches the picture from before the work')
   assert.ok(section.includes('before you tick'), 'the picture comes before the tick')
+})
+
+test('the plan skill proves its facts before it writes a step, and has a small model read the plan before the user does', () => {
+  const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
+  const buildSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md'), 'utf8')
+  const reader = readFileSync(join(PLUGIN_DIR, 'agents', 'plan-reader.md'), 'utf8')
+
+  assert.ok(planSkill.includes('## 1. Settle the facts first'))
+  assert.ok(planSkill.includes('Do not save a plan with a guess where an answer belongs'))
+  assert.ok(planSkill.includes('a small model such as Haiku could do it'), 'the measure of a simple step')
+  assert.ok(planSkill.includes('`workdesk:plan-reader`'), 'the plan is tested, not only judged by who wrote it')
+  assert.ok(planSkill.includes('**Change nothing else.**'), 'a change leaves the other steps as the user knows them')
+  assert.ok(buildSkill.includes('**When a fact the plan rests on is wrong,**'), 'a build does not patch a plan that is wrong')
+  assert.match(reader, /^name: plan-reader$/m)
+  assert.match(reader, /^model: haiku$/m)
+  assert.match(reader, /^disallowedTools: Agent, Edit, Write, NotebookEdit$/m)
+  assert.ok(reader.includes('`workdesk show plan <id>`'))
 })
 
 test('the hard-step subagent runs on Opus and never touches the plan', () => {
@@ -2583,24 +2601,90 @@ test('every skill that writes a document says how to put a screenshot in it', ()
   assert.ok(readFileSync(PICKUP_SKILL_FILE, 'utf8').includes('`Image:`'), 'the pickup skill opens them')
 })
 
-const planWithSteps = (...stepLines) =>
-  VALID_PLAN.replace(/## Steps\n[\s\S]*?\n## Risks/, `## Steps\n\nAbout 1 hour in all.\n${stepLines.join('\n')}\n\n## Risks`)
+const planWithExactSteps = (...stepLines) =>
+  VALID_PLAN.replace(/## Steps\n[\s\S]*?\n## Risks/, () => `## Steps\n\nAbout 1 hour in all.\n${stepLines.join('\n')}\n\n## Risks`)
 
-test('a step may depend on a later step, on a step of another document or on words', () => {
+const planWithSteps = (...stepLines) =>
+  planWithExactSteps(...stepLines.map(line => (line.startsWith('- [ ] ') ? `${line}. Done when: \`npm test\` passes.` : line)))
+
+test('a step may depend on a step above it, on a step of another document or on words', () => {
   const saved = save(
     'plan',
     planWithSteps(
+      '- [ ] Get the key',
       '- [ ] Write the tests',
       '  - Depends on: step 4 of #plan:2026-12-21-112315-gateway-plan',
-      '- [ ] Deploy',
-      '  - Depends on: steps 3 to 4; done when: step 8 of the runbook passes',
       '- [ ] Fix what they find',
-      '  - Depends on: step 1 and the answer to the first open question',
-      '- [ ] Get the key',
+      '  - Depends on: step 2 and the answer to the first open question',
+      '- [ ] Deploy',
+      '  - Depends on: steps 1 to 3; done when: step 8 of the runbook passes',
     ),
   )
 
   assert.equal(saved.status, 0, saved.stderr)
+})
+
+test('an unticked step below one that needs it is refused in the checklist of every kind, and a ticked step is left alone', () => {
+  const rejected = save('plan', planWithSteps('- [ ] Deploy', '  - Depends on: steps 2 to 3', '- [ ] Write the tests', '- [x] Get the key'))
+
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /step 1 in ## Steps depends on step 2, which is further down: put step 2 above step 1/)
+  assert.doesNotMatch(rejected.stderr, /depends on step 3/)
+
+  const handoff = save('handoff', VALID_HANDOFF.replace('- [ ] Tell the team.', '  - Depends on: step 2\n- [ ] Tell the team.'))
+  assert.equal(handoff.status, 1)
+  assert.match(handoff.stderr, /step 1 in ## Next steps depends on step 2, which is further down/)
+
+  const finished = save('plan', planWithSteps('- [x] Deploy', '  - Depends on: step 2', '- [x] Write the tests'))
+  assert.equal(finished.status, 0, 'a plan saved before this rule still passes once it is built')
+})
+
+test('a step of a plan that only reads or decides something is refused, and so is one without a check', () => {
+  for (const step of ['Read `src/auth.ts`', '**Look into** the sessions', 'Decide where the check goes', '1. Investigate the loop']) {
+    const rejected = save('plan', planWithSteps(`- [ ] ${step}`))
+
+    assert.equal(rejected.status, 1, step)
+    assert.match(rejected.stderr, /step 1 in ## Steps starts with "(Read|Look|Decide|Investigate)", which changes nothing/, step)
+  }
+  for (const step of ['Reader page: add a title', 'Read-only mode for guests', 'Add a review page']) {
+    const saved = save('plan', planWithSteps(`- [ ] ${step}`))
+
+    assert.equal(saved.status, 0, saved.stderr)
+  }
+
+  const unchecked = save('plan', planWithExactSteps('- [x] Read the code', '- [ ] Add the check', '  - Change: export it', '- [ ] Deploy', '  - **Done when:** it is live'))
+  assert.equal(unchecked.status, 1)
+  assert.match(unchecked.stderr, /step 2 in ## Steps does not say how to tell that it is done/)
+  assert.doesNotMatch(unchecked.stderr, /step (1|3) in ## Steps/)
+
+  assert.equal(save('handoff', VALID_HANDOFF.replace('- [ ] Open', '- [ ] Read')).status, 0, 'a handoff may name something to read')
+})
+
+test('a step of a plan may only read files that are there, or that an earlier step makes', () => {
+  mkdirSync(join(sandbox.repositoryDir, 'src'), { recursive: true })
+  writeFileSync(join(sandbox.repositoryDir, 'src', 'session.ts'), '')
+  mkdirSync(join(sandbox.dir, 'billing-web'), { recursive: true })
+  writeFileSync(join(sandbox.dir, 'billing-web', 'app.ts'), '')
+  const plan = planWithSteps(
+    '- [x] Remove the loop',
+    '  - Read: `src/deleted.ts`',
+    '- [ ] Add the check in `src/check.ts`',
+    '  - Read: `checkSession` in `src/session.ts:12-40`, `/api/users.json`, `src/*.ts` and `@acme/log`',
+    '- [ ] Use the check',
+    '  - Read: `src/check.ts` and `billing-web/app.ts`',
+    '  - Change: write `src/new.ts`',
+  )
+  const saved = save('plan', plan, { cwd: join(sandbox.repositoryDir, 'src') })
+  assert.equal(saved.status, 0, saved.stderr)
+
+  const path = savedFileOf(saved)
+  writeFileSync(path, readFileSync(path, 'utf8').replace('`src/session.ts:12-40`', '`src/sessions.ts:12`'))
+  const checkFrom = cwd => runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, path], { cwd })
+  const checked = checkFrom(sandbox.repositoryDir)
+  assert.equal(checked.status, 1)
+  assert.match(checked.stderr, /step 2 in ## Steps reads `src\/sessions\.ts`, which is not there/)
+  assert.equal(checked.stderr.match(/which is not there/g).length, 1)
+  assert.equal(checkFrom(join(sandbox.dir, 'billing-web')).status, 0, "another project's files are not looked for here")
 })
 
 test('save and check refuse a step that depends on itself or on one that is not there', () => {
@@ -2655,7 +2739,7 @@ test('save writes the number of each step in its line, and leaves subtasks, code
   const plan = readFileSync(savedFileOf(save('plan', PLAN_WITH_MORE_TASKS)), 'utf8')
 
   assert.ok(plan.includes('- [ ] 1. Add the middleware.'), plan)
-  assert.ok(plan.includes('- [ ] 2. Remove the old check. About 10 minutes.\n  - [ ] Delete `src/auth.ts`.'), plan)
+  assert.ok(plan.includes('- [ ] 2. Remove the old check. About 10 minutes. Done when `npm test` passes.\n  - [ ] Delete `src/auth.ts`.'), plan)
   assert.ok(plan.includes('```\n- [ ] not a task\n```'), plan)
   assert.ok(plan.includes('- [X] 3. Tell the team.'), plan)
 
@@ -2696,7 +2780,7 @@ test('a check that finds a problem leaves the file as it was', () => {
 })
 
 test('the app is told which steps each step waits for', async t => {
-  save('plan', planWithSteps('- [ ] Deploy', '  - Depends on: steps 2 to 3', '- [ ] Write the tests', '- [ ] Get the key'))
+  save('plan', planWithSteps('- [ ] Write the tests', '- [ ] Get the key', '- [ ] Deploy', '  - Depends on: steps 1 to 2'))
   save('log', VALID_LOG)
   const [planId] = savedIdsOf('plan')
   const [logId] = savedIdsOf('log')
@@ -2705,7 +2789,7 @@ test('the app is told which steps each step waits for', async t => {
   const { body: plan } = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
   const { body: log } = await fetchJson(`${baseUrl}/api/doc/log/acme-api/${logId}`)
 
-  assert.deepEqual(sectionOf(plan, 'Steps').stepDependencies, { 1: [2, 3] })
+  assert.deepEqual(sectionOf(plan, 'Steps').stepDependencies, { 3: [1, 2] })
   assert.equal(sectionOf(log, 'To do').stepDependencies, undefined)
 })
 

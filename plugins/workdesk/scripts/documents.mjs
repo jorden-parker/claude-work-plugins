@@ -22,6 +22,7 @@ const CODE_FENCE_PATTERN = /^(```|~~~)/
 const PLACEHOLDER_PATTERN = /^<.*>$/
 const FIRST_NUMBERED_ITEM_PATTERN = /^1\.\s/
 const CHECKLIST_ITEM_PATTERN = /^[-*+]\s+\[[ xX]\]\s/
+const UNTICKED_ITEM_PATTERN = /^[-*+]\s+\[ \]\s/
 const NUMBERED_STEP_PATTERN = /^[-*+]\s+\[[ xX]\]\s+(\d+)[.)]\s/
 const TASK_NUMBER_PATTERN = /^\d+[.)]\s+/
 const TOP_LEVEL_LIST_ITEM_PATTERN = /^([-*+]|\d+[.)])\s+(.*)$/
@@ -42,6 +43,11 @@ const DEPENDS_ON_PATTERN = /\bdepends on:\**\s*([^;.]*)/i
 const NAMES_ANOTHER_DOCUMENT_PATTERN = /#[a-z]/
 const STEP_NUMBERS_PATTERN = /\bsteps?\s+\d+(?:(?:\s*(?:,|and|&|to|-|–)\s*)+\d+)*/gi
 const STEP_RANGE_PATTERN = /(\d+)\s*(?:to|-|–)\s*(\d+)/gi
+const STEP_THAT_CHANGES_NOTHING_PATTERN =
+  /^[*_]*((?:read|review|investigate|explore|understand|research|study|examine|inspect|analy[sz]e|consider|decide|determine|identify|think|learn|look|figure out|find out|familiari[sz]e)(?![\w-]))/i
+const DONE_WHEN_PATTERN = /\bdone when\b/i
+const READ_DETAIL_PATTERN = /^\s+[-*+]\s+\**read:/i
+const NAMED_FILE_PATTERN = /`((?:[^\s`/~<>*{}:]+\/)+[^\s`/<>*{}:]+\.[A-Za-z0-9]+)(?::\d+(?:-\d+)?)?`/g
 const SECTION_EMPHASES = ['lead', 'attention', 'reference']
 const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
@@ -295,6 +301,49 @@ const findDependencyLoop = dependencies => {
   return undefined
 }
 
+const stepsOf = ({ contentLines }) =>
+  contentLines.reduce((steps, line) => {
+    if (CHECKLIST_ITEM_PATTERN.test(line)) {
+      const text = line.replace(CHECKLIST_ITEM_PATTERN, '').replace(TASK_NUMBER_PATTERN, '')
+
+      return [...steps, { number: steps.length + 1, isDone: !UNTICKED_ITEM_PATTERN.test(line), text, lines: [line] }]
+    }
+    steps.at(-1)?.lines.push(line)
+
+    return steps
+  }, [])
+
+const findStepOrderProblems = (section, dependencies) => {
+  const isUnticked = number => stepsOf(section)[number - 1]?.isDone === false
+
+  return Object.entries(dependencies).flatMap(([step, neededSteps]) =>
+    neededSteps
+      .filter(neededStep => neededStep > Number(step) && isUnticked(Number(step)) && isUnticked(neededStep))
+      .map(
+        neededStep =>
+          `step ${step} in ## ${section.name} depends on step ${neededStep}, which is further down: put step ${neededStep} above step ${step}, and number the steps again`,
+      ),
+  )
+}
+
+const findUnreadyStepProblems = section =>
+  stepsOf(section)
+    .filter(step => !step.isDone)
+    .flatMap(({ number, text, lines }) => {
+      const verb = STEP_THAT_CHANGES_NOTHING_PATTERN.exec(text)?.[1]
+
+      return [
+        ...(verb === undefined
+          ? []
+          : [
+              `step ${number} in ## ${section.name} starts with "${verb}", which changes nothing: do it now, before you save, and write the step as what it makes or changes`,
+            ]),
+        ...(lines.some(line => DONE_WHEN_PATTERN.test(line))
+          ? []
+          : [`step ${number} in ## ${section.name} does not say how to tell that it is done: add - Done when: under it`]),
+      ]
+    })
+
 const findDependencyProblems = section => {
   const { name, contentLines } = section
   const stepCount = contentLines.filter(line => CHECKLIST_ITEM_PATTERN.test(line)).length
@@ -310,10 +359,15 @@ const findDependencyProblems = section => {
         : [`step ${step} in ## ${name} depends on step ${neededStep}, which is not there: correct its Depends on:`]
     }),
   )
-  const loop = problems.length === 0 ? findDependencyLoop(dependencies) : undefined
+
+  if (problems.length > 0) {
+    return problems
+  }
+
+  const loop = findDependencyLoop(dependencies)
 
   return loop === undefined
-    ? problems
+    ? findStepOrderProblems(section, dependencies)
     : [`steps in ## ${name} wait for each other, so none of them can start: ${loop.join(' needs ')}. Correct their Depends on:`]
 }
 
@@ -403,6 +457,7 @@ const findSectionProblems = (section, sectionLayout) => {
       : []),
     ...(isNumberedChecklist(sectionLayout) ? findStepNumberProblems(section) : []),
     ...(sectionLayout?.isChecklist ? findDependencyProblems(section) : []),
+    ...(sectionLayout?.isReadyToBuild && !startsWithNothingToRecord ? findUnreadyStepProblems(section) : []),
     ...(placeholder !== undefined ? [`placeholder left in ## ${name}: ${placeholder}`] : []),
     ...(sectionLayout?.allowed !== undefined &&
     placeholder === undefined &&
@@ -466,12 +521,46 @@ const runGit = (...gitArguments) => {
 const repositoryDirOf = gitCommonDir =>
   basename(gitCommonDir).startsWith('.') ? dirname(gitCommonDir) : gitCommonDir.replace(/\.git$/, '')
 
-export const resolveProjectName = () => {
+const resolveProjectDir = () => {
   const gitCommonDir = runGit('rev-parse', '--git-common-dir')
-  const projectDir =
-    gitCommonDir === '' ? realpathSync(process.cwd()) : repositoryDirOf(realpathSync(resolve(gitCommonDir)))
 
-  return basename(projectDir).replace(/[^A-Za-z0-9._-]/g, '-')
+  return gitCommonDir === '' ? realpathSync(process.cwd()) : repositoryDirOf(realpathSync(resolve(gitCommonDir)))
+}
+
+export const resolveProjectName = () => basename(resolveProjectDir()).replace(/[^A-Za-z0-9._-]/g, '-')
+
+// A step may read a file of a repository beside this one, or one that an earlier step makes.
+const findMissingFileProblems = (layout, sections) => {
+  const readyNames = layout.sections.filter(section => section.isReadyToBuild).map(section => section.name)
+  const readySections = sections.filter(section => readyNames.includes(section.name))
+
+  if (readySections.length === 0) {
+    return []
+  }
+
+  const folders = [process.cwd(), runGit('rev-parse', '--show-toplevel') || process.cwd(), dirname(resolveProjectDir())]
+  const isThere = path => folders.some(folder => existsSync(join(folder, path)))
+
+  return readySections.flatMap(section => {
+    const steps = stepsOf(section)
+
+    return steps
+      .filter(step => !step.isDone)
+      .flatMap(({ number, lines }) => {
+        const linesBefore = steps.slice(0, number - 1).flatMap(step => step.lines)
+        const isMadeBefore = path => linesBefore.some(line => !READ_DETAIL_PATTERN.test(line) && line.includes(path))
+        const filesToRead = lines
+          .filter(line => READ_DETAIL_PATTERN.test(line))
+          .flatMap(line => Array.from(line.matchAll(NAMED_FILE_PATTERN), ([, path]) => path))
+
+        return [...new Set(filesToRead)]
+          .filter(path => !isMadeBefore(path) && !isThere(path))
+          .map(
+            path =>
+              `step ${number} in ## ${section.name} reads \`${path}\`, which is not there: find the right file, and give its path from the repository root`,
+          )
+      })
+  })
 }
 
 const slugify = (title, fallback) =>
@@ -758,6 +847,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
     ...findBacktickedReferenceProblems(parsed.sections, project),
     ...images.problems,
     ...findCitedImageProblems(parsed.sections, images.shownPictures),
+    ...findMissingFileProblems(layout, parsed.sections),
     ...(replacedId !== undefined && replaced === undefined
       ? [`--replaces names no ${layout.kind} saved for ${project}: ${replacedId}. Give the whole id, which is the name of its file without .md`]
       : []),
@@ -1029,6 +1119,7 @@ export const findProblemsInFile = (layout, filePath) => {
     ...findBacktickedReferenceProblems(parsed.sections, project),
     ...images.problems,
     ...findCitedImageProblems(parsed.sections, images.shownPictures),
+    ...(project === resolveProjectName() ? findMissingFileProblems(layout, parsed.sections) : []),
   ]
 }
 

@@ -58,6 +58,8 @@ Call the Agent tool with `workdesk:hard-step` as the type, do not set a model, a
 
 **When Opus is stuck too,** write what is left under the step as `  - [ ] ` subtasks, tell the user what is in the way, and stop.
 
+**When a fact the plan rests on is wrong,** and a later step rests on it too, stop. Never work around it. Tell the user what the plan says, what is true and what showed it, and which steps it changes. Say that `/workdesk:plan <what is true>` corrects the plan.
+
 **Stop and ask the user** before a step that deploys, sends, posts, deletes data or needs another person, unless the user already said to do it. Commit when the project's instructions or the user say so, and not otherwise. Ask the user to answer with `/workdesk:build <answer>`, because a plain reply is not on the cheaper model.
 
 When the subagent cannot be started, do the hard step here and tell the user that it was not done on Opus.

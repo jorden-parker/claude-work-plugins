@@ -137,6 +137,20 @@ Each command has one job, and none does the job of another:
 - `/workdesk:tidy` links a saved plan to a handoff that names none. It never makes one. It also tidies already-created handoffs and plans into the current scannable layout—saving each replacement with `--replaces` so the earlier version stays intact. Pass no arguments (the newest handoff and its linked plan), `plan [id]`, `handoff [id]`, `<id>`, or `all`. It runs `workdesk tidy` first.
 - In the web app, the reference in the handoff is a link to the plan.
 
+### How a plan stays simple and right
+
+A plan goes wrong when it rests on a guess, or when its steps are too vague to follow. `/workdesk:plan` works against both:
+
+- **It proves the facts first.** Before it writes a step, it opens the code, runs the commands the plan will name, makes a bug happen, and searches for every place the change touches.
+- **It asks you only what is yours to decide.** Each question comes with what it found, two or three answers with what each costs, and a recommendation. It waits for your answer, and never saves a plan with a guess in its place.
+- **What only the work can show becomes step 1.** The plan then ends where the answer starts to matter.
+- **Each step is one small change** that a small model such as Haiku could make without deciding or looking for anything. It says what changes and how to tell that it is done. Three to seven steps is usual, and above ten the plan covers only the first useful part.
+- **Haiku reads the plan before you do.** The subagent `workdesk:plan-reader` sees only the plan and the repository, and reports each step it could not do without guessing. Claude looks at each finding and corrects the plan.
+- **Steps are in the order to do them,** and `save` refuses a plan where they are not.
+- **A change touches only what it is about.** The other steps keep their words and their order, and Claude tells you which ones changed.
+
+None of this makes a wrong plan impossible. When `/workdesk:build` finds that a fact the later steps rest on is wrong, it stops and tells you, and does not work around it. `/workdesk:plan <what is true>` then corrects the plan in one go.
+
 ### Carrying out a plan at a lower cost
 
 `/workdesk:build` works through a saved plan's unticked steps from the top. A step that depends on another waits until that one is ticked. You type it once: it does not wait for you between steps.
@@ -147,7 +161,7 @@ Each command has one job, and none does the job of another:
 - **The plan becomes the document to review.** Under each step that changed something you can see, it puts a screenshot of the result. When the plan's Background has a picture from before the work, the two show the same page at the same width.
 - **At the end** it reads the whole change against the plan's goal, runs the plan's checks and opens the plan's page.
 
-It stops for you when a step deploys, sends, posts, deletes data or needs an answer. Claude Code's usual permission questions still appear.
+It stops for you when a step deploys, sends, posts, deletes data or needs an answer, and when a fact the plan rests on turns out to be wrong. Claude Code's usual permission questions still appear.
 
 - Type `/clear` first. The plan holds what the work needs, and a short session costs less on every request.
 - Type the command yourself. Claude never starts it, and only a typed command runs on Sonnet.
@@ -213,7 +227,8 @@ The steps of a plan, the next steps of a handoff and the to-do list of a work lo
 ```
 
 - `save` and `check` write the numbers that are missing. Subtasks have none.
-- A step can depend on any other step, also one further down. It waits until the steps it names are ticked: `/workdesk:build` and `/workdesk:pickup` pass over it until then, and the web app's highlight does too.
+- A step can depend on any step above it. `save` and `check` refuse one that depends on an unticked step further down.
+- It waits until the steps it names are ticked: `/workdesk:build` and `/workdesk:pickup` pass over it until then, and the web app's highlight does too.
 - Documents saved before this get their numbers when they are next checked. `workdesk tidy` numbers all plans and work logs at once, and `/workdesk:tidy` numbers handoffs.
 
 ### No quotes of you
@@ -397,8 +412,9 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - An empty section: a section with nothing to record must hold the single line `None.`
 - `None.` written as a bullet, or beside other content
 - A section the layout marks as a checklist, such as `## Next steps` in a handoff, `## To do` in a work log, `## Steps` in a plan, `## Reading order` in a PR guide or `## Tasks` in a ticket, with an item not written `- [ ] `, or with no item. A line of text before the items is allowed, such as the total of a plan's estimates
-- A step in a checklist whose `Depends on:` names itself or a step that is not there, and steps that wait for each other. Steps of another document, written with its `#<kind>:<id>`, are not checked
+- A step in a checklist whose `Depends on:` names itself, a step that is not there or an unticked step further down, and steps that wait for each other. Steps of another document, written with its `#<kind>:<id>`, are not checked
 - A section the layout marks as numbered that is not a numbered list starting with `1.`. In a numbered checklist, a step whose written number is not its place in the list
+- In `## Steps` of a plan, an unticked step that starts with a word such as Read, Investigate or Decide and so changes nothing, one without `Done when:`, and one whose `Read:` line names a file that is not there. A file is looked for in the repository, beside it and in the current folder, and a file that an earlier step names may be missing. `workdesk tidy` does not look for the files
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
 - A placeholder from the template left in place
 - A code fence that is never closed
@@ -458,7 +474,7 @@ A layout file:
 | `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
 | `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |
 
-A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list, or with `isChecklist` a checklist whose items are numbered `- [ ] 1. `, which `save` and `check` do), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
+A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list, or with `isChecklist` a checklist whose items are numbered `- [ ] 1. `, which `save` and `check` do), `isReadyToBuild` (beside `isChecklist`: each unticked item makes or changes something, has a `Done when:`, and names under `Read:` only files that are there), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
 
 `save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw documents whose layout came from another plugin.
 

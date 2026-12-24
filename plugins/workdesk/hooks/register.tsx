@@ -6,6 +6,7 @@ import type { OpenChecklist, SavedDocument } from '../types'
 const PICKUP_COMMAND = 'workdesk:pickup'
 const BUILD_COMMAND = 'workdesk:build'
 const KIND_BUILT = 'plan'
+const PLAN_READER_AGENT = 'workdesk:plan-reader'
 const PICKER_PANE = 'workdesk-picker'
 const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
 const NOTHING_PICKED_TEXT = 'Nothing picked.'
@@ -111,6 +112,10 @@ const rememberOpened = async ($: EngineInterface, ids: string[]): Promise<void> 
   )
 }
 
+// It runs a plan's checks to test the plan, and does none of its steps.
+const isPlanReader = async ($: EngineInterface, agentId: string | undefined): Promise<boolean> =>
+  agentId !== undefined && (await $.agent.list()).some(({ id, type }) => id === agentId && type === PLAN_READER_AGENT)
+
 const rememberWork = async ($: EngineInterface): Promise<void> => {
   if ((await read($, openChecklists)).some(checklist => !checklist.isWorkedOn)) {
     await update(
@@ -195,7 +200,7 @@ export const register: Register = on => {
     const answer = await next(e)
 
     if (answer.deny === undefined) {
-      if (isWork(e, answer.isReadOnly === true)) {
+      if (isWork(e, answer.isReadOnly === true) && !(await isPlanReader($, e.agentId))) {
         await rememberWork($)
       }
 

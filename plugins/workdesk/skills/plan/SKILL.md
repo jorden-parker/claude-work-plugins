@@ -30,9 +30,11 @@ Never do the work in the plan, not even a small part of it. This holds for this 
 
 When you are not sure whether a message starts the work, it does not.
 
-## 1. Find out what is true
+## 1. Settle the facts first
 
-Before planning, read enough to name real files, commands and constraints:
+A plan that rests on a guess has to be changed halfway through the work. So find out what is true, and prove it, before you write a step.
+
+Read enough to name real files, commands and constraints:
 
 - the code, documents and tickets the work touches
 - how the project is built, run and tested
@@ -42,11 +44,27 @@ Before planning, read enough to name real files, commands and constraints:
 workdesk list
 ```
 
-Keep, for each fact the plan rests on, where you read it. When something is unknown and you cannot find it out, it is an open question, not a fact.
+Then go through everything the steps will rest on, and prove each one now:
+
+- **What the code does:** open the file and read the lines. A file's name, a search result, a comment, an older document and your memory tell you where to look. They prove nothing.
+- **Everything the change touches:** search for every place that uses it, such as callers, tests, settings and documentation. A place found later is a step added later.
+- **How a library or a service behaves:** read the documentation or the code of the version the project uses, or call it.
+- **The cause of a bug:** make it happen, and see that the cause explains all of it.
+- **Each command the plan will name:** run it and see what it prints today. Leave out one that deploys, sends or changes data.
+
+Keep, for each fact, the file or the command that proved it. When you cannot prove one, never write it as a fact:
+
+- **Only the user knows it:** ask, as section 2 says.
+- **Only the work can show it:** make finding it out step 1, with the command to run and what each result means. Plan only the steps that are right whatever it shows, and say in `## Scope` what is planned after it.
+- **No step would change with the answer:** write it under `## Open questions` with what you assume.
 
 ## 2. Ask only what changes the plan
 
-Ask the user a question only when the answer changes the steps and you cannot find it out yourself: a deadline, what is out of scope, or a choice between approaches with different costs. Ask at most three questions, all at once. For everything else, make the assumption a careful colleague would make and record it under `## Open questions`.
+Never ask what the code, the documents or a command can tell you. Find it out. The user should only have to choose, not to investigate.
+
+Ask only when the answer changes the steps and it is the user's to give: a deadline, what is out of scope, or a choice between approaches with different costs. Ask at most three questions, all at once. Give with each one what you found, two or three answers to pick from with what each costs, and the one you recommend.
+
+Wait for the answers. Do not save a plan with a guess where an answer belongs.
 
 ## 3. Write it in this layout
 
@@ -73,7 +91,7 @@ Every plan follows this layout. The command rejects anything else.
 
 ## Steps
 
-<Checklist in the order to do it: one line per step, written - [ ] 1. step, with what done looks like and a time estimate.>
+<Checklist in the order to do it: one small change per step, written - [ ] 1. step (time estimate), with - Done when: under it.>
 
 ## Risks
 
@@ -94,6 +112,7 @@ Rules the command checks:
 - The eight sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Goal`. Use `###` for a heading inside a section.
 - No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
 - `## Steps` is a numbered checklist: the steps are written `- [ ] 1. `, `- [ ] 2. ` and so on from the top (or `- [x] 1. ` once done). Subtasks have no number.
+- Each unticked step makes or changes something, has a `Done when:`, and names under `Read:` only files that are there.
 - No placeholder in angle brackets is left over.
 
 ## 4. What goes in each section
@@ -108,26 +127,31 @@ Rules the command checks:
 
 **Steps.** The work as a checklist in the order to do it, one numbered `- [ ] 1. ` line per step. Start the section with one line giving the total of the estimates, such as `About 3 hours in all.`, so the reader sees the size before the list.
 
+- **Keep each step so simple that a small model such as Haiku could do it** from the step alone, with nothing to decide and nothing to look for. A person who picks the plan up after a week needs the same.
+  - Not a step: `Look into how sessions work, then update the gateway`.
+  - A step: `**Add session middleware** in \`src/gateway/auth.ts\` (about 15 minutes)`.
+- **Every step makes or changes something.** No step only reads, looks into, reviews or decides something: that is your work now, in section 1. The command rejects a step that starts with such a verb.
+- Each step is one change with one check, about an hour at most. When its line needs "and" or "then", it is two steps.
+- **Three to seven steps is usual.** When the work needs more than ten, plan the first part that is useful by itself, and name the rest in `## Scope`.
 - Keep each `- [ ] ` line short and scannable, such as `- [ ] 1. **Action** in \`path\` (about 30 minutes)`.
-- Each step is one change with one check, about an hour at most. Split anything larger. A step may be done by a smaller model that sees only the step, so it must be clear without the rest of the plan.
 - Time estimates use concrete units, such as "about 30 minutes" or "half a day". Never "some work" or "a while".
 - The first step can be started right away, without a question, and takes under 15 minutes.
-- Put the details in indented `- ` detail bullets underneath, not as `- [ ] ` subtasks:
-  - `Read:` the files, and the function or lines in them, that show how to do it.
+- Put the details in indented `- ` detail bullets underneath. A new plan has no `- [ ] ` subtasks: a step that needs them is several steps.
+- **Two details are enough for most steps:**
+  - `Change:` the one change: the names, the signature, an example of input and result, and what to leave alone. Describe it, and never write the code itself. Leave it out when the step's own line already says it all.
+  - `Done when:` the command to run and the line to expect, or the thing to see. Every step has one. The command rejects a step without it.
+- Add one of these only to a step that needs it:
+  - `Read:` the file, and the function or lines in it, that show how to do it. The command rejects a file that is not there.
   - `Test:` the test to write first and what it proves, for a step that changes how code behaves.
-  - `Change:` the one change: the names, the signature, an example of input and result, and what to leave alone. Describe it, and never write the code itself.
-  - `Done when:` the command to run and the line to expect, or the thing to see. Every step has one.
   - `Depends on:` the numbers of the steps that must be ticked before this one can start, such as `Depends on: steps 1 and 3`.
-- Leave out a detail that would only repeat the step's own line.
 - Add `Needs judgement:` and the reason to a step that a smaller model should not do: a design choice, a bug whose cause is not known, security, moving or deleting data, or a change that touches many parts at once. Decide in the plan whatever can be decided now, so that few steps need it.
-- Use the fewest steps that still do the work.
 - Put them in the order under "The order of the steps" below.
 
 **Risks.** What could go wrong, how it would show, and what to do then, including the step where each risk bites. When there are two or more risks, use a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`).
 
 **Checks.** How the finished work is verified: each command or test exactly as it is run, and the result to expect.
 
-**Open questions.** What needs an answer, who can give it, and the assumption the plan makes until then. Split into `### Needs an answer` and `### Assumptions` when both are present, and say which steps change if an assumption is wrong.
+**Open questions.** What needs an answer, who can give it, and the assumption the plan makes until then. Split into `### Needs an answer` and `### Assumptions` when both are present. Nothing here may change a step: sections 1 and 2 settle that before the plan is saved.
 
 Example of the rhythm for `Scope`, `Steps` and `Risks`:
 
@@ -146,7 +170,8 @@ About 1 hour in all.
   - Change: export `requireSession(request, response, next)`; leave `/api/health` open
   - Done when: `npm test -- auth` ends with `0 failed`
 - [ ] 2. **Remove old check** in `src/routes/session.ts` (about 45 minutes)
-  - Depends on: step 1; done when: `rg checkSession src/` returns no matches
+  - Depends on: step 1
+  - Done when: `rg checkSession src/` returns no matches
 
 ## Risks
 | Risk | Step | Signal | Mitigation |
@@ -176,7 +201,7 @@ About 1 hour in all.
 The checklist is worked from top to bottom, so it is written in the order to do it.
 
 - **A step that needs other steps says so,** in a `Depends on:` line that gives their numbers, such as `Depends on: steps 1 and 3`. It can start once those are ticked.
-- **Put a step below the steps it needs** whenever you can. It may depend on a later step when another order reads better, such as steps grouped by part of the work. Read the list from the top once, and check that every step a step needs is either above it or named in its `Depends on:`.
+- **Every step goes below the steps it needs.** Read the list from the top once, and check that each step can be done when only the steps above it are finished.
 - What other steps build on comes first: a fix to shared code goes above the code that uses it, and code goes above the tests of it.
 - What needs another person, such as a key, an access or an answer, is asked for early. The step that asks goes near the top. The step that uses the answer stays where the work needs it.
 - Documentation, then deploying, then telling people come last.
@@ -185,10 +210,10 @@ When you add a step that was found later, the place where it was found, and the 
 
 - Put it directly above the first unticked step that needs it. When no step needs it, place it by the rules above.
 - Make it a step of its own. It is a subtask only when it is part of finishing that one step.
-- Leave ticked steps where they are.
+- Leave every other step where it is and as it is written. Move one only when the new step makes its place wrong, and never move a ticked one.
 - Then number the steps again from the top, and correct everything that names or counts them: each `Depends on:`, each step number in another section, and the total of the estimates.
 
-The command rejects a step whose `Depends on:` names itself or a step that is not there, and steps that wait for each other.
+The command rejects a step whose `Depends on:` names itself, a step that is not there, or an unticked step further down.
 
 ### Front-end work needs a screenshot
 
@@ -236,7 +261,19 @@ When the command rejects the plan, it lists each problem. Fix exactly those and 
 
 When it is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
 
-Then tell the user the file, the goal, the first step and the total estimate, in three or four lines. End with the two things the user can do: say what to change in the plan, or start the work by typing `/clear` and then `/workdesk:build`. The plan holds everything the work needs, so clearing the conversation loses nothing and costs less. Then stop.
+### Test the plan before you show it
+
+Do this once for a new plan, and again after a change that adds or rewrites steps:
+
+1. Call the Agent tool with `workdesk:plan-reader` as the type, and wait for its report. Do not set a model. Its message holds only the plan's id, which is the name of its file without `.md`. It reads the plan on Haiku, with none of this conversation, and names each step it could not do without guessing.
+2. Open what each finding is about. A finding is a claim, not proof.
+3. When it is right, prove the fact it is about as section 1 says, look for the other steps that rest on the same fact, and correct all of them at once in the plan's file. Then check the file with the command in section 7.
+
+When the subagent cannot be started, go through the steps yourself in the same way: open every file each step names, run each `Done when:` that changes nothing, and ask what a reader would have to guess.
+
+### Tell the user
+
+Tell the user the file, the goal, the first step and the total estimate, in three or four lines. End with the two things the user can do: say what to change in the plan, or start the work by typing `/clear` and then `/workdesk:build`. The plan holds everything the work needs, so clearing the conversation loses nothing and costs less. Then stop.
 
 ### Tick each item when it is done
 
@@ -253,7 +290,15 @@ Whoever does the items ticks them, in this session or in a later one. A saved it
 
 ## 7. Change a saved plan
 
-When the user asks to change a plan that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files. A step the user asks to add goes where "The order of the steps" puts it. Then check the file. The check opens its page again:
+When the user asks to change a plan that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files.
+
+- **Change it once, not again and again.** Prove the new fact first, as section 1 says. Then read every step with it in mind, and correct everything it touches in one go.
+- **Change nothing else.** Every other step keeps its words and its place, so that the user still knows the plan.
+- When the plan turned out to be wrong, prove again every other fact that came from the same place, before you correct the steps.
+- A step the user asks to add goes where "The order of the steps" puts it.
+- Tell the user which steps changed, by number, and why.
+
+Then check the file. The check opens its page again:
 
 ```bash
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<file>"

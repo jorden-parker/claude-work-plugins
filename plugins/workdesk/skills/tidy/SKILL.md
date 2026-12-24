@@ -62,7 +62,10 @@ Check each selected plan against the writing and structure rules in `${CLAUDE_PL
 
 - **Scannable prose and bullets**: most important line first in every section, one idea per bullet (at most about 20 words), bold only the one phrase a skimming reader must not miss, and paragraphs of at most three sentences.
 - **Scope**: `### In scope` and `### Out of scope` when both are present.
-- **Steps**: one total-estimate line at the top, concise numbered `- [ ] 1. **Action** in \`path\` (estimate)` step lines, and `Done when:` / `Depends on:` in indented `- ` detail bullets underneath (convert mistakenly-checkboxed explanatory bullets back to indented `- ` detail bullets, while keeping real subtasks and EVERY `- [x]` tick).
+- **Steps**: one total-estimate line at the top, concise numbered `- [ ] 1. **Action** in \`path\` (estimate)` step lines, and `Done when:` / `Depends on:` in indented `- ` detail bullets underneath (convert mistakenly-checkboxed explanatory bullets back to indented `- ` detail bullets, while keeping real subtasks and EVERY `- [x]` tick). The command also rejects these in an unticked step:
+  - A step that only reads, looks into or decides something: move it to the `Read:` line of the step it is for.
+  - No `Done when:`: take the check from `## Checks` or from the step's own text. When there is none, leave this plan as it is and say so in the report.
+  - A step above an unticked step it needs: move it below, and correct every step number.
 - **Risks**: a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`) when there are two or more risks.
 - **Open questions**: `### Needs an answer` and `### Assumptions` when both are present.
 - **Links**: plain `#<kind>:<id>` text, not in backticks.

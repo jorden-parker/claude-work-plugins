@@ -635,6 +635,19 @@ test('a turn that did no work on an opened plan ends as it is', async ($, on) =>
   expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
 })
 
+for (const [type, isWork] of [['workdesk:plan-reader', false], ['workdesk:hard-step', true]] as const) {
+  test(`what the ${type} subagent runs ${isWork ? 'counts' : 'does not count'} as work on the plan`, async ($, on) => {
+    sessionWithPlan(on)
+    on('agent.list', () => ({ value: [{ id: 'agent-1', type, description: '', status: 'running' }] }) as never)
+    await $.tool.call(planShownBy("workdesk save layouts/plan.json <<'WORKDESK'\n# Gateway plan\nWORKDESK"))
+    await $.tool.call({ tool: 'Bash', command: 'npm test', agentId: 'agent-1' } as never)
+
+    const { block } = await $.classic.Stop({ stop_hook_active: false })
+
+    expect(block !== undefined).toBe(isWork)
+  })
+}
+
 test('a plan with every item ticked, a replaced one, and a session with none are left alone', async ($, on) => {
   const plan = sessionWithPlan(on)
   await $.tool.call(EDIT_CODE)

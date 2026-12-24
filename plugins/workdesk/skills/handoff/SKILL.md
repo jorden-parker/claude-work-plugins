@@ -205,7 +205,7 @@ Example of the rhythm for `Current state`, `Next steps` and `Files, commands and
 The checklist is worked from top to bottom, so it is written in the order to do it.
 
 - **A step that needs other steps says so,** in a `Depends on:` line that gives their numbers, such as `Depends on: steps 1 and 3`. It can start once those are ticked.
-- **Put a step below the steps it needs** whenever you can. It may depend on a later step when another order reads better, such as steps grouped by part of the work. Read the list from the top once, and check that every step a step needs is either above it or named in its `Depends on:`.
+- **Every step goes below the steps it needs.** Read the list from the top once, and check that each step can be done when only the steps above it are finished.
 - What other steps build on comes first: a fix to shared code goes above the code that uses it, and code goes above the tests of it.
 - What needs another person, such as a key, an access or an answer, is asked for early. The step that asks goes near the top. The step that uses the answer stays where the work needs it.
 - Documentation, then deploying, then telling people come last.
@@ -214,10 +214,10 @@ When you add a step that was found later, the place where it was found, and the 
 
 - Put it directly above the first unticked step that needs it. When no step needs it, place it by the rules above.
 - Make it a step of its own. It is a subtask only when it is part of finishing that one step.
-- Leave ticked steps where they are.
+- Leave every other step where it is and as it is written. Move one only when the new step makes its place wrong, and never move a ticked one.
 - Then number the steps again from the top, and correct everything that names or counts them: each `Depends on:`, each step number in another section, and the total of the estimates.
 
-The command rejects a step whose `Depends on:` names itself or a step that is not there, and steps that wait for each other.
+The command rejects a step whose `Depends on:` names itself, a step that is not there, or an unticked step further down.
 
 ### Front-end work needs a screenshot
 
