@@ -248,7 +248,9 @@ const FOLDER_OF_KIND = {
   draft: 'Drafts',
 }
 
-const savedIdsOf = (kind, project = 'acme-api') => {
+const PROJECT_OF_KIND = { voice: 'Workdesk' }
+
+const savedIdsOf = (kind, project = PROJECT_OF_KIND[kind] ?? 'acme-api') => {
   const projectDir = join(sandbox.storeDir, FOLDER_OF_KIND[kind] ?? kind, project)
 
   return existsSync(projectDir)
@@ -914,6 +916,142 @@ test('the first draft sets the voice up, and every draft follows it and is check
   assert.ok(readFileSync(join(PLUGIN_DIR, signsFile), 'utf8').includes('wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing'))
 })
 
+const VALID_VOICE = `# Tone of Voice
+
+## In short
+
+Plain and friendly.
+
+## Habits
+
+- Opens with the problem.
+
+## Words
+
+| Uses | Instead of |
+| --- | --- |
+| Many thanks | Best |
+
+## By kind of text
+
+### A review comment
+
+One or two sentences.
+
+## Examples
+
+A review comment:
+
+> This breaks when the list is empty.
+
+## Based on
+
+- 40 pull requests from 2026.
+`
+
+const saveVoiceUnderProject = (document = VALID_VOICE) => {
+  const { filedUnder: _filedUnder, ...olderLayout } = JSON.parse(readFileSync(LAYOUT_FILES.voice, 'utf8'))
+  const saved = runWorkdesk(['save', '--no-open', writeLayoutFile('older-voice.json', JSON.stringify(olderLayout))], {
+    input: document,
+  })
+
+  return { path: savedFileOf(saved), id: savedIdsOf('voice', 'acme-api').find(name => DOCUMENT_ID_PATTERN.test(name)) }
+}
+
+const voiceDirOf = project => join(sandbox.storeDir, 'Voice Profiles', project)
+
+test('a voice profile is filed under Workdesk and not under a project, and every project finds it', () => {
+  const billingDir = join(sandbox.dir, 'billing')
+  createRepository(billingDir)
+
+  const saved = save('voice', VALID_VOICE)
+  const [id] = savedIdsOf('voice')
+
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.equal(savedFileOf(saved), join(voiceDirOf('Workdesk'), `${id}.md`))
+  assert.deepEqual(readdirSync(join(sandbox.storeDir, 'Voice Profiles')).sort(), ['Workdesk', 'layout.json'])
+  assert.match(readFileSync(savedFileOf(saved), 'utf8'), /^project: Workdesk\nbranch: none\ncommit: none$/m)
+  for (const cwd of [sandbox.repositoryDir, billingDir]) {
+    assert.ok(runWorkdesk(['list'], { cwd }).stdout.includes(savedFileOf(saved)))
+    assert.ok(runWorkdesk(['show', 'voice'], { cwd }).stdout.startsWith(`File: ${savedFileOf(saved)}\n`))
+  }
+
+  const replaced = runWorkdesk(['save', '--no-open', '--replaces', id, LAYOUT_FILES.voice], { input: VALID_VOICE, cwd: billingDir })
+
+  assert.equal(replaced.status, 0, replaced.stderr)
+  assert.equal(runWorkdesk(['list', 'voice', '--all']).stdout.trim().split('\n').length, 1)
+})
+
+test('a voice profile saved under a project moves to Workdesk with its screenshot, change log and earlier version', () => {
+  const screenshot = takeScreenshot('chat.png')
+  const { path, id } = saveVoiceUnderProject(VALID_VOICE.replace('Plain and friendly.', `Plain and friendly.\n\n![A chat](${screenshot})`))
+  const earlierId = '2026-01-02-090000-tone-of-voice'
+  const textBefore = readFileSync(path, 'utf8')
+  writeFileSync(path, textBefore.replace(/^created: /m, `replaces: ${earlierId}\ncreated: `))
+  writeFileSync(join(voiceDirOf('acme-api'), `${earlierId}.md`), VALID_VOICE)
+  writeFileSync(join(voiceDirOf('acme-api'), '.DS_Store'), '')
+
+  const listed = runWorkdesk(['list', 'voice', '--all'])
+  const movedPath = join(voiceDirOf('Workdesk'), `${id}.md`)
+
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.equal(listed.stdout, `voice  ${movedPath}  Tone of Voice\n`)
+  assert.ok(listed.stderr.includes(`Moved voice from acme-api to Workdesk: ${movedPath}\n`))
+  assert.match(readFileSync(movedPath, 'utf8'), /^project: Workdesk\nbranch: none\ncommit: none$/m)
+  assert.equal(readFileSync(movedPath, 'utf8').split('\n---\n')[1], textBefore.split('\n---\n')[1])
+  assert.deepEqual(readFileSync(join(voiceDirOf('Workdesk'), id, 'chat.png')), ONE_PIXEL_PNG)
+  assert.ok(existsSync(join(voiceDirOf('Workdesk'), `${earlierId}.md`)))
+  assert.ok(!existsSync(voiceDirOf('acme-api')), 'the emptied folder is gone')
+  assert.ok(existsSync(join(sandbox.storeDir, '.changes', 'voice', 'Workdesk', `${id}.json`)))
+  assert.ok(!existsSync(join(sandbox.storeDir, '.changes', 'voice', 'acme-api')))
+  assert.equal(runWorkdesk(['list', 'voice', '--all']).stderr, '', 'nothing is left to move')
+})
+
+test('moving a voice profile overwrites nothing, and keeps a folder that holds something else', () => {
+  const { path, id } = saveVoiceUnderProject()
+  const takenPath = join(voiceDirOf('Workdesk'), `${id}.md`)
+  mkdirSync(voiceDirOf('Workdesk'))
+  writeFileSync(takenPath, 'Another profile')
+
+  assert.equal(runWorkdesk(['list', 'voice']).status, 0)
+  assert.equal(readFileSync(takenPath, 'utf8'), 'Another profile')
+  assert.ok(existsSync(path))
+
+  rmSync(takenPath)
+  writeFileSync(join(voiceDirOf('acme-api'), 'notes.txt'), 'Mine')
+
+  assert.equal(runWorkdesk(['list', 'voice']).status, 0)
+  assert.ok(existsSync(takenPath))
+  assert.deepEqual(readdirSync(voiceDirOf('acme-api')), ['notes.txt'])
+})
+
+test('check leaves a voice profile where it is, because it was given the path', () => {
+  const { path } = saveVoiceUnderProject()
+  const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.voice, path])
+
+  assert.equal(checked.status, 0, checked.stderr)
+  assert.ok(existsSync(path))
+})
+
+test('a layout cannot file documents outside the folder of its kind', () => {
+  const layout = { ...JSON.parse(readFileSync(LAYOUT_FILES.voice, 'utf8')), filedUnder: '../elsewhere' }
+  const saved = runWorkdesk(['save', '--no-open', writeLayoutFile('escaping.json', JSON.stringify(layout))], { input: VALID_VOICE })
+
+  assert.equal(saved.status, 2)
+  assert.match(saved.stderr, /filedUnder/)
+})
+
+test('a saved voice profile is not collected again, and takes in voice notes that never come with the plugin', () => {
+  const skill = readFileSync(SKILL_FILES.voice, 'utf8')
+
+  assert.ok(skill.includes('Never collect it again on your own'))
+  assert.ok(skill.includes('run no `gh` command, and do not ask for texts'))
+  assert.ok(skill.includes('**One is saved and the user gives voice notes:** merge them'))
+  assert.ok(skill.includes('so that they are not merged twice'))
+  assert.ok(skill.includes('never copy them into a repository'))
+  assert.deepEqual(readdirSync(join(PLUGIN_DIR, 'skills', 'voice')), ['SKILL.md'], 'the repository is public')
+})
+
 test('the setup skill asks, waits, and leaves the saving to the commands that do it', () => {
   const skill = readFileSync(join(PLUGIN_DIR, 'skills', 'setup', 'SKILL.md'), 'utf8')
 
@@ -1539,7 +1677,10 @@ for (const kind of KINDS) {
     const skill = readFileSync(SKILL_FILES[kind], 'utf8')
 
     assert.ok(!skill.includes('install the workdesk plugin'))
-    assert.ok(skill.includes(`~/Documents/Workdesk/${FOLDER_OF_KIND[kind]}/<project>/`), 'it names the folder to write to')
+    assert.ok(
+      skill.includes(`~/Documents/Workdesk/${FOLDER_OF_KIND[kind]}/${PROJECT_OF_KIND[kind] ?? '<project>'}/`),
+      'it names the folder to write to',
+    )
   })
 }
 
@@ -3321,7 +3462,7 @@ test('the change log of a document of any kind starts when it was saved', async 
   const baseUrl = await startServer(t)
 
   for (const kind of ['plan', 'ticket']) {
-    const { body } = await fetchJson(`${baseUrl}/api/doc/${kind}/acme-api/${savedIdsOf(kind)[0]}`)
+    const { body } = await fetchJson(`${baseUrl}/api/doc/${kind}/${PROJECT_OF_KIND[kind] ?? 'acme-api'}/${savedIdsOf(kind)[0]}`)
     assert.deepEqual(body.changeLog, [{ at: body.fields.created, changes: ['Saved'] }])
   }
 })

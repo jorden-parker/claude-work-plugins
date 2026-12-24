@@ -32,6 +32,7 @@ import {
   listSavedImages,
   readDocument,
   readLayout,
+  refileDocuments,
   renderTemplate,
   resolveProjectName,
   saveDocument,
@@ -40,7 +41,7 @@ import {
   tidyDocuments,
 } from './documents.mjs'
 import { describeDocument, describeIndex, pageAddressOf } from './api.mjs'
-import { recordChanges } from './changes.mjs'
+import { moveChanges, recordChanges } from './changes.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -58,6 +59,7 @@ const DEFAULT_PORT = 4747
 const HEALTH_TIMEOUT_MS = 1000
 const POLL_INTERVAL_MS = 100
 const MAX_POLLS = 50
+const HOME_PAGE = '/'
 const PAGE_PATH_PATTERN = /^\/(?!\/)[A-Za-z0-9._~/?=&%-]*$/
 const WEB_DIR = join(PLUGIN_DIR, 'web')
 const WEB_FILE_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
@@ -250,6 +252,16 @@ const readOptions = (commandArguments, options, usage) => {
   }
 }
 
+const readPluginLayouts = () =>
+  listFilesIn(join(PLUGIN_DIR, 'layouts'), name => name.endsWith('.json')).map(readLayout)
+
+const refile = () => {
+  for (const moved of readPluginLayouts().flatMap(refileDocuments)) {
+    moveChanges(moved)
+    process.stderr.write(`Moved ${moved.kind} from ${moved.oldProject} to ${moved.project}: ${moved.path}\n`)
+  }
+}
+
 const save = (...saveArguments) => {
   const {
     values: { replaces, in: projectDir },
@@ -263,6 +275,7 @@ const save = (...saveArguments) => {
     }
     process.chdir(projectDir)
   }
+  refile()
 
   const saved = saveDocument(layout, readFileSync(0, 'utf8'), replaces)
 
@@ -311,11 +324,11 @@ const listFilesIn = (folderDir, isWanted = () => true) =>
 const HANDOFF_KIND = 'handoff'
 
 const findLayoutsToTidy = () =>
-  listFilesIn(join(PLUGIN_DIR, 'layouts'), name => name.endsWith('.json'))
-    .map(readLayout)
-    .filter(layout => layout.kind !== HANDOFF_KIND)
+  readPluginLayouts().filter(layout => layout.kind !== HANDOFF_KIND)
 
 const tidy = () => {
+  refile()
+
   const results = findLayoutsToTidy().flatMap(tidyDocuments)
   const changed = results.filter(result => result.isChanged)
   const broken = results.filter(result => result.problems.length > 0)
@@ -356,6 +369,8 @@ const pickNewestUnfinished = documents => {
 }
 
 const show = (kind, idPart = '', ...unexpectedArguments) => {
+  refile()
+
   if (!isKind(kind) || unexpectedArguments.length > 0) {
     exitWith(2, `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest.\n`)
   }
@@ -401,6 +416,8 @@ const list = (...listArguments) => {
     values: { all: isEveryProject = false, history: isWithHistory = false, since },
     positionals: [kind, ...unexpectedArguments],
   } = readOptions(listArguments, LIST_OPTIONS, LIST_USAGE)
+
+  refile()
 
   if (unexpectedArguments.length > 0 || (since !== undefined && !DAY_PATTERN.test(since))) {
     exitWith(2, LIST_USAGE)
@@ -718,7 +735,12 @@ const findPageOfFile = documentFile => {
   return document === undefined ? undefined : `/doc/${document.kind}/${document.project}/${document.id}`
 }
 
-const open = async (pageOrFile = '/') => {
+const open = async (pageOrFile = HOME_PAGE) => {
+  // Moving a document here would break the address or the file that was asked for.
+  if (pageOrFile === HOME_PAGE) {
+    refile()
+  }
+
   const isFile = statSync(pageOrFile, { throwIfNoEntry: false })?.isFile() === true
   const page = isFile ? findPageOfFile(pageOrFile) : pageOrFile
 

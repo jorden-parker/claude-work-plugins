@@ -1,7 +1,7 @@
 ---
 name: voice
 description: Learn how the user writes, from their own pull requests, reviews and comments at work and from texts they give, and save it as a voice profile that drafts are written from. Use when the user asks to set up, learn, update or show their tone of voice or writing style, or says that a draft does not sound like them.
-argument-hint: "[texts or files you wrote, or what to change]"
+argument-hint: "[texts or files you wrote, voice notes, or what to change]"
 allowed-tools: Bash(workdesk *) Bash(gh auth status) Bash(gh pr view *)
 ---
 
@@ -11,7 +11,7 @@ Read what the user wrote themselves, work out how they write, and save it with t
 
 What the user gave: $ARGUMENTS
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Voice Profiles/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Voice Profiles/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 ## 1. Find the saved profile
 
@@ -19,12 +19,15 @@ The one time to write the file yourself is when the `workdesk` command cannot ru
 workdesk list voice --all
 ```
 
-There is one profile for all projects, and the first one listed is in use. When the command answers `list takes one of`, none has been saved yet. That is not a failure.
+There is one profile for all projects, filed under `Workdesk` and not under the project of this session. The first one listed is in use. The command moves a profile that an older version filed under a project, and says so: use the path it lists. When it answers `list takes one of`, none has been saved yet. That is not a failure.
+
+**A saved profile is what you know. Never collect it again on your own.** Steps 2 and 3 are only for when none is saved, or when the user asks in words to learn the voice again. Otherwise run no `gh` command, and do not ask for texts.
 
 - **One is saved and the user gives a change,** such as "I never say cheers", or a text to learn from: go to step 6.
+- **One is saved and the user gives voice notes:** merge them, as step 6 says. Voice notes describe how the user writes, and were made somewhere else, such as on another computer. They are often a file.
 - **One is saved and the user asks to learn it again,** or from another source, such as their work: go through steps 2 to 5, and add `--replaces <id>` after `save`. The id is the name of the profile's file without `.md`. Carry over what the user told you about their voice.
-- **One is saved and the user gives nothing:** open it with `workdesk open "<file>"` (if that fails, carry on), tell the user what it says in short, offer to read their newer texts, and stop.
-- **None is saved:** make one, from step 2 on.
+- **One is saved and the user gives nothing:** open it with `workdesk open "<file>"` (if that fails, carry on), tell the user what it says in short, and stop.
+- **None is saved:** make one, from step 2 on. When the user gave voice notes, use them in step 4.
 
 ## 2. Collect what the user wrote
 
@@ -95,6 +98,8 @@ Look for what repeats. A habit needs at least two examples, unless the user told
 - Which words come back, and which would they never use? British or American spelling?
 - How do they use lists, headings, bold, links and code?
 - What changes between a comment, a pull request, a message to a colleague and a longer document?
+
+**When two sources differ,** what the user says about their own voice comes first, then what they wrote at work, then the voice notes. A habit from the notes needs no second example. Name the notes with their date under `## Based on`, such as "Voice notes from another computer, dated 24 December 2026."
 
 Write each habit so that it can be followed: "Opens with the problem, with no greeting", and not "Direct and friendly".
 
@@ -190,7 +195,17 @@ When you came here from `/workdesk:draft`, do not wait for that answer. Go back 
 
 ## 6. Change the saved profile
 
-Edit the file in place and keep the layout. What the user says about their own voice wins over what you saw. Add a rule once, and correct the line it contradicts. A new text can confirm a habit, add one, or show that one is wrong. Then check the file. The check opens its page again:
+Edit the file in place and keep the layout. What the user says about their own voice wins over what you saw. Add a rule once, and correct the line it contradicts. A new text can confirm a habit, add one, or show that one is wrong.
+
+**To merge voice notes,** go through them section by section. When `## Based on` names them with their date already, they are in the profile: say so and change nothing.
+
+- Add a habit, a word or a kind of text that the profile does not have. Say a thing once: where both say the same, keep the profile's line and its example.
+- Where they differ, the profile stays as it is.
+- Leave the profile's `## Examples` alone. Only the user's own sentences belong there, and the examples in notes are often made up.
+- Add a line to `## Based on` that names the notes with their date, so that they are not merged twice.
+- Leave the notes where they are, and never copy them into a repository. When they are merged, tell the user that the file is no longer needed.
+
+Then check the file. The check opens its page again:
 
 ```bash
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/voice.json" "<file>"

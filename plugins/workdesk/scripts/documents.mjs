@@ -1,5 +1,15 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +23,7 @@ export const IMAGE_CONTENT_TYPES = {
   '.webp': 'image/webp',
 }
 const LAYOUT_FILE_NAME = 'layout.json'
+const FINDER_FILE_NAME = '.DS_Store'
 const MAX_TITLE_LENGTH = 100
 const MAX_SLUG_LENGTH = 50
 
@@ -94,6 +105,7 @@ export const readLayout = layoutPath => {
     [layout.tone, layout.command, layout.commandPurpose, layout.titleLabel, layout.attributesLabel, layout.notice].every(
       isTextOrAbsent,
     ) &&
+    (layout.filedUnder === undefined || (isFilledText(layout.filedUnder) && isSafeName(layout.filedUnder))) &&
     Array.isArray(layout.sections) &&
     layout.sections.length > 0 &&
     layout.sections.every(
@@ -107,7 +119,7 @@ export const readLayout = layoutPath => {
 
   if (!isUsable) {
     throw new Error(
-      'a layout names a kind that is a plain folder name, a label, a pluralLabel, a titleGuidance, and sections that each have a name and guidance',
+      'a layout names a kind that is a plain folder name, a label, a pluralLabel, a titleGuidance, and sections that each have a name and guidance. Its filedUnder, when it has one, is a plain folder name',
     )
   }
 
@@ -121,6 +133,9 @@ const readStoredLayout = kindDir => {
     return {}
   }
 }
+
+const storeLayout = (kindDir, layout) =>
+  writeFileSync(join(kindDir, LAYOUT_FILE_NAME), `${JSON.stringify(layout, null, 2)}\n`)
 
 const describeFolderName = folderName => {
   const words = folderName.replace(/[-_.]+/g, ' ')
@@ -584,6 +599,14 @@ const resolveProjectDir = () => {
 
 export const resolveProjectName = () => projectNameOf(basename(resolveProjectDir()))
 
+const describeCheckout = ({ filedUnder }) =>
+  filedUnder === undefined
+    ? {
+        branch: runGit('rev-parse', '--git-dir') === '' ? 'none' : runGit('branch', '--show-current') || 'detached',
+        commit: runGit('rev-parse', '--short', 'HEAD') || 'none',
+      }
+    : { branch: 'none', commit: 'none' }
+
 // A step may read a file of a repository beside this one, or one that an earlier step makes.
 const findMissingFileProblems = (layout, sections) => {
   const readyNames = layout.sections.filter(section => section.isReadyToBuild).map(section => section.name)
@@ -891,7 +914,7 @@ export const listSavedImages = (document, markdown) => {
 export const saveDocument = (layout, markdown, replacedIdOrFile) => {
   const body = numberSteps(layout, normalizeMarkdown(markdown))
   const parsed = parseDocument(body)
-  const project = resolveProjectName()
+  const project = layout.filedUnder ?? resolveProjectName()
   const kindDir = kindDirFor(layout)
   const projectDir = join(kindDir, project)
   const images = collectImages(body, [projectDir, process.cwd()])
@@ -913,12 +936,13 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
   }
 
   const { createdAt, fileTimestamp } = describeMoment(new Date())
+  const { branch, commit } = describeCheckout(layout)
   const frontMatter = [
     '---',
     `title: ${JSON.stringify(parsed.title)}`,
     `project: ${project}`,
-    `branch: ${runGit('rev-parse', '--git-dir') === '' ? 'none' : runGit('branch', '--show-current') || 'detached'}`,
-    `commit: ${runGit('rev-parse', '--short', 'HEAD') || 'none'}`,
+    `branch: ${branch}`,
+    `commit: ${commit}`,
     `created: ${createdAt}`,
     `cwd: ${realpathSync(process.cwd())}`,
     ...(replaced === undefined ? [] : [`replaces: ${replaced.id}`]),
@@ -926,7 +950,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
   ].join('\n')
 
   mkdirSync(projectDir, { recursive: true })
-  writeFileSync(join(kindDir, LAYOUT_FILE_NAME), `${JSON.stringify(layout, null, 2)}\n`)
+  storeLayout(kindDir, layout)
   const path = writeToUnusedPath(
     join(projectDir, `${fileTimestamp}-${slugify(parsed.title, layout.kind)}`),
     id => `${frontMatter}\n\n${images.linkFrom(id)}`,
@@ -1141,6 +1165,79 @@ export const setArchived = (kind, project, id, isArchived) => {
   return readDocument(kind, project, id)
 }
 
+const moveDocument = (kindDir, project, id, filedUnder) => {
+  const oldPath = join(kindDir, project, `${id}.md`)
+  const path = join(kindDir, filedUnder, `${id}.md`)
+
+  if (existsSync(path) || existsSync(imagesDirOf(path))) {
+    return undefined
+  }
+
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    renameSync(oldPath, path)
+    if (existsSync(imagesDirOf(oldPath))) {
+      renameSync(imagesDirOf(oldPath), imagesDirOf(path))
+    }
+
+    const fileText = readFileSync(path, 'utf8')
+    const [frontMatter] = FRONT_MATTER_PATTERN.exec(fileText) ?? ['']
+    const movedFrontMatter = frontMatter
+      .replace(/^project: .*$/m, `project: ${filedUnder}`)
+      .replace(/^(branch|commit): .*$/gm, '$1: none')
+
+    writeFileSync(path, movedFrontMatter + fileText.slice(frontMatter.length))
+  } catch {
+    return existsSync(path) ? path : undefined
+  }
+
+  return path
+}
+
+const removeEmptiedFolder = folderDir => {
+  try {
+    if (readdirSync(folderDir).every(name => name === FINDER_FILE_NAME)) {
+      rmSync(join(folderDir, FINDER_FILE_NAME), { force: true })
+      rmdirSync(folderDir)
+    }
+  } catch {
+    return
+  }
+}
+
+// A document that belongs to no project may have been saved under one, before its layout set filedUnder or by hand.
+export const refileDocuments = layout => {
+  const { kind, filedUnder } = layout
+  const kindDir = kindDirFor(layout)
+
+  if (filedUnder === undefined || !existsSync(kindDir)) {
+    return []
+  }
+  try {
+    if (readStoredLayout(kindDir).filedUnder !== filedUnder) {
+      storeLayout(kindDir, layout)
+    }
+  } catch {
+    return []
+  }
+
+  return listFolderNames(kindDir)
+    .filter(project => project !== filedUnder)
+    .flatMap(project => {
+      const moved = listDocumentIds(join(kindDir, project)).flatMap(id => {
+        const path = moveDocument(kindDir, project, id, filedUnder)
+
+        return path === undefined ? [] : [{ kind, id, oldProject: project, project: filedUnder, path }]
+      })
+
+      if (moved.length > 0) {
+        removeEmptiedFolder(join(kindDir, project))
+      }
+
+      return moved
+    })
+}
+
 const readForChecking = (layout, filePath) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
   const { fields, body: writtenBody } = splitFrontMatter(fileText)
@@ -1247,15 +1344,23 @@ export const isActive = ({ replacedBy, isArchived }) => replacedBy === undefined
 export const listDocuments = ({ kind, project } = {}) => {
   const kinds = allKinds()
   const canListRepositories = listedKind => kinds[listedKind].sections?.some(section => section.isRepositoryList) === true
+  const isForEveryProject = listedKind => kinds[listedKind].filedUnder !== undefined
   const belongsToProject = document =>
     project === undefined ||
     document.project === project ||
+    isForEveryProject(document.kind) ||
     repositoriesNamedIn(document.sections, kinds[document.kind].sections).includes(project)
   const documents = Object.keys(kinds)
     .filter(listedKind => kind === undefined || listedKind === kind)
     .flatMap(listedKind =>
       listFolderNames(kinds[listedKind].rootDir())
-        .filter(listedProject => project === undefined || listedProject === project || canListRepositories(listedKind))
+        .filter(
+          listedProject =>
+            project === undefined ||
+            listedProject === project ||
+            isForEveryProject(listedKind) ||
+            canListRepositories(listedKind),
+        )
         .flatMap(listedProject =>
           listDocumentIds(join(kinds[listedKind].rootDir(), listedProject)).flatMap(
             id => readDocument(listedKind, listedProject, id, kinds) ?? [],

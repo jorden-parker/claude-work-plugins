@@ -113,7 +113,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:epic [epic, or what to add]` | Keep an epic's notes, documents and repositories in one document, or show it          |
 | `/workdesk:context <file, link or text>` | Turn a raw document into clean, correctly spelled markdown, and save it              |
 | `/workdesk:draft <what to write>` | Draft a text in your own tone of voice, and save it with the project it is about. Nothing is sent |
-| `/workdesk:voice [texts, or what to change]` | Learn how you write, or show or correct what was learned                       |
+| `/workdesk:voice [texts, notes, or what to change]` | Learn how you write, or show or correct what was learned                |
 
 - Each command that writes a document saves it and opens its page in the web app.
 - Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.
@@ -360,6 +360,9 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 - **Only work counts.** Claude asks which organization is your work, and leaves personal repositories out. Run it where `gh` is signed in to your work account. When this computer cannot reach your work, Claude says so.
 - Already have a profile? `/workdesk:voice learn it again from my work` makes a new one in its place.
 - Texts that an AI wrote are left out, such as pull requests marked `Generated with`. When little is left, the texts you give count most.
+- **The profile is made once.** After that, `/workdesk:voice` works from the saved profile and never reads GitHub again, unless you ask it to learn your voice again.
+- **It is filed under Workdesk,** in `Voice Profiles/Workdesk`, and not under the project you were in. A profile that an older version saved under a project is moved there, with its change log, the next time Workdesk lists, shows or saves a document or opens its first page.
+- **Notes from another computer can be added:** `/workdesk:voice ~/Downloads/voice-notes.md` merges a file that describes how you write into the saved profile, once. The file and the profile stay on your computer. The plugin holds nothing about how anyone writes.
 - The profile is a document like any other. Read it, and say what is wrong with it: `/workdesk:voice I never say cheers`.
 - **Every draft is checked against a list of signs of AI writing**, in `skills/draft/signs-of-ai-writing.md`. It is based on [Wikipedia's guide](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing). Where you really write that way, your profile wins.
 - **A draft is saved with the project it is about**, also when you ask for it somewhere else. When the work belongs to a saved epic, the epic links to it.
@@ -471,7 +474,8 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 - Documents are never written inside a repository.
 - A document with screenshots has a folder of the same name beside it that holds them. The document names each one by a path relative to its own file, so other markdown viewers show them too.
 - To delete a document, delete its file, its folder of screenshots when it has one, and its file in `.changes`, which holds a copy of its text.
-- Day records, goals, progress reports and voice profiles are filed under the project the command was run from, and are found from every project.
+- Day records, goals and progress reports are filed under the project the command was run from, and are found from every project.
+- A voice profile belongs to no project. It is filed under `Workdesk`, which its layout sets with `filedUnder`, and every project lists it.
 - Versions before 0.4.0 saved into `~/.claude/workdesk/<kind>` and `~/.claude/handoffs`. Move those folders into `~/Documents/Workdesk`, naming them as above, to keep seeing them.
 
 ## Settings
@@ -555,6 +559,7 @@ A layout file:
 | `tone` (optional)                      | The colour of the kind's dot: `amber`, `blue`, `violet` or `red`                                     |
 | `command`, `commandPurpose` (optional) | The slash command that writes this kind, shown where a list is empty                                 |
 | `isTitleCased` (optional)              | The title is a name: `save` and `check` refuse it when it is not in title case. Words in backticks, and words with a capital or a digit in them, are left alone |
+| `filedUnder` (optional)                | The folder every document of this kind is saved in, in place of the project's, for a kind that belongs to no project. Every project lists it, and documents saved under a project are moved there |
 | `titleLabel` (optional)                | What the title is called on its Copy button. The default is `title`                                  |
 | `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
 | `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |

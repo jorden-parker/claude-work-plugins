@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { describeMoment, tasksOf, withoutTaskMarks, withoutTaskNumber, workdeskRootDir } from './documents.mjs'
@@ -25,6 +25,19 @@ const writeLog = (logFile, log) => {
     mkdirSync(dirname(logFile), { recursive: true })
     writeFileSync(unfinishedFile, JSON.stringify(log))
     renameSync(unfinishedFile, logFile)
+  } catch {
+    return
+  }
+}
+
+export const moveChanges = ({ kind, id, oldProject, project }) => {
+  const oldLogFile = logFileOf({ kind, id, project: oldProject })
+  const logFile = logFileOf({ kind, id, project })
+
+  try {
+    mkdirSync(dirname(logFile), { recursive: true })
+    renameSync(oldLogFile, logFile)
+    rmdirSync(dirname(oldLogFile))
   } catch {
     return
   }

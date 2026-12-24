@@ -7,6 +7,7 @@
   "commandPurpose": "learns how you write, from your own pull requests and comments at work",
   "titleGuidance": "<Tone of Voice, in title case>",
   "isTitleCased": true,
+  "filedUnder": "Workdesk",
   "sections": [
     {
       "name": "In short",
