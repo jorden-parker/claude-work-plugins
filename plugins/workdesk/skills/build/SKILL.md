@@ -24,13 +24,14 @@ workdesk show plan <part of the id>
 - Words such as `only step 3` or `the first two steps` say which steps to do. Do those and no others.
 - Anything else is an instruction, or an answer to what the last run asked. Follow it.
 - When nothing is saved, tell the user that `/workdesk:plan` makes a plan, and stop. Never make a plan here, and never add, reword, reorder or remove a step: only `/workdesk:plan` does.
+- When the output has a `Repo mismatch:` line, the plan belongs to a different repository. Stop and tell the user which repository the plan belongs to before editing any files.
 - When the output has a line `Archived:` under its `File:` line, the user put the plan away. Say so, and ask whether to build it before you change anything.
 - When the output has a line `Replaced by:` under its `File:` line, a newer version of this plan exists. Say so, name the newer plan id, and ask whether to build the newer one instead before you change anything.
-- When every step is ticked, say that the plan is finished, and stop.
+- When every step is ticked AND `workdesk show` prints `Verified:`, say that the plan is finished, and stop. When every step is ticked AND `workdesk show` prints `Verification: pending`, do not exit early—go straight to `## 3. Review the whole change` so final verification completes.
 
 When this session loaded a handoff before, its `## User instructions and constraints` and its dead ends hold for this work too.
 
-Then run `git status --short --branch`. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
+Then run `git status --short --branch`. Compare the plan's `branch:` front-matter field against the current branch when relevant and note any mismatch clearly. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
 
 - When uncommitted changes already touch the files of the current unticked step (for example, after an interrupted run), inspect the diff first. If the implementation is already in place, run the step's `Done when:` check when it is safe and non-destructive, and tick the step only once both the implementation and the check are confirmed.
 
@@ -89,15 +90,16 @@ When you cannot take one, write a line there that starts with `No screenshot:` a
 
 ## 3. Review the whole change
 
-When the last step is ticked, and you did more than one step:
+When the last step is ticked:
 
 1. Read the whole difference against the plan's `## Goal` and `## Scope`. Look for what a single step cannot see: two steps that disagree, a case nobody handled, a test that proves nothing. Fix what you find, and take a picture again when the fix changed it.
 2. Run every command under the plan's `## Checks`, and compare each result with the one it expects.
 3. Go down the ticked steps once more. Each one that changed what a person sees has its picture, or its `No screenshot:` line.
 
-Then check the plan's file. The check copies the pictures beside it and opens its page:
+After all `## Checks` pass, mark the plan verified and then check the plan's file. The check copies the pictures beside it and opens its page:
 
 ```bash
+workdesk mark-verified "<the plan's file>"
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
 ```
 

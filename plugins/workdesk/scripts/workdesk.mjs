@@ -30,14 +30,17 @@ import {
   isKind,
   listDocuments,
   listSavedImages,
+  projectDocumentStep,
   readDocument,
   readLayout,
   refileDocuments,
   renderTemplate,
   resolveProjectName,
+  resolveRepoIdentity,
   revisionOf,
   saveDocument,
   setArchived,
+  setFrontMatterField,
   setTaskDone,
   splitByProject,
   tidyDocuments,
@@ -102,10 +105,11 @@ const COMMAND_GUIDE = [
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
   { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics (--all: every project, --since <day>, --history: replaced and archived ones too, --fast: skip refiling and change logs)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
-  { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id]" },
+  { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies)" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
+  { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record the commit at which a saved plan passed all verification checks' },
   { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
@@ -154,6 +158,11 @@ const SPEND_OPTIONS = {
   days: { type: 'string' },
 }
 const SPEND_USAGE = 'spend takes optional --days <number> and an optional document id.\n'
+const SHOW_OPTIONS = {
+  step: { type: 'string' },
+}
+const MARK_VERIFIED_USAGE = 'mark-verified takes <file> and an optional [commit].\n'
+const POSITIVE_INT_PATTERN = /^[1-9]\d*$/
 const MAX_PARK_TEXT_LENGTH = 500
 const SAFE_PROJECT_PATTERN = /^[A-Za-z0-9._ -]{1,100}$/
 const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic.\n'
@@ -543,11 +552,27 @@ const pickNewestUnfinished = documents => {
   return [documents.find(isUnfinished) ?? documents.find(isActive)].filter(document => document !== undefined)
 }
 
-const show = (kind, idPart = '', ...unexpectedArguments) => {
+const show = (...showArguments) => {
+  const showUsage = `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest, and optional --step <N>.\n`
+  const {
+    values: { step: stepOption },
+    positionals: [kind, idPart = '', ...unexpectedArguments],
+  } = readOptions(showArguments, SHOW_OPTIONS, showUsage)
+
   refile()
 
   if (!isKind(kind) || unexpectedArguments.length > 0) {
-    exitWith(2, `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest.\n`)
+    exitWith(2, showUsage)
+  }
+
+  let stepNumber
+  if (stepOption !== undefined) {
+    const trimmedStep = stepOption.trim()
+
+    if (!POSITIVE_INT_PATTERN.test(trimmedStep)) {
+      exitWith(2, '--step takes a positive integer.\n')
+    }
+    stepNumber = Number(trimmedStep)
   }
 
   const project = resolveProjectName()
@@ -578,12 +603,37 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
 
   const [document] = matching
   const { path, replacedBy, isArchived, fields } = document
+  const kinds = allKinds()
+  const fileText = readFileSync(path, 'utf8')
+  let bodyToPrint = fileText
+
+  if (stepNumber !== undefined) {
+    const projected = projectDocumentStep(fileText, kinds[kind], document, stepNumber)
+
+    if (projected.error !== undefined) {
+      exitWith(2, `${projected.error}\n`)
+    }
+    bodyToPrint = projected.text
+  }
+
   const imagePaths = new Set(
     document.sections.flatMap(section => listSavedImages(document, section.body)).map(image => image.path),
   )
+  const currentRepo = fields.repo === undefined ? undefined : resolveRepoIdentity()
+  const repoMismatch =
+    fields.repo !== undefined && fields.repo !== currentRepo
+      ? `Repo mismatch: saved in ${fields.repo}, current checkout is ${currentRepo}\n`
+      : ''
+  const progress = kind === 'plan' ? documentProgress(document, kinds) : undefined
+  const verificationLine =
+    progress !== undefined && progress.done === progress.total && progress.total > 0
+      ? fields.verified_commit
+        ? `Verified: ${fields.verified_commit}\n`
+        : 'Verification: pending\n'
+      : ''
 
   process.stdout.write(
-    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${readFileSync(path, 'utf8')}`,
+    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
   )
 }
 
@@ -726,16 +776,48 @@ const spendCommand = (...spendArguments) => {
   const summary = summarizeSpend({ days, documentId })
   const scope = documentId === undefined ? `last ${summary.days} day${summary.days === 1 ? '' : 's'}` : documentId
   const models = Object.entries(summary.byModel)
-    .map(([model, usd]) => `${model} $${usd.toFixed(4)}`)
+    .map(([model, entry]) => {
+      const usd = typeof entry === 'number' ? entry : entry.usd
+
+      return `${model} $${usd.toFixed(4)}`
+    })
     .join(', ')
+  const unpricedModels = Array.isArray(summary.unpricedModels) ? summary.unpricedModels.join(', ') : ''
+  const unpricedLine =
+    typeof summary.unpricedTokens === 'number' && summary.unpricedTokens > 0
+      ? `Unpriced tokens: ${summary.unpricedTokens}${unpricedModels === '' ? '' : ` (${unpricedModels})`}`
+      : undefined
 
   process.stdout.write(
     [
-      `Spend (${scope}): $${summary.totalUsd.toFixed(4)} across ${summary.sessions} session${summary.sessions === 1 ? '' : 's'}`,
+      `Estimated spend (${scope}): $${summary.totalUsd.toFixed(4)} across ${summary.sessions} session${summary.sessions === 1 ? '' : 's'}`,
       `Cache hit rate: ${(summary.cacheHitRate * 100).toFixed(1)}%`,
       ...(models === '' ? [] : [`By model: ${models}`]),
+      ...(unpricedLine === undefined ? [] : [unpricedLine]),
     ].join('\n') + '\n',
   )
+}
+
+const markVerified = (...markArguments) => {
+  const [filePath, commitArg, ...unexpectedArguments] = markArguments
+
+  if (
+    unexpectedArguments.length > 0 ||
+    filePath === undefined ||
+    statSync(filePath, { throwIfNoEntry: false })?.isFile() !== true
+  ) {
+    exitWith(2, MARK_VERIFIED_USAGE)
+  }
+
+  let commit = commitArg?.trim()
+
+  if (!commit) {
+    const ran = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' })
+    commit = ran.status === 0 && ran.stdout.trim() !== '' ? ran.stdout.trim() : 'verified'
+  }
+
+  setFrontMatterField(filePath, 'verified_commit', commit)
+  process.stdout.write(`Verified: ${commit}\n`)
 }
 
 const send = (request, response, status, contentType, body, extraHeaders = {}) => {
@@ -1414,6 +1496,7 @@ const COMMANDS = {
   save,
   template: printTemplate,
   check,
+  'mark-verified': markVerified,
   list,
   kinds: printKinds,
   show,

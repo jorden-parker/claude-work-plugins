@@ -480,5 +480,7 @@ test('weekly spend pill appears in the desk header when /api/spend returns posit
     </SWRConfig>,
   )
 
-  expect(await screen.findByText('7d spend: $1.42 · 84% cache')).toBeInTheDocument()
+  const spendPill = await screen.findByText('7d est: $1.42 · 84% cache')
+  expect(spendPill).toBeInTheDocument()
+  expect(spendPill).toHaveAttribute('title', expect.stringMatching(/estimate/i))
 })

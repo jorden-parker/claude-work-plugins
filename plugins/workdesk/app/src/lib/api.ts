@@ -39,12 +39,27 @@ export type KindInfo = {
 
 export type NextStepSummary = { number: number; text: string }
 
-export type ModelSpend = { usd: number; turns: number }
+export type ModelSpendEntry = {
+  usd: number
+  turns?: number
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+}
+
+export type ModelSpend = ModelSpendEntry
 
 export type SpendSummary = {
+  days?: number
+  isEstimate?: boolean
   totalUsd: number
   cacheHitRate: number
-  byModel: Record<string, ModelSpend>
+  sessions?: number
+  byModel: Record<string, ModelSpendEntry | number>
+  unpricedTokens?: number
+  unpricedModels?: string[]
+  unattributedUsd?: number
 }
 
 export type WeeklySpend = SpendSummary & {
@@ -118,6 +133,8 @@ export type DocumentData = {
   path: string
   title: string
   revision?: string
+  repo?: string
+  verifiedCommit?: string
   fields: Record<string, string>
   isArchived?: boolean
   changeLog?: ChangeLogEntry[]
@@ -247,5 +264,5 @@ const fetchSpend = async (address: string): Promise<WeeklySpend | undefined> => 
 export const useSpend = (days = 7) =>
   useSWR<WeeklySpend | undefined>(`/api/spend?days=${days}`, fetchSpend, {
     shouldRetryOnError: false,
-    revalidateOnFocus: false,
+    revalidateOnFocus: true,
   })

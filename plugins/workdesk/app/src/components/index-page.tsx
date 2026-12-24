@@ -28,7 +28,7 @@ import {
 import { describeDay, describeSavedAt } from '@/lib/dates'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
 import { projectNameOf } from '@/lib/project-name'
-import { formatWeeklySpend } from '@/lib/spend'
+import { SPEND_ESTIMATE_TOOLTIP, formatWeeklySpend } from '@/lib/spend'
 import { formatShortTimeLeft } from '@/lib/time-left'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
@@ -528,7 +528,10 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   }
 
   const title = describeSelection({ kind, project }, index)
-  const showSpendPill = spend !== undefined && typeof spend.totalUsd === 'number' && spend.totalUsd > 0
+  const showSpendPill =
+    spend !== undefined &&
+    typeof spend.totalUsd === 'number' &&
+    (spend.totalUsd > 0 || (spend.unpricedTokens ?? 0) > 0)
 
   return (
     <div className="grid grid-cols-1 gap-6 sm:gap-8">
@@ -539,7 +542,10 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             <span className="text-muted-foreground">{visible.length}</span>
           </h1>
           {showSpendPill ? (
-            <span className="inline-flex w-fit items-center rounded-full border bg-card/80 px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+            <span
+              title={SPEND_ESTIMATE_TOOLTIP}
+              className="inline-flex w-fit items-center rounded-full border bg-card/80 px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
+            >
               {formatWeeklySpend(spend)}
             </span>
           ) : null}

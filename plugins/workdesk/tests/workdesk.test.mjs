@@ -392,7 +392,7 @@ test('save files a valid plan under the project with front matter from the repos
     `Saved plan: ${planPath}\nPage: http://127.0.0.1:4999/doc/plan/acme-api/${planId}\n`,
   )
   const planFile = readFileSync(planPath, 'utf8')
-  assert.match(planFile, /^---\ntitle: "Move sign-in to the gateway"\nproject: acme-api\nbranch: main\ncommit: [0-9a-f]{7,}\ncreated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}\ncwd: .*\/acme-api\n---\n\n# Move sign-in/)
+  assert.match(planFile, /^---\ntitle: "Move sign-in to the gateway"\nproject: acme-api\nbranch: main\ncommit: [0-9a-f]{7,}\ncreated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}\ncwd: .*\/acme-api\nrepo: local:.*\/acme-api\n---\n\n# Move sign-in/)
   assert.ok(planFile.endsWith(VALID_PLAN.replace('- [ ] Add', '- [ ] 1. Add').replace('- [ ] Remove', '- [ ] 2. Remove')))
 })
 
@@ -2877,6 +2877,7 @@ const COMMAND_NAMES = [
   'template',
   'save',
   'check',
+  'mark-verified',
   'install',
   'update',
   'uninstall',
@@ -3517,8 +3518,9 @@ test('check brings in a screenshot added to a saved file, and changes nothing th
 
 test('show prints the whole path of each screenshot, so a session can open it', () => {
   const path = savedFileOf(save('plan', picturedPlan(`![The login page](${takeScreenshot('login.png')})`)))
+  const shown = runWorkdesk(['show', 'plan']).stdout
 
-  assert.ok(runWorkdesk(['show', 'plan']).stdout.startsWith(`File: ${path}\nImage: ${path.replace(/\.md$/, '')}/login.png\n\n`))
+  assert.match(shown, new RegExp(`^File: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n(?:Repo: .+\\n)?Image: ${path.replace(/\.md$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/login\\.png\\n\\n`))
 })
 
 test('the web app is given the address of each screenshot, and serves only pictures of saved documents', async t => {

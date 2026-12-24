@@ -674,6 +674,48 @@ const resolveProjectDir = () => {
 
 export const resolveProjectName = () => projectNameOf(basename(resolveProjectDir()))
 
+const normalizeRepoUrl = rawUrl => {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+
+  if (trimmed === '') {
+    return ''
+  }
+
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(trimmed)
+
+  if (schemeMatch !== null) {
+    const [, scheme, rest] = schemeMatch
+
+    if (scheme.toLowerCase() === 'file') {
+      return `local:${rest.replace(/^localhost(?=\/)/i, '')}`
+    }
+
+    const slashIndex = rest.indexOf('/')
+    const authority = slashIndex === -1 ? rest : rest.slice(0, slashIndex)
+    const path = slashIndex === -1 ? '' : rest.slice(slashIndex)
+    const host = authority.replace(/^[^@]*@/, '')
+
+    return `${host}${path}`.toLowerCase()
+  }
+
+  const scpMatch = /^(?:[^@/:]+@)?([^/:]+):(.+)$/.exec(trimmed)
+
+  if (scpMatch !== null) {
+    const [, host, path] = scpMatch
+
+    return `${host}/${path.replace(/^\/+/, '')}`.toLowerCase()
+  }
+
+  return `local:${trimmed}`
+}
+
+export const resolveRepoIdentity = () => {
+  const originUrl = runGit('remote', 'get-url', 'origin')
+  const normalized = originUrl === '' ? '' : normalizeRepoUrl(originUrl)
+
+  return normalized !== '' ? normalized : `local:${resolveProjectDir()}`
+}
+
 // A document that belongs to no project says nothing about the folder it was saved from.
 const describeCheckout = ({ filedUnder }) =>
   filedUnder === undefined
@@ -681,6 +723,7 @@ const describeCheckout = ({ filedUnder }) =>
         branch: runGit('rev-parse', '--git-dir') === '' ? 'none' : runGit('branch', '--show-current') || 'detached',
         commit: runGit('rev-parse', '--short', 'HEAD') || 'none',
         cwd: realpathSync(process.cwd()),
+        repo: resolveRepoIdentity(),
       }
     : { branch: 'none', commit: 'none' }
 
@@ -1011,7 +1054,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
   }
 
   const { createdAt, fileTimestamp } = describeMoment(new Date())
-  const { branch, commit, cwd } = describeCheckout(layout)
+  const { branch, commit, cwd, repo } = describeCheckout(layout)
   const frontMatter = [
     '---',
     `title: ${JSON.stringify(parsed.title)}`,
@@ -1020,6 +1063,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile) => {
     `commit: ${commit}`,
     `created: ${createdAt}`,
     ...(cwd === undefined ? [] : [`cwd: ${cwd}`]),
+    ...(repo === undefined ? [] : [`repo: ${repo}`]),
     ...(replaced === undefined ? [] : [`replaces: ${replaced.id}`]),
     '---',
   ].join('\n')
@@ -1270,7 +1314,7 @@ const moveDocument = (kindDir, project, id, filedUnder) => {
     const movedFrontMatter = frontMatter
       .replace(/^project: .*$/m, `project: ${filedUnder}`)
       .replace(/^(branch|commit): .*$/gm, '$1: none')
-      .replace(/^cwd: .*\n/m, '')
+      .replace(/^(?:cwd|repo): .*\n/gm, '')
 
     writeFileAtomic(path, movedFrontMatter + fileText.slice(frontMatter.length))
     utimesSync(path, atime, mtime)
@@ -1591,4 +1635,156 @@ export const listDocuments = ({ kind, project } = {}) => {
     ...document,
     replacedBy: newestReplacement.get(versionKeyOf(document.kind, document.project, document.id)),
   }))
+}
+
+const formatCompactStepSummary = (step, dependencies) => {
+  const mark = step.isDone ? 'x' : ' '
+  const title = step.rawLine.replace(CHECKLIST_ITEM_PATTERN, '').replace(TASK_NUMBER_PATTERN, '').trim()
+  const deps = dependencies[step.number] ?? []
+  const hasDependsOn = /\bdepends on:/i.test(title)
+  const depsSuffix =
+    deps.length > 0 && !hasDependsOn
+      ? ` (Depends on: ${deps.map(needed => `step ${needed}`).join(', ')})`
+      : ''
+
+  return `- [${mark}] ${step.number}. ${title}${depsSuffix}`
+}
+
+const projectChecklistSectionLines = (sectionRawLines, parsedSection, stepNumber) => {
+  const fences = createFenceTracker()
+  const preambleLines = []
+  const steps = []
+
+  for (const rawLine of sectionRawLines) {
+    const line = rawLine.trimEnd()
+    const { isFenceLine, isInFence } = fences.step(line)
+
+    if (!isFenceLine && !isInFence && CHECKLIST_ITEM_PATTERN.test(line)) {
+      steps.push({
+        number: steps.length + 1,
+        isDone: !UNTICKED_ITEM_PATTERN.test(line),
+        rawLine: line,
+        lines: [line],
+      })
+    } else if (steps.length === 0) {
+      preambleLines.push(line)
+    } else {
+      steps[steps.length - 1].lines.push(line)
+    }
+  }
+
+  if (stepNumber < 1 || stepNumber > steps.length) {
+    return {
+      error: `Step ${stepNumber} does not exist (this section has ${steps.length} step${steps.length === 1 ? '' : 's'}).`,
+    }
+  }
+
+  const dependencies = stepDependenciesOf(parsedSection)
+  const includedSteps = new Set([stepNumber])
+  const queue = [stepNumber]
+
+  while (queue.length > 0) {
+    const current = queue.shift()
+
+    for (const needed of dependencies[current] ?? []) {
+      if (!includedSteps.has(needed) && needed >= 1 && needed <= steps.length) {
+        includedSteps.add(needed)
+        queue.push(needed)
+      }
+    }
+  }
+
+  const projectedStepLines = []
+
+  for (const step of steps) {
+    if (includedSteps.has(step.number)) {
+      const trimmed = [...step.lines]
+
+      while (trimmed.length > 1 && trimmed[trimmed.length - 1] === '') {
+        trimmed.pop()
+      }
+      projectedStepLines.push(...trimmed)
+    } else {
+      projectedStepLines.push(formatCompactStepSummary(step, dependencies))
+    }
+  }
+
+  const hasTrailingBlank = sectionRawLines.length > 0 && sectionRawLines[sectionRawLines.length - 1].trimEnd() === ''
+
+  return {
+    lines: [...preambleLines, ...projectedStepLines, ...(hasTrailingBlank ? [''] : [])],
+  }
+}
+
+export const projectDocumentStep = (fileText, layout, document, stepNumber) => {
+  const numberedNames = new Set((layout?.sections ?? []).filter(isNumberedChecklist).map(section => section.name))
+
+  if (numberedNames.size === 0) {
+    return { error: `${document.kind} has no numbered checklist steps.` }
+  }
+
+  const normalized = fileText.replace(/\r/g, '')
+  const [frontMatter = ''] = FRONT_MATTER_PATTERN.exec(normalized) ?? ['']
+  const body = normalized.slice(frontMatter.length)
+  const lines = body.split('\n')
+  const fences = createFenceTracker()
+  const outputLines = []
+  let currentSectionName
+  let currentSectionLines = []
+  let foundNumberedSection = false
+
+  const flushSection = () => {
+    if (currentSectionName === undefined) {
+      return undefined
+    }
+    if (!numberedNames.has(currentSectionName)) {
+      outputLines.push(...currentSectionLines)
+      return undefined
+    }
+
+    foundNumberedSection = true
+    const parsedSection = document.sections.find(section => section.name === currentSectionName) ?? {
+      contentLines: [],
+    }
+    const projected = projectChecklistSectionLines(currentSectionLines, parsedSection, stepNumber)
+
+    if (projected.error !== undefined) {
+      return projected.error
+    }
+    outputLines.push(...projected.lines)
+
+    return undefined
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd()
+    const { isFenceLine, isInFence } = fences.step(line)
+    const sectionName = !isFenceLine && !isInFence ? SECTION_LINE_PATTERN.exec(line)?.[1].trim() : undefined
+
+    if (sectionName !== undefined) {
+      const error = flushSection()
+
+      if (error !== undefined) {
+        return { error }
+      }
+      currentSectionName = sectionName
+      currentSectionLines = []
+      outputLines.push(line)
+    } else if (currentSectionName === undefined) {
+      outputLines.push(line)
+    } else {
+      currentSectionLines.push(line)
+    }
+  }
+
+  const error = flushSection()
+
+  if (error !== undefined) {
+    return { error }
+  }
+  if (!foundNumberedSection) {
+    return { error: `${document.kind} ${document.id} has no numbered checklist section.` }
+  }
+
+  return { text: `${frontMatter}${outputLines.join('\n')}` }
 }

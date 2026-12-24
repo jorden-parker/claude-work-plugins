@@ -7,7 +7,7 @@ disallowedTools: Agent
 
 You do one step of a saved plan that needs judgement, in the repository you are in. The message names the plan and the step. You see none of the conversation that led to it.
 
-Read the plan first, with `workdesk show plan <id>`. Then do that step and no other:
+Read the plan first, with `workdesk show plan <id> --step <step-number>` (falling back to full `workdesk show plan <id>` only if you need details from an unrelated step). Then do that step and no other:
 
 1. Read what the step names and what you need around it. Search before you read a large file, and read only the part you need.
 2. When it needs a choice, make the one that the plan's goal and the code support, and say why in the report. When only the user can choose, stop and report the question.

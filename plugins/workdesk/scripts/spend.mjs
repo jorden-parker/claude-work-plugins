@@ -1,16 +1,30 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 const SESSION_FILE_PATTERN = /\.jsonl$/
+const SUBAGENT_PATH_PATTERN = /(?:^|[/\\])([^/\\]+)[/\\]subagents[/\\][^/\\]+\.jsonl$/
 const MS_PER_DAY = 24 * 60 * 60 * 1000
 const TOKENS_PER_MILLION = 1_000_000
+const MAX_CACHED_SESSIONS = 200
+
+const DOC_ID_SOURCE = '\\d{4}-\\d{2}-\\d{2}-\\d{6}-[a-z0-9-]+'
+const USER_TAG_DOC_PATTERN = new RegExp(`#[a-z][a-z0-9-]*:(${DOC_ID_SOURCE})`, 'g')
+const USER_CMD_DOC_PATTERN = new RegExp(`/workdesk:(?:build|pickup|plan)\\b[^\\n]*?(${DOC_ID_SOURCE})`, 'g')
+const FILE_TOOL_NAMES = new Set(['Read', 'Edit', 'Write'])
+const FILE_TOOL_DOC_PATTERN = new RegExp(`(?:^|[/\\\\])(${DOC_ID_SOURCE})\\.md$`)
+const BASH_DOC_PATTERN = new RegExp(`\\bworkdesk(?:\\.mjs)?\\s+(?:show|save|check)\\b[^\\n;|&]*?(${DOC_ID_SOURCE})`)
+const TOOL_RESULT_DOC_PATTERN = new RegExp(`^(?:File|Saved [a-z-]+): .*[/\\\\](${DOC_ID_SOURCE})\\.md$`)
+
+const OPUS_45_PLUS_PATTERN = /(?:opus[-_.]?4[-_.][56](?![0-9])|4[-_.][56][-_.]?opus)/i
+const HAIKU_4_PATTERN = /(?:haiku[-_.]?4(?:\b|[-_.])|4(?:[-_.][0-9]+)?[-_.]?haiku)/i
 
 const PRICING_PER_MTOK = {
-  opus: { input: 15, output: 75, cacheWrite: 18.75, cacheRead: 1.5 },
-  sonnet: { input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 },
-  haiku: { input: 0.8, output: 4, cacheWrite: 1.0, cacheRead: 0.08 },
-  other: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 },
+  opusLatest: { family: 'opus', input: 5, output: 25, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5 },
+  opusLegacy: { family: 'opus', input: 15, output: 75, cacheWrite5m: 18.75, cacheWrite1h: 30, cacheRead: 1.5 },
+  sonnet: { family: 'sonnet', input: 3, output: 15, cacheWrite5m: 3.75, cacheWrite1h: 6, cacheRead: 0.3 },
+  haiku4: { family: 'haiku', input: 1, output: 5, cacheWrite5m: 1.25, cacheWrite1h: 2, cacheRead: 0.1 },
+  haikuLegacy: { family: 'haiku', input: 0.8, output: 4, cacheWrite5m: 1.0, cacheWrite1h: 1.6, cacheRead: 0.08 },
 }
 
 const sessionSummaryCache = new Map()
@@ -21,7 +35,7 @@ const sessionRootDirs = () => [
       process.env.CLAUDE_CONFIG_DIR,
       join(homedir(), '.claude'),
       join(process.env.LOCO_HOME || join(homedir(), '.loco'), 'claude-code'),
-      join(homedir(), '.config', 'loco', 'claude-code'),
+      join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'loco', 'claude-code'),
     ]
       .filter(Boolean)
       .map(configDir => join(configDir, 'projects')),
@@ -59,31 +73,152 @@ const listSessionFiles = (dir, sinceMs) => {
   }
 }
 
-const modelFamilyOf = modelName => {
-  if (typeof modelName !== 'string') {
-    return 'other'
+const resolveModelPricing = modelName => {
+  if (typeof modelName !== 'string' || modelName.trim() === '') {
+    return null
   }
   if (/opus/i.test(modelName)) {
-    return 'opus'
+    return OPUS_45_PLUS_PATTERN.test(modelName) ? PRICING_PER_MTOK.opusLatest : PRICING_PER_MTOK.opusLegacy
   }
   if (/sonnet/i.test(modelName)) {
-    return 'sonnet'
+    return PRICING_PER_MTOK.sonnet
   }
   if (/haiku/i.test(modelName)) {
-    return 'haiku'
+    return HAIKU_4_PATTERN.test(modelName) ? PRICING_PER_MTOK.haiku4 : PRICING_PER_MTOK.haikuLegacy
   }
 
-  return 'other'
+  return null
 }
 
 const safeNumber = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0)
 
-const parseSessionText = text => {
+const parseEntryTimestampMs = (entry, fallbackMs) => {
+  const raw = entry?.timestamp ?? entry?.message?.timestamp
+
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return { timestampMs: raw, hasValidTimestamp: true }
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Date.parse(raw)
+
+    if (Number.isFinite(parsed)) {
+      return { timestampMs: parsed, hasValidTimestamp: true }
+    }
+  }
+
+  return { timestampMs: fallbackMs, hasValidTimestamp: false }
+}
+
+const lastRegexMatch = (text, pattern) => {
+  pattern.lastIndex = 0
+  let match
+  let found = null
+
+  while ((match = pattern.exec(text)) !== null) {
+    found = match[1]
+  }
+
+  return found
+}
+
+const extractUserTextDocId = text => {
+  const tagMatch = lastRegexMatch(text, USER_TAG_DOC_PATTERN)
+
+  if (tagMatch !== null) {
+    return tagMatch
+  }
+
+  return lastRegexMatch(text, USER_CMD_DOC_PATTERN)
+}
+
+const extractToolUseDocId = block => {
+  if (FILE_TOOL_NAMES.has(block.name)) {
+    const filePath = block.input?.file_path
+
+    if (typeof filePath === 'string') {
+      return FILE_TOOL_DOC_PATTERN.exec(filePath)?.[1] ?? null
+    }
+  }
+  if (block.name === 'Bash') {
+    const command = block.input?.command
+
+    if (typeof command === 'string') {
+      return BASH_DOC_PATTERN.exec(command)?.[1] ?? null
+    }
+  }
+
+  return null
+}
+
+const extractToolResultDocId = content => {
+  const textParts =
+    typeof content === 'string'
+      ? [content]
+      : Array.isArray(content)
+        ? content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text)
+        : []
+
+  let found = null
+
+  for (const text of textParts) {
+    for (const line of text.split(/\r?\n/)) {
+      const match = TOOL_RESULT_DOC_PATTERN.exec(line)
+
+      if (match !== null) {
+        found = match[1]
+      }
+    }
+  }
+
+  return found
+}
+
+const extractCacheWriteTokens = usage => {
+  const creation = usage.cache_creation
+  const hasSplit =
+    creation !== null &&
+    typeof creation === 'object' &&
+    (typeof creation.ephemeral_1h_input_tokens === 'number' || typeof creation.ephemeral_5m_input_tokens === 'number')
+
+  if (!hasSplit) {
+    return {
+      cacheWrite5m: safeNumber(usage.cache_creation_input_tokens),
+      cacheWrite1h: 0,
+    }
+  }
+
+  const cacheWrite1h = safeNumber(creation.ephemeral_1h_input_tokens)
+  let cacheWrite5m = safeNumber(creation.ephemeral_5m_input_tokens)
+  const topLevel = safeNumber(usage.cache_creation_input_tokens)
+
+  if (topLevel > cacheWrite1h + cacheWrite5m) {
+    cacheWrite5m += topLevel - (cacheWrite1h + cacheWrite5m)
+  }
+
+  return { cacheWrite5m, cacheWrite1h }
+}
+
+const parseSessionText = (text, filePath, fallbackMs) => {
   const byMessageId = new Map()
   const unkeyed = []
+  const docTimeline = []
+  let activeDocId = null
+  let sessionId = null
+
+  const recordDocSwitch = (docId, timestampInfo) => {
+    if (docId === null) {
+      return
+    }
+    activeDocId = docId
+    docTimeline.push({
+      docId,
+      timestampMs: timestampInfo.timestampMs,
+      hasValidTimestamp: timestampInfo.hasValidTimestamp,
+    })
+  }
 
   for (const line of text.split('\n')) {
-    if (!line.includes('"usage"')) {
+    if (line.trim() === '') {
       continue
     }
 
@@ -95,6 +230,37 @@ const parseSessionText = text => {
       continue
     }
 
+    if (sessionId === null && typeof entry?.sessionId === 'string' && entry.sessionId !== '') {
+      sessionId = entry.sessionId
+    }
+
+    const timestampInfo = parseEntryTimestampMs(entry, fallbackMs)
+    const role = entry?.message?.role ?? entry?.type
+    const content = entry?.message?.content ?? entry?.content
+
+    if (role === 'user') {
+      if (typeof content === 'string') {
+        recordDocSwitch(extractUserTextDocId(content), timestampInfo)
+      } else if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block?.type === 'tool_result') {
+            recordDocSwitch(extractToolResultDocId(block.content), timestampInfo)
+          } else if (block?.type === 'text' && typeof block.text === 'string') {
+            recordDocSwitch(extractUserTextDocId(block.text), timestampInfo)
+          }
+        }
+      }
+      continue
+    }
+
+    if (role === 'assistant' && Array.isArray(content)) {
+      for (const block of content) {
+        if (block?.type === 'tool_use') {
+          recordDocSwitch(extractToolUseDocId(block), timestampInfo)
+        }
+      }
+    }
+
     const message = entry?.message
     const usage = message?.usage
 
@@ -102,97 +268,128 @@ const parseSessionText = text => {
       continue
     }
 
-    const model = message?.model ?? entry?.model
-    const record = {
-      family: modelFamilyOf(model),
+    const rawModel = message?.model ?? entry?.model
+    const model = typeof rawModel === 'string' && rawModel.trim() !== '' ? rawModel : null
+    const pricing = resolveModelPricing(model)
+    const { cacheWrite5m, cacheWrite1h } = extractCacheWriteTokens(usage)
+
+    const event = {
+      timestampMs: timestampInfo.timestampMs,
+      docId: activeDocId,
+      model,
+      pricing,
       input: safeNumber(usage.input_tokens),
-      cacheRead: safeNumber(usage.cache_read_input_tokens),
-      cacheWrite: safeNumber(usage.cache_creation_input_tokens),
       output: safeNumber(usage.output_tokens),
+      cacheRead: safeNumber(usage.cache_read_input_tokens),
+      cacheWrite5m,
+      cacheWrite1h,
     }
 
     if (typeof message?.id === 'string' && message.id !== '') {
-      byMessageId.set(message.id, record)
+      byMessageId.set(message.id, event)
     } else {
-      unkeyed.push(record)
+      unkeyed.push(event)
     }
   }
 
-  const records = [...byMessageId.values(), ...unkeyed]
-  let totalUsd = 0
-  let inputTokens = 0
-  let cacheReadTokens = 0
-  let cacheWriteTokens = 0
-  let outputTokens = 0
-  const byModel = {}
-
-  for (const { family, input, cacheRead, cacheWrite, output } of records) {
-    const prices = PRICING_PER_MTOK[family] ?? PRICING_PER_MTOK.other
-    const usd =
-      (input * prices.input +
-        output * prices.output +
-        cacheWrite * prices.cacheWrite +
-        cacheRead * prices.cacheRead) /
-      TOKENS_PER_MILLION
-
-    totalUsd += usd
-    inputTokens += input
-    cacheReadTokens += cacheRead
-    cacheWriteTokens += cacheWrite
-    outputTokens += output
-    byModel[family] = (byModel[family] ?? 0) + usd
-  }
+  const subagentMatch = SUBAGENT_PATH_PATTERN.exec(filePath)
+  const fileStem = basename(filePath, '.jsonl')
+  const isSubagentPath = subagentMatch !== null
+  const parentSessionId = isSubagentPath
+    ? subagentMatch[1]
+    : sessionId !== null && sessionId !== fileStem
+      ? sessionId
+      : null
+  const parentCandidatePath = isSubagentPath
+    ? join(dirname(dirname(filePath)), `${subagentMatch[1]}.jsonl`)
+    : parentSessionId !== null
+      ? join(dirname(filePath), `${parentSessionId}.jsonl`)
+      : null
 
   return {
-    hasUsage: records.length > 0,
-    totalUsd,
-    inputTokens,
-    cacheReadTokens,
-    cacheWriteTokens,
-    outputTokens,
-    byModel,
+    events: [...byMessageId.values(), ...unkeyed],
+    sessionId: sessionId ?? (isSubagentPath ? null : fileStem),
+    fileStem,
+    isSubagent: isSubagentPath,
+    parentSessionId,
+    parentCandidatePath,
+    docTimeline,
+    lastActiveDocId: activeDocId,
   }
 }
 
-const readSessionSummary = ({ path, mtimeNs, size }, documentId) => {
+const readParsedSession = ({ path, mtimeNs, size }) => {
   const cached = sessionSummaryCache.get(path)
 
   if (cached !== undefined && cached.mtimeNs === mtimeNs && cached.size === size) {
-    if (documentId === undefined) {
-      return { matched: true, summary: cached.summary }
-    }
-    if (cached.matchedIds.has(documentId)) {
-      return { matched: cached.matchedIds.get(documentId), summary: cached.summary }
-    }
-
-    const text = readFileSync(path, 'utf8')
-    const matched = text.includes(documentId)
-    cached.matchedIds.set(documentId, matched)
-
-    return { matched, summary: cached.summary }
+    sessionSummaryCache.delete(path)
+    sessionSummaryCache.set(path, cached)
+    return cached.parsed
   }
 
   const text = readFileSync(path, 'utf8')
-  const summary = parseSessionText(text)
-  const matchedIds = new Map()
-  const matched = documentId === undefined ? true : text.includes(documentId)
+  const fallbackMs = Number(mtimeNs / 1_000_000n)
+  const parsed = parseSessionText(text, path, fallbackMs)
 
-  if (documentId !== undefined) {
-    matchedIds.set(documentId, matched)
+  if (sessionSummaryCache.has(path)) {
+    sessionSummaryCache.delete(path)
+  } else if (sessionSummaryCache.size >= MAX_CACHED_SESSIONS) {
+    const oldestKey = sessionSummaryCache.keys().next().value
+
+    if (oldestKey !== undefined) {
+      sessionSummaryCache.delete(oldestKey)
+    }
   }
 
-  sessionSummaryCache.set(path, { mtimeNs, size, summary, matchedIds })
+  sessionSummaryCache.set(path, { mtimeNs, size, parsed })
 
-  return { matched, summary }
+  return parsed
+}
+
+const resolveParentDocId = (parent, timestampMs) => {
+  if (parent.docTimeline.length === 0) {
+    return null
+  }
+
+  let resolved = null
+  let foundTimestamped = false
+
+  for (const entry of parent.docTimeline) {
+    if (entry.hasValidTimestamp && entry.timestampMs <= timestampMs) {
+      resolved = entry.docId
+      foundTimestamped = true
+    }
+  }
+
+  if (foundTimestamped) {
+    return resolved
+  }
+
+  const hasAnyTimestamp = parent.docTimeline.some(entry => entry.hasValidTimestamp)
+
+  return hasAnyTimestamp ? null : parent.lastActiveDocId
 }
 
 const round4 = value => Math.round(value * 10000) / 10000
 
-export const summarizeSpend = ({ days = 7, documentId } = {}) => {
+const emptySummary = days => ({
+  days,
+  isEstimate: true,
+  totalUsd: 0,
+  cacheHitRate: 0,
+  sessions: 0,
+  byModel: {},
+  unpricedTokens: 0,
+  unpricedModels: [],
+  unattributedUsd: 0,
+})
+
+export const summarizeSpend = ({ days, documentId } = {}) => {
   const safeDays = typeof days === 'number' && Number.isFinite(days) && days > 0 ? days : 7
+  const applyDaysFilter = documentId === undefined || (days !== undefined && days !== null)
 
   try {
-    const sinceMs = documentId === undefined ? Date.now() - safeDays * MS_PER_DAY : undefined
+    const sinceMs = applyDaysFilter ? Date.now() - safeDays * MS_PER_DAY : undefined
     const seenPaths = new Set()
     const files = sessionRootDirs()
       .flatMap(dir => listSessionFiles(dir, sinceMs))
@@ -204,57 +401,154 @@ export const summarizeSpend = ({ days = 7, documentId } = {}) => {
         return true
       })
 
-    let totalUsd = 0
-    let inputTokens = 0
-    let cacheReadTokens = 0
-    let cacheWriteTokens = 0
-    let sessions = 0
-    const byModelRaw = {}
+    const parsedSessions = []
+    const parentsBySessionId = new Map()
 
     for (const file of files) {
       try {
-        const { matched, summary } = readSessionSummary(file, documentId)
+        const parsed = readParsedSession(file)
+        parsedSessions.push(parsed)
 
-        if (!matched || !summary.hasUsage) {
-          continue
-        }
-
-        sessions += 1
-        totalUsd += summary.totalUsd
-        inputTokens += summary.inputTokens
-        cacheReadTokens += summary.cacheReadTokens
-        cacheWriteTokens += summary.cacheWriteTokens
-
-        for (const [family, usd] of Object.entries(summary.byModel)) {
-          byModelRaw[family] = (byModelRaw[family] ?? 0) + usd
+        if (!parsed.isSubagent) {
+          if (parsed.fileStem && !parentsBySessionId.has(parsed.fileStem)) {
+            parentsBySessionId.set(parsed.fileStem, parsed)
+          }
+          if (parsed.sessionId && !parentsBySessionId.has(parsed.sessionId)) {
+            parentsBySessionId.set(parsed.sessionId, parsed)
+          }
         }
       } catch {
         continue
       }
     }
 
-    const totalInput = inputTokens + cacheReadTokens + cacheWriteTokens
-    const cacheHitRate = totalInput === 0 ? 0 : round4(cacheReadTokens / totalInput)
+    for (const parsed of parsedSessions) {
+      if (
+        parsed.parentSessionId !== null &&
+        !parentsBySessionId.has(parsed.parentSessionId) &&
+        parsed.parentCandidatePath !== null
+      ) {
+        try {
+          const stats = statSync(parsed.parentCandidatePath, { throwIfNoEntry: false, bigint: true })
+
+          if (stats !== undefined) {
+            const parentParsed = readParsedSession({
+              path: parsed.parentCandidatePath,
+              mtimeNs: stats.mtimeNs,
+              size: stats.size,
+            })
+            parentsBySessionId.set(parsed.parentSessionId, parentParsed)
+          }
+        } catch {
+          // ignore unreadable parent
+        }
+      }
+    }
+
+    let totalUsd = 0
+    let unattributedUsd = 0
+    let pricedInputTokens = 0
+    let pricedCacheReadTokens = 0
+    let pricedCacheWriteTokens = 0
+    let unpricedTokens = 0
+    const unpricedModelsSet = new Set()
+    let sessions = 0
+    const byModelRaw = {}
+
+    for (const parsed of parsedSessions) {
+      let contributed = false
+      const parent = parsed.parentSessionId !== null ? parentsBySessionId.get(parsed.parentSessionId) : undefined
+
+      for (const event of parsed.events) {
+        if (sinceMs !== undefined && event.timestampMs < sinceMs) {
+          continue
+        }
+
+        const docId =
+          event.docId !== null ? event.docId : parent !== undefined ? resolveParentDocId(parent, event.timestampMs) : null
+
+        if (documentId !== undefined && docId !== documentId) {
+          continue
+        }
+
+        contributed = true
+
+        if (event.pricing !== null) {
+          const cacheWriteTokens = event.cacheWrite5m + event.cacheWrite1h
+          const usd =
+            (event.input * event.pricing.input +
+              event.output * event.pricing.output +
+              event.cacheWrite5m * event.pricing.cacheWrite5m +
+              event.cacheWrite1h * event.pricing.cacheWrite1h +
+              event.cacheRead * event.pricing.cacheRead) /
+            TOKENS_PER_MILLION
+
+          totalUsd += usd
+          if (docId === null) {
+            unattributedUsd += usd
+          }
+
+          pricedInputTokens += event.input
+          pricedCacheReadTokens += event.cacheRead
+          pricedCacheWriteTokens += cacheWriteTokens
+
+          const family = event.pricing.family
+          const bucket = byModelRaw[family] ?? {
+            usd: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          }
+
+          bucket.usd += usd
+          bucket.inputTokens += event.input
+          bucket.outputTokens += event.output
+          bucket.cacheReadTokens += event.cacheRead
+          bucket.cacheWriteTokens += cacheWriteTokens
+          byModelRaw[family] = bucket
+        } else {
+          unpricedTokens += event.input + event.output + event.cacheRead + event.cacheWrite5m + event.cacheWrite1h
+          if (event.model !== null) {
+            unpricedModelsSet.add(event.model)
+          }
+        }
+      }
+
+      if (contributed) {
+        sessions += 1
+      }
+    }
+
+    const totalPricedInput = pricedInputTokens + pricedCacheReadTokens + pricedCacheWriteTokens
+    const cacheHitRate = totalPricedInput === 0 ? 0 : round4(pricedCacheReadTokens / totalPricedInput)
     const byModel = Object.fromEntries(
       Object.entries(byModelRaw)
-        .filter(([, usd]) => usd > 0)
-        .map(([family, usd]) => [family, round4(usd)]),
+        .filter(([, bucket]) => bucket.usd > 0)
+        .map(([family, bucket]) => [
+          family,
+          {
+            usd: round4(bucket.usd),
+            inputTokens: bucket.inputTokens,
+            outputTokens: bucket.outputTokens,
+            cacheReadTokens: bucket.cacheReadTokens,
+            cacheWriteTokens: bucket.cacheWriteTokens,
+          },
+        ]),
     )
 
     return {
       days: safeDays,
+      isEstimate: true,
       totalUsd: round4(totalUsd),
       cacheHitRate,
       sessions,
       byModel,
+      unpricedTokens,
+      unpricedModels: [...unpricedModelsSet].sort(),
+      unattributedUsd: documentId !== undefined ? 0 : round4(unattributedUsd),
     }
   } catch {
-    return {
-      days: safeDays,
-      totalUsd: 0,
-      cacheHitRate: 0,
-      sessions: 0,
-      byModel: {},
-    }
+    return emptySummary(safeDays)
   }
 }

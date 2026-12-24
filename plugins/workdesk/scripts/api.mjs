@@ -476,6 +476,8 @@ export const describeDocument = document => {
     path,
     title,
     fields,
+    ...(fields.repo === undefined ? {} : { repo: fields.repo }),
+    ...(fields.verified_commit === undefined ? {} : { verifiedCommit: fields.verified_commit }),
     isArchived,
     revision: revisionOf(path),
     changeLog: recordChanges(document),

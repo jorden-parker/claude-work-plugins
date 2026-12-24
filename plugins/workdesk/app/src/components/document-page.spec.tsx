@@ -605,7 +605,52 @@ test('header includes 1-click Copy #ref and resume command buttons, and details 
   await userEvent.click(screen.getByRole('button', { name: 'Copy resume command /workdesk:build 2026-12-16-090000-move-sign-in' }))
   expect(writeText).toHaveBeenCalledWith('/workdesk:build 2026-12-16-090000-move-sign-in')
 
-  expect(screen.getByText('$0.42 (81% cache) · opus $0.28, sonnet $0.14')).toBeInTheDocument()
+  expect(screen.getByText('est. $0.42 (81% cache) · opus $0.28, sonnet $0.14')).toBeInTheDocument()
+})
+
+test('details card renders server-shaped spend contract with model breakdown, unpriced models, and estimate tooltip', () => {
+  const doc: DocumentData = {
+    ...plan('- [ ] 1. Add middleware', 0),
+    repo: 'acme/api',
+    verifiedCommit: 'abc1234',
+    spend: {
+      days: 30,
+      isEstimate: true,
+      totalUsd: 0.42,
+      cacheHitRate: 0.81,
+      sessions: 3,
+      byModel: {
+        sonnet: { usd: 0.14, inputTokens: 1000, outputTokens: 200 },
+        opus: { usd: 0.28, inputTokens: 500, outputTokens: 300, cacheReadTokens: 4000, cacheWriteTokens: 100 },
+      },
+      unpricedTokens: 5000,
+      unpricedModels: ['qwen3-coder'],
+    },
+  }
+
+  const { unmount } = render(<DocumentPage initialDocument={doc} />)
+
+  const spendText = screen.getByText('est. $0.42 (81% cache) · opus $0.28, sonnet $0.14 · + 5k unpriced (qwen3-coder)')
+  expect(spendText).toBeInTheDocument()
+  expect(spendText).toHaveAttribute('title', expect.stringMatching(/estimate/i))
+
+  unmount()
+
+  const unpricedOnlyDoc: DocumentData = {
+    ...plan('- [ ] 1. Add middleware', 0),
+    spend: {
+      isEstimate: true,
+      totalUsd: 0,
+      cacheHitRate: 0,
+      sessions: 1,
+      byModel: {},
+      unpricedTokens: 5000,
+      unpricedModels: ['qwen3-coder'],
+    },
+  }
+
+  render(<DocumentPage initialDocument={unpricedOnlyDoc} />)
+  expect(screen.getByText('est. $0.00 (0% cache) · + 5k unpriced (qwen3-coder)')).toBeInTheDocument()
 })
 
 test('rapid sequential checkbox ticks with revision serialize and send the fresh revision from each previous save', async () => {

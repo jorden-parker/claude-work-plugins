@@ -903,48 +903,289 @@ test('spend tracker deduplicates streamed chunks, computes costs, serves /api/sp
   )
 
   // Direct summarizeSpend across all recent sessions
+  // Sonnet (msg-1): 0.1*3 + 0.9*0.30 + 0.02*15 = 0.87
+  // Opus 4.5 (msg-2): 0.05*5 + 0.05*6.25 + 0.01*25 = 0.8125
+  // Haiku 4.5 (msg-h1): 0.5*1 + 0.5*0.10 + 0.1*5 = 1.05
+  // Local (msg-local): unpriced, 200_000 tokens
   const allSpend = summarizeSpend({ days: 7 })
   assert.equal(allSpend.days, 7)
+  assert.equal(allSpend.isEstimate, true)
   assert.equal(allSpend.sessions, 2)
-  assert.equal(allSpend.totalUsd, 4.1475) // 0.87 + 2.4375 + 0.84
-  assert.deepEqual(allSpend.byModel, { sonnet: 0.87, opus: 2.4375, haiku: 0.84 })
-  // totalInput = (100k+900k) + (50k+50k) + (500k+500k) + 100k = 2,200,000; cacheRead = 1,400,000 -> 0.6364
-  assert.equal(allSpend.cacheHitRate, 0.6364)
+  assert.equal(allSpend.totalUsd, 2.7325) // 0.87 + 0.8125 + 1.05
+  assert.equal(allSpend.unattributedUsd, 1.05)
+  assert.equal(allSpend.unpricedTokens, 200_000)
+  assert.deepEqual(allSpend.unpricedModels, ['local-llama'])
+  assert.deepEqual(allSpend.byModel, {
+    sonnet: { usd: 0.87, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 900_000, cacheWriteTokens: 0 },
+    opus: { usd: 0.8125, inputTokens: 50_000, outputTokens: 10_000, cacheReadTokens: 0, cacheWriteTokens: 50_000 },
+    haiku: { usd: 1.05, inputTokens: 500_000, outputTokens: 100_000, cacheReadTokens: 500_000, cacheWriteTokens: 0 },
+  })
+  // Priced totalInput = (100k+900k) + (50k+50k) + (500k+500k) = 2,100,000; cacheRead = 1,400,000 -> 0.6667
+  assert.equal(allSpend.cacheHitRate, 0.6667)
 
   // Document-attributed spend
   const docSpend = summarizeSpend({ documentId: trackedDocId })
+  assert.equal(docSpend.isEstimate, true)
   assert.equal(docSpend.sessions, 1)
-  assert.equal(docSpend.totalUsd, 3.3075) // 0.87 + 2.4375
-  assert.deepEqual(docSpend.byModel, { sonnet: 0.87, opus: 2.4375 })
+  assert.equal(docSpend.totalUsd, 1.6825) // 0.87 + 0.8125
+  assert.equal(docSpend.unattributedUsd, 0)
+  assert.equal(docSpend.unpricedTokens, 0)
+  assert.deepEqual(docSpend.unpricedModels, [])
+  assert.deepEqual(docSpend.byModel, {
+    sonnet: { usd: 0.87, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 900_000, cacheWriteTokens: 0 },
+    opus: { usd: 0.8125, inputTokens: 50_000, outputTokens: 10_000, cacheReadTokens: 0, cacheWriteTokens: 50_000 },
+  })
 
   // CLI workdesk spend
   const cliSpend = runWorkdesk(['spend', '--days', '7'])
   assert.equal(cliSpend.status, 0, cliSpend.stderr)
-  assert.match(cliSpend.stdout, /\$4\.1475 across 2 sessions/)
-  assert.match(cliSpend.stdout, /Cache hit rate: 63\.6%/)
+  assert.match(cliSpend.stdout, /\$2\.7325 across 2 sessions/)
+  assert.match(cliSpend.stdout, /Cache hit rate: 66\.7%/)
 
   const cliDocSpend = runWorkdesk(['spend', trackedDocId])
   assert.equal(cliDocSpend.status, 0, cliDocSpend.stderr)
-  assert.match(cliDocSpend.stdout, /\$3\.3075 across 1 session/)
+  assert.match(cliDocSpend.stdout, /\$1\.6825 across 1 session/)
 
   // HTTP /api/spend and /api/doc spend attribution
   const baseUrl = await startServer(t)
   const spendResp = await fetch(`${baseUrl}/api/spend?days=7`)
   assert.equal(spendResp.status, 200)
   const spendJson = await spendResp.json()
-  assert.equal(spendJson.totalUsd, 4.1475)
+  assert.equal(spendJson.totalUsd, 2.7325)
   assert.equal(spendJson.sessions, 2)
 
   const trackedResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${trackedDocId}`)
   assert.equal(trackedResp.status, 200)
   const trackedJson = await trackedResp.json()
-  assert.equal(trackedJson.spend?.totalUsd, 3.3075)
+  assert.equal(trackedJson.spend?.totalUsd, 1.6825)
   assert.equal(trackedJson.spend?.sessions, 1)
 
   const untrackedResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${untrackedDocId}`)
   assert.equal(untrackedResp.status, 200)
   const untrackedJson = await untrackedResp.json()
   assert.equal(Object.hasOwn(untrackedJson, 'spend'), false, 'omits spend when no sessions reference document')
+})
+
+test('spend engine filters by event timestamp, isolates active document turns, prices 4.5/1h models, and attributes subagents', () => {
+  const idA = '2026-12-24-101000-plan-a'
+  const idB = '2026-12-24-102000-handoff-b'
+  const idC = '2026-12-24-103000-plan-c'
+  const idOld = '2026-12-12-090000-old-plan'
+
+  const nowMs = Date.now()
+  const twelveDaysAgoIso = new Date(nowMs - 12 * 24 * 60 * 60 * 1000).toISOString()
+  const twoHoursAgoIso = new Date(nowMs - 2 * 60 * 60 * 1000).toISOString()
+  const oneHourAgoIso = new Date(nowMs - 1 * 60 * 60 * 1000).toISOString()
+  const thirtyMinAgoIso = new Date(nowMs - 30 * 60 * 1000).toISOString()
+
+  const sessionsDir = join(sandbox.claudeConfigDir, 'projects', 'acme-api')
+  mkdirSync(sessionsDir, { recursive: true })
+
+  // Single .jsonl touched today mixing a 12-day-old event, `workdesk list` mentioning Plan C,
+  // Plan A (#plan:<idA>), Handoff B (tool_result File: .../<idB>.md), and unpriced qwen3-coder.
+  const mixedSessionId = 'mixed-session'
+  const mixedPath = join(sessionsDir, `${mixedSessionId}.jsonl`)
+  writeFileSync(
+    mixedPath,
+    [
+      // 12 days ago: legacy claude-opus-4-20250514 (1M input @ $15/MTok = $15.00)
+      JSON.stringify({
+        type: 'user',
+        timestamp: twelveDaysAgoIso,
+        message: { role: 'user', content: `Legacy work on #plan:${idOld}` },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: twelveDaysAgoIso,
+        message: {
+          id: 'msg-old',
+          role: 'assistant',
+          model: 'claude-opus-4-20250514',
+          usage: { input_tokens: 1_000_000, output_tokens: 0 },
+        },
+      }),
+      // Today: `workdesk list` tool_result mentioning Plan C — MUST NOT switch activeDocId
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: twoHoursAgoIso,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'tu-list', name: 'Bash', input: { command: 'workdesk list --fast' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        timestamp: twoHoursAgoIso,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu-list',
+              content: `plan  ${sandbox.storeDir}/Plans/acme-api/${idC}.md  Plan C\n`,
+            },
+          ],
+        },
+      }),
+      // Today: Plan A loaded via #plan:<idA>, costing $0.30 (100k sonnet input @ $3/MTok)
+      JSON.stringify({
+        type: 'user',
+        timestamp: oneHourAgoIso,
+        message: { role: 'user', content: `Execute #plan:${idA}` },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: oneHourAgoIso,
+        message: {
+          id: 'msg-plan-a',
+          role: 'assistant',
+          model: 'claude-sonnet-4-5',
+          usage: { input_tokens: 100_000, output_tokens: 0 },
+        },
+      }),
+      // Today: Handoff B loaded via `workdesk show` tool_result `File: .../<idB>.md`, costing $0.60
+      JSON.stringify({
+        type: 'user',
+        timestamp: thirtyMinAgoIso,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu-show',
+              content: `File: ${sandbox.handoffsDir}/acme-api/${idB}.md\n\n# Handoff B\n`,
+            },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: thirtyMinAgoIso,
+        message: {
+          id: 'msg-handoff-b',
+          role: 'assistant',
+          model: 'claude-sonnet-4-5',
+          usage: { input_tokens: 200_000, output_tokens: 0 },
+        },
+      }),
+      // Today: unpriced local model qwen3-coder with 5000 tokens
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: thirtyMinAgoIso,
+        message: {
+          id: 'msg-qwen',
+          role: 'assistant',
+          model: 'qwen3-coder',
+          usage: { input_tokens: 3_000, output_tokens: 2_000 },
+        },
+      }),
+    ].join('\n') + '\n',
+  )
+
+  const weekSummary = summarizeSpend({ days: 7 })
+  assert.equal(weekSummary.isEstimate, true)
+  assert.equal(weekSummary.totalUsd, 0.9)
+  assert.equal(weekSummary.unpricedTokens, 5000)
+  assert.deepEqual(weekSummary.unpricedModels, ['qwen3-coder'])
+  assert.equal(weekSummary.sessions, 1)
+  assert.equal(weekSummary.cacheHitRate, 0)
+  assert.deepEqual(weekSummary.byModel, {
+    sonnet: { usd: 0.9, inputTokens: 300_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  })
+
+  // Document-level attribution without `days` includes lifetime spend (including 12-day-old doc)
+  const spendA = summarizeSpend({ documentId: idA })
+  assert.equal(spendA.totalUsd, 0.3)
+  assert.equal(spendA.sessions, 1)
+
+  const spendB = summarizeSpend({ documentId: idB })
+  assert.equal(spendB.totalUsd, 0.6)
+  assert.equal(spendB.sessions, 1)
+
+  const spendC = summarizeSpend({ documentId: idC })
+  assert.equal(spendC.totalUsd, 0)
+  assert.equal(spendC.sessions, 0)
+
+  const spendOld = summarizeSpend({ documentId: idOld })
+  assert.equal(spendOld.totalUsd, 15)
+  assert.equal(spendOld.sessions, 1)
+
+  // Verify Opus 4.5 ($5/$25 + 1h cache write $10) and Haiku 4.5 ($1/$5) pricing + subagent inheritance + XDG_CONFIG_HOME
+  const xdgConfigDir = join(sandbox.dir, 'xdg-config')
+  const xdgProjectsDir = join(xdgConfigDir, 'loco', 'claude-code', 'projects', 'acme-api')
+  mkdirSync(xdgProjectsDir, { recursive: true })
+  const savedXdg = process.env.XDG_CONFIG_HOME
+  process.env.XDG_CONFIG_HOME = xdgConfigDir
+
+  try {
+    const pricingSessionId = 'pricing-parent'
+    const pricingPath = join(xdgProjectsDir, `${pricingSessionId}.jsonl`)
+    const subagentsDir = join(xdgProjectsDir, pricingSessionId, 'subagents')
+    mkdirSync(subagentsDir, { recursive: true })
+
+    writeFileSync(
+      pricingPath,
+      [
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: oneHourAgoIso,
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'tu-read', name: 'Read', input: { file_path: `${sandbox.storeDir}/Plans/acme-api/${idA}.md` } },
+            ],
+          },
+        }),
+        // Opus 4.5: 1M input ($5) + 1M output ($25) + 1M 1h cache write ($10) = $40
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: oneHourAgoIso,
+          message: {
+            id: 'msg-opus-45',
+            role: 'assistant',
+            model: 'claude-opus-4-5-20251101',
+            usage: {
+              input_tokens: 1_000_000,
+              output_tokens: 1_000_000,
+              cache_creation_input_tokens: 1_000_000,
+              cache_creation: { ephemeral_1h_input_tokens: 1_000_000, ephemeral_5m_input_tokens: 0 },
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // Subagent under pricing-parent/subagents/ has no doc ID of its own -> inherits idA from parent
+    // Haiku 4.5: 1M input ($1) + 1M output ($5) = $6
+    writeFileSync(
+      join(subagentsDir, 'agent-1.jsonl'),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: thirtyMinAgoIso,
+        sessionId: pricingSessionId,
+        message: {
+          id: 'msg-haiku-45',
+          role: 'assistant',
+          model: 'claude-haiku-4-5-20251001',
+          usage: { input_tokens: 1_000_000, output_tokens: 1_000_000 },
+        },
+      }) + '\n',
+    )
+
+    const spendAWithSubagent = summarizeSpend({ documentId: idA })
+    // 0.30 (mixed) + 40.00 (opus 4.5) + 6.00 (haiku 4.5 subagent) = 46.30
+    assert.equal(spendAWithSubagent.totalUsd, 46.3)
+    assert.equal(spendAWithSubagent.sessions, 3)
+    assert.equal(spendAWithSubagent.byModel.opus.usd, 40)
+    assert.equal(spendAWithSubagent.byModel.haiku.usd, 6)
+    assert.equal(spendAWithSubagent.byModel.sonnet.usd, 0.3)
+  } finally {
+    if (savedXdg === undefined) {
+      delete process.env.XDG_CONFIG_HOME
+    } else {
+      process.env.XDG_CONFIG_HOME = savedXdg
+    }
+  }
 })
 
 test('checklist tick PUT enforces optimistic concurrency via revision and leaves file untouched on 409', async t => {

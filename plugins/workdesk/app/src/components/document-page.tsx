@@ -46,7 +46,7 @@ import { describeSavedAt } from '@/lib/dates'
 import { Markdown, linkClass } from '@/lib/markdown'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
 import { pairShortSections } from '@/lib/sheet-layout'
-import { formatDocumentSpend } from '@/lib/spend'
+import { SPEND_ESTIMATE_TOOLTIP, formatDocumentSpend } from '@/lib/spend'
 import { extractStepBlock, nextCodeFenceState, readTaskLines, stepAnchor, type CodeFence, type Subtask } from '@/lib/task-lines'
 import { describeTimeLeft, estimateMinutesOf } from '@/lib/time-left'
 import { NAV_FORWARD } from '@/lib/transitions'
@@ -950,10 +950,15 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                   </div>
                   <p className="font-mono text-xs break-all text-muted-foreground">{shortenHomeDir(document.path)}</p>
                 </div>
-                {spend !== undefined && spend.totalUsd > 0 ? (
+                {spend !== undefined && (spend.totalUsd > 0 || (spend.unpricedTokens ?? 0) > 0) ? (
                   <div className="grid gap-1 border-t pt-3">
                     <span className="text-xs font-medium text-muted-foreground">Spend</span>
-                    <p className="font-mono text-xs text-muted-foreground tabular-nums">{formatDocumentSpend(spend)}</p>
+                    <p
+                      title={SPEND_ESTIMATE_TOOLTIP}
+                      className="font-mono text-xs text-muted-foreground tabular-nums"
+                    >
+                      {formatDocumentSpend(spend)}
+                    </p>
                   </div>
                 ) : null}
                 {earlierVersions.length === 0 ? null : (
