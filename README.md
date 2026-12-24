@@ -51,7 +51,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:setup`     | Asks a few questions, then sets up the terminal command, your tone of voice, your goals and your epics |
 | `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It names the saved plan of the work, and replaces the handoff it carried on from, which is kept as an earlier version |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
-| `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions) |
+| `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions). Takes people's names out of every saved document |
 | `/workdesk:log`       | A work log: what was done and what is left                                |
 | `/workdesk:plan`      | A plan for a piece of work, in small steps that rest on checked facts     |
 | `/workdesk:build`     | Carries out a saved plan on Sonnet, with Opus for the hard steps, and puts screenshots of the result in the plan |

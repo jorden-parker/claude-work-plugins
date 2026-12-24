@@ -23,11 +23,15 @@ There is one profile for all projects, filed under `Workdesk` and not under the 
 
 **A saved profile is what you know. Never collect it again on your own.** Steps 2 and 3 are only for when none is saved, or when the user asks in words to learn the voice again. Otherwise run no `gh` command, and do not ask for texts.
 
+**The plugin brings voice notes about the user,** in `${CLAUDE_PLUGIN_ROOT}/skills/voice/voice-notes.md`. They were made from texts on another computer, and the user has read them. Read them every time this command runs. When the saved profile does not name them with their date under `## Based on`, merge them as step 6 says, whatever else the user asked for.
+
+**A saved profile names nobody.** When it holds the name of a person, also the user's own, put a neutral word in its place, as step 6 says. Apart from these two things and what the user asks for, leave the profile as it is.
+
 - **One is saved and the user gives a change,** such as "I never say cheers", or a text to learn from: go to step 6.
-- **One is saved and the user gives voice notes:** merge them, as step 6 says. Voice notes describe how the user writes, and were made somewhere else, such as on another computer. They are often a file.
+- **One is saved and the user gives other voice notes,** often a file: merge those too. Voice notes describe how the user writes, and were made somewhere else.
 - **One is saved and the user asks to learn it again,** or from another source, such as their work: go through steps 2 to 5, and add `--replaces <id>` after `save`. The id is the name of the profile's file without `.md`. Carry over what the user told you about their voice.
-- **One is saved and the user gives nothing:** open it with `workdesk open "<file>"` (if that fails, carry on), tell the user what it says in short, and stop.
-- **None is saved:** make one, from step 2 on. When the user gave voice notes, use them in step 4.
+- **One is saved and the user gives nothing:** once the notes are in and the names are out, open it with `workdesk open "<file>"` (if that fails, carry on), tell the user what it says in short, and stop.
+- **None is saved:** make one, from step 2 on, and use the voice notes in step 4.
 
 ## 2. Collect what the user wrote
 
@@ -152,7 +156,8 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
-- Write people, products and companies as they write themselves, such as GitHub, iOS or npm.
+- Write products and companies as they write themselves, such as GitHub, iOS or npm.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.
@@ -203,7 +208,9 @@ Edit the file in place and keep the layout. What the user says about their own v
 - Where they differ, the profile stays as it is.
 - Leave the profile's `## Examples` alone. Only the user's own sentences belong there, and the examples in notes are often made up.
 - Add a line to `## Based on` that names the notes with their date, so that they are not merged twice.
-- Leave the notes where they are, and never copy them into a repository. When they are merged, tell the user that the file is no longer needed.
+- Leave the notes where they are, and never copy a file of the user's into a repository. When such a file is merged, tell the user that it is no longer needed.
+
+**To take out a name,** change only the words that name the person: "Thanks Sam" becomes "Thanks", and "as Sam said" becomes "as the reviewer said". An example keeps the rest of its words. Leave out email addresses and user names too. Do not write the name in your answer. `/workdesk:tidy names` does the same for every saved document and for earlier versions.
 
 Then check the file. The check opens its page again:
 

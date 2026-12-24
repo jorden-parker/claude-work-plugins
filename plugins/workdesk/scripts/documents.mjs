@@ -512,7 +512,7 @@ const findSectionProblems = (section, sectionLayout) => {
   ]
 }
 
-const toTitleCase = title => {
+export const toTitleCase = title => {
   const words = title.split(/((?:`[^`]*`|\S)+)/)
   const isWord = position => position % 2 === 1
   const lastPosition = words.length - 2
@@ -971,7 +971,7 @@ const unquoteFrontMatterValue = value => {
   }
 }
 
-const splitFrontMatter = fileText => {
+export const splitFrontMatter = fileText => {
   const [frontMatter, fieldLines = ''] = FRONT_MATTER_PATTERN.exec(fileText) ?? ['']
 
   return {

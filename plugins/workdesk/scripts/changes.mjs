@@ -43,6 +43,21 @@ export const moveChanges = ({ kind, id, oldProject, project }) => {
   }
 }
 
+// A name that is taken out of a document must not live on in what the log says about it.
+export const rewriteChanges = (document, rewrite) => {
+  const logFile = logFileOf(document)
+  const log = readLog(logFile)
+
+  if (log === undefined) {
+    return
+  }
+
+  writeLog(logFile, {
+    seen: { ...log.seen, title: rewrite(log.seen.title) },
+    entries: log.entries.map(entry => ({ ...entry, changes: entry.changes.map(rewrite) })),
+  })
+}
+
 const marksByTask = body => {
   const marks = new Map()
 

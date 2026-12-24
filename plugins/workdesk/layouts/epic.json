@@ -21,7 +21,7 @@
     },
     {
       "name": "Background",
-      "guidance": "<Bullets: each fact, constraint, decision, person or term that any session working on the epic needs, with where it was read.>"
+      "guidance": "<Bullets: each fact, constraint, decision, role or term that any session working on the epic needs, with where it was read.>"
     },
     {
       "name": "Repositories",

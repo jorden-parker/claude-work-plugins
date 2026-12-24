@@ -16,7 +16,8 @@
     },
     {
       "name": "Text",
-      "guidance": "<The text itself, ready to copy, and nothing else. Its headings start at ###.>"
+      "guidance": "<The text itself, ready to copy, and nothing else. Its headings start at ###.>",
+      "holdsNames": true
     },
     {
       "name": "Check before you send it",

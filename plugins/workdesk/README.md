@@ -100,7 +100,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work. It replaces the handoff the session carried on from |
 | `/workdesk:pickup`             | Load this project's newest unfinished handoff, check it against the repository, and continue              |
 | `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest unfinished one, or the one whose id contains `[id]`             |
-| `/workdesk:tidy [kind] [id \| all]` | Bring older documents up to date mechanically, link saved plans on handoffs that name none, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept |
+| `/workdesk:tidy [kind] [id \| all \| names]` | Bring older documents up to date mechanically, link saved plans on handoffs that name none, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept. Take people's names out of every saved document |
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
 | `/workdesk:plan simplify [id]` | Make a saved plan again in simple steps, with every fact proven anew. The earlier version is kept |
@@ -276,6 +276,15 @@ The steps of a plan, the next steps of a handoff and the to-do list of a work lo
 
 Handoffs and plans state what you asked for and decided as plain rules, and never quote you. To take the quotes out of the ones already saved, run `/workdesk:tidy all` in each project. It saves a new version of each document it changes, and the earlier version keeps the quotes.
 
+### No names of people
+
+Documents say what someone does, such as the designer or a reviewer, and never who they are. Email addresses and user names are left out too.
+
+- **To take names out of what is already saved,** run `/workdesk:tidy names`. It covers every kind of document in every project, with archived documents, earlier versions and the change logs. `/workdesk:tidy` and `/workdesk:tidy all` do it as their last step.
+- Claude shows you each name and what it will write instead, and changes nothing before you agree. It cannot be undone.
+- **Two places keep names,** because they are sent with them: the text of a draft, and the requester, owners and followers of a ticket.
+- A name in a path, a branch, a command or a link stays, because it would stop working. So does one in a file's own name. Claude tells you which.
+
 ### Names, spelling and grammar
 
 You can type fast or dictate. Claude corrects the spelling, grammar and capital letters of what it saves, and keeps every exact value.
@@ -364,7 +373,9 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 - Texts that an AI wrote are left out, such as pull requests marked `Generated with`. When little is left, the texts you give count most.
 - **The profile is made once.** After that, `/workdesk:voice` works from the saved profile and never reads GitHub again, unless you ask it to learn your voice again.
 - **It is filed under Workdesk,** in `Voice Profiles/Workdesk`, and not under the project you were in. A profile that an older version saved under a project is moved there, with its change log, the next time Workdesk lists, shows or saves a document or opens its first page.
-- **Notes from another computer can be added:** `/workdesk:voice ~/Downloads/voice-notes.md` merges a file that describes how you write into the saved profile, once. The file and the profile stay on your computer. The plugin holds nothing about how anyone writes.
+- **The plugin brings notes about how its owner writes,** in `skills/voice/voice-notes.md`. `/workdesk:voice` merges them into the saved profile once. They hold habits and made-up examples, and name nobody. If you are someone else, put your own notes there or empty the file.
+- **Your own notes can be added** in the same way: `/workdesk:voice ~/Downloads/my-notes.md`. That file and the profile stay on your computer.
+- **The profile names nobody.** `/workdesk:voice` takes out any name of a person it finds in it, and otherwise leaves it as it is.
 - The profile is a document like any other. Read it, and say what is wrong with it: `/workdesk:voice I never say cheers`.
 - **Every draft is checked against a list of signs of AI writing**, in `skills/draft/signs-of-ai-writing.md`. It is based on [Wikipedia's guide](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing). Where you really write that way, your profile wins.
 - **A draft is saved with the project it is about**, also when you ask for it somewhere else. When the work belongs to a saved epic, the epic links to it.
@@ -384,6 +395,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout  |
+| `workdesk names`     | List the words in your documents that may be the name of a person     |
 | `workdesk update`    | Update the plugin through Claude Code, install the command again, and restart the web app if it is running |
 | `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
 | `workdesk help`      | Print every command                                                   |
@@ -525,6 +537,7 @@ workdesk template <layout>
 workdesk save [--replaces <id>] [--in <folder>] [--no-open] <layout> < document.md
 workdesk check [--no-open] <layout> <file>
 workdesk tidy
+workdesk names [<name> [<words to write instead>]]
 workdesk install
 workdesk update
 workdesk uninstall
@@ -542,6 +555,7 @@ workdesk help
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version. A Claude Code session that is already open keeps the old version until you restart it. `update` does not touch the copy that loco keeps: when `loco` is on your PATH it prints the installer's line, which updates both.
 - `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), numbers the steps of a numbered checklist, normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
+- `names` lists each word that may be the name of a person, in every document of every project, also in archived documents and earlier versions. `names "Sam Lee"` prints the lines that hold a name. `names "Sam Lee" "the designer"` writes the second in place of the first, in the documents and their change logs, and prints each line it changed. It leaves code, paths, links and sections whose layout sets `holdsNames`. A name that is also an ordinary word, such as Mark, is replaced only where the capital letter shows that it is a name. It prints what it left.
 - From a checkout, the same commands are `plugins/workdesk/bin/workdesk <command>`.
 
 ## Adding a kind of document
@@ -566,7 +580,7 @@ A layout file:
 | `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
 | `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |
 
-A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list, or with `isChecklist` a checklist whose items are numbered `- [ ] 1. `, which `save` and `check` do), `isReadyToBuild` (beside `isChecklist`: each unticked item makes or changes something, has a `Done when:`, and names under `Read:` only files that are there), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks), `isRepositoryList` (each item starts with the name of a repository's main folder in backticks, and the document is listed in each of those projects too) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
+A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list, or with `isChecklist` a checklist whose items are numbered `- [ ] 1. `, which `save` and `check` do), `isReadyToBuild` (beside `isChecklist`: each unticked item makes or changes something, has a `Done when:`, and names under `Read:` only files that are there), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks), `isRepositoryList` (each item starts with the name of a repository's main folder in backticks, and the document is listed in each of those projects too), `holdsNames` (its text needs the names of people, so `workdesk names` leaves it alone) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
 
 `save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw documents whose layout came from another plugin.
 

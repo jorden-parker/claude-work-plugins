@@ -53,7 +53,7 @@ Every epic follows this layout. The command rejects anything else.
 
 ## Background
 
-<Bullets: each fact, constraint, decision, person or term that any session working on the epic needs, with where it was read.>
+<Bullets: each fact, constraint, decision, role or term that any session working on the epic needs, with where it was read.>
 
 ## Repositories
 
@@ -86,7 +86,7 @@ Rules the command checks:
 
 **Goal.** What the epic is for, who it is for, and what done looks like.
 
-**Background.** What holds for the whole epic: facts, limits, decisions with their reason, people and what they answer for, and terms with what they mean. Use `###` headings when there are more than about eight bullets.
+**Background.** What holds for the whole epic: facts, limits, decisions with their reason, which role or team answers for what, and terms with what they mean. Use `###` headings when there are more than about eight bullets.
 
 **Repositories.** Every repository the epic touches, the most important first:
 
@@ -112,7 +112,7 @@ Rules the command checks:
 
 **Notes.** One bullet for each note, newest first, such as `- **2026-12-16:** Billing caps requests at 50 a second.` `date +%F` prints today's day. What the user calls a note always goes here, also when it holds for the whole epic. What you read in a document goes under Background instead.
 
-**Open questions.** What needs an answer, and who can give it. Name the person, or write "for you" when it is the user. Leave the question out of every other section.
+**Open questions.** What needs an answer, and who can give it. Name the role or the team, or write "for you" when it is the user. Leave the question out of every other section.
 
 How to write it:
 
@@ -127,7 +127,8 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
-- Write people, products and companies as they write themselves, such as GitHub, iOS or npm.
+- Write products and companies as they write themselves, such as GitHub, iOS or npm.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

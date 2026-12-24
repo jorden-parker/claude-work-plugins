@@ -858,7 +858,7 @@ test('every skill that writes a document holds the same rule on names, spelling 
   }
 })
 
-const VALID_DRAFT = `# Reply to Sam about the billing limit
+const VALID_DRAFT = `# Reply to the billing team about the limit
 
 ## For
 
@@ -1041,15 +1041,133 @@ test('a layout cannot file documents outside the folder of its kind', () => {
   assert.match(saved.stderr, /filedUnder/)
 })
 
-test('a saved voice profile is not collected again, and takes in voice notes that never come with the plugin', () => {
+test('a saved voice profile is not collected again, and takes in the notes that come with the plugin once', () => {
   const skill = readFileSync(SKILL_FILES.voice, 'utf8')
+  const notes = readFileSync(join(PLUGIN_DIR, 'skills', 'voice', 'voice-notes.md'), 'utf8')
+  const { author } = JSON.parse(readFileSync(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'), 'utf8'))
 
   assert.ok(skill.includes('Never collect it again on your own'))
   assert.ok(skill.includes('run no `gh` command, and do not ask for texts'))
-  assert.ok(skill.includes('**One is saved and the user gives voice notes:** merge them'))
+  assert.ok(skill.includes('${CLAUDE_PLUGIN_ROOT}/skills/voice/voice-notes.md'))
   assert.ok(skill.includes('so that they are not merged twice'))
-  assert.ok(skill.includes('never copy them into a repository'))
-  assert.deepEqual(readdirSync(join(PLUGIN_DIR, 'skills', 'voice')), ['SKILL.md'], 'the repository is public')
+  assert.ok(skill.includes('**A saved profile names nobody.**'))
+  assert.match(notes, /^Dated \d{1,2} \p{L}+ \d{4}\./mu, 'the date tells whether they are merged')
+  assert.ok(!notes.includes('@'), 'no address')
+  for (const name of author.name.split(' ')) {
+    assert.ok(!notes.includes(name), 'the repository is public')
+  }
+})
+
+const NAMED_EPIC = VALID_EPIC.replace(/## Background\n\n[\s\S]*?(?=\n## Repositories)/, `## Background
+
+- Sam Lee owns the design. Ask Sam for the files, and never mail sam.lee@acme.test.
+- **Mark:** runs the load test. Mark each run in \`notes/Mark.md\`, then tell Mark.
+- Sam's page is [the board](https://acme.test/Sam), next to GitHub and /Users/Sam/board.
+
+\`\`\`
+Sam Lee
+\`\`\`
+`)
+
+test('names lists the words that may be the name of a person, and not the ordinary ones', () => {
+  save('epic', NAMED_EPIC.replace('Ask Sam', 'We mark and ask. Ask Sam'))
+  const listed = runWorkdesk(['names'], { cwd: sandbox.dir })
+  const found = listed.stdout.split('\n').map(line => line.split('  ')[0])
+
+  assert.equal(listed.status, 0, listed.stderr)
+  for (const name of ['Sam Lee', 'Sam', 'Mark', 'sam.lee@acme.test', 'GitHub']) {
+    assert.ok(found.includes(name), `${name} in ${listed.stdout}`)
+  }
+  for (const word of ['Ask', 'Ask Sam', "Sam's"]) {
+    assert.ok(!found.includes(word), word)
+  }
+  assert.match(listed.stdout, /^Sam {2}\(2\) {2}/m, 'code, links and paths are not counted')
+})
+
+test('names writes other words for a person, and leaves code, links and ordinary words', () => {
+  const file = savedFileOf(save('epic', NAMED_EPIC.replace('Ask Sam', 'We mark and ask. Ask Sam')))
+  const places = runWorkdesk(['names', 'Sam Lee'])
+
+  assert.match(places.stdout, /\.md:\d+: - Sam Lee owns the design\./)
+  const [, lineNumber] = /\.md:(\d+): - Sam Lee/.exec(places.stdout)
+  assert.ok(readFileSync(file, 'utf8').split('\n')[lineNumber - 1].startsWith('- Sam Lee'))
+
+  assert.equal(runWorkdesk(['names', 'Sam Lee', 'the designer']).status, 0)
+  assert.equal(runWorkdesk(['names', 'sam.lee@acme.test', 'the designer']).status, 0)
+  const replaced = runWorkdesk(['names', 'Sam', 'the designer'])
+  const marked = runWorkdesk(['names', 'Mark', 'the tester'])
+  const text = readFileSync(file, 'utf8')
+
+  assert.ok(text.includes('- The designer owns the design. We mark and ask. Ask the designer for the files, and never mail the designer.\n'), text)
+  assert.ok(text.includes("- The designer's page is [the board](https://acme.test/Sam), next to GitHub and /Users/Sam/board.\n"), text)
+  assert.ok(text.includes('```\nSam Lee\n```'), text)
+  assert.ok(text.includes('- **Mark:** runs the load test. Mark each run in `notes/Mark.md`, then tell the tester.\n'), text)
+  assert.match(replaced.stdout, /Left as written[^\n]*\n[^\n]*the board/)
+  assert.match(marked.stdout, /Left as written[^\n]*\n[^\n]*\*\*Mark:\*\*/)
+  assert.equal(runWorkdesk(['check', '--no-open', LAYOUT_FILES.epic, file]).status, 0)
+})
+
+test('names reaches the title, earlier versions, archived documents, every project and the change log', () => {
+  const billingDir = join(sandbox.dir, 'billing')
+  createRepository(billingDir)
+  const named = VALID_EPIC.replace('# Faster Checkout', '# Handover From Zoë').replace('## Background\n\n', '## Background\n\n- Zoë owns the design.\n')
+  const earlier = savedFileOf(save('epic', named))
+  const newest = savedFileOf(
+    runWorkdesk(['save', '--no-open', '--replaces', earlier, LAYOUT_FILES.epic], { input: named }),
+  )
+  const plan = savedFileOf(save('plan', VALID_PLAN.replace('- [ ] ', '- [ ] Ask Zoë first. '), { cwd: billingDir }))
+  runWorkdesk(['list', '--all', '--history'])
+  writeFileSync(plan, readFileSync(plan, 'utf8').replace('- [ ] ', '- [x] ').replace(/^created: /m, 'archived: 2026-12-24 10:00\ncreated: '))
+  runWorkdesk(['list', '--all', '--history'])
+  const logs = () =>
+    readdirSync(join(sandbox.storeDir, '.changes'), { recursive: true })
+      .filter(name => name.endsWith('.json'))
+      .map(name => readFileSync(join(sandbox.storeDir, '.changes', name), 'utf8'))
+      .join('\n')
+
+  assert.ok(logs().includes('Zoë'))
+  const replaced = runWorkdesk(['names', 'Zoë', 'the designer'])
+
+  assert.equal(replaced.status, 0, replaced.stderr)
+  for (const file of [earlier, newest, plan]) {
+    assert.ok(!readFileSync(file, 'utf8').includes('Zoë'), file)
+  }
+  assert.match(readFileSync(newest, 'utf8'), /^title: "?Handover From the Designer"?$/m)
+  assert.match(readFileSync(newest, 'utf8'), /^# Handover From the Designer$/m)
+  assert.ok(!logs().includes('Zoë'))
+  assert.equal(runWorkdesk(['check', '--no-open', LAYOUT_FILES.epic, newest]).status, 0)
+  assert.equal(runWorkdesk(['names', 'Zoë']).stdout, 'No saved document names Zoë.\n')
+})
+
+test('names leaves the text of a draft and the people of a ticket, which are sent with their names', () => {
+  const draft = savedFileOf(save('draft', VALID_DRAFT.replace("We're hitting", "Hi Priya, we're hitting").replace('to Sam, who', 'to Priya, who')))
+  const ticket = savedFileOf(save('ticket', VALID_TICKET.replace(/## Requester\n\n.*\n/, '## Requester\n\nPriya\n')))
+
+  assert.equal(runWorkdesk(['names', 'Priya', 'the billing lead']).status, 0)
+  assert.ok(readFileSync(draft, 'utf8').includes("Hi Priya, we're hitting"))
+  assert.ok(readFileSync(draft, 'utf8').includes('A message to the billing lead, who runs billing.'))
+  assert.ok(readFileSync(ticket, 'utf8').includes('## Requester\n\nPriya\n'))
+})
+
+test('names refuses an empty name and more than it takes', () => {
+  for (const wrong of [[''], ['Sam', ' '], ['Sam', 'the', 'designer']]) {
+    const refused = runWorkdesk(['names', ...wrong])
+
+    assert.equal(refused.status, 2)
+    assert.match(refused.stderr, /^names takes nothing, a name/)
+  }
+  assert.equal(runWorkdesk(['names']).stdout, 'No saved document holds a word that may be a name.\n')
+})
+
+test('no skill asks for the name of a person, and tidy asks the user before it takes names out', () => {
+  const tidySkill = readFileSync(join(PLUGIN_DIR, 'skills', 'tidy', 'SKILL.md'), 'utf8')
+
+  for (const kind of KINDS) {
+    assert.ok(readFileSync(SKILL_FILES[kind], 'utf8').includes('**Leave out the name of every person,**'), kind)
+  }
+  assert.ok(tidySkill.includes('workdesk names "Sam Lee" "the designer"'))
+  assert.ok(tidySkill.includes('Wait for the answer, and change nothing before it'))
+  assert.ok(tidySkill.includes('cannot be undone'))
 })
 
 test('the setup skill asks, waits, and leaves the saving to the commands that do it', () => {
@@ -2331,6 +2449,7 @@ const COMMAND_NAMES = [
   'stop',
   'list',
   'kinds',
+  'names',
   'show',
   'tidy',
   'template',

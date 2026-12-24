@@ -78,12 +78,12 @@ Every draft follows this layout. The command rejects anything else.
 
 Rules the command checks:
 
-- The first line is `# ` and the title, at most 100 characters, such as `# Reply to Sam about the billing limit`.
+- The first line is `# ` and the title, at most 100 characters, such as `# Reply to the billing team about the limit`.
 - The four sections appear once each, with these exact names, in this order. No other `#` or `##` headings: a heading in the text starts at `###`.
 - No section is empty. A section with nothing to record holds only the line `None.`
 - No placeholder in angle brackets is left over.
 
-`## Text` holds only what will be sent. Notes to the user go under `## Check before you send it`. `## Based on` names a document saved in Workdesk as `#<kind>:<id>`, with its whole id, in plain text and not in backticks, so that it is a link.
+`## Text` holds only what will be sent. It may name people, such as in its greeting, because it is sent as it stands. No other section does, and neither does the title. Notes to the user go under `## Check before you send it`. `## Based on` names a document saved in Workdesk as `#<kind>:<id>`, with its whole id, in plain text and not in backticks, so that it is a link.
 
 ### Names, spelling and grammar
 
@@ -91,7 +91,8 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
-- Write people, products and companies as they write themselves, such as GitHub, iOS or npm.
+- Write products and companies as they write themselves, such as GitHub, iOS or npm.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.
@@ -114,7 +115,7 @@ Pipe the draft to the `workdesk` command on standard input, with a quoted heredo
 
 ```bash
 workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/draft.json" <<'WORKDESK'
-# Reply to Sam about the billing limit
+# Reply to the billing team about the limit
 
 ## For
 

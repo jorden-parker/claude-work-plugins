@@ -42,6 +42,7 @@ import {
 } from './documents.mjs'
 import { describeDocument, describeIndex, pageAddressOf } from './api.mjs'
 import { moveChanges, recordChanges } from './changes.mjs'
+import { findName, findPossibleNames, replaceName } from './people.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -94,6 +95,7 @@ const COMMAND_GUIDE = [
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images added to it, and open its page (--no-open: only check)' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind' },
+  { name: 'names', takes: '[name] [words]', purpose: 'list the words in every saved document that may be the name of a person, print where one is, or write other words in its place' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
   { name: 'uninstall', takes: '', purpose: 'remove the workdesk command and its completions, and keep every document' },
@@ -118,6 +120,8 @@ const LIST_OPTIONS = {
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
   'list takes a kind, --all for every project, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
+const NAMES_USAGE = 'names takes nothing, a name to look for, or a name and the words to write in its place. Put quotes around each.\n'
+const MAX_SAMPLE_LENGTH = 90
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const DATED_ID_PATTERN = /^\d{4}-\d{2}-\d{2}-/
 const SHELLS = ['fish', 'zsh', 'bash']
@@ -347,6 +351,55 @@ const tidy = () => {
   if (changed.length === 0) {
     process.stdout.write('Every document already follows its layout.\n')
   }
+}
+
+const listPlaces = places => places.map(({ path, lineNumber, line }) => `${path}:${lineNumber}: ${line.trim()}\n`).join('')
+
+const sampleOf = (line, name) => {
+  const text = line.trim()
+  const start = Math.max(0, text.indexOf(name) - MAX_SAMPLE_LENGTH / 2)
+
+  return text.slice(start, start + MAX_SAMPLE_LENGTH)
+}
+
+const names = (...namesArguments) => {
+  const [name, words, ...unexpectedArguments] = namesArguments.map(argument => argument.trim())
+
+  if (unexpectedArguments.length > 0 || name === '' || words === '') {
+    exitWith(2, NAMES_USAGE)
+  }
+  refile()
+
+  const layouts = readPluginLayouts()
+
+  if (name === undefined) {
+    listDocuments().forEach(recordChanges)
+
+    const possibleNames = findPossibleNames(layouts)
+
+    process.stdout.write(
+      possibleNames.length === 0
+        ? 'No saved document holds a word that may be a name.\n'
+        : possibleNames.map(({ name: found, count, line }) => `${found}  (${count})  ${sampleOf(line, found)}\n`).join(''),
+    )
+    return
+  }
+  if (words === undefined) {
+    process.stdout.write(listPlaces(findName(layouts, name)) || `No saved document names ${name}.\n`)
+    return
+  }
+
+  const { changed, left, namedInFileName } = replaceName(layouts, name, words)
+
+  process.stdout.write(
+    [
+      changed.length === 0 ? `Nothing was changed.\n` : `Changed:\n${listPlaces(changed)}`,
+      left.length === 0 ? '' : `Left as written, in code, in a link or where it may be an ordinary word:\n${listPlaces(left)}`,
+      namedInFileName.length === 0
+        ? ''
+        : `Still in the name of a file, which links to it use:\n${namedInFileName.map(path => `${path}\n`).join('')}`,
+    ].join(''),
+  )
 }
 
 const printKinds = () => {
@@ -932,6 +985,7 @@ const COMMANDS = {
   kinds: printKinds,
   show,
   tidy,
+  names,
   serve,
   open,
   stop,

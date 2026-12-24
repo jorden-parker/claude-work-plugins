@@ -1,13 +1,13 @@
 ---
 name: tidy
-description: Bring this project's saved documents up to date by running mechanical formatting fixes (`workdesk tidy`), linking saved plans on handoffs that name none, and tidying already-created handoffs and plans into the current scannable structure, with numbered steps and no quotes of the user, while keeping earlier versions with `--replaces`. Use when the user asks to tidy Workdesk documents, clean up old handoffs or plans, remove quotes from them, or link a saved plan to a handoff.
-argument-hint: "[kind] [id | all]"
+description: Bring this project's saved documents up to date by running mechanical formatting fixes (`workdesk tidy`), linking saved plans on handoffs that name none, and tidying already-created handoffs and plans into the current scannable structure, with numbered steps and no quotes of the user, while keeping earlier versions with `--replaces`. Also takes people's names out of every saved document of every kind. Use when the user asks to tidy Workdesk documents, clean up old handoffs or plans, remove quotes or people's names from them, or link a saved plan to a handoff.
+argument-hint: "[kind] [id | all | names]"
 allowed-tools: Bash(workdesk *)
 ---
 
 # Tidy the saved documents
 
-Bring saved documents up to date without losing history or work. The `workdesk` command first runs a mechanical formatting pass across non-handoff documents. You then tidy selected plans and handoffs into the current scannable structure, and link a saved plan to a handoff that names none. Save each updated document with `--replaces` so its original is kept intact as an earlier version.
+Bring saved documents up to date without losing history or work. The `workdesk` command first runs a mechanical formatting pass across non-handoff documents. You then tidy selected plans and handoffs into the current scannable structure, and link a saved plan to a handoff that names none. Save each updated document with `--replaces` so its original is kept intact as an earlier version. Last, take the names of people out of every saved document.
 
 The user's arguments: $ARGUMENTS
 
@@ -45,6 +45,7 @@ Choose which documents to look at from `$ARGUMENTS`:
 - **`plan` or `handoff`** (with optional `<id>`): the newest active document of that kind, or the one matching `<id>`.
 - **An `<id>` alone** (not `plan`, `handoff` or `all`): the handoff matching `<id>`, plus any `#plan:<id>` it links.
 - **`all`**: every active (non-replaced) handoff and plan in the project.
+- **`names`**: none. Go to step 5.
 
 Read each selected document:
 
@@ -117,15 +118,40 @@ workdesk save --no-open --replaces <handoff-id> "${CLAUDE_PLUGIN_ROOT}/layouts/h
 WORKDESK
 ```
 
-Never edit a saved handoff in place when tidying — always save with `--replaces <handoff-id>` so history is preserved.
+Never edit a saved handoff in place when tidying — always save with `--replaces <handoff-id>` so history is preserved. The one exception is a person's name, in step 5.
 
 When one or more documents were saved, open the newest tidied document's page once at the end (`workdesk open "<file>"`), or omit `--no-open` on the final `workdesk save`.
 
-## 5. Report
+## 5. Take people's names out
+
+No saved document keeps the name of a person. Do this step when the user gave no arguments, `all` or `names`. Leave it out when they named a kind or one document.
+
+```bash
+workdesk names
+```
+
+It prints each word that may be a name, how often it is there, and one line that holds it. It reads every kind in every project, with the archived documents and the earlier versions. It leaves out the text of a draft and the requester, owners and followers of a ticket, because those are sent with the names in them.
+
+1. **Pick out the people:** names, nicknames, email addresses and user names. Most of the list is something else. The name of a product, a company, a place, a project or a repository stays. `workdesk names "<name>"` prints every line with a name, for when one line does not show who or what it is.
+2. **Decide what to write instead:** what the person does, as the documents show it, such as "the designer" or "the payments team". Write "you" for the user. When nothing shows what someone does, write "a colleague" or "a customer". Give two people different words when one document names both.
+3. **Show the user the list and ask once:** a table with the columns Name and Written instead. Say that it changes the earlier versions too and cannot be undone. Wait for the answer, and change nothing before it. When there are no people in the list, say so and go on to the report.
+4. **Replace each one,** a full name before its parts, so "Sam Lee" before "Sam":
+
+   ```bash
+   workdesk names "Sam Lee" "the designer"
+   ```
+
+   It prints each line it changed, and each one it left because the name is in code, in a link or may be an ordinary word, such as Will or Mark.
+5. **Read those lines.** Correct in the file what no longer reads well, such as "you is". Take the name out of a line it left when it means the person there. Leave a path, a command, a branch and an address that must keep working as they are.
+6. **Check each file you edited by hand,** with `workdesk check --no-open "${CLAUDE_PLUGIN_ROOT}/layouts/<kind>.json" "<file>"`. Then run `workdesk names` once more, to see that no person is left.
+
+## 6. Report
 
 Tell the user, with one concise line for each document you looked at:
 
 - its title
 - what changed (the new file and the earlier version kept as history, or the linked plan), or why it was left as is
+
+For the names, say how many people were taken out and what still holds a name, such as the name of a file. Do not write the names again.
 
 Then say that `/workdesk:pickup` carries on a handoff, and that `/workdesk:build` carries on a plan.

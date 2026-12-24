@@ -11,7 +11,7 @@
   "sections": [
     {
       "name": "Source",
-      "guidance": "<Where the raw document is: its full path, its link, or the words Pasted into the session. Then its author and date when it gives them.>",
+      "guidance": "<Where the raw document is: its full path, its link, or the words Pasted into the session. Then its date, and what its author does, when it gives them.>",
       "isAttribute": true
     },
     {

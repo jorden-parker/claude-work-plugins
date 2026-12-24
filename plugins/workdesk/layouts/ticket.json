@@ -55,17 +55,20 @@
     {
       "name": "Owners",
       "guidance": "<Bullets: each person who will do the work.>",
+      "holdsNames": true,
       "isAttribute": true,
       "isPlainList": true
     },
     {
       "name": "Requester",
       "guidance": "<The person who asked for the story.>",
+      "holdsNames": true,
       "isAttribute": true
     },
     {
       "name": "Followers",
       "guidance": "<Bullets: each person to keep informed.>",
+      "holdsNames": true,
       "isAttribute": true,
       "isPlainList": true
     },

@@ -30,7 +30,7 @@ Then look whether it was saved before: `workdesk list context` prints this proje
 
 ## 2. Clean it up
 
-**Leave nothing out and add nothing,** apart from a heading where one is missing. This is the same document, not a summary of it. Every fact, name, number, date, condition, exception and link is in the clean copy, in the same order.
+**Leave nothing out and add nothing,** apart from a heading where one is missing. This is the same document, not a summary of it. Every fact, number, date, condition, exception and link is in the clean copy, in the same order. The one thing that changes is the name of a person.
 
 Correct:
 
@@ -46,13 +46,15 @@ Format:
 - links as `[words](address)`, and quoted text as `> ` quotes
 - paragraphs split where the subject changes
 
+**People have no name in the clean copy.** Write what each one does instead, with the same words all the way through. When two would get the same words, tell them apart: the first reviewer, the second reviewer. When the document does not say what someone does, write "a colleague", "a customer" or whatever it does show. Leave out their email address, user name and telephone number.
+
 Never change:
 
-- **names, numbers, amounts, dates, identifiers, code, and addresses,** also when they look wrong. Put what looks wrong under `## Unclear`.
+- **numbers, amounts, dates, identifiers, code, addresses, and the names of products, companies and systems,** also when they look wrong. Put what looks wrong under `## Unclear`.
 - what a sentence means, how sure it is, or its tone. "Should" does not become "must".
 - words quoted from someone, except for a clear typing error
 
-For a transcript or rough notes, also take out filler words, false starts and repeated words, and keep who said what. Say under `## Source` that you did.
+For a transcript or rough notes, also take out filler words, false starts and repeated words, and keep which role said what. Say under `## Source` that you did.
 
 **When a correction is a guess, say so.** Write the likeliest reading in the text, and list it under `## Unclear` with the words as they were. Where nothing can be read, write `[unreadable]` in the text and list it too.
 
@@ -69,7 +71,7 @@ Every context document follows this layout. The command rejects anything else.
 
 ## Source
 
-<Where the raw document is: its full path, its link, or the words Pasted into the session. Then its author and date when it gives them.>
+<Where the raw document is: its full path, its link, or the words Pasted into the session. Then its date, and what its author does, when it gives them.>
 
 ## In short
 
@@ -101,7 +103,8 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
-- Write people, products and companies as they write themselves, such as GitHub, iOS or npm.
+- Write products and companies as they write themselves, such as GitHub, iOS or npm.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.
@@ -125,7 +128,8 @@ Put a screenshot in the document when it shows the reader something they need an
 Before you save, go through the raw document from top to bottom once more, next to your copy:
 
 - Every section, list item, table row and footnote is there.
-- Every number, date, name and link is the same.
+- Every number, date and link is the same.
+- No person is named, also not in a table, a signature or a link.
 - No spelling mistake is left, and no sentence says more or less than it did.
 
 Correct what you find.
