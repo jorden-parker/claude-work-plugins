@@ -22,9 +22,12 @@ The pull request: $ARGUMENTS
 ## 1. Read the change
 
 ```bash
-gh pr view <pr> --json number,title,url,body,baseRefName,headRefName,files
+gh pr view <pr> --json number,title,url,body,baseRefName,headRefName,baseRefOid,headRefOid,files
 gh pr diff <pr> --name-only
+workdesk list review
 ```
+
+Check `workdesk list review` for an earlier active review of the same PR (if it answers `list takes one of`, no review is saved yet). When an earlier review exists for the same PR and records the same `baseRefOid` and an earlier `headRefOid`, read it with `workdesk show review <earlier-review-id>`. Inspect `git diff <oldHead>..<newHead>` (or incremental commits via `git log <oldHead>..<newHead>`) to focus on what changed since the last review, clearly mark which earlier comments are resolved vs still open, and save the updated review with `--replaces <earlier-review-id>`.
 
 Check the changed file list first. When inspecting a large diff, filter out noisy generated or lock files (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `*.snap`, `dist/`, `web/` build artifacts) instead of dumping them into context:
 
@@ -97,6 +100,7 @@ Rules the command checks:
 - The five sections appear once each, with these exact names, in this order. No other `#` or `##` headings. Use `###` inside a section.
 - No section is empty. A section with nothing to record holds only the line `None.`
 - `## Verdict` is exactly `approve`, `comment` or `request changes`. Any `blocking` comment means `request changes`.
+- In `## Pull request`, include the pull request's URL (or branch compared with its base) and record the base and head commit SHAs on a line such as `` Base: `<baseSha>` · Head: `<headSha>` `` so a later repeat review can diff incrementally. When updating an earlier review, clearly mark in `## Summary` or `## Comments` which earlier comments are resolved vs still open.
 - No placeholder in angle brackets is left over.
 
 ### Names, spelling and grammar
@@ -140,7 +144,15 @@ workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/review.json" <<'WORKDESK'
 WORKDESK
 ```
 
-The command picks the folder and file name. Do not write the file any other way. When it rejects the review, it lists each problem: fix exactly those and run it again.
+The command picks the folder and file name. Do not write the file any other way. When updating an earlier active review of the same PR, pass `--replaces <earlier-review-id>` after `save`:
+
+```bash
+workdesk save --replaces <earlier-review-id> "${CLAUDE_PLUGIN_ROOT}/layouts/review.json" <<'WORKDESK'
+...
+WORKDESK
+```
+
+When it rejects the review, it lists each problem: fix exactly those and run it again.
 
 When the review is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
 

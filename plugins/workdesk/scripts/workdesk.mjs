@@ -35,6 +35,7 @@ import {
   refileDocuments,
   renderTemplate,
   resolveProjectName,
+  revisionOf,
   saveDocument,
   setArchived,
   setTaskDone,
@@ -347,18 +348,30 @@ const save = (...saveArguments) => {
     )
   }
 
+  const rawFolderOutput = describeRawFolder(layout, saved.path)
   const keptFiles = keepNamedFiles(layout, saved.path, {
     rawFolderName: rawFolderOwner === undefined ? rawFolderName : rawFolderNameOf(rawFolderOwner.path),
   })
   recordChanges(readDocument(layout.kind, saved.project, saved.id))
 
   process.stdout.write(
-    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeKeptFiles(keptFiles)}${describeRawFolder(layout, saved.path)}${describeOpening(saveArguments, saved.path)}`,
+    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(saveArguments, saved.path)}`,
   )
 }
 
 const printTemplate = layoutFile => {
   process.stdout.write(renderTemplate(readLayoutOrExit('template', layoutFile)))
+}
+
+const findDocumentForFile = (kind, documentFile) => {
+  const realPath = realpathSync(documentFile)
+  const direct = readDocument(kind, basename(dirname(realPath)), basename(realPath, '.md'))
+
+  if (direct !== undefined && realpathSync(direct.path) === realPath) {
+    return direct
+  }
+
+  return listDocuments({ kind }).find(listed => realpathSync(listed.path) === realPath)
 }
 
 const check = (...checkArguments) => {
@@ -378,8 +391,15 @@ const check = (...checkArguments) => {
     )
   }
   finishCheckedFile(layout, documentFile)
+  const rawFolderOutput = describeRawFolder(layout, documentFile)
   const keptFiles = keepNamedFiles(layout, documentFile)
-  process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeKeptFiles(keptFiles)}${describeRawFolder(layout, documentFile)}${describeOpening(checkArguments, documentFile)}`)
+  const checkedDocument = findDocumentForFile(layout.kind, documentFile)
+
+  if (checkedDocument !== undefined) {
+    recordChanges(checkedDocument)
+  }
+
+  process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`)
 }
 
 const listFilesIn = (folderDir, isWanted = () => true) =>
@@ -866,13 +886,20 @@ const readBody = request =>
     request.on('error', reject)
   })
 
-const parseSwitch = (text, field) => {
+const parseChange = (text, field) => {
   try {
-    const { [field]: isOn } = JSON.parse(text)
+    const parsed = JSON.parse(text)
 
-    return typeof isOn === 'boolean' ? isOn : undefined
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed[field] !== 'boolean') {
+      return { error: `Send {"${field}": true} or {"${field}": false}.` }
+    }
+    if (parsed.revision !== undefined && typeof parsed.revision !== 'string') {
+      return { error: 'revision must be a string.' }
+    }
+
+    return { isOn: parsed[field], revision: parsed.revision }
   } catch {
-    return undefined
+    return { error: `Send {"${field}": true} or {"${field}": false}.` }
   }
 }
 
@@ -895,13 +922,20 @@ const routeChange = async (request, { document, field, whenMissing, apply }) => 
     return asJson(413, { error: 'The change is too large.' })
   }
 
-  const isOn = parseSwitch(body, field)
+  const parsed = parseChange(body, field)
 
-  if (isOn === undefined) {
-    return asJson(400, { error: `Send {"${field}": true} or {"${field}": false}.` })
+  if (parsed.error !== undefined) {
+    return asJson(400, { error: parsed.error })
   }
 
+  const { isOn, revision } = parsed
   const before = readDocument(...document)
+
+  if (before !== undefined && revision !== undefined && revisionOf(before.path) !== revision) {
+    return asJson(409, {
+      error: 'This document changed since you opened it. Reloading it now — tick that item again.',
+    })
+  }
 
   if (before !== undefined) {
     recordChanges(before)

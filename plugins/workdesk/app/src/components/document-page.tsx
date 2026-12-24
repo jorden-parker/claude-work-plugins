@@ -30,7 +30,9 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/componen
 import { Progress } from '@/components/ui/progress'
 import { documentAddress, resumeCommandFor } from '@/lib/addresses'
 import {
+  isConflictError,
   reasonOf,
+  reloadDocument,
   saveArchived,
   saveTick,
   type ChangeLogEntry,
@@ -611,7 +613,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const outgoingLinks = [...outgoingByHref.values()]
 
   const tick = async (sectionNumber: number, taskNumber: number, isDone: boolean) => {
-    const identity = confirmedDocumentRef.current
+    const before = confirmedDocumentRef.current
 
     pendingTicksRef.current += 1
     setFailure(undefined)
@@ -622,7 +624,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
       ),
     }))
     try {
-      const saved = await saveTick(identity, sectionNumber, taskNumber, isDone)
+      const saved = await saveTick(before, sectionNumber, taskNumber, isDone)
 
       pendingTicksRef.current = Math.max(0, pendingTicksRef.current - 1)
       if (pendingTicksRef.current === 0) {
@@ -635,6 +637,12 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
       }
     } catch (thrown) {
       pendingTicksRef.current = Math.max(0, pendingTicksRef.current - 1)
+      if (isConflictError(thrown)) {
+        setDocument(confirmedDocumentRef.current)
+        setFailure({ title: 'Document changed since you opened it', reason: reasonOf(thrown) })
+        void reloadDocument(before)
+        return
+      }
       setDocument(current => ({
         ...current,
         sections: current.sections.map((section, position) =>

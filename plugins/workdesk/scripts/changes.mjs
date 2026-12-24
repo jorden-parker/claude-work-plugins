@@ -112,6 +112,8 @@ const describeChanges = (before, now) => [
 
 const lastEditedAt = path => describeMoment(statSync(path).mtime).createdAt
 
+export const readChanges = document => readLog(logFileOf(document))?.entries ?? []
+
 export const recordChanges = document => {
   const { path, title, isArchived, sections, fields } = document
   const logFile = logFileOf(document)

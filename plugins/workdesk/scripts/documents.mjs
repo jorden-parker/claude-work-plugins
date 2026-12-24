@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -76,6 +77,21 @@ const SAFE_NAME_PATTERN = /^[A-Za-z0-9._-]+$/
 const KIND_FOLDER_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9 ._-]*$/
 const NOT_IN_KIND_FOLDER_NAME_PATTERN = /[^A-Za-z0-9 ._-]+/g
 const ONLY_DOTS_PATTERN = /^\.+$/
+const ID_TIMESTAMP_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}-\d{6}/
+
+export const revisionOf = path => createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)
+
+export const canReplace = (replacesId, id) => {
+  if (replacesId === undefined || replacesId === id) {
+    return false
+  }
+  const replacesTs = ID_TIMESTAMP_PREFIX_PATTERN.exec(replacesId)?.[0]
+  const idTs = ID_TIMESTAMP_PREFIX_PATTERN.exec(id)?.[0]
+
+  return replacesTs !== undefined && idTs !== undefined
+    ? replacesTs <= idTs
+    : replacesId.localeCompare(id) < 0
+}
 
 export const workdeskRootDir = () => process.env.CLAUDE_WORKDESK_DIR || join(homedir(), 'Documents', 'Workdesk')
 
@@ -1364,7 +1380,7 @@ export const readDocument = (kind, project, id, kinds = allKinds()) => {
     path,
     fields,
     title: fields.title ?? parsed.title ?? id,
-    replaces: fields.replaces !== undefined && fields.replaces.localeCompare(id) < 0 ? fields.replaces : undefined,
+    replaces: canReplace(fields.replaces, id) ? fields.replaces : undefined,
     isArchived: fields.archived !== undefined,
     sections: parsed.sections,
   }
@@ -1421,13 +1437,63 @@ export const splitByProject = (documents, project) => {
   }
 }
 
+const findDroppedCycleEdges = documents => {
+  const byKey = new Map(documents.map(doc => [versionKeyOf(doc.kind, doc.project, doc.id), doc]))
+  const visited = new Set()
+  const dropped = new Set()
+
+  for (const [startKey] of byKey) {
+    if (visited.has(startKey)) {
+      continue
+    }
+    const path = []
+    const pathIndex = new Map()
+    let currentKey = startKey
+
+    while (currentKey !== undefined && !visited.has(currentKey)) {
+      if (pathIndex.has(currentKey)) {
+        const cycle = path.slice(pathIndex.get(currentKey))
+        let maxIndex = 0
+
+        for (let i = 1; i < cycle.length; i += 1) {
+          if (cycle[i].doc.id.localeCompare(cycle[maxIndex].doc.id) > 0) {
+            maxIndex = i
+          }
+        }
+
+        const predIndex = (maxIndex - 1 + cycle.length) % cycle.length
+        dropped.add(cycle[predIndex].key)
+        break
+      }
+
+      const currentDoc = byKey.get(currentKey)
+
+      if (currentDoc === undefined) {
+        break
+      }
+      pathIndex.set(currentKey, path.length)
+      path.push({ key: currentKey, doc: currentDoc })
+      currentKey =
+        currentDoc.replaces === undefined
+          ? undefined
+          : versionKeyOf(currentDoc.kind, currentDoc.project, currentDoc.replaces)
+    }
+
+    for (const { key } of path) {
+      visited.add(key)
+    }
+  }
+
+  return dropped
+}
+
 export const listDocuments = ({ kind, project } = {}) => {
   const kinds = allKinds()
   const canListRepositories = listedKind => kinds[listedKind].sections?.some(section => section.isRepositoryList) === true
   const isForEveryProject = listedKind => kinds[listedKind].filedUnder !== undefined
   const belongsToProject = document =>
     project === undefined || isForEveryProject(document.kind) || isOfProject(document, project)
-  const documents = Object.keys(kinds)
+  const rawDocuments = Object.keys(kinds)
     .filter(listedKind => kind === undefined || listedKind === kind)
     .flatMap(listedKind =>
       listFolderNames(kinds[listedKind].rootDir())
@@ -1449,9 +1515,19 @@ export const listDocuments = ({ kind, project } = {}) => {
       repositories: repositoriesNamedIn(document.sections, kinds[document.kind].sections),
     }))
     .sort((earlier, later) => later.id.localeCompare(earlier.id))
+  const droppedCycleEdges = findDroppedCycleEdges(rawDocuments)
+  const documents =
+    droppedCycleEdges.size === 0
+      ? rawDocuments
+      : rawDocuments.map(document =>
+          droppedCycleEdges.has(versionKeyOf(document.kind, document.project, document.id))
+            ? { ...document, replaces: undefined }
+            : document,
+        )
   const newestReplacement = new Map(
     documents
-      .toReversed()
+      .slice()
+      .reverse()
       .flatMap(document =>
         document.replaces === undefined
           ? []

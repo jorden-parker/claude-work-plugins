@@ -117,6 +117,7 @@ export type DocumentData = {
   id: string
   path: string
   title: string
+  revision?: string
   fields: Record<string, string>
   isArchived?: boolean
   changeLog?: ChangeLogEntry[]
@@ -129,7 +130,18 @@ export type DocumentData = {
   sections: Section[]
 }
 
-export class RequestFailure extends Error {}
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+export class RequestFailure extends ApiError {}
+
+export const isConflictError = (thrown: unknown) => thrown instanceof ApiError && thrown.status === 409
 
 export const reasonOf = (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
 
@@ -137,7 +149,7 @@ const readJson = async <Data,>(response: Response): Promise<Data> => {
   const data = await response.json().catch(() => ({}))
 
   if (!response.ok) {
-    throw new RequestFailure(data.error ?? `The server answered ${response.status}.`)
+    throw new RequestFailure(data.error ?? `The server answered ${response.status}.`, response.status)
   }
 
   return data as Data
@@ -161,7 +173,9 @@ export const useDocument = (identity?: DocumentIdentity) =>
 
 export const fetchDocumentAhead = (identity: DocumentIdentity) => fetchAhead(documentDataAddress(identity))
 
-const saveChange = async (document: DocumentIdentity, part: string, change: Record<string, boolean>) => {
+export const reloadDocument = (document: DocumentIdentity) => mutate(documentDataAddress(document))
+
+const saveChange = async (document: DocumentIdentity, part: string, change: Record<string, unknown>) => {
   const saved = await readJson<DocumentData>(
     await fetch(`${documentDataAddress(document)}/${part}`, {
       method: 'PUT',
@@ -176,7 +190,11 @@ const saveChange = async (document: DocumentIdentity, part: string, change: Reco
 }
 
 export const saveTick = (document: DocumentData, sectionNumber: number, taskNumber: number, isDone: boolean) =>
-  saveChange(document, `sections/${sectionNumber}/tasks/${taskNumber}`, { isDone })
+  saveChange(
+    document,
+    `sections/${sectionNumber}/tasks/${taskNumber}`,
+    document.revision === undefined ? { isDone } : { isDone, revision: document.revision },
+  )
 
 export const saveAllArchived = async (documents: DocumentSummary[], isArchived: boolean) => {
   const outcomes = await Promise.allSettled(documents.map(document => saveChange(document, 'archived', { isArchived })))

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 
+import { readChanges } from './changes.mjs'
 import {
   NOTHING_TO_RECORD,
   allKinds,
@@ -272,6 +273,32 @@ const summarizeDayDocument = (document, kinds) => {
   return lines.join('\n')
 }
 
+const summarizeObservedDocument = ({ doc, entries }, kinds) => {
+  const progress = documentProgress(doc, kinds)
+  const flags = [
+    progress === undefined ? '' : `[${progress.done}/${progress.total}]`,
+    doc.replacedBy === undefined ? '' : `(replaced by ${doc.replacedBy})`,
+    doc.isArchived ? '(archived)' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const lines = [
+    `- \`#${doc.kind}:${doc.id}\` (${doc.project}): ${doc.title}${flags ? ` ${flags}` : ''}`,
+    `  - File: \`${doc.path}\``,
+  ]
+
+  if (doc.fields.cwd) {
+    lines.push(`  - Cwd: \`${doc.fields.cwd}\``)
+  }
+
+  for (const entry of entries) {
+    const described = entry.changes.map(change => truncate(change, MAX_ITEM_CHARS)).join('; ')
+    lines.push(`  - Observed (${entry.at}, approximate): ${described}`)
+  }
+
+  return lines.join('\n')
+}
+
 export const collectDay = dayInput => {
   const day = dayInput ?? todayLocalDate()
 
@@ -289,8 +316,25 @@ export const collectDay = dayInput => {
   const dayDocs = allDocs.filter(
     doc => doc.id.startsWith(`${day}-`) && !EXCLUDED_DAY_DOC_KINDS.has(doc.kind),
   )
+  const olderChangedDocs = allDocs
+    .filter(doc => !doc.id.startsWith(`${day}-`) && !EXCLUDED_DAY_DOC_KINDS.has(doc.kind))
+    .map(doc => ({
+      doc,
+      entries: readChanges(doc).filter(
+        entry =>
+          typeof entry?.at === 'string' &&
+          entry.at.startsWith(day) &&
+          Array.isArray(entry.changes) &&
+          entry.changes.length > 0,
+      ),
+    }))
+    .filter(({ entries }) => entries.length > 0)
   const parkedItems = listParked({ includeDone: true }).filter(item => item.text.startsWith(day))
-  const candidateCwds = [process.cwd(), ...dayDocs.map(doc => doc.fields.cwd).filter(Boolean)]
+  const candidateCwds = [
+    process.cwd(),
+    ...dayDocs.map(doc => doc.fields.cwd).filter(Boolean),
+    ...olderChangedDocs.map(({ doc }) => doc.fields.cwd).filter(Boolean),
+  ]
   const gitResult = collectGitCommits(day, candidateCwds)
   const ghResult = collectGitHubActivity(day)
   const notChecked = [...gitResult.notChecked, ...ghResult.notChecked]
@@ -325,6 +369,15 @@ export const collectDay = dayInput => {
     sections.push('## Workdesk documents\n\nNone.')
   } else {
     sections.push(`## Workdesk documents\n\n${dayDocs.map(doc => summarizeDayDocument(doc, kinds)).join('\n')}`)
+  }
+
+  // Observed changes on older documents
+  if (olderChangedDocs.length === 0) {
+    sections.push('## Observed changes on older documents\n\nNone.')
+  } else {
+    sections.push(
+      `## Observed changes on older documents\n\n_Observed changes from the change log (approximate dates based on file modification time)._\n\n${olderChangedDocs.map(item => summarizeObservedDocument(item, kinds)).join('\n')}`,
+    )
   }
 
   // Parked items

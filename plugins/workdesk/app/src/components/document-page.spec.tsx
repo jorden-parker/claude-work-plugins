@@ -1,7 +1,8 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import type { DocumentData } from '@/lib/api'
+import { useDocument, type DocumentData } from '@/lib/api'
+import type { DocumentIdentity } from '@/lib/addresses'
 import { DocumentPage } from '@/components/document-page'
 
 const plan = (stepsBody: string, done: number): DocumentData => ({
@@ -33,10 +34,11 @@ const respondWith = (status: number, body: unknown) =>
 afterEach(() => vi.unstubAllGlobals())
 
 test('a checklist shows how much is done, and ticking a box saves it', async () => {
-  const saved = plan('- [x] Add the middleware.\n- [x] Remove the old check.', 2)
+  const initial = { ...plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1), revision: 'rev-1' }
+  const saved = { ...plan('- [x] Add the middleware.\n- [x] Remove the old check.', 2), revision: 'rev-2' }
   const fetchMock = respondWith(200, saved)
   vi.stubGlobal('fetch', fetchMock)
-  render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)} />)
+  render(<DocumentPage initialDocument={initial} />)
   const steps = screen.getByRole('region', { name: 'Steps' })
 
   expect(within(steps).getByText('1 of 2 done')).toBeInTheDocument()
@@ -45,10 +47,70 @@ test('a checklist shows how much is done, and ticking a box saves it', async () 
 
   expect(fetchMock).toHaveBeenCalledWith(
     '/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/sections/1/tasks/1',
-    expect.objectContaining({ method: 'PUT', body: JSON.stringify({ isDone: true }) }),
+    expect.objectContaining({ method: 'PUT', body: JSON.stringify({ isDone: true, revision: 'rev-1' }) }),
   )
   expect(await within(steps).findByText('All done')).toBeInTheDocument()
   expect(within(steps).getByRole('checkbox', { name: 'Remove the old check.' })).toBeChecked()
+})
+
+test('a 409 conflict reverts the checkbox, does not retry, reloads the document, and shows the conflict alert', async () => {
+  const id = '2026-12-16-090000-conflict-check'
+  const docAddress = `/api/doc/plan/acme-api/${id}`
+  const initial = {
+    ...plan('- [ ] First task\n- [ ] Second task', 0),
+    id,
+    revision: 'rev-1',
+  }
+  const reloaded = {
+    ...plan('- [ ] First task\n- [x] Second task', 1),
+    id,
+    revision: 'rev-2',
+  }
+
+  let getCount = 0
+  const putCalls: Array<{ address: string; body?: string }> = []
+  const fetchMock = vi.fn(async (address: string, options?: RequestInit) => {
+    if (options?.method === 'PUT') {
+      putCalls.push({ address, body: typeof options.body === 'string' ? options.body : undefined })
+      return new Response(JSON.stringify({ error: 'The file changed on disk.' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    getCount += 1
+    return new Response(JSON.stringify(getCount === 1 ? initial : reloaded), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const LiveDocument = ({ identity }: { identity: DocumentIdentity }) => {
+    const { data } = useDocument(identity)
+    return data === undefined ? null : <DocumentPage initialDocument={data} />
+  }
+
+  render(<LiveDocument identity={{ kind: 'plan', project: 'acme-api', id }} />)
+
+  const firstBox = await screen.findByRole('checkbox', { name: 'First task' })
+  expect(screen.getByRole('checkbox', { name: 'Second task' })).not.toBeChecked()
+
+  await userEvent.click(firstBox)
+
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('Document changed since you opened it')
+  expect(alert).toHaveTextContent('The file changed on disk.')
+  expect(putCalls).toEqual([
+    {
+      address: `${docAddress}/sections/1/tasks/0`,
+      body: JSON.stringify({ isDone: true, revision: 'rev-1' }),
+    },
+  ])
+  await waitFor(() => expect(getCount).toBe(2))
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Second task' })).toBeChecked())
+  expect(screen.getByRole('checkbox', { name: 'First task' })).not.toBeChecked()
+  expect(putCalls).toHaveLength(1)
 })
 
 test('a tick that could not be saved is undone, and the page says why', async () => {

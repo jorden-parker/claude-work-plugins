@@ -22,7 +22,9 @@ import {
   RAW_FOLDER_NAME,
   SECTION_LINE_PATTERN,
   allKinds,
+  canReplace,
   imagesDirOf,
+  invalidateDocumentCache,
   isActive,
   listDocuments,
   splitByProject,
@@ -47,21 +49,39 @@ const HOME_PATTERN = /^~(?=\/)/
 const NEEDS_ANGLE_BRACKETS_PATTERN = /[\s()]/
 const FIRST_WORD_PATTERN = /^\S+?(?=[.,;:!?)'*_]*(?:\s|$))/
 const ID_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}-\d{6}-(?=.)/
+const SAFE_RAW_FOLDER_PATTERN = /^[A-Za-z0-9._-]+$/
+const ONLY_DOTS_PATTERN = /^\.+$/
 // Files that Finder and Word make beside the real ones.
 const NOT_A_DROPPED_FILE_PATTERN = /^(\.|~\$)/
 const READ_SIZE_BYTES = 1024 * 1024
 const CHANGED_SINCE = 'none'
 
+const isSafeRawFolderName = name =>
+  typeof name === 'string' && name.length > 0 && SAFE_RAW_FOLDER_PATTERN.test(name) && !ONLY_DOTS_PATTERN.test(name)
+
 export const rawRootDir = () => join(workdeskRootDir(), RAW_FOLDER_NAME)
 
 // A version that replaces an earlier one keeps its raw folder, also under another title.
-export const rawFolderNameOf = documentPath => {
+export const rawFolderNameOf = (documentPath, visited = new Set()) => {
   const id = basename(documentPath, '.md')
-  const { replaces } = isFile(documentPath) ? splitFrontMatter(readFileSync(documentPath, 'utf8')).fields : {}
-  const earlierPath = join(dirname(documentPath), `${replaces}.md`)
+  const key = realPathOf(documentPath)
 
-  return replaces !== undefined && replaces.localeCompare(id) < 0 && isFile(earlierPath)
-    ? rawFolderNameOf(earlierPath)
+  if (visited.has(key)) {
+    return id.replace(ID_TIMESTAMP_PATTERN, '')
+  }
+  visited.add(key)
+
+  const fields = isFile(documentPath) ? splitFrontMatter(readFileSync(documentPath, 'utf8')).fields : {}
+
+  if (isSafeRawFolderName(fields.raw_folder)) {
+    return fields.raw_folder
+  }
+
+  const { replaces } = fields
+  const earlierPath = replaces === undefined ? undefined : join(dirname(documentPath), `${replaces}.md`)
+
+  return earlierPath !== undefined && canReplace(replaces, id) && isFile(earlierPath)
+    ? rawFolderNameOf(earlierPath, visited)
     : id.replace(ID_TIMESTAMP_PATTERN, '')
 }
 const rawFolderNamed = name => (name === undefined ? rawRootDir() : join(rawRootDir(), slugify(name, '')))
@@ -299,6 +319,9 @@ export const describeFailure = failure =>
  * other file goes to the document's own folder, beside its screenshots.
  */
 export const keepNamedFiles = (layout, filePath, { rawFolderName, isSavedBefore = false } = {}) => {
+  if (layout.hasRawFolder === true && !isSavedBefore) {
+    makeRawFolder(layout, filePath)
+  }
   const rawSourceName = rawSourceNameOf(layout)
   const ownDir = layout.hasRawFolder ? rawFolderNamed(rawFolderNameOf(filePath)) : imagesDirOf(filePath)
   const folderDir = rawSourceName === undefined ? ownDir : rawFolderNamed(rawFolderName)
@@ -336,6 +359,7 @@ export const keepNamedFiles = (layout, filePath, { rawFolderName, isSavedBefore 
 
   if (newBody !== body) {
     writeFileSync(filePath, fileText.slice(0, fileText.length - body.length) + newBody)
+    invalidateDocumentCache(filePath)
   }
 
   const keptRawPath = copies.get(rawPath) ?? rawPath
@@ -377,10 +401,82 @@ export const layoutFinder = layouts => {
   return ({ kind }) => layoutOfKind.get(kind) ?? kinds[kind]
 }
 
-export const makeRawFolder = ({ hasRawFolder }, documentPath) => {
-  if (hasRawFolder !== true) {
+const replacementChainPathsOf = (documentPath, allDocs) => {
+  const chain = new Set()
+  let currentPath = documentPath
+
+  while (currentPath !== undefined) {
+    const key = realPathOf(currentPath)
+
+    if (chain.has(key)) {
+      break
+    }
+    chain.add(key)
+
+    if (!isFile(currentPath)) {
+      break
+    }
+
+    const id = basename(currentPath, '.md')
+    const { replaces } = splitFrontMatter(readFileSync(currentPath, 'utf8')).fields
+    const earlierPath = replaces === undefined ? undefined : join(dirname(currentPath), `${replaces}.md`)
+
+    currentPath = earlierPath !== undefined && canReplace(replaces, id) && isFile(earlierPath) ? earlierPath : undefined
+  }
+
+  for (const doc of allDocs) {
+    if (doc.replaces !== undefined && chain.has(realPathOf(join(dirname(doc.path), `${doc.replaces}.md`)))) {
+      chain.add(realPathOf(doc.path))
+    }
+  }
+
+  return chain
+}
+
+export const makeRawFolder = (layout, documentPath) => {
+  if (layout?.hasRawFolder !== true) {
     return undefined
   }
+
+  if (isFile(documentPath)) {
+    const id = basename(documentPath, '.md')
+    const fields = splitFrontMatter(readFileSync(documentPath, 'utf8')).fields
+    const earlierPath = fields.replaces === undefined ? undefined : join(dirname(documentPath), `${fields.replaces}.md`)
+    const replacesEarlier = earlierPath !== undefined && canReplace(fields.replaces, id) && isFile(earlierPath)
+
+    if (!isSafeRawFolderName(fields.raw_folder) && !replacesEarlier) {
+      const kinds = allKinds()
+      const allDocs = listDocuments()
+      const chainPaths = replacementChainPathsOf(documentPath, allDocs)
+      const otherOwners = allDocs.filter(
+        doc =>
+          isActive(doc) &&
+          (doc.kind === layout.kind || kinds[doc.kind]?.hasRawFolder === true) &&
+          !chainPaths.has(realPathOf(doc.path)),
+      )
+      const usedSlugs = new Set(otherOwners.map(doc => slugify(rawFolderNameOf(doc.path), '')))
+      const baseSlug = slugify(rawFolderNameOf(documentPath), '')
+
+      if (baseSlug !== '' && usedSlugs.has(baseSlug)) {
+        const maxSlugLength = 50
+        let suffix = 2
+        let chosen = ''
+
+        while (true) {
+          const suffixPart = `-${suffix}`
+          const trimmedBase = baseSlug.slice(0, Math.max(1, maxSlugLength - suffixPart.length)).replace(/-+$/, '')
+          chosen = `${trimmedBase}${suffixPart}`
+          if (!usedSlugs.has(slugify(chosen, ''))) {
+            break
+          }
+          suffix += 1
+        }
+
+        setFrontMatterField(documentPath, 'raw_folder', chosen)
+      }
+    }
+  }
+
   const folderDir = rawFolderNamed(rawFolderNameOf(documentPath))
   mkdirSync(folderDir, { recursive: true })
 

@@ -10,6 +10,7 @@ import {
   listDocuments,
   listSavedImages,
   progressOf,
+  revisionOf,
   stepDependenciesOf,
   withoutTaskNumber,
 } from './documents.mjs'
@@ -406,10 +407,16 @@ const findBacklinks = ({ kind, id, path }, kinds, allDocs = listDocuments()) => 
 
 const summaryOfVersion = version => version && { id: version.id, title: version.title }
 
-const earlierVersionsOf = (version, versionWithId) => {
-  const earlier = versionWithId(version?.replaces)
+const earlierVersionsOf = (version, versionWithId, visited = new Set()) => {
+  if (version === undefined || visited.has(version.id)) {
+    return []
+  }
+  visited.add(version.id)
+  const earlier = versionWithId(version.replaces)
 
-  return earlier === undefined ? [] : [summaryOfVersion(earlier), ...earlierVersionsOf(earlier, versionWithId)]
+  return earlier === undefined || visited.has(earlier.id)
+    ? []
+    : [summaryOfVersion(earlier), ...earlierVersionsOf(earlier, versionWithId, visited)]
 }
 
 const describeVersions = ({ kind, project, id }) => {
@@ -438,6 +445,7 @@ export const describeDocument = document => {
     title,
     fields,
     isArchived,
+    revision: revisionOf(path),
     changeLog: recordChanges(document),
     ...describeVersions(document),
     ...(spend.sessions > 0 && spend.totalUsd > 0 ? { spend } : {}),

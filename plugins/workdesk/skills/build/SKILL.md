@@ -25,11 +25,14 @@ workdesk show plan <part of the id>
 - Anything else is an instruction, or an answer to what the last run asked. Follow it.
 - When nothing is saved, tell the user that `/workdesk:plan` makes a plan, and stop. Never make a plan here, and never add, reword, reorder or remove a step: only `/workdesk:plan` does.
 - When the output has a line `Archived:` under its `File:` line, the user put the plan away. Say so, and ask whether to build it before you change anything.
+- When the output has a line `Replaced by:` under its `File:` line, a newer version of this plan exists. Say so, name the newer plan id, and ask whether to build the newer one instead before you change anything.
 - When every step is ticked, say that the plan is finished, and stop.
 
 When this session loaded a handoff before, its `## User instructions and constraints` and its dead ends hold for this work too.
 
 Then run `git status --short --branch`. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
+
+- When uncommitted changes already touch the files of the current unticked step (for example, after an interrupted run), inspect the diff first. If the implementation is already in place, run the step's `Done when:` check when it is safe and non-destructive, and tick the step only once both the implementation and the check are confirmed.
 
 Tell the user in two lines which plan this is, how many steps are left, and which of them are hard. When this session runs on Opus or a stronger model, add that this run costs more than one on Sonnet, and carry on. When useful, `workdesk spend <id>` shows the session cost of the plan.
 

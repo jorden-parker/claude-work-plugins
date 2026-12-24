@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -8,8 +8,10 @@ import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { describeDocument, describeIndex, estimateStepMinutes, searchDocuments } from '../scripts/api.mjs'
+import { readChanges, recordChanges } from '../scripts/changes.mjs'
 import { collectDay, digestDays } from '../scripts/collectors.mjs'
-import { invalidateDocumentCache, readDocument, setTaskDone } from '../scripts/documents.mjs'
+import { invalidateDocumentCache, isActive, listDocuments, readDocument, revisionOf, setTaskDone } from '../scripts/documents.mjs'
+import { rawFolderNameOf } from '../scripts/kept-files.mjs'
 import { listParked, parkThought, parkingLotPath } from '../scripts/park.mjs'
 import { summarizeSpend } from '../scripts/spend.mjs'
 
@@ -933,4 +935,331 @@ test('spend tracker deduplicates streamed chunks, computes costs, serves /api/sp
   assert.equal(untrackedResp.status, 200)
   const untrackedJson = await untrackedResp.json()
   assert.equal(Object.hasOwn(untrackedJson, 'spend'), false, 'omits spend when no sessions reference document')
+})
+
+test('checklist tick PUT enforces optimistic concurrency via revision and leaves file untouched on 409', async t => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const id = '2026-12-24-120000-revision-plan'
+  const filePath = writeDocFile(
+    'Plans',
+    'acme-api',
+    id,
+    makePlanDoc({
+      title: 'Revision Guard Plan',
+      steps: [
+        '- [ ] 1. First step (about 10 minutes)',
+        '  - Done when: step one passes.',
+        '- [ ] 2. Second step (about 10 minutes)',
+        '  - Done when: step two passes.',
+      ].join('\n'),
+    }),
+  )
+
+  const baseUrl = await startServer(t)
+  const docResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${id}`)
+  assert.equal(docResp.status, 200)
+  const initialDoc = await docResp.json()
+  assert.match(initialDoc.revision, /^[0-9a-f]{16}$/)
+  assert.equal(initialDoc.revision, revisionOf(filePath))
+
+  const taskUrl = `${baseUrl}/api/doc/plan/acme-api/${id}/sections/4/tasks/0`
+
+  // Invalid revision type -> 400
+  const badRevResp = await fetch(taskUrl, {
+    method: 'PUT',
+    headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isDone: true, revision: 12345 }),
+  })
+  assert.equal(badRevResp.status, 400)
+
+  // Matching revision -> 200 with a new revision
+  const okResp = await fetch(taskUrl, {
+    method: 'PUT',
+    headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isDone: true, revision: initialDoc.revision }),
+  })
+  assert.equal(okResp.status, 200)
+  const updatedDoc = await okResp.json()
+  assert.match(updatedDoc.revision, /^[0-9a-f]{16}$/)
+  assert.notEqual(updatedDoc.revision, initialDoc.revision)
+  assert.equal(updatedDoc.revision, revisionOf(filePath))
+
+  const bytesBeforeConflict = readFileSync(filePath)
+
+  // Stale revision -> 409 Conflict and zero bytes modified on disk
+  const conflictResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${id}/sections/4/tasks/1`, {
+    method: 'PUT',
+    headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isDone: true, revision: initialDoc.revision }),
+  })
+  assert.equal(conflictResp.status, 409)
+  const conflictBody = await conflictResp.json()
+  assert.equal(
+    conflictBody.error,
+    'This document changed since you opened it. Reloading it now — tick that item again.',
+  )
+  assert.equal(readFileSync(filePath).equals(bytesBeforeConflict), true, 'zero bytes changed on 409')
+
+  // Omitting revision remains backwards-compatible
+  const noRevResp = await fetch(taskUrl, {
+    method: 'PUT',
+    headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isDone: false }),
+  })
+  assert.equal(noRevResp.status, 200)
+})
+
+test('same-second replacements work regardless of slug order and replacement cycles never hide all docs or loop', async t => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const zuluId = '2026-12-24-120000-zulu-plan'
+  const alphaId = '2026-12-24-120000-alpha-plan'
+
+  writeDocFile('Plans', 'acme-api', zuluId, makePlanDoc({ title: 'Zulu Plan' }))
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    alphaId,
+    makePlanDoc({ title: 'Alpha Plan', extraFrontMatter: `replaces: ${zuluId}` }),
+  )
+
+  const listed = listDocuments({ kind: 'plan', project: 'acme-api' })
+  const alpha = listed.find(doc => doc.id === alphaId)
+  const zulu = listed.find(doc => doc.id === zuluId)
+  assert.equal(isActive(alpha), true, 'alpha-plan is active')
+  assert.equal(isActive(zulu), false, 'zulu-plan is hidden as replaced')
+  assert.equal(zulu.replacedBy, alphaId)
+
+  // Mutual same-second cycle: both point to each other
+  const cycleAlpha = '2026-12-24-120100-alpha-cycle'
+  const cycleZulu = '2026-12-24-120100-zulu-cycle'
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    cycleAlpha,
+    makePlanDoc({ title: 'Cycle Alpha', extraFrontMatter: `replaces: ${cycleZulu}` }),
+  )
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    cycleZulu,
+    makePlanDoc({ title: 'Cycle Zulu', extraFrontMatter: `replaces: ${cycleAlpha}` }),
+  )
+
+  // 3-node same-second cycle: a -> b -> c -> a
+  const cycleA = '2026-12-24-120200-a-tri'
+  const cycleB = '2026-12-24-120200-b-tri'
+  const cycleC = '2026-12-24-120200-c-tri'
+  writeDocFile('Plans', 'acme-api', cycleA, makePlanDoc({ title: 'Tri A', extraFrontMatter: `replaces: ${cycleB}` }))
+  writeDocFile('Plans', 'acme-api', cycleB, makePlanDoc({ title: 'Tri B', extraFrontMatter: `replaces: ${cycleC}` }))
+  writeDocFile('Plans', 'acme-api', cycleC, makePlanDoc({ title: 'Tri C', extraFrontMatter: `replaces: ${cycleA}` }))
+
+  const allPlans = listDocuments({ kind: 'plan', project: 'acme-api' })
+  const activeIds = allPlans.filter(isActive).map(doc => doc.id)
+  assert.ok(activeIds.includes(alphaId), 'same-second replacement keeps alpha active')
+  assert.ok(!activeIds.includes(zuluId), 'same-second replacement hides zulu')
+  assert.ok(activeIds.includes(cycleZulu), '2-node cycle keeps lexicographically greater id active')
+  assert.ok(!activeIds.includes(cycleAlpha), '2-node cycle marks smaller id as replaced')
+  assert.ok(activeIds.includes(cycleC), '3-node cycle keeps lexicographically greatest id active')
+
+  const baseUrl = await startServer(t)
+  const alphaResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${alphaId}`)
+  assert.equal(alphaResp.status, 200)
+  const alphaJson = await alphaResp.json()
+  assert.deepEqual(alphaJson.earlierVersions, [{ id: zuluId, title: 'Zulu Plan' }])
+
+  const cycleZuluResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${cycleZulu}`)
+  assert.equal(cycleZuluResp.status, 200)
+  const cycleZuluJson = await cycleZuluResp.json()
+  assert.deepEqual(cycleZuluJson.earlierVersions, [{ id: cycleAlpha, title: 'Cycle Alpha' }])
+  assert.equal(cycleZuluJson.replacedBy, undefined)
+
+  const cycleAlphaResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${cycleAlpha}`)
+  assert.equal(cycleAlphaResp.status, 200)
+  const cycleAlphaJson = await cycleAlphaResp.json()
+  assert.equal(cycleAlphaJson.earlierVersions, undefined)
+  assert.deepEqual(cycleAlphaJson.replacedBy, { id: cycleZulu, title: 'Cycle Zulu' })
+})
+
+test('workdesk check --no-open updates .changes and collect-day surfaces observed changes on older documents', () => {
+  writeLayout('Plans', PLAN_LAYOUT)
+
+  // Separate git repo referenced only by Monday plan's cwd
+  const olderRepoDir = join(sandbox.dir, 'older-service')
+  mkdirSync(olderRepoDir, { recursive: true })
+  const gitEnv = {
+    ...sandbox.env,
+    GIT_AUTHOR_NAME: 'Dev User',
+    GIT_AUTHOR_EMAIL: 'dev@example.com',
+    GIT_COMMITTER_NAME: 'Dev User',
+    GIT_COMMITTER_EMAIL: 'dev@example.com',
+    GIT_AUTHOR_DATE: '2026-12-22T15:00:00+0000',
+    GIT_COMMITTER_DATE: '2026-12-22T15:00:00+0000',
+  }
+  assert.equal(spawnSync('git', ['init'], { cwd: olderRepoDir, env: gitEnv }).status, 0)
+  assert.equal(spawnSync('git', ['config', 'user.email', 'dev@example.com'], { cwd: olderRepoDir, env: gitEnv }).status, 0)
+  assert.equal(spawnSync('git', ['config', 'user.name', 'Dev User'], { cwd: olderRepoDir, env: gitEnv }).status, 0)
+  writeFileSync(join(olderRepoDir, 'index.js'), 'export const v = 1\n')
+  assert.equal(spawnSync('git', ['add', 'index.js'], { cwd: olderRepoDir, env: gitEnv }).status, 0)
+  assert.equal(spawnSync('git', ['commit', '-m', 'Ship Tuesday fix in older-service'], { cwd: olderRepoDir, env: gitEnv }).status, 0)
+
+  const mondayPlanId = '2026-12-21-090000-monday-plan'
+  const mondayPlanPath = writeDocFile(
+    'Plans',
+    'older-service',
+    mondayPlanId,
+    makePlanDoc({
+      title: 'Monday Migration Plan',
+      project: 'older-service',
+      created: '2026-12-21T09:00:00+0000',
+      extraFrontMatter: `cwd: ${olderRepoDir}`,
+      steps: [
+        '- [ ] 1. Wire retry middleware (about 15 minutes)',
+        '  - Done when: retries pass.',
+        '- [ ] 2. Clean up legacy route (about 10 minutes)',
+        '  - Done when: route removed.',
+      ].join('\n'),
+    }),
+  )
+
+  // Baseline .changes entry recorded on Monday
+  const mondayDoc = readDocument('plan', 'older-service', mondayPlanId)
+  recordChanges(mondayDoc)
+  assert.equal(readChanges(mondayDoc).length, 1)
+
+  // On Tuesday, tick step 1 on disk and run `workdesk check --no-open`
+  const tickedContent = readFileSync(mondayPlanPath, 'utf8').replace(
+    '- [ ] 1. Wire retry middleware',
+    '- [x] 1. Wire retry middleware',
+  )
+  writeFileSync(mondayPlanPath, tickedContent)
+  const tuesdayTime = new Date('2026-12-22T14:00:00Z')
+  utimesSync(mondayPlanPath, tuesdayTime, tuesdayTime)
+
+  const checked = runWorkdesk(['check', '--no-open', LAYOUT_OF('plan'), mondayPlanPath])
+  assert.equal(checked.status, 0, checked.stderr)
+
+  const entries = readChanges(mondayDoc)
+  assert.equal(entries.length, 2, 'check --no-open appended change log entry')
+  assert.match(entries[1].at, /^2026-12-22/)
+  assert.ok(entries[1].changes.some(c => c.includes('Ticked: 1. Wire retry middleware')))
+
+  // Run collect-day for Tuesday from sandbox.repoDir (not a git repo)
+  const collected = runWorkdesk(['collect-day', '2026-12-22'])
+  assert.equal(collected.status, 0, collected.stderr)
+  assert.match(collected.stdout, /## Observed changes on older documents/)
+  assert.match(collected.stdout, /#plan:2026-12-21-090000-monday-plan/)
+  assert.match(collected.stdout, /Ticked: 1\. Wire retry middleware/)
+  assert.match(collected.stdout, /Ship Tuesday fix in older-service/)
+})
+
+test('distinct epics with colliding slugs get isolated raw folders and replacements inherit the isolated folder', () => {
+  writeLayout('Epics', EPIC_LAYOUT)
+  const makeEpicBody = (title, extraLink = '') =>
+    [
+      `# ${title}`,
+      '',
+      '## Epic link',
+      '',
+      'None.',
+      '',
+      '## Goal',
+      '',
+      'Migrate payment processing cleanly.',
+      '',
+      '## Background',
+      '',
+      '- Legacy gateway is deprecated.',
+      '',
+      '## Repositories',
+      '',
+      '- `acme-api`: payment service.',
+      '',
+      '## Documents',
+      '',
+      extraLink || 'None.',
+      '',
+      '## Notes',
+      '',
+      'None.',
+      '',
+      '## Open questions',
+      '',
+      'None.',
+      '',
+    ].join('\n')
+
+  // Epic 1 already saved at an earlier second with slug `payment-migration`
+  const epic1Id = '2026-12-24-110000-payment-migration'
+  const epic1Path = writeDocFile(
+    'Epics',
+    'Workdesk',
+    epic1Id,
+    [
+      '---',
+      'title: "Payment: Migration"',
+      'project: Workdesk',
+      'branch: none',
+      'commit: none',
+      'created: 2026-12-24T11:00:00+0000',
+      '---',
+      '',
+      makeEpicBody('Payment: Migration'),
+    ].join('\n'),
+  )
+  mkdirSync(join(sandbox.storeDir, 'Raw', 'payment-migration'), { recursive: true })
+  assert.equal(rawFolderNameOf(epic1Path), 'payment-migration')
+
+  // External file named by Epic 2 should land inside its isolated Raw/payment-migration-2 folder
+  const downloadsDir = join(sandbox.dir, 'Downloads')
+  mkdirSync(downloadsDir, { recursive: true })
+  const briefPath = join(downloadsDir, 'migration-brief.txt')
+  writeFileSync(briefPath, 'Payment migration details.\n')
+
+  // Save Epic 2 ("Payment Migration") which produces the same slug `payment-migration`
+  const saveEpic2 = runWorkdesk(['save', '--no-open', LAYOUT_OF('epic')], {
+    input: makeEpicBody('Payment Migration', `- See \`${briefPath}\`.`),
+  })
+  assert.equal(saveEpic2.status, 0, saveEpic2.stderr)
+  const epic2Path = /^Saved epic: (.+)$/m.exec(saveEpic2.stdout)?.[1]
+  assert.ok(epic2Path, saveEpic2.stdout)
+  const epic2Id = epic2Path.split('/').at(-1).replace(/\.md$/, '')
+
+  assert.equal(rawFolderNameOf(epic1Path), 'payment-migration')
+  assert.equal(rawFolderNameOf(epic2Path), 'payment-migration-2')
+  assert.match(readFileSync(epic2Path, 'utf8'), /^raw_folder: payment-migration-2$/m)
+  assert.doesNotMatch(readFileSync(epic1Path, 'utf8'), /^raw_folder:/m)
+  assert.ok(
+    existsSync(join(sandbox.storeDir, 'Raw', 'payment-migration-2', 'migration-brief.txt')),
+    'named file copied into isolated Raw/payment-migration-2 folder',
+  )
+  assert.equal(
+    existsSync(join(sandbox.storeDir, 'Raw', 'payment-migration', 'migration-brief.txt')),
+    false,
+    'Epic 1 raw folder stays isolated',
+  )
+
+  // Replacing Epic 2 inherits `payment-migration-2`
+  const saveEpic2v2 = runWorkdesk(['save', '--no-open', '--replaces', epic2Id, LAYOUT_OF('epic')], {
+    input: makeEpicBody('Payment Migration Rollout'),
+  })
+  assert.equal(saveEpic2v2.status, 0, saveEpic2v2.stderr)
+  const epic2v2Path = /^Saved epic: (.+)$/m.exec(saveEpic2v2.stdout)?.[1]
+  assert.ok(epic2v2Path, saveEpic2v2.stdout)
+  assert.equal(rawFolderNameOf(epic2v2Path), 'payment-migration-2')
+  assert.ok(saveEpic2v2.stdout.includes(join('Raw', 'payment-migration-2')))
+  assert.equal(existsSync(join(sandbox.storeDir, 'Raw', 'payment-migration-3')), false)
+})
+
+test('scripts remain Node 18 compatible without Node 20+ array copy methods', () => {
+  const scriptsDir = join(PLUGIN_DIR, 'scripts')
+  const scriptFiles = readdirSync(scriptsDir).filter(name => name.endsWith('.mjs'))
+  assert.ok(scriptFiles.length > 0)
+
+  for (const fileName of scriptFiles) {
+    const source = readFileSync(join(scriptsDir, fileName), 'utf8')
+    assert.doesNotMatch(source, /\.toReversed\(/, `${fileName} must not use .toReversed()`)
+    assert.doesNotMatch(source, /\.toSorted\(/, `${fileName} must not use .toSorted()`)
+    assert.doesNotMatch(source, /\.toSpliced\(/, `${fileName} must not use .toSpliced()`)
+    assert.doesNotMatch(source, /\.findLast\(/, `${fileName} must not use .findLast()`)
+  }
 })

@@ -152,12 +152,25 @@ const readDocumentTexts = (paths, since) => {
   return textsOf
 }
 
-const earlierVersionsOf = (document, documents) => {
+const earlierVersionsOf = (document, documents, visited = new Set()) => {
+  const key = `${document.kind}/${document.project}/${document.id}`
+
+  if (visited.has(key)) {
+    return []
+  }
+  visited.add(key)
+
   const earlier = documents.find(
     ({ kind, project, id }) => kind === document.kind && project === document.project && id === document.replaces,
   )
 
-  return earlier === undefined ? [] : [...earlierVersionsOf(earlier, documents), earlier]
+  if (earlier === undefined) {
+    return []
+  }
+
+  const earlierKey = `${earlier.kind}/${earlier.project}/${earlier.id}`
+
+  return visited.has(earlierKey) ? [] : [...earlierVersionsOf(earlier, documents, visited), earlier]
 }
 
 const nameRawFile = (layout, { path: documentPath }, rawPath) => {
