@@ -122,6 +122,7 @@ With no number, both use the pull request of the branch you are on.
 - Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.
 - `[pr]` is a number, a URL or a branch. With none, it is the current branch's pull request.
 - The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `context`, `voice` and `draft`. Each command is named after the kind it writes.
+- The parts of `/workdesk:setup` complete as you type: after the command, type the first letter of a part, such as `e`, and Tab writes `epics`. Before the first letter, Claude Code shows the names of the parts but no list. Like the picker, this needs a Claude Code version that loads hooks modules.
 
 ### The picker
 
@@ -660,7 +661,7 @@ node --test tests/workdesk.test.mjs
 claude plugin test .
 ```
 
-The first covers the command, the server and its JSON API, ticking, every layout, and that each skill shows the layout it saves with. The second covers the picker, the `#` references and the check that finished items are ticked, in `hooks/register.tsx`.
+The first covers the command, the server and its JSON API, ticking, every layout, and that each skill shows the layout it saves with. The second covers the picker, the `#` references, the words that complete after a command and the check that finished items are ticked, in `hooks/register.tsx`.
 
 ## Changing the web app
 

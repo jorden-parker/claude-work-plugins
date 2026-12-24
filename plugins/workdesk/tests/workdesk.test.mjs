@@ -1578,6 +1578,18 @@ test('the setup skill asks, waits, and leaves the saving to the commands that do
   assert.ok(skill.includes('Save each part before you ask about the next'), 'stopping halfway loses nothing')
 })
 
+test('the typeahead offers exactly the parts that the setup skill takes', () => {
+  const skill = readFileSync(join(PLUGIN_DIR, 'skills', 'setup', 'SKILL.md'), 'utf8')
+  const hooksModule = readFileSync(join(PLUGIN_DIR, 'hooks', 'register.tsx'), 'utf8')
+  const [, partsInHint] = /^argument-hint: "\[what to set up: (.+)\]"$/m.exec(skill)
+  const [, setupWords] = /typedAs: \['\/workdesk:setup'.*?words: \[(.*?)\n    \]/s.exec(hooksModule)
+
+  assert.deepEqual(
+    Array.from(setupWords.matchAll(/text: '([a-z]+)'/g), ([, word]) => word),
+    partsInHint.split(/, | or /),
+  )
+})
+
 const writeLayoutFile = (fileName, fileText) => {
   const layoutFile = join(sandbox.dir, fileName)
   writeFileSync(layoutFile, fileText)

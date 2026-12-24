@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, ToolCallInput } from 'claude-code'
+import type { EngineInterface, PromptAutocompleteInput, PromptAutocompleteSuggestion, Register, ToolCallInput } from 'claude-code'
 
 import type { OpenChecklist, SavedDocument } from '../types'
 
@@ -8,6 +8,19 @@ const PICKUP_COMMAND = 'workdesk:pickup'
 const COMMANDS_THAT_PICK = [
   { command: 'workdesk:build', typed: '', kind: 'plan', verb: 'Build' },
   { command: 'workdesk:plan', typed: 'simplify', kind: 'plan', verb: 'Simplify' },
+] as const
+// Each command whose first word is one of a few, which the typeahead lists while that word is typed.
+const COMMANDS_WITH_WORDS = [
+  {
+    // The command can also be typed without the name of the plugin.
+    typedAs: ['/workdesk:setup', '/setup'],
+    words: [
+      { text: 'command', description: 'the workdesk command for your terminal' },
+      { text: 'voice', description: 'how you write, for drafts that sound like you' },
+      { text: 'goals', description: 'the goals of your review period' },
+      { text: 'epics', description: 'the epics you work on, with their notes and repositories' },
+    ],
+  },
 ] as const
 const HARD_STEP_AGENT = 'workdesk:hard-step'
 const PLAN_READER_AGENT = 'workdesk:plan-reader'
@@ -202,6 +215,16 @@ const isNamedBy = (kindTyped: string, idPartTyped: string | undefined) => (docum
     ? document.kind.startsWith(kindTyped)
     : document.kind === kindTyped && document.id.includes(idPartTyped)
 
+// A word typed in full is left out, because nothing of it is left to complete.
+const wordsToComplete = ({ text, start, token }: PromptAutocompleteInput): PromptAutocompleteSuggestion[] => {
+  const typedBefore = text.slice(0, start).trimEnd()
+  const typedSoFar = token.toLowerCase()
+
+  return COMMANDS_WITH_WORDS.filter(({ typedAs }) => typedAs.some(name => name === typedBefore)).flatMap(({ words }) =>
+    words.filter(word => word.text.startsWith(typedSoFar) && word.text !== typedSoFar),
+  )
+}
+
 export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const answer = await next(e)
@@ -275,6 +298,12 @@ export const register: Register = on => {
         ...beneath.suggestions,
       ],
     }
+  }).catch(($, e, next) => next(e))
+
+  on('prompt.autocomplete', { text: /^\// }, async ($, e, next) => {
+    const beneath = await next(e)
+
+    return { suggestions: [...wordsToComplete(e), ...beneath.suggestions] }
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: PICKUP_COMMAND }, async ($, e, next) => {

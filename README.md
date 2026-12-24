@@ -79,7 +79,7 @@ plugins/workdesk/
   .claude-plugin/plugin.json
   skills/<kind>/SKILL.md           one command for each kind of document, setup, pickup and tidy
   layouts/<kind>.json              the layout of each kind of document
-  hooks/                           the picker, the # references and the check for ticks, and their tests
+  hooks/                           the picker, the # references, completed words and the check for ticks, and their tests
   scripts/                         the workdesk command and the web app's server
   bin/                             commands Claude can run by name
   app/                             the web app's source (Next.js, shadcn)

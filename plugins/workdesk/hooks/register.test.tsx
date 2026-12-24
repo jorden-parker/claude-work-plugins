@@ -424,13 +424,13 @@ const typedPrompt = (text: string) => ({
 type EnteredPrompt = { text: string; context?: readonly string[] }
 type AutocompleteCall = (e: PromptAutocompleteInput) => Promise<PromptAutocompleteResult>
 
-const suggestionsWhileTyping = async ($: Engine, token: string) => {
+const suggestionsWhileTyping = async ($: Engine, token: string, typedBefore = 'compare with ') => {
   const prompt = $.prompt as unknown as { autocomplete: AutocompleteCall }
   const { suggestions } = await prompt.autocomplete({
-    text: `compare with ${token}`,
-    cursor: 'compare with '.length + token.length,
+    text: `${typedBefore}${token}`,
+    cursor: typedBefore.length + token.length,
     token,
-    start: 'compare with '.length,
+    start: typedBefore.length,
   })
 
   return suggestions
@@ -566,6 +566,41 @@ test('saved documents come before rows another plugin adds for #', async ($, on)
     `#handoff:${OLDER_ID}`,
     '#other',
   ])
+})
+
+for (const typedBefore of ['/workdesk:setup ', '/setup ']) {
+  for (const { typed, offered } of [
+    { typed: 'c', offered: ['command'] },
+    { typed: 'vo', offered: ['voice'] },
+    { typed: 'G', offered: ['goals'] },
+    { typed: 'e', offered: ['epics'] },
+    { typed: 'epics', offered: [] },
+    { typed: 'x', offered: [] },
+  ]) {
+    test(`"${typedBefore}${typed}" offers ${offered.join() || 'nothing'}`, async ($, on) => {
+      on('prompt.autocomplete', () => ({ suggestions: [] }))
+
+      const suggestions = await suggestionsWhileTyping($, typed, typedBefore)
+
+      expect(suggestions.map(suggestion => suggestion.text)).toEqual(offered)
+    })
+  }
+}
+
+for (const typedBefore of ['/workdesk:setup voice ', '/workdesk:plan ', 'run /workdesk:setup ']) {
+  test(`a word after "${typedBefore}" is not completed to a part of setup`, async ($, on) => {
+    on('prompt.autocomplete', () => ({ suggestions: [] }))
+
+    expect(await suggestionsWhileTyping($, 'e', typedBefore)).toEqual([])
+  })
+}
+
+test('the parts of setup come before rows another plugin adds', async ($, on) => {
+  on('prompt.autocomplete', () => ({ suggestions: [{ text: 'events' }] }))
+
+  const suggestions = await suggestionsWhileTyping($, 'e', '/workdesk:setup ')
+
+  expect(suggestions.map(suggestion => suggestion.text)).toEqual(['epics', 'events'])
 })
 
 const LISTED_WITH_PROGRESS = [
