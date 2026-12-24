@@ -142,7 +142,9 @@ Each command has one job, and none does the job of another:
 `/workdesk:build` works through a saved plan's unticked steps from the top. A step that depends on another waits until that one is ticked. You type it once: it does not wait for you between steps.
 
 - **It runs on Sonnet**, whatever model your session is on. Your own model is back with your next message.
-- **Hard steps go to Opus**, in a subagent. `/workdesk:plan` marks them `Needs judgement:` with the reason. A step whose check fails twice goes there too.
+- **Hard steps go to Opus**, in a subagent. `/workdesk:plan` marks them `Needs judgement:` with what is left to decide. A step whose check fails twice goes there too.
+- **Opus never hands a step to another Opus.** When the build itself runs on Opus or Fable, it does the hard steps itself, and Workdesk refuses to start the subagent.
+- **The build waits for the subagent**, because Sonnet is set only for the turn you typed the command in. A subagent in the background would end that turn.
 - **Every step is checked** before it is ticked: the build runs the step's `Done when:` itself, also after Opus.
 - **The plan becomes the document to review.** Under each step that changed something you can see, it puts a screenshot of the result. When the plan's Background has a picture from before the work, the two show the same page at the same width.
 - **At the end** it reads the whole change against the plan's goal, runs the plan's checks and opens the plan's page.
@@ -155,7 +157,7 @@ It stops for you when a step deploys, sends, posts, deletes data or needs an ans
 - With two or more plans saved, `/workdesk:build` typed alone lets you pick one.
 - To do part of a plan, say which steps: `/workdesk:build only step 3`. Put part of the plan's id first when it is not the newest one.
 - To carry on later, type `/workdesk:build` again and pick the plan. The ticks say where it stopped.
-- In auto mode, or where your organisation limits the models, Claude Code can keep the session's own model. In loco, `sonnet` and `opus` are the same local model.
+- In auto mode, or where your organisation limits the models, Claude Code can keep the session's own model. The build says so when it starts on Opus. To be sure of Sonnet, choose it with `/model` after `/clear`. In loco, `sonnet` and `opus` are the same local model.
 
 ### One current handoff, and its earlier versions
 

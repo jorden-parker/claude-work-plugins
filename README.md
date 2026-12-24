@@ -52,7 +52,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions) |
 | `/workdesk:log`       | A work log: what was done and what is left                                |
 | `/workdesk:plan`      | A plan for a piece of work                                                |
-| `/workdesk:build`     | Carries out a saved plan on Sonnet, sends the hard steps to Opus, and puts screenshots of the result in the plan |
+| `/workdesk:build`     | Carries out a saved plan on Sonnet, with Opus for the hard steps, and puts screenshots of the result in the plan |
 | `/workdesk:ticket`    | A Shortcut ticket draft. Nothing is sent to Shortcut                      |
 | `/workdesk:review`    | A pull request review in Conventional Comments. Nothing is posted         |
 | `/workdesk:pr-guide`  | A guide that explains a pull request and the order to read it in          |

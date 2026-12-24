@@ -6,6 +6,10 @@ import type { OpenChecklist, SavedDocument } from '../types'
 const PICKUP_COMMAND = 'workdesk:pickup'
 const BUILD_COMMAND = 'workdesk:build'
 const KIND_BUILT = 'plan'
+const HARD_STEP_AGENT = 'workdesk:hard-step'
+const STRONG_MODEL_PATTERN = /opus|fable/i
+const DO_THE_HARD_STEP_HERE =
+  'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
 const PICKER_PANE = 'workdesk-picker'
 const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
 const NOTHING_PICKED_TEXT = 'Nothing picked.'
@@ -294,6 +298,15 @@ export const register: Register = on => {
     return picked === 'nothing picked'
       ? { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
       : next({ ...e, args: picked.id })
+  }).catch(($, e, next) => next(e))
+
+  on('agent.spawn', ($, e, next) => {
+    if (e.subagentType !== HARD_STEP_AGENT || e.resume !== undefined) {
+      return next(e)
+    }
+
+    // A background subagent ends the turn, and the model that build sets lasts only for that turn.
+    return STRONG_MODEL_PATTERN.test(e.parentModel) ? { deny: DO_THE_HARD_STEP_HERE } : next({ ...e, background: false })
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PICKER_PANE }, async ($, e) => {

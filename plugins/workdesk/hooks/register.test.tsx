@@ -1,4 +1,4 @@
-import type { On, PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
+import type { AgentSpawnInput, AgentSpawnResult, On, PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
@@ -680,4 +680,49 @@ test('a document loaded by a # reference says to tick what the user asks to be d
 
   expect(promptThatEntered?.context?.[0]).toContain('change its `- [ ]` to `- [x]` in the file')
   expect(promptThatEntered?.context?.[0]).toContain('section that says where the work stands')
+})
+
+const spawnedFrom = async ($: Engine, on: On, parentModel: string, subagentType = 'workdesk:hard-step') => {
+  let started: { background: boolean } | undefined
+  on('agent.spawn', (_, e) => {
+    started = { background: e.background }
+
+    return { model: 'claude-opus-5-6', agentId: 'agent-1' }
+  })
+  const agent = $.agent as unknown as { spawn: (e: AgentSpawnInput) => Promise<AgentSpawnResult> }
+  const answer = await agent.spawn({
+    tool_use_id: 'tool-1',
+    prompt: 'Plan gateway-plan, step 3.',
+    description: 'Do step 3',
+    subagentType,
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel,
+    background: true,
+    fork: false,
+  })
+
+  return { started, deny: answer.deny }
+}
+
+for (const parentModel of ['claude-opus-5-6', 'us.anthropic.claude-opus-5-6-v1:0', 'claude-fable-5-2']) {
+  test(`a build on ${parentModel} does its hard step itself`, async ($, on) => {
+    const { started, deny } = await spawnedFrom($, on, parentModel)
+
+    expect(started).toBeUndefined()
+    expect(deny).toContain('Do this step here yourself')
+  })
+}
+
+test('a build on Sonnet hands its hard step over and waits for it', async ($, on) => {
+  const { started, deny } = await spawnedFrom($, on, 'claude-sonnet-5-6')
+
+  expect(deny).toBeUndefined()
+  expect(started).toEqual({ background: false })
+})
+
+test('any other subagent starts from Opus as it was asked for', async ($, on) => {
+  const { started, deny } = await spawnedFrom($, on, 'claude-opus-5-6', 'Explore')
+
+  expect(deny).toBeUndefined()
+  expect(started).toEqual({ background: true })
 })

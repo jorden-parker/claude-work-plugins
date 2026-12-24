@@ -1341,7 +1341,7 @@ test('the plan skill only plans: feedback and approval change the plan and never
   assert.ok(!skill.includes('may go on to do its items'))
 })
 
-test('the build skill runs on Sonnet when typed, sends only hard steps to Opus, and keeps the checks and the ticks', () => {
+test('the build skill runs on Sonnet when typed, gets Opus only for hard steps, and keeps the checks and the ticks', () => {
   const buildSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md'), 'utf8')
   const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
 
@@ -1351,6 +1351,8 @@ test('the build skill runs on Sonnet when typed, sends only hard steps to Opus, 
   assert.match(buildSkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
   assert.ok(buildSkill.includes('workdesk show plan'), 'it loads a saved plan')
   assert.ok(buildSkill.includes('`workdesk:hard-step`'), 'it names the subagent that does a hard step')
+  assert.ok(buildSkill.includes('On Opus or a stronger model, you do it here'), 'Opus does not hand a step to another Opus')
+  assert.ok(planSkill.includes('Do the hard thinking now, not in a step'), 'the plan leaves few steps that need judgement')
   assert.ok(buildSkill.includes('one at a time'), 'steps build on each other')
   assert.ok(buildSkill.includes('Run the check yourself'), 'a report is not proof')
   assert.ok(buildSkill.includes('Never make a plan here'), 'only the plan skill decides steps')

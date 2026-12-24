@@ -119,7 +119,11 @@ Rules the command checks:
   - `Done when:` the command to run and the line to expect, or the thing to see. Every step has one.
   - `Depends on:` the numbers of the steps that must be ticked before this one can start, such as `Depends on: steps 1 and 3`.
 - Leave out a detail that would only repeat the step's own line.
-- Add `Needs judgement:` and the reason to a step that a smaller model should not do: a design choice, a bug whose cause is not known, security, moving or deleting data, or a change that touches many parts at once. Decide in the plan whatever can be decided now, so that few steps need it.
+- **Do the hard thinking now, not in a step.** You have read the code already. Whoever does a hard step later pays to read it again.
+  - Make each design choice here, and write it in `## Approach` and in the step's `Change:` line.
+  - Find the cause of a bug here, as far as reading and running what is there can show it.
+  - Split a change that touches many parts into steps that each follow one written pattern.
+- Add `Needs judgement:` to a step only when something is left that cannot be decided until the work is under way, and say what that is. Examples are a cause that shows only once an earlier step is done, or a security or data change whose safety depends on what is found. A step that is only long, or whose choice is already made, does not get it.
 - Use the fewest steps that still do the work.
 - Put them in the order under "The order of the steps" below.
 

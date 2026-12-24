@@ -1,6 +1,6 @@
 ---
 name: build
-description: Carry out a saved plan at a lower cost. It runs on Sonnet, sends the hard steps to Opus, and puts screenshots of the result in the plan.
+description: Carry out a saved plan at a lower cost. It runs on Sonnet, gets Opus for the hard steps, and puts screenshots of the result in the plan.
 argument-hint: "[part of the plan's id] [only step 3] [your answer]"
 disable-model-invocation: true
 model: sonnet
@@ -9,7 +9,7 @@ allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log
 
 # Carry out a saved plan
 
-Carry out a saved plan's unticked steps, without waiting for the user between steps. Do the routine steps in this session. The `workdesk:hard-step` subagent runs on Opus and does the steps that need judgement. The finished plan is also the document the user reviews the work from.
+Carry out a saved plan's unticked steps, without waiting for the user between steps. Do the routine steps in this session. The `workdesk:hard-step` subagent runs on Opus and does the steps that need judgement, unless this session runs on Opus itself. The finished plan is also the document the user reviews the work from.
 
 The user's arguments: $ARGUMENTS
 
@@ -31,7 +31,7 @@ When this session loaded a handoff before, its `## User instructions and constra
 
 Then run `git status --short --branch`. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
 
-Tell the user in two lines which plan this is, how many steps are left, and which of them go to Opus.
+Tell the user in two lines which plan this is, how many steps are left, and which of them are hard. When this session runs on Opus or a stronger model, add that this run costs more than one on Sonnet, and carry on.
 
 ## 2. Do each step in order
 
@@ -46,21 +46,26 @@ When the user named the steps to do and one of them depends on a step that is no
 3. Make the change the step describes and nothing else, in the way the code around it is written.
 4. Run its `Done when:` check. Keep long output out of this conversation: show only its last lines. When it fails, find the cause, fix it and run it again.
 
-**A hard step** goes to the subagent. A step is hard in any of these cases, and you never guess at one:
+**A hard step** needs Opus. A step is hard in any of these cases, and you never guess at one:
 
 - It has a `Needs judgement:` line.
 - Its check has failed twice for you.
 - It does not match the code, or it needs a choice the plan does not make.
 
-Call the Agent tool with `workdesk:hard-step` as the type, do not set a model, and wait for its report. Its message holds only the plan's id, the step's number, what you tried and the exact error if you tried, and any instruction of the user that the plan does not hold. Each call has a cost of its own, so never use it for a routine step. Its report is a claim, not proof. Run the check yourself.
+Who does it depends on the model this session runs on:
+
+- **On Opus or a stronger model, you do it here,** and start no subagent for it. Another Opus knows no more than you, and pays to read everything again. The session is on Opus when Claude Code kept its own model, as it can in auto mode, or when the user answered with a plain message. Before you change anything, find the cause or weigh the choices, and note each choice for the last message.
+- **On Sonnet or a smaller model, the subagent does it.** When Workdesk refuses the call because this session is already on a strong model, do this step and every later hard step here.
+
+To hand a step over, call the Agent tool with `workdesk:hard-step` as the type, do not set a model, do not run it in the background, and wait for its report. Its message holds only the plan's id, the step's number, what you tried and the exact error if you tried, and any instruction of the user that the plan does not hold. Each call has a cost of its own, so never use it for a routine step. Its report is a claim, not proof. Run the check yourself.
 
 **When the check passes,** take the picture described below if the step changed what a person sees. Then change the step's `- [ ]` to `- [x]` in the plan's file at once, before the next step.
 
-**When Opus is stuck too,** write what is left under the step as `  - [ ] ` subtasks, tell the user what is in the way, and stop.
+**When Opus is stuck too,** whether that is the subagent or you, write what is left under the step as `  - [ ] ` subtasks, tell the user what is in the way, and stop.
 
 **Stop and ask the user** before a step that deploys, sends, posts, deletes data or needs another person, unless the user already said to do it. Commit when the project's instructions or the user say so, and not otherwise. Ask the user to answer with `/workdesk:build <answer>`, because a plain reply is not on the cheaper model.
 
-When the subagent cannot be started, do the hard step here and tell the user that it was not done on Opus.
+When the subagent cannot be started for any other reason, do the hard step here and tell the user that it was not done on Opus.
 
 ### The after screenshots
 
@@ -95,4 +100,4 @@ workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
 
 When this session loaded a handoff that names this plan, first correct that handoff's `## Current state` in its file, so that it agrees with the plan's ticks: whether the checks pass, what is uncommitted, what is in flight. Do this when you stop early too. When every step of the plan is ticked, tick the handoff's item that names it.
 
-In a few lines: what now works, each check with its result, which steps Opus did and each choice it made, and anything left. Say that the plan's page is open for review, with the screenshots in it. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.
+In a few lines: what now works, each check with its result, which steps were hard, whether Opus did them, each choice made in them, and anything left. Say that the plan's page is open for review, with the screenshots in it. When steps are left, end with the next one, and say that `/workdesk:build` carries on from there.
