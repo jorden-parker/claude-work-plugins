@@ -12,6 +12,8 @@ Saving never needs the web app. A document is saved first, and the app is only w
 
 It needs Node 18 or later and `git`. The web app has no dependencies to install.
 
+Then type `/workdesk:setup`. Claude asks you a few questions and sets up the rest: the `workdesk` command for your terminal, your tone of voice, your goals, and the epics you are working on with their notes, documents and repositories. You can skip any part, and run it again later.
+
 ## How to use it
 
 Type a command in Claude Code, inside the project you are working on. You can also ask in your own words, such as "write a handoff". Claude saves the document and opens its page in the browser.
@@ -20,12 +22,16 @@ Type a command in Claude Code, inside the project you are working on. You can al
 
 | I want to…                                        | Type                                             |
 | ------------------------------------------------- | ------------------------------------------------ |
+| Be asked a few questions and have it all set up   | `/workdesk:setup`                                |
 | Stop now and carry on in a new session            | `/workdesk:handoff`                              |
 | Carry on from where I stopped                     | `/workdesk:pickup`                               |
 | Break a piece of work into steps                  | `/workdesk:plan add discount codes to checkout`  |
 | Have a plan carried out                           | `/workdesk:build`                                |
 | Do one step of a plan                             | `/workdesk:build only step 3`                    |
 | Write down what this session did                  | `/workdesk:log`                                  |
+| Keep the notes and context of an epic             | `/workdesk:epic faster checkout`                 |
+| Turn a raw document into clean markdown           | `/workdesk:context ~/Downloads/brief.docx`       |
+| Write something that sounds like me               | `/workdesk:draft tell Sam we need a higher limit` |
 | Draft a Shortcut ticket                           | `/workdesk:ticket reset email is never sent`     |
 | Understand a pull request before I review it      | `/workdesk:pr-guide 123`                         |
 | Draft my review of a pull request                 | `/workdesk:review 123`                           |
@@ -44,6 +50,20 @@ Type a command in Claude Code, inside the project you are working on. You can al
 4. Open a new session in the same project and run `/workdesk:pickup`. Claude reads the handoff back to you and starts on its first step that is not ticked. When that step is the plan, it tells you to type `/workdesk:build`.
 
 If you find something new on the way, say so: "add to the handoff that checkout breaks on an empty basket". Claude puts it where the work needs it. For work people can see, ask "update the handoff with evidence", and the screenshots go in.
+
+### An epic
+
+1. Run `/workdesk:epic <the epic>` in one of its repositories. Give it what you have: the goal, notes, files, links and the other repositories.
+2. Add to it whenever you learn something: `/workdesk:epic billing caps requests at 50 a second`, or `/workdesk:epic add ~/Downloads/brief.docx`.
+3. In a new session, in any repository the epic lists, run `/workdesk:pickup epic`, or type `#epic` and pick it.
+
+A raw file is turned into clean markdown first, as `/workdesk:context` does, and the epic links to the clean copy. See [Epics and their documents](#epics-and-their-documents).
+
+### A message, a comment or an email
+
+1. Run `/workdesk:draft <what to say, and to whom>`. The first time, Claude learns how you write before it drafts anything. See [Drafts in your own voice](#drafts-in-your-own-voice).
+2. Copy the text from the page. Nothing is sent for you.
+3. Tell Claude what does not sound like you. It changes the draft, and remembers it for the next one.
 
 ### A pull request
 
@@ -75,6 +95,7 @@ With no number, both use the pull request of the branch you are on.
 
 | Command                        | What it does                                                                                   |
 | ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `/workdesk:setup [part]`       | Ask a few questions, then set up the terminal command, your tone of voice, your goals and your epics. A part is `command`, `voice`, `goals` or `epics` |
 | `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work. It replaces the handoff the session carried on from |
 | `/workdesk:pickup`             | Load this project's newest unfinished handoff, check it against the repository, and continue              |
 | `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest unfinished one, or the one whose id contains `[id]`             |
@@ -88,11 +109,15 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:day [day] [what else you did]` | Record a day's work from the evidence, filed under your goals                       |
 | `/workdesk:goals [goals]`      | Save or show the goals that day records are filed under                                        |
 | `/workdesk:progress [period]`  | Sum up the day records by goal, for a performance review                                       |
+| `/workdesk:epic [epic, or what to add]` | Keep an epic's notes, documents and repositories in one document, or show it          |
+| `/workdesk:context <file, link or text>` | Turn a raw document into clean, correctly spelled markdown, and save it              |
+| `/workdesk:draft <what to write>` | Draft a text in your own tone of voice, and save it with the project it is about. Nothing is sent |
+| `/workdesk:voice [texts, or what to change]` | Learn how you write, or show or correct what was learned                       |
 
 - Each command that writes a document saves it and opens its page in the web app.
 - Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.
 - `[pr]` is a number, a URL or a branch. With none, it is the current branch's pull request.
-- The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals` and `progress`. Each command is named after the kind it writes.
+- The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `context`, `voice` and `draft`. Each command is named after the kind it writes.
 
 ### The picker
 
@@ -189,12 +214,13 @@ To read the history:
 
 Type `#` in a message and the typeahead lists this project's saved documents of every kind, newest first. Taking a row writes `#<kind>:<id>`, for example `#plan:2026-12-21-112315-gateway-plan`, and Claude reads that document beside your message.
 
+- A whole id also loads a document of another project. The typeahead lists only this project's, and the epics that list it.
 - `#pl` narrows the list to plans. `#handoff:cache` narrows it to the handoffs whose id contains `cache`.
 - A row writes the whole id, so the reference names one document. Typed by hand, part of an id is enough when only one document has it: `#plan:gateway`. When several have it, nothing is loaded and Claude tells you which ids matched.
 - A reference is for reading. Claude answers from the document and does not continue its work unless you ask it to, such as `do step 2 of #plan:gateway`. Then it ticks the step. To continue the whole of it, use `/workdesk:pickup`.
 - Several references in one message each load. A `#` word whose first part is not a kind with saved documents, such as `#red:500`, is left alone.
 - Like the picker, references need a Claude Code version that loads hooks modules.
-- A reference written inside a saved document is a link to that document in the web app. It must give the whole id of a document in the same project, and not be in backticks.
+- A reference written inside a saved document is a link to that document in the web app. It must give the whole id of a document, and not be in backticks. The document may be saved in another project.
 
 ### Adding a step to a saved handoff or plan
 
@@ -221,6 +247,15 @@ The steps of a plan, the next steps of a handoff and the to-do list of a work lo
 ### No quotes of you
 
 Handoffs and plans state what you asked for and decided as plain rules, and never quote you. To take the quotes out of the ones already saved, run `/workdesk:tidy all` in each project. It saves a new version of each document it changes, and the earlier version keeps the quotes.
+
+### Names, spelling and grammar
+
+You can type fast or dictate. Claude corrects the spelling, grammar and capital letters of what it saves, and keeps every exact value.
+
+- **The names of epics and context documents are in title case**, such as Faster Checkout. `save` and `check` refuse one that is not. The titles of other documents say what the work is, so they are written as sentences, such as "Move sign-in to the gateway".
+- **The web app shows a project in title case**, so the folder `checkout-web` reads Checkout Web, and `acme-api` reads Acme API. The folder, the address and the files keep their own name, and the filter finds a project by either.
+- Folders, branches, paths, commands and code stay exactly as they are.
+- `/workdesk:tidy all` corrects the handoffs and plans you saved before.
 
 ### Screenshots in a document
 
@@ -256,6 +291,10 @@ A file Claude wrote itself still shows in the web app, and `workdesk check <layo
 | `day`      | Summary, Work by goal, Other work, Not checked                                                             |
 | `goals`    | Period, Goals                                                                                              |
 | `progress` | Period, Summary, By goal, Other work, Before the review (a checklist), Sources                             |
+| `epic`     | Epic link, Goal, Background, Repositories, Documents, Notes, Open questions                                |
+| `context`  | Source, In short, Document, Unclear                                                                        |
+| `voice`    | In short, Habits, Words, By kind of text, Examples, Based on                                               |
+| `draft`    | For, Text, Check before you send it, Based on                                                              |
 
 A section with nothing to record holds the line `None.` The file `layouts/<kind>.json` holds the layout of each kind, and `workdesk template layouts/<kind>.json` prints it.
 
@@ -271,6 +310,35 @@ A section with nothing to record holds the line `None.` The file `layouts/<kind>
 - A day record's title must start with its day, such as `2026-12-16: …`. That is how a day's record is found again.
 - A goal keeps one name for the whole period, because days are filed under it. The newest goals document is the one in use.
 
+### Epics and their documents
+
+An epic is one document for a larger piece of work: its goal, background, repositories, documents to read, dated notes and open questions.
+
+- **It is found from every repository it lists.** `workdesk list`, `/workdesk:pickup epic` and the `#` typeahead show it there as well, although it is one file, saved under the repository it was made in. The name under Repositories must be the name of the repository's main folder.
+- It holds no steps and does not say where the work stands. Plans, work logs and handoffs do, and the epic links to them, also to those of another repository.
+- `/workdesk:plan` reads the epic of the work before it plans.
+- Notes are added to the same file. Archive the epic in the web app when it is finished.
+
+`/workdesk:context` makes a context document from a raw one: a Word file, a PDF, an export, a transcript, an email, or text you paste.
+
+- It corrects spelling, grammar and formatting, and gives the text real headings, lists and tables. It is the whole document, not a summary.
+- It never changes a name, a number, a date or code. What looks wrong, could not be read or was a guess is listed under Unclear, for you to settle.
+- The raw file is left as it is, and Source says where it is.
+- What it can read depends on the tools of the session. When it cannot read a file, it says so.
+
+### Drafts in your own voice
+
+`/workdesk:draft` writes from a voice profile: one document, used in every project, that says how you write.
+
+- **The first draft makes the profile.** Claude reads your own pull requests, reviews and comments at work on GitHub through `gh`, asks you for a few texts you like, saves the profile and then writes the draft. Claude Code asks you before it runs the GitHub command, which only reads.
+- **Only work counts.** Claude asks which organization is your work, and leaves personal repositories out. Run it where `gh` is signed in to your work account. When this computer cannot reach your work, Claude says so.
+- Already have a profile? `/workdesk:voice learn it again from my work` makes a new one in its place.
+- Texts that an AI wrote are left out, such as pull requests marked `Generated with`. When little is left, the texts you give count most.
+- The profile is a document like any other. Read it, and say what is wrong with it: `/workdesk:voice I never say cheers`.
+- **Every draft is checked against a list of signs of AI writing**, in `skills/draft/signs-of-ai-writing.md`. It is based on [Wikipedia's guide](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing). Where you really write that way, your profile wins.
+- **A draft is saved with the project it is about**, also when you ask for it somewhere else. When the work belongs to a saved epic, the epic links to it.
+- Facts Claude could not confirm are listed under Check before you send it. Your spelling mistakes are not copied.
+
 ## Run the web app yourself
 
 1. Once on each computer, in Claude Code, run `! workdesk install`.
@@ -281,7 +349,7 @@ A section with nothing to record holds the line `None.` The file `layouts/<kind>
 | `workdesk`           | Start the web app if it is not running, and open it in the browser    |
 | `workdesk serve`     | Run the web app in this terminal until you press Ctrl-C               |
 | `workdesk stop`      | Stop the web app that `workdesk` started                              |
-| `workdesk list`      | List the documents of the project you are in, newest first            |
+| `workdesk list`      | List the documents of the project you are in, and the epics that list it, newest first |
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout  |
@@ -369,7 +437,7 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 ~/Documents/Workdesk/.changes/<kind>/<project>/<id>.json
 ```
 
-- `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals` or `Progress Reports`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
+- `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Context Documents`, `Voice Profiles` or `Drafts`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
 - `<project>` is the name of the repository's main folder. A worktree files under its repository, and a bare repository kept in a hidden folder, such as `~/src/acme-api/.bare`, files under the folder that holds it. Outside a repository it is the name of the current folder.
 - `save` adds front matter to each file: the title, project, branch, commit, time and folder, and `replaces` with the id of the earlier document when it was saved with `--replaces`. Archiving adds `archived` with the time.
 - `.changes` holds the change log of each document, with a copy of its text as it was last seen, to compare with the next time.
@@ -377,7 +445,7 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 - Documents are never written inside a repository.
 - A document with screenshots has a folder of the same name beside it that holds them. The document names each one by a path relative to its own file, so other markdown viewers show them too.
 - To delete a document, delete its file, its folder of screenshots when it has one, and its file in `.changes`, which holds a copy of its text.
-- Day records, goals and progress reports are filed under the project the command was run from, and are found from every project.
+- Day records, goals, progress reports and voice profiles are filed under the project the command was run from, and are found from every project.
 - Versions before 0.4.0 saved into `~/.claude/workdesk/<kind>` and `~/.claude/handoffs`. Move those folders into `~/Documents/Workdesk`, naming them as above, to keep seeing them.
 
 ## Settings
@@ -402,6 +470,8 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - A step in a checklist whose `Depends on:` names itself or a step that is not there, and steps that wait for each other. Steps of another document, written with its `#<kind>:<id>`, are not checked
 - A section the layout marks as numbered that is not a numbered list starting with `1.`. In a numbered checklist, a step whose written number is not its place in the list
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
+- A section the layout marks as a list of repositories, such as `## Repositories` in an epic, with an item that does not start with a folder's name in backticks
+- The title of an epic or a context document that is not in title case
 - A placeholder from the template left in place
 - A code fence that is never closed
 - An image whose file is not there, that is not a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file, or that says nothing between its square brackets about what it shows. Images on the web, and images written as code, are not checked
@@ -419,7 +489,7 @@ workdesk list [kind] [--all] [--history] [--since <YYYY-MM-DD>]
 workdesk kinds
 workdesk show <kind> [id]
 workdesk template <layout>
-workdesk save [--replaces <id>] [--no-open] <layout> < document.md
+workdesk save [--replaces <id>] [--in <folder>] [--no-open] <layout> < document.md
 workdesk check [--no-open] <layout> <file>
 workdesk tidy
 workdesk install
@@ -431,10 +501,11 @@ workdesk help
 ```
 
 - `save` and `check` open the document's page when they succeed. When the page cannot be opened they still succeed, and say `Not opened in the app:` and why. `--no-open` leaves the app alone.
-- `save` and `check` copy each image file a document names into the document's own folder, and change its path to the copy. An image already in that folder is left as it is. `save` looks for a relative path in the project's folder of saved documents, then in the current folder. `check` looks beside the file.
+- `save` and `check` copy each image file a document names into the document's own folder, and change its path to the copy. An image already in that folder is left as it is. `check` also copies a changed title into the front matter, which is where the lists read it. `save` looks for a relative path in the project's folder of saved documents, then in the current folder. `check` looks beside the file.
 - `save --replaces <id>` saves the document in place of an earlier one of the same kind and project. `<id>` is the earlier file's name without `.md`, or the file itself. The earlier file is not changed. It is refused, and nothing is saved, when no such document exists. This works for every kind. To undo it, delete the `replaces` line from the new file's front matter.
-- `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. An archived document is left out in the same way, and its line ends with `(archived)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
-- `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file, and for an archived one an `Archived: <time>` line does. With no id it never picks an archived document. An `Image: <path>` line follows for each screenshot in the document.
+- `save --in <folder>` saves the document as if the command ran in that folder, so with that repository's project, branch and commit. Give images their full path.
+- `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. A document of another project whose list of repositories names this one is listed too. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. An archived document is left out in the same way, and its line ends with `(archived)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
+- `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. A whole id is also found in another project, when no document here matches. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file, and for an archived one an `Archived: <time>` line does. With no id it never picks an archived document. An `Image: <path>` line follows for each screenshot in the document.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version. A Claude Code session that is already open keeps the old version until you restart it. `update` does not touch the copy that loco keeps: when `loco` is on your PATH it prints the installer's line, which updates both.
 - `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), numbers the steps of a numbered checklist, normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched.
@@ -456,11 +527,12 @@ A layout file:
 | `sections`                             | The sections in order, each with a `name` and the `guidance` shown in the template                   |
 | `tone` (optional)                      | The colour of the kind's dot: `amber`, `blue`, `violet` or `red`                                     |
 | `command`, `commandPurpose` (optional) | The slash command that writes this kind, shown where a list is empty                                 |
+| `isTitleCased` (optional)              | The title is a name: `save` and `check` refuse it when it is not in title case. Words in backticks, and words with a capital or a digit in them, are left alone |
 | `titleLabel` (optional)                | What the title is called on its Copy button. The default is `title`                                  |
 | `notice` (optional)                    | A line shown under the title of every page of this kind                                              |
 | `attributesLabel` (optional)           | The name of the panel of fields, for screen readers                                                  |
 
-A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list, or with `isChecklist` a checklist whose items are numbered `- [ ] 1. `, which `save` and `check` do), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
+A section can also set `emphasis` (`lead`, `attention` or `reference`, controlling how strongly the web app presents the section), `isChecklist` (every item must be written `- [ ]` or `- [x]`, and its page says how many are done), `isNumbered` (it must be a numbered list, or with `isChecklist` a checklist whose items are numbered `- [ ] 1. `, which `save` and `check` do), `isAttribute` (it is drawn as a field in the side panel), `isPlainList` (its Copy button copies plain lines without list marks), `isRepositoryList` (each item starts with the name of a repository's main folder in backticks, and the document is listed in each of those projects too) and `allowed` (a `pattern` its whole text must match, and a `description` of that for the error message).
 
 `save` keeps a copy of the layout beside the documents, as `layout.json` in the kind's folder, so the web app can draw documents whose layout came from another plugin.
 

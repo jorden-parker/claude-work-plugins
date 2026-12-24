@@ -1,0 +1,32 @@
+{
+  "kind": "context",
+  "label": "Context document",
+  "pluralLabel": "Context documents",
+  "tone": "blue",
+  "command": "/workdesk:context",
+  "commandPurpose": "turns a raw document into clean, correctly spelled markdown",
+  "attributesLabel": "Raw document",
+  "titleGuidance": "<The document's own title, or a short one that says what it is about, in title case>",
+  "isTitleCased": true,
+  "sections": [
+    {
+      "name": "Source",
+      "guidance": "<Where the raw document is: its full path, its link, or the words Pasted into the session. Then its author and date when it gives them.>",
+      "isAttribute": true
+    },
+    {
+      "name": "In short",
+      "guidance": "<Two or three sentences: what the document is, and what it decides, asks for or explains.>",
+      "emphasis": "lead"
+    },
+    {
+      "name": "Document",
+      "guidance": "<The whole document as clean markdown, with nothing left out and nothing added. Its headings start at ###.>"
+    },
+    {
+      "name": "Unclear",
+      "guidance": "<Bullets: each passage that could not be read or that could mean two things, and each correction that was a guess, with the words as they were.>",
+      "emphasis": "attention"
+    }
+  ]
+}

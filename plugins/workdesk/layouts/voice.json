@@ -1,0 +1,38 @@
+{
+  "kind": "voice",
+  "label": "Voice profile",
+  "pluralLabel": "Voice profiles",
+  "tone": "red",
+  "command": "/workdesk:voice",
+  "commandPurpose": "learns how you write, from your own pull requests and comments at work",
+  "titleGuidance": "<Tone of Voice, in title case>",
+  "isTitleCased": true,
+  "sections": [
+    {
+      "name": "In short",
+      "guidance": "<Two or three sentences: how the user sounds, as you would describe it to someone who has to write for them.>",
+      "emphasis": "lead"
+    },
+    {
+      "name": "Habits",
+      "guidance": "<Bullets: one habit each, such as how long the sentences are, how a text opens and ends, how a request or a disagreement is put, and how punctuation is used. Each with a short example of their own.>"
+    },
+    {
+      "name": "Words",
+      "guidance": "<A table with the columns Uses, Instead of. Then bullets: words and phrases the user never writes.>"
+    },
+    {
+      "name": "By kind of text",
+      "guidance": "<One ### heading for each kind of text there is evidence for, such as a pull request, a review comment or a message: what changes in length, structure and tone.>"
+    },
+    {
+      "name": "Examples",
+      "guidance": "<Five to ten short passages the user wrote, each as a quote under a line that says what kind of text it is.>"
+    },
+    {
+      "name": "Based on",
+      "guidance": "<Bullets: what was read and from which organization, how much of it and from which period, what was left out and why, and what there was too little of.>",
+      "emphasis": "reference"
+    }
+  ]
+}

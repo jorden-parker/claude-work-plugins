@@ -36,7 +36,7 @@ Before planning, read enough to name real files, commands and constraints:
 
 - the code, documents and tickets the work touches
 - how the project is built, run and tested
-- what was planned or done before: list this project's saved documents, and read any plan, work log or handoff that is about this work
+- what was planned or done before: list this project's saved documents, and read any epic, plan, work log or handoff that is about this work. An epic names the documents and repositories to look at
 
 ```bash
 workdesk list
@@ -205,6 +205,17 @@ When the work changes something a person sees, such as a page, a component, a de
 - Show the part the work is about, with its data loaded. A loading state, a sign-in page or an error of the tool is not evidence.
 - Use a picture this session already took when the page has not changed since.
 - When you cannot take one, because the app does not start, a sign-in is needed or there is no browser tool, write a line that starts with `No screenshot:` and says why, in the place the picture would have.
+
+### Names, spelling and grammar
+
+Nothing in a saved document may look untidy. The user often types fast or speaks, so what they gave can hold typing errors and misheard words.
+
+- **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
+- **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
+- Write people, products and companies as they write themselves, such as GitHub, iOS or npm.
+- Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
+- Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
+- Read the whole document once more before you save it, and correct what is left.
 
 ### Screenshots
 

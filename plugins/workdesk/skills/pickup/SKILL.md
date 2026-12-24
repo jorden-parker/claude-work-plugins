@@ -1,6 +1,6 @@
 ---
 name: pickup
-description: Load a saved document of this project into the session, either a handoff to continue its work, or a plan, work log, ticket draft, review, PR guide, day record, goals or progress report to work from. Use when the user asks to pick up a handoff, to continue from a previous session, to list this project's saved documents, or to load, reopen or continue a saved plan, log, ticket or other Workdesk document.
+description: Load a saved document of this project into the session, either a handoff to continue its work, or a plan, work log, ticket draft, review, PR guide, day record, goals, progress report, epic, context document, voice profile or draft to work from. Use when the user asks to pick up a handoff, to continue from a previous session, to list this project's saved documents, or to load, reopen or continue a saved plan, log, ticket or other Workdesk document.
 argument-hint: "[kind] [id | list]"
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 ---
@@ -13,7 +13,7 @@ The user's arguments: $ARGUMENTS
 
 ## 1. Load it
 
-The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals` and `progress`.
+The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `context`, `voice` and `draft`.
 
 - With no arguments, load the newest handoff that is not finished:
 
@@ -37,7 +37,7 @@ The command skips a document whose checklist is all ticked, unless every one of 
 
 When the command reports that nothing is saved or that nothing matches, tell the user what it said and stop. When it answers `show takes a kind` for one of the kinds above, nothing of that kind has been saved yet: tell the user so and stop. When it reports several matches, show them and ask which one.
 
-When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. Skip a file with an `archived:` line in its front matter. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals` and `Progress Reports`.
+When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. Skip a file with an `archived:` line in its front matter. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Context Documents`, `Voice Profiles` and `Drafts`. An epic can be in the subfolder of another repository it lists.
 
 A handoff names another saved document as `#<kind>:<id>`. Load only the handoff:
 
@@ -77,6 +77,7 @@ Before changing anything, tell the user in a few lines:
 - the title, and the goal or what the document is for
 - for a handoff, a plan or a work log: the current state as you just confirmed it, the first unticked item that can start, and every difference you found between the document and the repository
 - for a plan: that typing `/workdesk:build <id>` carries it out
+- for an epic: its repositories, and the documents it names with what each is for. Load one of them only when the work needs it, with `workdesk show <kind> <id>`
 - the open questions it lists
 
 ## 4. Continue

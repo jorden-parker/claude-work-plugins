@@ -1,0 +1,32 @@
+{
+  "kind": "draft",
+  "label": "Draft",
+  "pluralLabel": "Drafts",
+  "tone": "amber",
+  "command": "/workdesk:draft",
+  "commandPurpose": "drafts a text in your own tone of voice",
+  "notice": "Draft only. Nothing has been sent or posted.",
+  "attributesLabel": "Draft",
+  "titleGuidance": "<What the text is and what it is about, in a few words>",
+  "sections": [
+    {
+      "name": "For",
+      "guidance": "<The kind of text, where it will be sent, and who reads it.>",
+      "isAttribute": true
+    },
+    {
+      "name": "Text",
+      "guidance": "<The text itself, ready to copy, and nothing else. Its headings start at ###.>"
+    },
+    {
+      "name": "Check before you send it",
+      "guidance": "<Bullets: each fact that could not be confirmed, each gap only the user can fill, and each choice they may want to change.>",
+      "emphasis": "attention"
+    },
+    {
+      "name": "Based on",
+      "guidance": "<Bullets: the documents, pull requests, files and messages the facts came from.>",
+      "emphasis": "reference"
+    }
+  ]
+}

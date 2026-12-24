@@ -3,11 +3,11 @@ import {
   NOTHING_TO_RECORD,
   allKinds,
   documentProgress,
+  findReferencedDocument,
   isActive,
   listDocuments,
   listSavedImages,
   progressOf,
-  readDocument,
   stepDependenciesOf,
 } from './documents.mjs'
 
@@ -80,7 +80,7 @@ const stripCodeAndBackticks = body => {
 
 const describeSectionLinks = (body, project, kinds) => {
   const matched = Array.from(body.matchAll(REFERENCE_PATTERN)).flatMap(([reference, targetKind, targetId]) => {
-    const targetDoc = readDocument(targetKind, project, targetId, kinds)
+    const targetDoc = findReferencedDocument(targetKind, project, targetId, kinds)
 
     return targetDoc === undefined ? [] : [[reference, targetDoc]]
   })
@@ -91,7 +91,7 @@ const describeSectionLinks = (body, project, kinds) => {
 
   return {
     links: Object.fromEntries(
-      matched.map(([reference, targetDoc]) => [reference, pageAddressOf(targetDoc.kind, project, targetDoc.id)]),
+      matched.map(([reference, targetDoc]) => [reference, pageAddressOf(targetDoc.kind, targetDoc.project, targetDoc.id)]),
     ),
     linkDetails: Object.fromEntries(
       matched.map(([reference, targetDoc]) => {
@@ -101,7 +101,7 @@ const describeSectionLinks = (body, project, kinds) => {
         return [
           reference,
           {
-            href: pageAddressOf(targetDoc.kind, project, targetDoc.id),
+            href: pageAddressOf(targetDoc.kind, targetDoc.project, targetDoc.id),
             kind: targetDoc.kind,
             label: targetDetails.label,
             ...(targetDetails.tone === undefined ? {} : { tone: targetDetails.tone }),
@@ -135,13 +135,16 @@ const describeStepDependencies = section => {
   return Object.keys(stepDependencies).length === 0 ? {} : { stepDependencies }
 }
 
-const findBacklinks = ({ kind, project, id }, kinds) => {
-  const backlinks = listDocuments({ project })
-    .filter(other => isActive(other) && !(other.kind === kind && other.id === id))
+const findBacklinks = ({ kind, id, path }, kinds) => {
+  const backlinks = listDocuments()
+    .filter(other => isActive(other) && other.path !== path)
     .filter(other =>
       other.sections.some(section =>
         Array.from(stripCodeAndBackticks(section.body).matchAll(REFERENCE_PATTERN)).some(
-          ([, refKind, refId]) => refKind === kind && refId === id,
+          ([, refKind, refId]) =>
+            refKind === kind &&
+            refId === id &&
+            findReferencedDocument(refKind, other.project, refId, kinds)?.path === path,
         ),
       ),
     )
@@ -170,7 +173,7 @@ const earlierVersionsOf = (version, versionWithId) => {
 }
 
 const describeVersions = ({ kind, project, id }) => {
-  const versions = listDocuments({ kind, project })
+  const versions = listDocuments({ kind, project }).filter(version => version.project === project)
   const versionWithId = versionId => versions.find(version => version.id === versionId)
   const earlierVersions = earlierVersionsOf(versionWithId(id), versionWithId)
 

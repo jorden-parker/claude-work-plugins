@@ -66,6 +66,7 @@ Check each selected plan against the writing and structure rules in `${CLAUDE_PL
 - **Risks**: a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`) when there are two or more risks.
 - **Open questions**: `### Needs an answer` and `### Assumptions` when both are present.
 - **Links**: plain `#<kind>:<id>` text, not in backticks.
+- **Names, spelling and grammar**: as the section of that name in the plan skill says, without changing what a sentence means.
 - **No quotes of the user**: write each one as a plain statement or rule, with no quotation marks and no "the user said". Keep its full meaning: every exact value, condition and exception. Text quoted from anything else, such as an error message, stays as it is.
 
 If the plan already follows these rules, leave it untouched.
@@ -97,6 +98,7 @@ Next, check whether the handoff needs tidying against `${CLAUDE_PLUGIN_ROOT}/ski
 - **Scannable prose and bullets**: most important line first in every section, one idea per bullet (at most about 20 words), bold only the one key phrase, and paragraphs of at most three sentences.
 - **Files, commands and checks**: `### Files` (`File | Role | Status` table) and `### Commands and checks` when both files and commands are present.
 - **Open questions**: `### Blocked on you` and `### Assumptions` when both are present.
+- **Names, spelling and grammar**: the same rule as for a plan.
 - **No clutter**: no duplicated facts across sections, and plain `#<kind>:<id>` links (not in backticks).
 
 If the handoff already has any needed plan link and follows all of these rules, leave it untouched.

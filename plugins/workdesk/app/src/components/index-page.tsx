@@ -16,6 +16,7 @@ import { documentAddress, indexAddress, type Selection } from '@/lib/addresses'
 import { fetchDocumentAhead, saveAllArchived, type DocumentSummary, type IndexData } from '@/lib/api'
 import { describeDay, describeSavedAt } from '@/lib/dates'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
+import { projectNameOf } from '@/lib/project-name'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
@@ -89,7 +90,7 @@ const DocumentRow = ({ document, index, isTicked, onTick }: DocumentRowProps) =>
         <div className="grid grid-cols-1 gap-0.5">
           <span className="font-medium">{document.title}</span>
           <span className="text-muted-foreground">
-            {document.project}
+            {projectNameOf(document.project)}
             {document.branch === undefined ? null : <span className="font-mono text-xs"> · {document.branch}</span>}
           </span>
         </div>
@@ -117,7 +118,7 @@ const DocumentRow = ({ document, index, isTicked, onTick }: DocumentRowProps) =>
 const EmptyState = ({ index, selection }: { index: IndexData; selection: Selection }) => {
   const { kind, project } = selection
   const what = kind === undefined ? 'Nothing is' : `No ${index.kinds[kind].pluralLabel.toLowerCase()} are`
-  const where = project === undefined ? '' : ` for ${project}`
+  const where = project === undefined ? '' : ` for ${projectNameOf(project)}`
   const kindsWithCommand = Object.entries(index.kinds).filter(
     ([listedKind, kindInfo]) => (kind === undefined || listedKind === kind) && kindInfo.command !== undefined,
   )
@@ -175,7 +176,7 @@ const PalsOnDesk = ({ documents, index }: { documents: DocumentSummary[]; index:
 const describeSelection = ({ kind, project }: Selection, index: IndexData) => {
   const what = kind === undefined ? 'Everything' : index.kinds[kind].pluralLabel
 
-  return project === undefined ? (kind === undefined ? 'Everything saved' : what) : `${what} in ${project}`
+  return project === undefined ? (kind === undefined ? 'Everything saved' : what) : `${what} in ${projectNameOf(project)}`
 }
 
 type IndexPageProps = { index: IndexData; selection: Selection; now: Date }
@@ -213,6 +214,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     return (
       document.title.toLowerCase().includes(normalizedSearch) ||
       document.project.toLowerCase().includes(normalizedSearch) ||
+      projectNameOf(document.project).toLowerCase().includes(normalizedSearch) ||
       (document.branch ?? '').toLowerCase().includes(normalizedSearch)
     )
   })
@@ -297,7 +299,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             { href: indexAddress({ kind }), label: 'All projects', count: ofKind.length, isCurrent: project === undefined },
             ...projects.map(listedProject => ({
               href: indexAddress({ kind, project: listedProject }),
-              label: listedProject,
+              label: projectNameOf(listedProject),
               count: ofKind.filter(document => document.project === listedProject).length,
               isCurrent: project === listedProject,
             })),
