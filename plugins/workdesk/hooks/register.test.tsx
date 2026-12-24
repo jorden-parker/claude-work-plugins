@@ -770,7 +770,7 @@ test('a turn that did no work on an opened plan ends as it is', async ($, on) =>
 })
 
 for (const [type, isWork] of [
-  ['workdesk:plan-reader', false], ['workdesk:build-verifier', false],
+  ['workdesk:plan-reader', false], ['workdesk:plan-scout', false], ['workdesk:build-verifier', false],
   ['workdesk:focused-verifier', false],
   ['workdesk:step-recovery', true], ['workdesk:hard-step', true],
 ] as const) {
@@ -854,6 +854,172 @@ const spawnedFrom = async ($: Engine, on: On, parentModel: string, subagentType 
 
   return { started, deny: answer.deny }
 }
+
+const SCOUT_TARGET = '/work/desk-tools/current'
+const SCOUT_CATALOG = '/work/Catalog Service/current'
+const SCOUT_CONTRACTS = '/work/org-contracts/current'
+const SCOUT_REQUEST = 'Plan a broad change across `../../Catalog Service/current` and /work/org-contracts/current'
+
+const mockScoutCheckouts = (on: On) => {
+  const lookups: string[] = []
+  on('session.cwd', () => ({ value: SCOUT_TARGET }))
+  on('fs.stat', (_, e) => {
+    const named = e.path === '../../Catalog Service/current' ? SCOUT_CATALOG : e.path
+    const realPath = named === `${SCOUT_TARGET}/src/link` ? '/work/private/secret.txt' :
+      named === 'src/settings.ts' ? `${SCOUT_TARGET}/src/settings.ts` : named
+    lookups.push(named)
+    const isCheckout = [SCOUT_TARGET, SCOUT_CATALOG, SCOUT_CONTRACTS, '/work/org-contracts', '/work/missing'].includes(named)
+    return { value: { kind: isCheckout ? 'dir' as const : 'file' as const, size: 0, mtimeMs: 0, isLink: false, realPath } }
+  })
+  on('process.run', (_, e) => {
+    if (e.argv[0] === 'git') {
+      const directory = e.argv[2] ?? ''
+      return [SCOUT_TARGET, SCOUT_CATALOG, SCOUT_CONTRACTS].includes(directory)
+        ? exitedWith(0, `${directory}\n`)
+        : exitedWith(128, '', 'not an active checkout')
+    }
+    return exitedWith(0, listedAs('plan', 'Plans'))
+  })
+  on('command.run', () => ({ text: 'skill ran' }))
+  return lookups
+}
+
+const spawnScout = ($: Engine, parentModel: string, overrides: Partial<AgentSpawnInput> = {}) => {
+  const agent = $.agent as unknown as { spawn: (e: AgentSpawnInput) => Promise<AgentSpawnResult> }
+  return agent.spawn({
+    tool_use_id: 'scout-tool',
+    prompt: 'Map the requested source contracts.',
+    description: 'Discover evidence',
+    subagentType: 'workdesk:plan-scout',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel,
+    background: true,
+    fork: false,
+    ...overrides,
+  })
+}
+
+test('ordinary plans collect no scout paths and do not enable a paid scout', async ($, on) => {
+  const lookups = mockScoutCheckouts(on)
+  await $.command.run(typedPlan('Move sign-in to the gateway'))
+  const result = await spawnScout($, 'claude-opus-5-5')
+  expect(lookups).toEqual([])
+  expect(result.deny).toContain('Continue discovery in this planning session')
+})
+
+test('a new typed multi-checkout Opus plan permits one foreground Haiku scout with the exact roots', async ($, on) => {
+  const lookups = mockScoutCheckouts(on)
+  mock.env(on, {})
+  let started: { background: boolean; model?: string; prompt: string } | undefined
+  on('agent.spawn', (_, e) => {
+    started = { background: e.background, model: e.model, prompt: e.prompt }
+    return { model: 'claude-haiku-5-5', agentId: 'scout-agent' }
+  })
+  await $.command.run(typedPlan(SCOUT_REQUEST))
+  expect(lookups).toContain(SCOUT_CATALOG)
+  expect((await spawnScout($, 'claude-opus-5-5', { model: 'opus' })).deny).toBeUndefined()
+  expect(started?.background).toBe(false)
+  expect(started?.model).toBe('haiku')
+  expect(started?.prompt).toContain(`Authorized checkout roots (read only):\n${SCOUT_TARGET}\n${SCOUT_CATALOG}\n${SCOUT_CONTRACTS}`)
+  expect((await spawnScout($, 'claude-opus-5-5')).deny).toContain('Do not try another scout')
+})
+
+for (const [request, model, environment] of [
+  ['Plan using the contract in /work/org-contracts', 'claude-opus-5-5', {}],
+  ['Plan across /work/missing and /work/org-contracts/current', 'claude-opus-5-5', {}],
+  ['Plan across /work/desk-tools/current', 'claude-opus-5-5', {}],
+  [SCOUT_REQUEST, 'claude-sonnet-5-6', {}],
+  [SCOUT_REQUEST, 'custom-opus-gateway', {}],
+  [SCOUT_REQUEST, 'qwen-local', {}],
+  [SCOUT_REQUEST, 'claude-opus-5-5', { LOCO_HOME: '/tmp/loco' }],
+  [SCOUT_REQUEST, 'claude-opus-5-5', { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' }],
+  [SCOUT_REQUEST, 'claude-opus-5-5', { CLAUDE_CODE_SUBAGENT_MODEL: 'sonnet' }],
+] as const) {
+  test(`disallowed scout falls back: ${request} / ${model} / ${JSON.stringify(environment)}`, async ($, on) => {
+    mockScoutCheckouts(on)
+    mock.env(on, environment)
+    let started = false
+    on('agent.spawn', () => {
+      started = true
+      return { model: 'claude-haiku-5-5', agentId: 'scout-agent' }
+    })
+    await $.command.run(typedPlan(request))
+    expect((await spawnScout($, model)).deny).toContain('Continue discovery in this planning session')
+    expect(started).toBe(false)
+  })
+}
+
+test('simplifications, plugin-origin plans and a subsequent turn cannot authorize a scout', async ($, on) => {
+  mockScoutCheckouts(on)
+  mock.env(on, {})
+  on('classic.Stop', () => ({}))
+  await $.command.run(typedPlan(`simplify ${SCOUT_REQUEST}`))
+  expect((await spawnScout($, 'opus')).deny).toBeDefined()
+  await $.command.run({ ...typedPlan(SCOUT_REQUEST), origin: { kind: 'plugin', name: 'another' } } as never)
+  expect((await spawnScout($, 'opus')).deny).toBeDefined()
+  await $.command.run(typedPlan(SCOUT_REQUEST))
+  await $.classic.Stop({ stop_hook_active: false })
+  expect((await spawnScout($, 'opus')).deny).toBeDefined()
+})
+
+test('a scout can read only canonical paths in the named current checkouts', async ($, on) => {
+  mockScoutCheckouts(on)
+  mock.env(on, {})
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'scout-agent' }))
+  on('agent.list', () => ({ value: [{ id: 'scout-agent', type: 'workdesk:plan-scout', description: '', status: 'running' }] }) as never)
+  const received: unknown[] = []
+  on('tool.call', (_, e) => {
+    received.push(e)
+    return { result: 'ok', text: 'ok', isReadOnly: true } as never
+  })
+  await $.command.run(typedPlan(SCOUT_REQUEST))
+  expect((await spawnScout($, 'opus')).deny).toBeUndefined()
+  const call = (tool: Record<string, unknown>) => $.tool.call({ ...tool, agentId: 'scout-agent' } as never)
+  expect((await call({ tool: 'Read', file_path: 'src/settings.ts' })).deny).toBeUndefined()
+  expect(received.at(-1)).toMatchObject({ tool: 'Read', file_path: `${SCOUT_TARGET}/src/settings.ts` })
+  expect((await call({ tool: 'Read', file_path: `${SCOUT_CATALOG}/src/contracts.ts` })).deny).toBeUndefined()
+  for (const tool of [
+    { tool: 'Read', file_path: '/work/Catalog Service/other/src/secret.ts' },
+    { tool: 'Read', file_path: `${SCOUT_TARGET}/src/link` },
+    { tool: 'Read', file_path: `${SCOUT_TARGET}\\outside.txt` },
+    { tool: 'Read', file_path: `${SCOUT_TARGET}/.env` },
+    { tool: 'Read', file_path: `${SCOUT_TARGET}/.git` },
+    { tool: 'Glob', pattern: '../../outside/*', path: SCOUT_TARGET },
+    { tool: 'Glob', pattern: '/work/private/*', path: SCOUT_TARGET },
+    { tool: 'Glob', pattern: '{../private,src}/*', path: SCOUT_TARGET },
+    { tool: 'Grep', pattern: 'token', glob: '**/.env*', path: SCOUT_TARGET },
+    { tool: 'Bash', command: 'ls' },
+  ]) expect((await call(tool)).deny).toContain('explicit authorized checkout path')
+  expect(received.length).toBe(2)
+  expect((await $.tool.call({ tool: 'Read', file_path: '/work/unknown.ts', agentId: 'unlisted-agent' } as never)).deny).toContain('Cannot identify this child')
+  expect((await $.tool.call({ tool: 'Read', file_path: '/work/normal-plan-read.ts' })).deny).toBeUndefined()
+  await $.tool.call({ tool: 'Agent', prompt: 'Another agent', description: 'Other', subagent_type: 'Explore' })
+  expect((await call({ tool: 'Read', file_path: `${SCOUT_CATALOG}/src/contracts.ts` })).deny).toBeUndefined()
+  await $.tool.call({ tool: 'Agent', prompt: 'The scout', description: 'Scout', subagent_type: 'workdesk:plan-scout' })
+  expect((await call({ tool: 'Read', file_path: `${SCOUT_CATALOG}/src/contracts.ts` })).deny).toContain('no longer authorized')
+})
+
+test('a requested scout cannot create a new worktree or start from another agent', async ($, on) => {
+  mockScoutCheckouts(on)
+  mock.env(on, {})
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'scout-agent' }))
+  await $.command.run(typedPlan(SCOUT_REQUEST))
+  expect((await $.tool.call({ tool: 'Agent', prompt: 'Read', description: 'Scout', subagent_type: 'workdesk:plan-scout', isolation: 'worktree' })).deny).toContain('existing named checkouts')
+  expect((await spawnScout($, 'opus')).deny).toBeDefined()
+  await $.command.run(typedPlan(SCOUT_REQUEST))
+  expect((await spawnScout($, 'opus', { parentAgentId: 'another-agent' })).deny).toBeDefined()
+  expect((await spawnScout($, 'opus')).deny).toBeDefined()
+})
+
+test('a scout whose model is unexpectedly substituted cannot read checkout contents', async ($, on) => {
+  mockScoutCheckouts(on)
+  mock.env(on, {})
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'unexpected-agent' }))
+  await $.command.run(typedPlan(SCOUT_REQUEST))
+  expect((await spawnScout($, 'opus')).model).toBe('claude-opus-5-5')
+  const read = await $.tool.call({ tool: 'Read', file_path: `${SCOUT_TARGET}/src/settings.ts`, agentId: 'unexpected-agent' } as never)
+  expect(read.deny).toContain('no longer authorized')
+})
 
 for (const parentModel of ['claude-opus-5-6', 'us.anthropic.claude-opus-5-6-v1:0', 'claude-fable-5-2']) {
   test(`a build on ${parentModel} does its hard step itself`, async ($, on) => {

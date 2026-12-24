@@ -2552,6 +2552,27 @@ test('the plan skill can make a saved plan again from proven facts, and tidy nam
   assert.ok(tidySkill.includes('`/workdesk:plan simplify <id>`'))
 })
 
+test('the plan optionally delegates only broad cross-checkout discovery and keeps decisions and checks in the planning session', () => {
+  const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
+  const scout = readFileSync(join(PLUGIN_DIR, 'agents', 'plan-scout.md'), 'utf8')
+  const discovery = planSkill.split('### Broad discovery across checkouts')[1].split('\nThen go through')[0]
+
+  assert.ok(discovery.includes('Most new plans use this session\'s own source discovery'))
+  assert.ok(discovery.includes('multiple explicitly identified local checkouts'))
+  assert.ok(discovery.includes('a saved-plan change or simplification'))
+  assert.ok(discovery.includes('`workdesk:plan-scout` through the Agent tool once, in the foreground'))
+  assert.ok(discovery.includes('Do not start another scout'))
+  assert.ok(discovery.includes('Open the decisive contract and implementation files yourself'))
+  assert.ok(discovery.includes('fixture, import, export and dependency against the step order'))
+  assert.ok(discovery.includes('run each relevant existing safe test command separately in its checkout'))
+  assert.match(scout, /^name: plan-scout$/m)
+  assert.match(scout, /^model: haiku$/m)
+  assert.match(scout, /^tools: Read, Glob, Grep$/m)
+  assert.ok(scout.includes('change no files'))
+  assert.ok(scout.includes('no raw data rows') || scout.includes('Do not copy raw data rows'))
+  assert.ok(scout.includes('Return at most 700 words'))
+})
+
 test('the hard-step subagent runs on Opus and never touches the plan', () => {
   const agent = readFileSync(join(PLUGIN_DIR, 'agents', 'hard-step.md'), 'utf8')
 
@@ -2594,8 +2615,15 @@ test('the build skill keeps focused reviews bound to the plan revision, evidence
   assert.ok(skill.includes('`full review` asks for the full Sonnet review'))
   assert.ok(skill.includes('the checkout is clean at the plan\'s saved commit'))
   assert.ok(skill.includes('a partial or resumed build, unrelated changes, a missing or different baseline'))
+  assert.ok(skill.includes('**before the first step**, using a separate Bash call'))
+  assert.ok(skill.includes('mktemp "<the directory>/check-1.XXXXXX"'))
+  assert.ok(skill.includes('its own Bash exit code and absolute log path'))
+  assert.ok(skill.includes('Do not pipe the check into `tail`'))
   assert.ok(skill.includes('workdesk build-packet "<the plan\'s file>" --revision <revision> --baseline <starting commit> --fingerprint'))
+  assert.ok(skill.indexOf('Only after the fingerprint succeeds') > skill.indexOf('--fingerprint'))
   assert.ok(skill.includes('against the final state, capturing their actual outputs'))
+  assert.ok(skill.includes('Do not reuse any earlier green log, even if the implementation has not changed'))
+  assert.ok(skill.includes('Keep the saved earlier evidence of a deliberately failing check'))
   assert.ok(skill.includes('a required red check and its later successful check'))
   assert.ok(skill.includes('Do not open the packet yourself or paste its contents into the call'))
   assert.ok(skill.includes('same fingerprint as the reviewed packet'))

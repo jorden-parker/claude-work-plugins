@@ -242,6 +242,22 @@ const checkOutput = entry => {
   return readText(entry.outputFile, MAX_LOG_BYTES)
 }
 
+// A filtered Node run can report a passing test file even when no test matched.
+// Only recognize complete native spec/TAP evidence here. Other formats need a full review.
+const checkNodeEvidence = ({ command, exitCode, output }) => {
+  if (!/^node\s+--test(?:\s|$)/.test(command)) return
+  const summaries = [...output.matchAll(/^[ℹ#] tests (\d+)\r?\n[ℹ#] suites \d+\r?\n[ℹ#] pass (\d+)\r?\n[ℹ#] fail (\d+)\r?\n[ℹ#] cancelled (\d+)\r?\n[ℹ#] skipped (\d+)\r?\n[ℹ#] todo (\d+)\r?\n[ℹ#] duration_ms [\d.]+\r?$/gm)]
+  requireFocused(summaries.length === 1, 'The Node test output has no unique complete test-count summary.')
+  const [tests, passed, failed, cancelled, skipped, todo] = summaries[0].slice(1).map(Number)
+  const fileResult = /^(?:[✔✖] |(?:not )?ok \d+ - )[^\r\n]+\.(?:[cm]?[jt]sx?)(?: \([\d.]+ms\))?\r?$/m
+  requireFocused(tests > 0 && !fileResult.test(output) && !/^1\.\.0\s*$/m.test(output),
+    'The Node test output may contain only a file result or an empty selection.')
+  requireFocused(cancelled === 0 && skipped === 0 && todo === 0 && tests === passed + failed,
+    'The Node test output has skipped, cancelled, todo or inconsistent test counts.')
+  requireFocused(exitCode === 0 ? failed === 0 && passed > 0 : failed > 0,
+    'The Node test counts do not establish the observed check result.')
+}
+
 const checkEvidence = (input, { commands, redCommands }) => {
   requireFocused(typeof input === 'string' && Buffer.byteLength(input) <= MAX_INPUT_BYTES, 'Check evidence is missing or too large.')
   let parsed
@@ -254,7 +270,9 @@ const checkEvidence = (input, { commands, redCommands }) => {
     const output = checkOutput(entry)
     requireFocused(output.trim() !== '' && Buffer.byteLength(output) <= MAX_LOG_BYTES && safeText(output),
       'A check has empty, oversized or potentially sensitive output.')
-    return { command: entry.command, exitCode: entry.exitCode, output }
+    const report = { command: entry.command, exitCode: entry.exitCode, output }
+    checkNodeEvidence(report)
+    return report
   })
   for (const command of commands) {
     const results = reports.filter(report => report.command === command)

@@ -76,6 +76,8 @@ In a terminal, `workdesk spend --top` lists your costliest recent sessions. Run 
 
 Run `workdesk build-lessons` in a repository to see which plan steps needed a stronger model or failed Sonnet's review, why, and what future plans could do differently. `/workdesk:plan` uses your selected session model, including Opus when selected, and reads these lessons automatically when making or refining a plan.
 
+When a new plan needs broad source discovery across named checkouts, `/workdesk:plan` can use a single read-only Haiku scout before Opus plans. See [planning across several checkouts](plugins/workdesk/README.md#planning-across-several-checkouts).
+
 For routine builds, Workdesk prepares a focused review for Sonnet containing the plan, actual changes, relevant code and fresh check results. It uses a full independent review when the changes or the evidence need closer inspection. See [how builds are verified](plugins/workdesk/README.md#carrying-out-a-plan-at-a-lower-cost).
 
 Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether or not the web app is running: the app is only where you read it.

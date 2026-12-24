@@ -54,6 +54,15 @@ Read enough to name real files, commands and constraints:
 workdesk list
 ```
 
+### Broad discovery across checkouts
+
+Most new plans use this session's own source discovery. When a new plan on Opus needs substantial exploration across multiple explicitly identified local checkouts, one read-only scout can map the evidence before you open the decisive files. Use it only when it will avoid broad repeated searches. A second path alone, a small change, a single-repository task, a saved-plan change or simplification, or the user's request to discover directly does not call for a scout.
+
+- Include the active checkout and the other exact checkout roots the user named. Paths can be absolute or relative to the active session; quote or put paths with spaces in backticks. Do not infer permission from a repository name, examine a bare project container, select another worktree, or follow a reference outside the named checkouts. If another checkout is needed, tell the user which root is missing.
+- Call `workdesk:plan-scout` through the Agent tool once, in the foreground, with the work to plan and the named checkout roots. Do not set its model or send personal records, secrets, raw data rows or a proposed implementation. The scout gathers evidence only. If it is denied, unavailable, incomplete or inappropriate for the session's model, continue normal discovery yourself. Do not start another scout.
+- Open the decisive contract and implementation files yourself, verify its claims, check callers and any gaps, and settle the design and hard judgments here. The scout's report tells you where to read. It is not proof.
+- Check the current and proposed observable behavior and side effects, including relevant unchanged, missing or empty and repeated cases. Preserve behavior outside the work the user requested. Verify each planned fixture, import, export and dependency against the step order so an early check can actually run and a new failing test fails for its intended reason. If a grouped read-only test command is refused, run each relevant existing safe test command separately in its checkout. Say which checks actually ran. Never request or work around a denied side effect.
+
 Then go through everything the steps will rest on, and prove each one now:
 
 - **What the code does:** open the file and read the lines. A file's name, a search result, a comment, an older document and your memory tell you where to look. They prove nothing.

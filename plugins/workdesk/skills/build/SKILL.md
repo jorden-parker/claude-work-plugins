@@ -36,21 +36,21 @@ Then run `git status --short --branch`. Work in the selected checkout or worktre
 
 Record the full starting commit with `git log -1 --format=%H`. Use the focused review if this is an ordinary whole-plan build, every step is unticked at the start, the checkout is clean at the plan's saved commit, and there is enough evidence to review the work from a packet. Use the full review for a partial or resumed build, unrelated changes, a missing or different baseline, changes needing judgement or involving security, sensitive data, migrations, irreversible effects, or visual or manual checks. Use it when the user asks for it too. Reassess these conditions when the work changes. In a known local-only session, verification stays pending without a paid agent.
 
-For a focused review, keep the actual results of the planned checks as they run, including a deliberately failing check before implementation when the plan requires it. Create a private temporary directory for their complete output:
+For a focused review, keep the actual results of the planned checks as they run, including a deliberately failing check before implementation when the plan requires it. Create a private temporary directory **before the first step**, using a separate Bash call:
 
 ```bash
 mktemp -d "${TMPDIR:-/tmp}/workdesk-build-checks.XXXXXX"
 ```
 
-On each check, run the command as planned, redirect stdout and stderr into a new log in that directory, record the exact literal command, exit code and absolute log path, and print only the last few lines for yourself. For example, using the actual directory returned above:
+For each check, create its private log with `mktemp`, then run the exact planned command with stdout and stderr redirected to that log. Use separate Bash calls, substituting the actual returned paths:
 
 ```bash
-if node --test >"<the directory>/check-1.log" 2>&1; then result=0; else result=$?; fi
-tail -n 10 "<the directory>/check-1.log"
-printf 'Exit code: %s\n' "$result"
+mktemp "<the directory>/check-1.XXXXXX"
+node --test >"<the log file>" 2>&1
+tail -n 10 "<the log file>"
 ```
 
-Use `umask 077` when opening the logs. Keep the earlier output when running a check again. Do not copy the full logs or source into this conversation. If a necessary check requires visual evidence, unsafe execution, or output that cannot be safely shared, use the full review and report any check still blocked.
+Record the literal plan command, its own Bash exit code and absolute log path. Do not pipe the check into `tail` or use another command's exit code. Read the failure and its assertion on a red check. On green, check that the intended tests actually ran, with expected counts and no unexpected skips or warnings; a Node test file can report success even when no test name matched. Keep each complete log and open more only when needed. If private log setup or redirection is unavailable, use full review and continue with the exact checks instead of losing the evidence silently. If a necessary check requires visual evidence, unsafe execution, or output that cannot be safely shared, use full review and report any check still blocked.
 
 - When the plan has a `verified_commit` field, clear the earlier marker before doing or reviewing any step with `workdesk mark-verified "<the plan's file>" --clear`. When clearing fails, stop and report the error.
 - When uncommitted changes already touch the files of the current unticked step (for example, after an interrupted run), inspect the diff first. If the implementation is already in place, run the step's `Done when:` check when it is safe and non-destructive, and tick the step only once both the implementation and the check are confirmed.
@@ -131,7 +131,7 @@ workdesk build-packet "<the plan's file>" --revision <revision> --baseline <star
 
 If this returns `Mode: full` or fails, skip packet preparation and use the full review.
 
-Run the `Done when:` checks of every step and every command under `## Checks` against the final state, capturing their actual outputs in new logs as above. A deliberately failing check required before implementation uses the saved earlier evidence. Run each distinct command only once against the final state. Give the packet command an evidence list with the literal commands from the plan, the observed exit codes and the absolute log paths. Use the actual evidence from this run, including a required red check and its later successful check when applicable:
+**Only after the fingerprint succeeds**, run the `Done when:` checks of every step and every command under `## Checks` against the final state, capturing their actual outputs in new logs as above. Run each distinct command once for this new set of final checks. Do not reuse any earlier green log, even if the implementation has not changed. Keep the saved earlier evidence of a deliberately failing check required before implementation. Give the packet command an evidence list with the literal commands from the plan, the observed exit codes and the absolute log paths. Use the actual evidence from this run, including a required red check and its later successful check when applicable:
 
 ```bash
 workdesk build-packet "<the plan's file>" --revision <revision> --baseline <starting commit> <<'WORKDESK'

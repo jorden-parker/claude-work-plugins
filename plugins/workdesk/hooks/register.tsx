@@ -65,6 +65,7 @@ const COMMANDS_WITH_WORDS = [
 ] as const
 const HARD_STEP_AGENT = 'workdesk:hard-step'
 const PLAN_READER_AGENT = 'workdesk:plan-reader'
+const PLAN_SCOUT_AGENT = 'workdesk:plan-scout'
 const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
 const BUILD_VERIFIER_AGENT = 'workdesk:build-verifier'
 const FOCUSED_VERIFIER_AGENT = 'workdesk:focused-verifier'
@@ -72,6 +73,13 @@ const BUILD_AGENTS = [HARD_STEP_AGENT, STEP_RECOVERY_AGENT, BUILD_VERIFIER_AGENT
 const STRONG_MODEL_PATTERN = /opus|fable/i
 const LOCAL_MODEL_PATTERN = /local|qwen|llama|deepseek|mistral|ollama|gemma/i
 const NON_LOCAL_CLAUDE_MODEL_PATTERN = /opus|fable|sonnet|haiku/i
+const OPUS_SCOUT_MODEL_PATTERN = /^(?:opus|(?:((?:us|eu|apac|global)\.)?anthropic\.)?claude-opus-\d+(?:-\d+)*(?:-v\d+:\d+)?)(?:\[1m\])?$/i
+const HAIKU_SCOUT_MODEL_PATTERN = /^(?:haiku|(?:(?:(?:us|eu|apac|global)\.)?anthropic\.)?claude-haiku-\d+(?:-\d+)*(?:-v\d+:\d+)?)(?:\[1m\])?$/i
+const NO_PLAN_SCOUT = 'Continue discovery in this planning session without a scout. Do not try another scout.'
+const SCOUT_PATH_PATTERN = /`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|(?:^|\s)((?:\.{1,2}[\\/]|\/|[A-Za-z]:[\\/])[^\s`"',;()<>]+)/g
+const SCOUT_PRIVATE_PATH_PATTERN = /(?:^|[\\/])(?:\.git|\.bare|\.claude|\.agents|\.codex|\.aws|\.env(?:\.[^\\/]+)?|node_modules|id_(?:rsa|ed25519)|[^\\/]+\.(?:pem|p12|pfx|key))(?:[\\/]|$)/i
+const SCOUT_UNSAFE_PATTERN = /^(?:[\\/]|[A-Za-z]:|~)|\.\.|\\|[{,]\/|(?:^|[\\/{,])(?:\.git|\.bare|\.claude|\.agents|\.codex|\.aws|\.env|node_modules|id_rsa|id_ed25519)/i
+const MAX_SCOUT_CHECKOUTS = 8
 const DO_THE_HARD_STEP_HERE =
   'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
 const DO_THE_RECOVERY_HERE =
@@ -301,7 +309,7 @@ const rememberOpened = async ($: EngineInterface, ids: string[]): Promise<void> 
 // These agents run plan checks independently and do none of its implementation.
 const isReadOnlyPlanAgent = async ($: EngineInterface, agentId: string | undefined): Promise<boolean> =>
   agentId !== undefined && (await $.agent.list()).some(({ id, type }) =>
-    id === agentId && (type === PLAN_READER_AGENT || type === BUILD_VERIFIER_AGENT || type === FOCUSED_VERIFIER_AGENT),
+    id === agentId && (type === PLAN_READER_AGENT || type === PLAN_SCOUT_AGENT || type === BUILD_VERIFIER_AGENT || type === FOCUSED_VERIFIER_AGENT),
   )
 
 const rememberWork = async ($: EngineInterface): Promise<void> => {
@@ -393,11 +401,89 @@ const wordsToComplete = ({ text, start, token }: PromptAutocompleteInput): Promp
   )
 }
 
+// Only a directory explicitly named in a new planning request can be added.
+// Resolve a linked worktree to its checkout, never to its bare project container.
+const scoutCheckoutPaths = (args: string): string[] => [...new Set(
+  Array.from(args.matchAll(SCOUT_PATH_PATTERN), match => match.slice(1).find(value => value !== undefined) ?? '')
+    .filter(path => /[\\/]/.test(path) && !/^(?:[a-z]+:\/\/|[\\/]{2})/i.test(path)),
+)]
+
+const absoluteScoutPath = (cwd: string, path: string): string =>
+  /^(?:\/|[A-Za-z]:[\\/])/.test(path) ? path : `${cwd.replace(/[\\/]$/, '')}/${path}`
+
+const checkoutRoot = async ($: EngineInterface, path: string): Promise<string | undefined> => {
+  const directory = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
+  if (directory?.kind !== 'dir' || directory.realPath === undefined) return undefined
+  const git = await $.process.run(['git', '-C', directory.realPath, 'rev-parse', '--show-toplevel'])
+  if (git.exitCode !== 0 || git.stdout.trim() === '') return undefined
+  const root = await $.fs.stat(git.stdout.trim(), { resolve: true }).catch(() => undefined)
+  return root?.kind === 'dir' ? root.realPath : undefined
+}
+
+const scoutRootsFor = async ($: EngineInterface, args: string): Promise<string[]> => {
+  const named = scoutCheckoutPaths(args)
+  if (named.length === 0 || named.length > MAX_SCOUT_CHECKOUTS) return []
+  const cwd = await $.session.cwd()
+  const active = await checkoutRoot($, cwd)
+  if (active === undefined) return []
+  const roots = await Promise.all(named.map(async path => {
+    const directory = await $.fs.stat(absoluteScoutPath(cwd, path), { resolve: true }).catch(() => undefined)
+    if (directory?.kind !== 'dir' || directory.realPath === undefined) return undefined
+    const root = await checkoutRoot($, directory.realPath)
+    return root === directory.realPath ? root : undefined
+  }))
+  if (roots.some(root => root === undefined)) return []
+  const unique = [...new Set([active, ...roots.filter((root): root is string => root !== undefined)])]
+  return unique.length > 1 ? unique : []
+}
+
+const scopedScoutCall = async ($: EngineInterface, e: ToolCallInput): Promise<ToolCallInput | undefined> => {
+  const tool = e as { tool: string; file_path?: string; path?: string; pattern?: string; glob?: string }
+  const path = tool.tool === 'Read' ? tool.file_path : ['Glob', 'Grep'].includes(tool.tool) ? tool.path : undefined
+  if (typeof path !== 'string' || path.trim() === '') return undefined
+  const filePattern = tool.tool === 'Glob' ? tool.pattern : tool.tool === 'Grep' ? tool.glob : undefined
+  if ((tool.tool === 'Glob' && typeof filePattern !== 'string') ||
+    (typeof filePattern === 'string' && (SCOUT_UNSAFE_PATTERN.test(filePattern) || SCOUT_PRIVATE_PATH_PATTERN.test(filePattern)))) return undefined
+  const real = (await $.fs.stat(absoluteScoutPath(await $.session.cwd(), path), { resolve: true }).catch(() => undefined))?.realPath
+  if (real === undefined) return undefined
+  const roots = (await read($, sessionActivity)).planScoutRoots ?? []
+  const allowed = roots.some(root => {
+    const separator = /^[A-Za-z]:\\/.test(root) ? '\\' : '/'
+    const inside = real === root || real.startsWith(`${root}${separator}`)
+    return inside && !SCOUT_PRIVATE_PATH_PATTERN.test(real.slice(root.length))
+  })
+  if (!allowed) return undefined
+  return Object.assign({}, e as object, tool.tool === 'Read' ? { file_path: real } : { path: real }) as ToolCallInput
+}
+
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
 
   on('tool.call', async ($, e, next) => {
-    const answer = await next(e)
+    const activity = e.agentId === undefined ? undefined : await read($, sessionActivity)
+    const knownScout = e.agentId !== undefined && e.agentId === activity?.planScoutAgentId
+    let call = e
+    if (knownScout && !activity?.planScoutActive) return { deny: 'This planning scout is no longer authorized.' }
+    if (activity?.planScoutActive) {
+      const agent = knownScout ? { type: PLAN_SCOUT_AGENT } :
+        (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)
+      if (agent === undefined) return { deny: 'Cannot identify this child while the planning scout is active. Continue without this call.' }
+      if (agent.type === PLAN_SCOUT_AGENT) {
+        const scoped = await scopedScoutCall($, e).catch(() => undefined)
+        if (scoped === undefined) {
+          return { deny: 'The planning scout can only Read, Glob or Grep an explicit authorized checkout path. Do not read secrets, private configuration, Git metadata or another worktree.' }
+        }
+        call = scoped
+      }
+    }
+    if (e.tool === 'Agent' && e.subagent_type === PLAN_SCOUT_AGENT && e.isolation !== undefined) {
+      await update($, sessionActivity, current => ({ ...current, planScoutPending: false }), { lasts: 'transcript' })
+      return { deny: `The planning scout must use the existing named checkouts. ${NO_PLAN_SCOUT}` }
+    }
+    const answer = await next(call)
+    if (e.agentId === undefined && e.tool === 'Agent' && e.subagent_type === PLAN_SCOUT_AGENT && (await read($, sessionActivity)).planScoutActive) {
+      await update($, sessionActivity, activity => ({ ...activity, planScoutActive: false, planScoutRoots: [] }), { lasts: 'transcript' })
+    }
 
     if (answer.deny === undefined) {
       const documentEdited = isDocumentEdited(e)
@@ -431,6 +517,13 @@ export const register: Register = on => {
     }
 
     return answer
+  }).catch(($, e, next) => next(e))
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId !== undefined && (await read($, sessionActivity)).planScoutAgentId === e.agentId) {
+      await update($, sessionActivity, activity => ({ ...activity, planScoutActive: false, planScoutRoots: [] }), { lasts: 'transcript' })
+    }
+    return next(e)
   }).catch(($, e, next) => next(e))
 
   on('classic.Stop', async ($, e, next) => {
@@ -472,6 +565,9 @@ export const register: Register = on => {
       activity => ({
         ...activity,
         lastTurnAt: now,
+        ...(activity.planScoutPending || activity.planScoutActive || activity.planScoutRoots?.length
+          ? { planScoutPending: false, planScoutActive: false, planScoutRoots: [] }
+          : {}),
         ...(resetBuildActive ? { isBuildActive: false } : {}),
       }),
       { lasts: 'transcript' },
@@ -614,6 +710,9 @@ export const register: Register = on => {
       current => ({
         ...current,
         lastTurnAt: now,
+        ...(e.command?.name !== 'workdesk:plan' && e.turnId === undefined && current.planScoutPending
+          ? { planScoutPending: false, planScoutRoots: [] }
+          : {}),
         ...(shouldNudgeCheckpoint ? { hasNudgedCheckpoint: true } : {}),
         ...pitStopActivityUpdate,
       }),
@@ -710,13 +809,51 @@ export const register: Register = on => {
         return { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
       }
 
-      await update($, sessionActivity, activity => ({ ...activity, ...activityUpdate }), { lasts: 'transcript' })
+      const newTypedPlan = command === 'workdesk:plan' && ['composer', 'bridge', 'sdk'].includes(e.origin.kind) &&
+        e.args.trim() !== '' && !/^simplify(?:\s|$)/i.test(e.args.trim())
+      const roots = newTypedPlan ? await scoutRootsFor($, e.args).catch(() => []) : []
+      await update($, sessionActivity, activity => ({
+        ...activity,
+        ...activityUpdate,
+        ...(roots.length > 1 || activity.planScoutPending || activity.planScoutActive || activity.planScoutRoots?.length
+          ? { planScoutPending: roots.length > 1, planScoutActive: false, planScoutRoots: roots }
+          : {}),
+      }), { lasts: 'transcript' })
 
       return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${typed} ${picked.id}`.trim() })
     }).catch(($, e, next) => next(e))
   }
 
   on('agent.spawn', async ($, e, next) => {
+    if (e.subagentType === PLAN_SCOUT_AGENT) {
+      const activity = await read($, sessionActivity)
+      if (!activity.planScoutPending || (activity.planScoutRoots?.length ?? 0) < 2) {
+        return { deny: `A new typed plan must identify the active checkout and at least one other accessible checkout root. ${NO_PLAN_SCOUT}` }
+      }
+      await update($, sessionActivity, current => ({ ...current, planScoutPending: false }), { lasts: 'transcript' })
+      const [loco, forcedModel, subagentModel] = await Promise.all([
+        $.env.get('LOCO_HOME').catch(() => 'unknown'),
+        $.env.get('CLAUDE_CODE_SUBAGENT_MODEL_FORCE').catch(() => 'unknown'),
+        $.env.get('CLAUDE_CODE_SUBAGENT_MODEL').catch(() => 'unknown'),
+      ])
+      if (e.parentAgentId !== undefined || e.fork || e.isTeammate || e.workflow || e.resume ||
+        !OPUS_SCOUT_MODEL_PATTERN.test(e.parentModel) || LOCAL_MODEL_PATTERN.test(e.parentModel) || loco !== undefined ||
+        (forcedModel !== undefined && !/^(?:0|false)?$/i.test(forcedModel)) ||
+        (subagentModel !== undefined && !HAIKU_SCOUT_MODEL_PATTERN.test(subagentModel))) {
+        return { deny: `A scout requires a recognized Opus planning session without a forced subagent model. ${NO_PLAN_SCOUT}` }
+      }
+      await update($, sessionActivity, current => ({ ...current, planScoutActive: true }), { lasts: 'transcript' })
+      const started = await next({ ...e, model: 'haiku', background: false, cwd: activity.planScoutRoots![0],
+        prompt: `Authorized checkout roots (read only):\n${activity.planScoutRoots!.join('\n')}\n\n${e.prompt}` })
+      await update($, sessionActivity, current => ({
+        ...current,
+        ...(started.agentId !== undefined ? { planScoutAgentId: started.agentId } : {}),
+        ...(started.deny !== undefined || !HAIKU_SCOUT_MODEL_PATTERN.test(started.model)
+          ? { planScoutActive: false, planScoutRoots: [] }
+          : {}),
+      }), { lasts: 'transcript' })
+      return started
+    }
     if (!BUILD_AGENTS.includes(e.subagentType ?? '')) {
       return next(e)
     }
@@ -739,7 +876,7 @@ export const register: Register = on => {
     // Keep the independent verifier even on Sonnet or Opus. A background agent
     // ends the turn, and the model that build sets lasts only for that turn.
     return next({ ...e, background: false })
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => e.subagentType === PLAN_SCOUT_AGENT ? { deny: NO_PLAN_SCOUT } : next(e))
 
   on('ui.render', { component: 'Pane', requestId: PICKER_PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)

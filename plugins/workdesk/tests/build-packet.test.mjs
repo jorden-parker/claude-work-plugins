@@ -12,6 +12,8 @@ const CLI = join(PLUGIN, 'scripts', 'workdesk.mjs')
 const LAYOUT = join(PLUGIN, 'layouts', 'plan.json')
 const COMMAND = 'node --test "tests/check result.test.mjs"'
 const TEST = 'tests/check result.test.mjs'
+const nodeResult = (name = 'result', failed = false) =>
+  `${failed ? '✖' : '✔'} ${name} (1ms)\nℹ tests 1\nℹ suites 0\nℹ pass ${failed ? 0 : 1}\nℹ fail ${failed ? 1 : 0}\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 2\n`
 
 const fixture = t => {
   const scratch = mkdtempSync(join(tmpdir(), 'workdesk-packet-test-'))
@@ -65,7 +67,7 @@ const fixture = t => {
     writeFileSync(path, output, { mode: 0o600 })
     return { command, exitCode, outputFile: path }
   }
-  const packet = (file, checks = [log('pass 1\n')], { cwd = root, rev = revision(file), base = baseline, fingerprint = false } = {}) => {
+  const packet = (file, checks = [log(nodeResult())], { cwd = root, rev = revision(file), base = baseline, fingerprint = false } = {}) => {
     const output = run(cwd, ['build-packet', file, '--revision', rev, '--baseline', base, ...(fingerprint ? ['--fingerprint'] : [])], JSON.stringify({ checks }))
     const path = /^Packet: (.+)$/m.exec(output)?.[1]
     if (path) t.after(() => rmSync(dirname(path), { recursive: true, force: true }))
@@ -142,6 +144,59 @@ test('focused review requires the planned red evidence and never executes a chec
   assert.equal(existsSync(join(root, 'ran-check')), false)
 })
 
+test('focused review rejects empty or skipped Node test runs and file-level failures', t => {
+  const { root, put, save, packet, log } = fixture(t)
+  const makePlan = command => save({
+    steps: '- [ ] 1. Change `src/source.mjs` (about 5 minutes)\n  - Done when: `' + command + '` fails before the fix and passes afterwards.\n' +
+      '- [ ] 2. Add `' + TEST + '` (about 5 minutes)\n  - Done when: `' + command + '` passes.',
+    checks: '`' + command + '` passes.',
+  })
+  const actualCheck = (pattern, reporter = 'spec') => {
+    const command = `node --test --test-reporter=${reporter} --test-name-pattern="${pattern}" "${TEST}"`
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    const ran = spawnSync(process.execPath, ['--test', `--test-reporter=${reporter}`, `--test-name-pattern=${pattern}`, TEST], {
+      cwd: root, env, encoding: 'utf8',
+    })
+    return { command, status: ran.status, report: log(ran.stdout + ran.stderr, command, ran.status) }
+  }
+  const old = 'import { test } from "node:test"\nimport assert from "node:assert/strict"\ntest("result", () => assert.equal(1, 2))\n'
+  const fixed = old.replace('1, 2', '2, 2')
+  put('src/source.mjs', 'export const result = 2\n')
+
+  for (const reporter of ['spec', 'tap']) {
+    put(TEST, old)
+    const red = actualCheck('^result$', reporter)
+    const file = makePlan(red.command)
+    assert.equal(red.status, 1)
+    put(TEST, fixed)
+    const green = actualCheck('^result$', reporter)
+    assert.equal(green.status, 0)
+    assert.match(packet(file, [red.report, green.report]).output, /^Mode: focused/)
+
+    // Same real red check, but the new test was renamed so the final selection may appear green.
+    put(TEST, fixed.replace('"result"', '"different result"'))
+    const empty = actualCheck('^result$', reporter)
+    assert.ok([0, 1].includes(empty.status))
+    assert.match(packet(file, [red.report, empty.report]).output, /^Mode: full[\s\S]*Node test/)
+  }
+
+  put(TEST, old)
+  const red = actualCheck('^result$')
+  assert.equal(red.status, 1)
+  put(TEST, 'import { test } from "node:test"\ntest("result", { skip: true }, () => {})\n')
+  const skipped = actualCheck('^result$')
+  assert.equal(skipped.status, 0)
+  assert.match(packet(makePlan(skipped.command), [red.report, skipped.report]).output, /^Mode: full[\s\S]*Node test/)
+
+  put(TEST, 'import "./missing.mjs"\n')
+  const crash = actualCheck('^result$')
+  assert.equal(crash.status, 1)
+  put(TEST, fixed)
+  const green = actualCheck('^result$')
+  assert.match(packet(makePlan(crash.command), [crash.report, green.report]).output, /^Mode: full[\s\S]*Node test/)
+})
+
 test('a Test detail requires a preceding failure and an expected output literal is not a check command', t => {
   const { root, put, save, packet, log } = fixture(t)
   const command = 'pytest'
@@ -187,7 +242,7 @@ test('a real-size plan can include the existing Workdesk name-history scripts an
     checks: '`' + command + '` passes.',
   })
   for (const path of [people, tests]) put(path, readFileSync(join(root, path), 'utf8') + '\n// A bounded change to the existing file.\n')
-  const result = packet(file, [log('fail 1', command, 1), log('pass 1', command)], { base })
+  const result = packet(file, [log(nodeResult('result', true), command, 1), log(nodeResult(), command)], { base })
   assert.match(result.output, /^Mode: focused/, result.output)
   assert.match(result.content, /baseline lines 1-90/)
   assert.match(result.content, /complete baseline source/)

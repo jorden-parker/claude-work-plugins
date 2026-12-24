@@ -15,6 +15,10 @@ export type SessionActivity = {
   isBuildActive: boolean
   hasNudgedCheckpoint: boolean
   fromPickup?: boolean
+  planScoutPending?: boolean
+  planScoutActive?: boolean
+  planScoutAgentId?: string
+  planScoutRoots?: string[]
   lastTurnAt?: number
   pitStopNextTokens?: number
   pitStopNextUsd?: number

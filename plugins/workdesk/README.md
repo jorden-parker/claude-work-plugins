@@ -192,6 +192,20 @@ A plan goes wrong when it rests on a guess, or when its steps are too vague to f
 
 None of this makes a wrong plan impossible. When `/workdesk:build` finds that a fact the later steps rest on is wrong, it stops and tells you, and does not work around it. `/workdesk:plan <what is true>` then corrects the plan in one go.
 
+### Planning across several checkouts
+
+`/workdesk:plan` uses your selected model for planning. On a new plan with several checkouts to investigate, it can call one read-only Haiku scout during a paid Opus session when that would help gather source facts. For example, from your gateway worktree:
+
+```
+/workdesk:plan Plan an API contract update across this gateway, ../../web-client/current and ../../shared-contracts/current
+```
+
+- Give the actual checkout or worktree paths, relative to the current checkout or absolute, so the scout reads the versions you mean. It examines the current checkout and the relevant sibling paths you name. Share only source you want the model to see; do not name credential stores, personal document folders or secrets.
+- The scout gathers source facts and references, and Opus keeps responsibility for interpreting them, checking uncertain or consequential facts, choosing the design, proving checks and writing the plan. The separate plan-reader still reviews it. The scout does not implement the plan or change files.
+- The planner handles small or single-checkout plans directly. Sessions launched through loco and local-model sessions use direct discovery. If Opus or a paid scout is unavailable, the scout is denied, or its evidence is incomplete, it continues with direct discovery. Plan corrections and `simplify` also use direct discovery.
+
+In one synthetic multi-repository planning comparison, the scout lowered estimated model cost by about 15% while taking longer and producing a plan that needed more corrections. Savings and quality depend on the task; Opus must still establish every decisive fact and step dependency.
+
 ### Making an existing plan simple
 
 `/workdesk:plan simplify` makes a plan you already have again. It opens the list of plans to pick from when there are two or more. To name one yourself, type part of its id: `/workdesk:plan simplify gateway`.
@@ -214,6 +228,7 @@ None of this makes a wrong plan impossible. When `/workdesk:build` finds that a 
 - **Sonnet reviews the work independently** at the end. For an ordinary whole-plan build started from the saved commit with a clean checkout and every step unticked, Workdesk gathers the complete plan, the actual Git changes, relevant source and fresh check results into a focused review packet. Sonnet checks the evidence against the plan and looks for defects and missing cases. This saves the repeated source-reading requests of a full review.
 - **A full review is used when needed.** A resumed or partial build, unrelated changes, missing evidence, or a request from Sonnet for more context goes through the full independent review. So do changes needing judgement, changes to security, sensitive data or migrations, irreversible effects, or visual and manual checks. Ask for one at any time with `/workdesk:build full review`, or `/workdesk:build <id> full review` for a particular plan.
 - **The verification standard stays the same.** A whole-plan build must pass every `Done when:` and `## Checks` requirement, the plan layout check and independent Sonnet review of the unchanged result. A failed or unavailable review leaves verification pending until resolved. A partial build reviews the selected completed work.
+- **The checks must run the intended tests.** The build keeps private, complete check logs from the first step, including required failures before implementation. For a focused review it runs fresh final checks after recording the implementation fingerprint. Sonnet checks the failing assertion and final test results. An empty selection, unexpected skips or a passing test file that ran no tests cannot establish verification.
 
 It stops for you when a step deploys, sends, posts, deletes data or needs an answer, and when a fact the plan rests on turns out to be wrong. Claude Code's usual permission questions still appear.
 
