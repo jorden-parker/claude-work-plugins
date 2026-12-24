@@ -67,8 +67,6 @@ const INSTALLED_VERSIONS_DIR = dirname(PLUGIN_DIR)
 const MARKETPLACE = basename(dirname(INSTALLED_VERSIONS_DIR))
 const LAUNCHER_MARK = 'scripts/workdesk.mjs'
 const SERVER_COMMAND_MARK = 'workdesk.mjs serve'
-const INSTALLER_COMMAND =
-  'curl -fsSL https://raw.githubusercontent.com/jorden-parker/claude-work-plugins/main/install.sh | sh'
 const HOST = '127.0.0.1'
 const DEFAULT_PORT = 4747
 const HEALTH_TIMEOUT_MS = 1000
@@ -1241,10 +1239,105 @@ const restartWithNewestCopy = async launcher => {
 const isCommandOnPath = command =>
   (process.env.PATH ?? '').split(':').some(dir => dir !== '' && existsSync(join(dir, command)))
 
-const update = async () => {
+const compareVersions = (one, other) => {
+  const oneParts = one.split('.').map(Number)
+  const otherParts = other.split('.').map(Number)
+  const length = Math.max(oneParts.length, otherParts.length)
+
+  for (let index = 0; index < length; index += 1) {
+    const difference = (oneParts[index] || 0) - (otherParts[index] || 0)
+
+    if (difference !== 0) {
+      return difference
+    }
+  }
+
+  return one.localeCompare(other)
+}
+
+const newestInstalledVersion = () => {
   if (IS_PLUGIN_CACHE_COPY) {
-    runOrStopUpdating('claude', ['plugin', 'marketplace', 'update', MARKETPLACE])
-    runOrStopUpdating('claude', ['plugin', 'update', `${APP_NAME}@${MARKETPLACE}`])
+    try {
+      const versions = readdirSync(INSTALLED_VERSIONS_DIR).filter(name =>
+        existsSync(join(INSTALLED_VERSIONS_DIR, name, LAUNCHER_MARK)),
+      )
+
+      if (versions.length > 0) {
+        return versions.sort(compareVersions).at(-1)
+      }
+    } catch {
+      return VERSION
+    }
+  }
+
+  try {
+    return JSON.parse(readFileSync(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'), 'utf8')).version
+  } catch {
+    return VERSION
+  }
+}
+
+const locoRecordsFileOf = () => {
+  const primary = join(process.env.LOCO_HOME || join(homedir(), '.loco'), 'claude-code')
+  const fallback = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'loco', 'claude-code')
+  const home = existsSync(primary) ? primary : fallback
+
+  return join(home, 'plugins', 'installed_plugins.json')
+}
+
+const locoVersionHeld = (recordsFile, pluginName, expectedVersion) => {
+  try {
+    const records = JSON.parse(readFileSync(recordsFile, 'utf8'))
+    const versionsHeld = [...new Set((records.plugins?.[pluginName] || []).map(record => record.version).filter(Boolean))]
+    const otherVersions = versionsHeld.filter(version => version !== expectedVersion)
+
+    return (otherVersions.length > 0 ? otherVersions : versionsHeld).join(' and ')
+  } catch {
+    return ''
+  }
+}
+
+const updateLoco = (marketplace, expectedVersion) => {
+  const pluginName = `${APP_NAME}@${marketplace}`
+  const recordsFile = locoRecordsFileOf()
+
+  spawnSync('loco', ['marketplace', 'add', 'jorden-parker/claude-work-plugins'], { stdio: 'ignore' })
+
+  const ranCommands = [
+    ['marketplace', 'update', marketplace],
+    ['plugin', 'install', pluginName],
+    ['plugin', 'update', pluginName],
+  ]
+  const allSucceeded = ranCommands.every(
+    commandArguments => spawnSync('loco', commandArguments, { stdio: 'inherit' }).status === 0,
+  )
+  const locoVersion = locoVersionHeld(recordsFile, pluginName, expectedVersion)
+
+  if (allSucceeded && locoVersion === expectedVersion) {
+    process.stdout.write(`loco has Workdesk ${locoVersion}, the same as claude. Restart loco to load it.\n`)
+    return
+  }
+  if (allSucceeded && locoVersion === '') {
+    process.stdout.write(
+      `loco updated its copy of the plugin, but which version it has could not be checked: ${recordsFile} could not be read. Restart loco to load it.\n`,
+    )
+    return
+  }
+
+  exitWith(
+    1,
+    `Workdesk is updated for claude (${expectedVersion}), but loco has ${
+      locoVersion ? `version ${locoVersion}` : 'no readable record'
+    }.\nUpdate loco (loco update) and run workdesk update again, or run: loco marketplace update ${marketplace} && loco plugin update ${pluginName}\n`,
+  )
+}
+
+const update = async () => {
+  const targetMarketplace = IS_PLUGIN_CACHE_COPY ? MARKETPLACE : 'claude-work-plugins'
+
+  if (IS_PLUGIN_CACHE_COPY) {
+    runOrStopUpdating('claude', ['plugin', 'marketplace', 'update', targetMarketplace])
+    runOrStopUpdating('claude', ['plugin', 'update', `${APP_NAME}@${targetMarketplace}`])
   } else {
     runOrStopUpdating('git', ['-C', PLUGIN_DIR, 'pull', '--ff-only'])
   }
@@ -1257,7 +1350,7 @@ const update = async () => {
   await restartWithNewestCopy(launcher)
   process.stdout.write('Restart Claude Code: a session that is already open keeps the old version.\n')
   if (isCommandOnPath('loco')) {
-    process.stdout.write(`loco keeps its own copy, which this did not update. Run the installer:\n  ${INSTALLER_COMMAND}\n`)
+    updateLoco(targetMarketplace, newestInstalledVersion())
   }
 }
 

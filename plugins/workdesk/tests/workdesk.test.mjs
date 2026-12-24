@@ -3047,7 +3047,7 @@ test('uninstall removes the command and completions, stops the web app, and keep
 test('update asks Claude Code for the newest plugin when the copy came from its cache, then installs again', () => {
   const claude = fakeCommand('claude')
   const homeEnvironment = homeEnv()
-  const env = { ...homeEnvironment, PATH: `${claude.binDir}:${homeEnvironment.PATH}` }
+  const env = { ...homeEnvironment, PATH: `${claude.binDir}:${dirname(process.execPath)}:/usr/bin:/bin` }
   const installedFiles = installedFilesIn(env.HOME)
   const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
   runWorkdesk(['install'], { script: installedScript, env })
@@ -3067,7 +3067,11 @@ test('update restarts a running web app with the new copy, so a reload shows the
   const claude = fakeCommand('claude')
   const port = await findFreePort()
   const homeEnvironment = homeEnv()
-  const env = { ...homeEnvironment, PATH: `${claude.binDir}:${homeEnvironment.PATH}`, WORKDESK_PORT: String(port) }
+  const env = {
+    ...homeEnvironment,
+    PATH: `${claude.binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    WORKDESK_PORT: String(port),
+  }
   const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
   runWorkdesk(['install'], { script: installedScript, env })
   await startHealthAnswerer(t, 'stale/workdesk.mjs', port)
@@ -3851,10 +3855,10 @@ test('the skills say that evidence of front-end work is the picture itself', () 
   assert.ok(pickupSkill.includes('- **Picture.**'))
 })
 
-test('update says to restart Claude Code, and how to update loco when loco is on the PATH', () => {
+test('update says to restart Claude Code, and also updates and checks loco when loco is on the PATH', () => {
   const claude = fakeCommand('claude')
   const homeEnvironment = homeEnv()
-  const env = { ...homeEnvironment, PATH: `${claude.binDir}:/usr/bin:/bin` }
+  const env = { ...homeEnvironment, PATH: `${claude.binDir}:${dirname(process.execPath)}:/usr/bin:/bin` }
   const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
 
   const withoutLoco = runWorkdesk(['update'], { script: installedScript, env })
@@ -3863,8 +3867,29 @@ test('update says to restart Claude Code, and how to update loco when loco is on
   assert.doesNotMatch(withoutLoco.stdout, /loco/)
 
   const loco = fakeCommand('loco')
-  const withLoco = runWorkdesk(['update'], { script: installedScript, env: { ...env, PATH: `${loco.binDir}:${env.PATH}` } })
-  assert.match(withLoco.stdout, /loco keeps its own copy, which this did not update\. Run the installer:\n {2}curl -fsSL https:\/\/raw\.githubusercontent\.com\/jorden-parker\/claude-work-plugins\/main\/install\.sh \| sh\n/)
+  const envWithLoco = { ...env, PATH: `${loco.binDir}:${env.PATH}` }
+  const recordsFile = join(homeEnvironment.HOME, '.loco', 'claude-code', 'plugins', 'installed_plugins.json')
+
+  const unchecked = runWorkdesk(['update'], { script: installedScript, env: envWithLoco })
+  assert.equal(unchecked.status, 0, unchecked.stderr)
+  assert.deepEqual(loco.readCalls(), [
+    'marketplace add jorden-parker/claude-work-plugins',
+    'marketplace update some-market',
+    'plugin install workdesk@some-market',
+    'plugin update workdesk@some-market',
+  ])
+  assert.match(unchecked.stdout, /loco updated its copy of the plugin, but which version it has could not be checked/)
+
+  mkdirSync(dirname(recordsFile), { recursive: true })
+  writeFileSync(recordsFile, JSON.stringify({ plugins: { 'workdesk@some-market': [{ version: PLUGIN_VERSION }] } }))
+  const matched = runWorkdesk(['update'], { script: installedScript, env: envWithLoco })
+  assert.equal(matched.status, 0, matched.stderr)
+  assert.match(matched.stdout, new RegExp(`loco has Workdesk ${PLUGIN_VERSION.replaceAll('.', '\\.')}, the same as claude\\. Restart loco to load it\\.`))
+
+  writeFileSync(recordsFile, JSON.stringify({ plugins: { 'workdesk@some-market': [{ version: '0.1.0' }] } }))
+  const behind = runWorkdesk(['update'], { script: installedScript, env: envWithLoco })
+  assert.equal(behind.status, 1)
+  assert.match(behind.stderr, /loco has version 0\.1\.0/)
 })
 
 test('the handoff, plan, log and pickup skills say to tick each item as soon as it is finished', () => {
