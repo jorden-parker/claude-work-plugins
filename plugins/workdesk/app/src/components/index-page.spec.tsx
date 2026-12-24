@@ -201,7 +201,7 @@ test('several documents are ticked and archived together', async () => {
   const changesSent = answerChanges()
   render(<IndexPage index={index} selection={{}} now={now} />)
 
-  expect(screen.queryByRole('button', { name: /^Archive/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Archive \d/ })).toBeNull()
   await userEvent.click(screen.getByRole('checkbox', { name: 'Select Move sign-in to the gateway' }))
   await userEvent.click(screen.getByRole('checkbox', { name: 'Select Old billing work' }))
   expect(screen.getByText('2 selected')).toBeInTheDocument()
@@ -241,6 +241,43 @@ test('a ticked document that a filter hides is not archived', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Archive 1' }))
 
   expect(changesSent()).toEqual([[HANDOFF_ARCHIVED_ADDRESS, '{"isArchived":true}']])
+})
+
+test('one button ticks everything, and a second one archives it', async () => {
+  const changesSent = answerChanges()
+  render(<IndexPage index={index} selection={{}} now={now} />)
+
+  await userEvent.click(screen.getByRole('button', { name: 'Archive all (2)' }))
+  expect(screen.getByText('2 selected')).toBeInTheDocument()
+  expect(changesSent()).toEqual([])
+  expect(screen.getByRole('button', { name: 'Archive 2' })).toHaveFocus()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Archive 2' }))
+
+  expect(changesSent()).toEqual([
+    [PLAN_ARCHIVED_ADDRESS, '{"isArchived":true}'],
+    [HANDOFF_ARCHIVED_ADDRESS, '{"isArchived":true}'],
+  ])
+  await waitFor(() => expect(screen.queryByText(/selected/)).toBeNull())
+})
+
+test('archive all takes only the active documents that the filters show', async () => {
+  const [plan, handoff] = index.documents
+  const documents = [plan, { ...handoff, isArchived: true }]
+  const { rerender } = render(<IndexPage index={{ ...index, documents }} selection={{}} now={now} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Show archived (1)' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select Old billing work' }))
+
+  await userEvent.click(screen.getByRole('button', { name: 'Archive all (1)' }))
+  expect(screen.getByRole('checkbox', { name: 'Select Move sign-in to the gateway' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Select Old billing work' })).not.toBeChecked()
+
+  rerender(<IndexPage index={{ ...index, documents }} selection={{ project: 'billing' }} now={now} />)
+  expect(screen.queryByRole('button', { name: /^Archive all/ })).toBeNull()
+
+  rerender(<IndexPage index={index} selection={{}} now={now} />)
+  await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), 'billing')
+  expect(screen.getByRole('button', { name: 'Archive all (1)' })).toBeInTheDocument()
 })
 
 test('a document that could not be archived stays ticked, and the list names it and says why', async () => {

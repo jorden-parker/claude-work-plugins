@@ -480,6 +480,7 @@ Press **Archive** on a document's page when you no longer want it among the acti
 
 - The file stays where it is, with its screenshots, links and earlier versions. Only an `archived: <time>` line is added to its front matter.
 - It leaves the web app's list, `workdesk list`, the picker and the `#` typeahead. `/workdesk:pickup` and `/workdesk:build` never choose it by themselves.
+- To archive everything, press **Archive all** above the web app's list. It ticks every active document that the list shows, and the **Archive** button in the bar that appears puts them away. Until you press that one nothing changes: untick a document to keep it, or press **Clear** to stop. To archive only one kind or project, filter the list first. The voice profile is a document too: `/workdesk:draft` does not find it once it is archived, so untick it to keep it.
 - To archive several at once, tick them in the web app's list and press **Archive** in the bar that appears. A ticked document that a filter hides is left alone. Archived documents can be ticked and restored in the same way.
 - To see archived documents, press **Show archived** above the list, or run `workdesk list --history`.
 - `#<kind>:<id>` and `/workdesk:pickup <kind> <id>` still load it when you give its id. Claude says that it is archived, and asks before it works from it.

@@ -6,7 +6,7 @@
 6:I[3020,["$2","$3","$4"],"SiteHeader"]
 7:I[39756,["$2","$3","$4"],"default"]
 8:I[37457,["$2","$3","$4"],"default"]
-9:"/_next/static/chunks/13zgs2ou65tk3.js"
+9:"/_next/static/chunks/3suy5npui3zsv.js"
 a:"/_next/static/chunks/0416poskwd48h.js"
 b:I[72781,["$2","$3","$4","$9","$a"],"Desk"]
 c:I[58823,["$2","$3","$4","$9","$a"],"PaperPal"]
@@ -31,7 +31,7 @@ f:I[22016,["$2","$3","$4","$e"],""]
 1f:I[97367,["$2","$3","$4"],"OutletBoundary"]
 12:["$","div",null,{"data-slot":"skeleton","className":"animate-pulse rounded-md bg-muted h-32 w-full"}]
 13:["$","$L1e",null,{}]
-14:["$","script","script-0",{"src":"/_next/static/chunks/13zgs2ou65tk3.js","async":true,"nonce":"$undefined"}]
+14:["$","script","script-0",{"src":"/_next/static/chunks/3suy5npui3zsv.js","async":true,"nonce":"$undefined"}]
 15:["$","script","script-1",{"src":"/_next/static/chunks/0416poskwd48h.js","async":true,"nonce":"$undefined"}]
 16:["$","$L1f",null,{"children":["$","$11",null,{"name":"Next.MetadataOutlet","children":"$@20"}]}]
 19:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]

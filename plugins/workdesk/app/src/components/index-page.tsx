@@ -2,7 +2,8 @@
 
 import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CircleAlertIcon, SearchIcon, XIcon } from 'lucide-react'
 import Link from 'next/link'
-import { useState, ViewTransition, type ReactNode } from 'react'
+import { useRef, useState, ViewTransition, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 
 import { Desk, DeskLamp } from '@/components/desk'
 import { KindBadge, ToneDot } from '@/components/kind-badge'
@@ -191,6 +192,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const [isSaving, setIsSaving] = useState(false)
   const [failure, setFailure] = useState<{ title: string; reasons: string[] }>()
   const [areFiltersOpen, setAreFiltersOpen] = useState(false)
+  const archiveSelectedRef = useRef<HTMLButtonElement>(null)
   const closeFilters = () => setAreFiltersOpen(false)
 
   const kind = selection.kind !== undefined && Object.hasOwn(index.kinds, selection.kind) ? selection.kind : undefined
@@ -223,6 +225,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   })
   const projects = [...new Set(index.documents.flatMap(projectsOf))].sort()
   const days = [...new Set(visible.map(document => describeSavedAt(document.id).day))]
+  const active = visible.filter(document => !document.isArchived)
   const selected = visible.filter(document => ticked.has(documentAddress(document)))
   const selectedToArchive = selected.filter(document => !document.isArchived)
   const selectedToRestore = selected.filter(document => document.isArchived)
@@ -232,6 +235,10 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
 
       return isTicked ? was.union(addresses) : was.difference(addresses)
     })
+  const selectAllToArchive = () => {
+    flushSync(() => setTicked(new Set(active.map(documentAddress))))
+    archiveSelectedRef.current?.focus({ preventScroll: true })
+  }
   const archive = async (documents: DocumentSummary[], isArchived: boolean) => {
     setFailure(undefined)
     setIsSaving(true)
@@ -354,6 +361,12 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   {showArchived ? 'Hide archived' : `Show archived (${archivedCount})`}
                 </Button>
               ) : null}
+              {active.length > 0 ? (
+                <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={selectAllToArchive}>
+                  <ArchiveIcon data-icon="inline-start" />
+                  Archive all ({active.length})
+                </Button>
+              ) : null}
             </div>
           ) : null}
           {shown.length === 0 && archivedCount > 0 ? (
@@ -436,7 +449,13 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                 </Button>
               )}
               {selectedToArchive.length === 0 ? null : (
-                <Button type="button" size="sm" disabled={isSaving} onClick={() => archive(selectedToArchive, true)}>
+                <Button
+                  ref={archiveSelectedRef}
+                  type="button"
+                  size="sm"
+                  disabled={isSaving}
+                  onClick={() => archive(selectedToArchive, true)}
+                >
                   <ArchiveIcon data-icon="inline-start" />
                   Archive {selectedToArchive.length}
                 </Button>
