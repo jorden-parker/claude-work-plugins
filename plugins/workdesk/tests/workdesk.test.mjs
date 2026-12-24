@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 
 const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
 const WORKDESK_SCRIPT = join(PLUGIN_DIR, 'scripts', 'workdesk.mjs')
-const KINDS = ['handoff', 'log', 'plan', 'ticket', 'review', 'pr-guide', 'day', 'goals', 'progress', 'epic', 'context', 'voice', 'draft']
+const KINDS = ['handoff', 'log', 'plan', 'ticket', 'review', 'pr-guide', 'day', 'goals', 'progress', 'epic', 'tool', 'context', 'voice', 'draft']
 const LAYOUT_FILES = Object.fromEntries(KINDS.map(kind => [kind, join(PLUGIN_DIR, 'layouts', `${kind}.json`)]))
 const SKILL_FILES = Object.fromEntries(KINDS.map(kind => [kind, join(PLUGIN_DIR, 'skills', kind, 'SKILL.md')]))
 const PICKUP_SKILL_FILE = join(PLUGIN_DIR, 'skills', 'pickup', 'SKILL.md')
@@ -248,6 +248,7 @@ const FOLDER_OF_KIND = {
   goals: 'Goals',
   progress: 'Progress Reports',
   epic: 'Epics',
+  tool: 'Tools',
   context: 'Context Documents',
   voice: 'Voice Profiles',
   draft: 'Drafts',
@@ -255,6 +256,7 @@ const FOLDER_OF_KIND = {
 
 const PROJECT_OF_KIND = {
   epic: 'Workdesk',
+  tool: 'Workdesk',
   context: 'Workdesk',
   voice: 'Workdesk',
   goals: 'Workdesk',
@@ -721,6 +723,50 @@ None.
 ## Notes
 
 - **2026-12-16:** Billing caps requests at 50 a second.
+
+## Open questions
+
+None.
+`
+
+const VALID_TOOL = `# Release Helper
+
+## Link
+
+https://example.com/acme/release-helper
+
+## Goal
+
+A release takes one command instead of a page of steps.
+
+## Audience
+
+- **Mobile team:** releases the app each week. Needs access to the build server.
+
+## Background
+
+- The build server accepts one release at a time.
+
+## Install and usage
+
+\`\`\`bash
+# Installs the command
+npm install --global release-helper
+\`\`\`
+
+## Repositories
+
+- \`acme-api\`: holds the command.
+  - Path: \`/src/acme-api\`
+- \`billing\`: runs it in its own pipeline.
+
+## Documents
+
+None.
+
+## Notes
+
+- **2026-12-16:** The installer needs Node 18 or newer.
 
 ## Open questions
 
@@ -1221,6 +1267,79 @@ test('the epic and context skills take in the raw folder, and every skill says t
   }
 })
 
+test('a tool belongs to Workdesk, is found from every folder and comes first in each of its repositories', async t => {
+  const billingDir = createBilling()
+  const elsewhereDir = createBilling('elsewhere')
+  const releaseHelper = save('tool', VALID_TOOL, { cwd: homeDir() })
+  const logViewer = save('tool', VALID_TOOL.replace('# Release Helper', '# Log Viewer').replace('- `billing`: runs it in its own pipeline.\n', ''))
+  assert.equal(releaseHelper.status, 0, releaseHelper.stderr)
+  assert.equal(logViewer.status, 0, logViewer.stderr)
+  changedOn(releaseHelper, '2026-01-01')
+  changedOn(logViewer, '2026-03-01')
+  const text = readFileSync(savedFileOf(releaseHelper), 'utf8')
+
+  assert.equal(savedFileOf(releaseHelper), join(sandbox.storeDir, 'Tools', 'Workdesk', `${idOf(releaseHelper)}.md`))
+  assert.match(text, /^project: Workdesk\nbranch: none\ncommit: none$/m)
+  assert.ok(!text.includes(homeDir()), 'the folder it was saved from is not recorded')
+
+  const lines = [`tool  ${savedFileOf(releaseHelper)}  Release Helper\n`, `tool  ${savedFileOf(logViewer)}  Log Viewer\n`]
+  const listedIn = cwd => runWorkdesk(['list', 'tool'], { cwd }).stdout
+  assert.equal(listedIn(billingDir), `${lines[0]}For every project:\n${lines[1]}`)
+  assert.equal(listedIn(elsewhereDir), `For every project:\n${lines[1]}${lines[0]}`)
+  assert.equal(listedIn(sandbox.repositoryDir), `${lines[1]}${lines[0]}`)
+  assert.ok(runWorkdesk(['show', 'tool'], { cwd: billingDir }).stdout.startsWith(`File: ${savedFileOf(releaseHelper)}\n`))
+
+  const { body: index } = await fetchJson(`${await startServer(t)}/api/index`)
+  assert.deepEqual(index.documents.find(({ id }) => id === idOf(releaseHelper)).repositories, ['acme-api', 'billing'])
+})
+
+test('a tool that was filed under a project moves to Workdesk', () => {
+  const tool = saveAsBefore('tool', VALID_TOOL, homeDir())
+  assert.ok(savedFileOf(tool).endsWith(`/Tools/home/${idOf(tool)}.md`))
+  const movedTool = join(sandbox.storeDir, 'Tools', 'Workdesk', `${idOf(tool)}.md`)
+
+  const listed = runWorkdesk(['list'])
+
+  assert.ok(listed.stderr.includes(`Moved tool from home to Workdesk: ${movedTool}\n`), listed.stderr)
+  assert.ok(!readFileSync(movedTool, 'utf8').includes(homeDir()), 'its folder is no longer recorded')
+  assert.ok(!existsSync(join(sandbox.storeDir, 'Tools', 'home')))
+})
+
+test('a tool has a raw folder of its own, also beside an epic of the same name', () => {
+  const guide = dropFile(downloadsDir(), 'guide.pdf')
+  const epic = save('epic', VALID_EPIC.replace('# Faster Checkout', '# Release Helper'))
+  const tool = save('tool', VALID_TOOL.replace('## Documents\n\nNone.', `## Documents\n\n- \`${guide}\`: the guide.`))
+  const folderDir = rawDirOf('release-helper-2')
+
+  assert.ok(epic.stdout.includes(`Raw folder: ${rawDirOf('release-helper')}\n`), epic.stdout)
+  assert.ok(tool.stdout.includes(`Raw folder: ${folderDir}\n`), tool.stdout)
+  assert.deepEqual(readdirSync(folderDir), ['guide.pdf'])
+  assert.deepEqual(readdirSync(rawDirOf('release-helper')), [])
+  assert.ok(raw().includes(`Raw folder of Release Helper, #tool:${idOf(tool)}: ${folderDir}\n  waiting  ${join(folderDir, 'guide.pdf')}\n`))
+})
+
+test('the epic and tool skills each take in only their own raw folders, and only when asked', () => {
+  for (const [kind, other] of [['epic', 'tool'], ['tool', 'epic']]) {
+    const skill = readFileSync(SKILL_FILES[kind], 'utf8')
+
+    assert.ok(skill.includes(`Avoid running \`workdesk raw\` on read-only ${kind} questions or quick one-line notes.`), kind)
+    assert.ok(skill.includes(`**Take in only the folders of ${kind}s.**`), kind)
+    assert.ok(skill.includes(`Leave those: \`/workdesk:${other}\` takes them in.`), kind)
+    assert.ok(skill.includes('/workdesk:context <file>'), 'one command cleans raw documents')
+    assert.match(skill, /^model: sonnet\ncontext: fork$/m)
+  }
+})
+
+test('the plan, draft and setup skills know a saved tool', () => {
+  const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
+  const draftSkill = readFileSync(SKILL_FILES.draft, 'utf8')
+
+  assert.ok(planSkill.includes('read any epic, tool, plan, work log or handoff'))
+  assert.ok(draftSkill.includes('workdesk list tool'))
+  assert.ok(draftSkill.includes('run `/workdesk:tool` to add it'))
+  assert.ok(readFileSync(join(PLUGIN_DIR, 'skills', 'setup', 'SKILL.md'), 'utf8').includes('workdesk list tool'))
+})
+
 test('the name of an epic and of a context document is in title case', () => {
   const refusedAs = (written, wanted) => {
     const rejected = save('epic', VALID_EPIC.replace('# Faster Checkout', `# ${written}`))
@@ -1577,7 +1696,7 @@ test('the setup skill asks, waits, and leaves the saving to the commands that do
 
   assert.match(skill, /^name: setup$/m)
   assert.match(skill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
-  for (const command of ['/workdesk:goals', '/workdesk:epic', '/workdesk:context', '/workdesk:voice', '"${CLAUDE_PLUGIN_ROOT}/bin/workdesk" install']) {
+  for (const command of ['/workdesk:goals', '/workdesk:epic', '/workdesk:tool', '/workdesk:context', '/workdesk:voice', '"${CLAUDE_PLUGIN_ROOT}/bin/workdesk" install']) {
     assert.ok(skill.includes(command), `it uses ${command}`)
   }
   assert.ok(!skill.includes('workdesk save'), 'it writes no document itself')

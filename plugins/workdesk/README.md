@@ -12,7 +12,7 @@ Saving never needs the web app. A document is saved first, and the app is only w
 
 It needs Node 18 or later and `git`. The web app has no dependencies to install.
 
-Then type `/workdesk:setup`. Claude asks you a few questions and sets up the rest: the `workdesk` command for your terminal, your tone of voice, your goals, and the epics you are working on with their notes, documents and repositories. You can skip any part, and run it again later.
+Then type `/workdesk:setup`. Claude asks you a few questions and sets up the rest: the `workdesk` command for your terminal, your tone of voice, your goals, and the epics you are working on and the tools you build, with their notes, documents and repositories. You can skip any part, and run it again later.
 
 ## How to use it
 
@@ -31,6 +31,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 | Write down what this session did                  | `/workdesk:log`                                  |
 | Keep the notes and context of an epic             | `/workdesk:epic faster checkout`                 |
 | Take in the documents I dropped in the raw folder | `/workdesk:epic`                                 |
+| Keep the notes of a tool I build for teammates    | `/workdesk:tool release helper`                  |
 | Turn a raw document into clean markdown           | `/workdesk:context ~/Downloads/brief.docx`       |
 | Write something that sounds like me               | `/workdesk:draft tell Sam we need a higher limit` |
 | Draft a Shortcut ticket                           | `/workdesk:ticket reset email is never sent`     |
@@ -61,6 +62,10 @@ If you find something new on the way, say so: "add to the handoff that checkout 
 4. In a new session, in any folder, ask about the epic by its name, run `/workdesk:pickup epic`, or type `#epic` and pick it.
 
 A raw file is turned into clean markdown first, as `/workdesk:context` does, and the epic links to the clean copy. The raw file is kept in the raw folder, so everything lives in Workdesk. See [Epics and their documents](#epics-and-their-documents).
+
+### A tool you build
+
+`/workdesk:tool <the tool>` does the same for a project of your own that serves your work, such as a developer tool you share with teammates. Its document also says who the tool is for and how to install and use it. Everything under [An epic](#an-epic) works the same way: `/workdesk:tool the installer needs Node 18` adds a note, `/workdesk:tool` alone takes in its raw folder, and `/workdesk:pickup tool` or `#tool` loads it in a new session.
 
 ### A message, a comment or an email
 
@@ -99,7 +104,7 @@ With no number, both use the pull request of the branch you are on.
 
 | Command                        | What it does                                                                                   |
 | ------------------------------ | ---------------------------------------------------------------------------------------------- |
-| `/workdesk:setup [part]`       | Ask a few questions, then set up the terminal command, your tone of voice, your goals and your epics. A part is `command`, `voice`, `goals` or `epics` |
+| `/workdesk:setup [part]`       | Ask a few questions, then set up the terminal command, your tone of voice, your goals, your epics and the tools you build. A part is `command`, `voice`, `goals`, `epics` or `tools` |
 | `/workdesk:handoff [focus]`    | Save a handoff of this session, so a new session can continue the work. It replaces the handoff the session carried on from |
 | `/workdesk:pickup`             | Load this project's newest unfinished handoff, check it against the repository, and continue              |
 | `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest unfinished one, or the one whose id contains `[id]`             |
@@ -115,6 +120,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:goals [goals]`      | Save or show the goals that day records are filed under                                        |
 | `/workdesk:progress [period]`  | Sum up the day records by goal, for a performance review                                       |
 | `/workdesk:epic [epic, or what to add]` | Keep an epic's notes, documents and repositories in one document, take in its raw folder, or show it |
+| `/workdesk:tool [tool, or what to add]` | Keep the notes, audience, install steps, documents and repositories of a tool you build in one document, take in its raw folder, or show it |
 | `/workdesk:context [file, link or text]` | Turn a raw document into clean, correctly spelled markdown, and save it. With nothing named: what waits in the raw folder |
 | `/workdesk:draft <what to write>` | Draft a text in your own tone of voice, and save it with the project it is about. Nothing is sent |
 | `/workdesk:voice [texts, notes, or what to change]` | Learn how you write, or show or correct what was learned                |
@@ -123,7 +129,7 @@ With no number, both use the pull request of the branch you are on.
 - Each command that writes a document saves it and opens its page in the web app.
 - Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.
 - `[pr]` is a number, a URL or a branch. With none, it is the current branch's pull request.
-- The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `context`, `voice` and `draft`. Each command is named after the kind it writes.
+- The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `tool`, `context`, `voice` and `draft`. Each command is named after the kind it writes.
 - The parts of `/workdesk:setup` complete as you type: after the command, type the first letter of a part, such as `e`, and Tab writes `epics`. Before the first letter, Claude Code shows the names of the parts but no list. Like the picker, this needs a Claude Code version that loads hooks modules.
 
 ### The picker
@@ -246,7 +252,7 @@ To read the history:
 
 Type `#` in a message and the typeahead lists this project's saved documents of every kind, newest first. Taking a row writes `#<kind>:<id>`, for example `#plan:2026-12-21-112315-gateway-plan`, and Claude reads that document beside your message.
 
-- A whole id also loads a document of another project. The typeahead lists this project's first, then the epics, context documents and voice profile, which belong to no project.
+- A whole id also loads a document of another project. The typeahead lists this project's first, then the epics, tools, context documents and voice profile, which belong to no project.
 - `#pl` narrows the list to plans. `#handoff:cache` narrows it to the handoffs whose id contains `cache`.
 - A row writes the whole id, so the reference names one document. Typed by hand, part of an id is enough when only one document has it: `#plan:gateway`. When several have it, nothing is loaded and Claude tells you which ids matched.
 - A reference is for reading. Claude answers from the document and does not continue its work unless you ask it to, such as `do step 2 of #plan:gateway`. Then it ticks the step. To continue the whole of it, use `/workdesk:pickup`.
@@ -294,7 +300,7 @@ Documents say what someone does, such as the designer or a reviewer, and never w
 
 You can type fast or dictate. Claude corrects the spelling, grammar and capital letters of what it saves, and keeps every exact value.
 
-- **The names of epics and context documents are in title case**, such as Faster Checkout. `save` and `check` refuse one that is not. The titles of other documents say what the work is, so they are written as sentences, such as "Move sign-in to the gateway".
+- **The names of epics, tools and context documents are in title case**, such as Faster Checkout. `save` and `check` refuse one that is not. The titles of other documents say what the work is, so they are written as sentences, such as "Move sign-in to the gateway".
 - **The web app shows a project in title case**, so the folder `checkout-web` reads Checkout Web, and `acme-api` reads Acme API. The folder, the address and the files keep their own name, and the filter finds a project by either.
 - Folders, branches, paths, commands and code stay exactly as they are.
 - `/workdesk:tidy all` corrects the handoffs and plans you saved before.
@@ -314,7 +320,7 @@ Every kind of document can hold screenshots that Claude took. Ask for one, such 
 
 A document never sends you to a file in your Downloads folder. When it names one, such as a PDF or a Word file, `save` and `check` copy the file into Workdesk and change the path to the copy. The original stays, and you can delete it.
 
-- The copy goes beside the document, into the folder that also holds its screenshots. What an epic names goes into the epic's raw folder instead.
+- The copy goes beside the document, into the folder that also holds its screenshots. What an epic or a tool names goes into its raw folder instead.
 - It works for documents: PDF, Word, Excel, PowerPoint, Pages, Numbers, OpenDocument, RTF, markdown, text, CSV, HTML, email and subtitle files. It never copies settings, keys or code, a file in a hidden folder, or a file in a git repository.
 - The command prints `Kept in Workdesk:` with both paths for each file it copied, and `Not kept in Workdesk:` with the reason when it could not.
 - `workdesk tidy` does the same for every document that is already saved. Documents that a newer one replaced, and archived ones, stay as they are.
@@ -343,6 +349,7 @@ A file Claude wrote itself still shows in the web app, and `workdesk check <layo
 | `goals`    | Period, Goals                                                                                              |
 | `progress` | Period, Summary, By goal, Other work, Before the review (a checklist), Sources                             |
 | `epic`     | Epic link, Goal, Background, Repositories, Documents, Notes, Open questions                                |
+| `tool`     | Link, Goal, Audience, Background, Install and usage, Repositories, Documents, Notes, Open questions       |
 | `context`  | Source, In short, Document, Unclear                                                                        |
 | `voice`    | In short, Habits, Words, By kind of text, Examples, Based on                                               |
 | `draft`    | For, Text, Check before you send it, Based on                                                              |
@@ -373,6 +380,8 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 - `/workdesk:plan` reads the epic of the work before it plans.
 - Notes are added to the same file. Archive the epic in the web app when it is finished.
 
+**A tool works like an epic.** `/workdesk:tool` keeps one document for a tool you build and share with teammates, in `Tools/Workdesk`. All of the above holds for it too. It also has Audience, for the teams and roles that use it, and Install and usage, for the commands a teammate runs.
+
 `/workdesk:context` makes a context document from a raw one: a Word file, a PDF, an export, a transcript, an email, or text you paste.
 
 - It corrects spelling, grammar and formatting, and gives the text real headings, lists and tables. It is the whole document, not a summary.
@@ -381,14 +390,14 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 - What it can read depends on the tools of the session. When it cannot read a file, it says so.
 - Text you paste has no file, and a link often has none. Then the clean copy is all that Workdesk keeps.
 
-**The raw folder** is `~/Documents/Workdesk/Raw`, with a folder in it for each epic. Drop documents there, in any state, and type `/workdesk:epic`.
+**The raw folder** is `~/Documents/Workdesk/Raw`, with a folder in it for each epic and each tool. Drop documents there, in any state, and type `/workdesk:epic` for an epic or `/workdesk:tool` for a tool. Each command takes in only the folders of its own kind.
 
-- Saving an epic makes its folder and prints it. The folder keeps its name when the epic gets another title or a newer version.
-- A file dropped directly in `Raw` is taken in too. With several epics, Claude asks which one it is for when that is not clear.
+- Saving an epic or a tool makes its folder and prints it. The folder keeps its name when the document gets another title or a newer version.
+- A file dropped directly in `Raw` is taken in too. With several epics or tools, Claude asks which one it is for when that is not clear.
 - `workdesk raw` lists the files, each with a word in front: `waiting` (nothing was made from it yet), `saved`, `changed` (the file is newer than the document made from it) or `missing` (a document names a file that is no longer there).
 - A changed file is taken in again as a newer version, and the earlier one stays as history. A file is recognized by its content, so moving or renaming it in the raw folder does not take it in twice.
-- `workdesk raw` first copies in the raw files of the documents you saved before there was a raw folder, as long as they are still where Source says. A file that was edited after it was taken in is marked `changed`. For one that is gone, drop it into the raw folder and type `/workdesk:epic`.
-- **Links that were taken out are found again.** The first time that `workdesk raw` or `workdesk tidy` runs, it looks for the raw files that epics and context documents no longer name. It reads the versions that a newer one replaced, and the records Claude Code keeps of its sessions on this computer, but only the parts that hold the text of those documents. A file that is still there goes into the raw folder, ready for `/workdesk:epic`. One that is not there is named. Claude Code deletes old session records, after 30 days unless you changed that, so do this soon.
+- `workdesk raw` first copies in the raw files of the documents you saved before there was a raw folder, as long as they are still where Source says. A file that was edited after it was taken in is marked `changed`. For one that is gone, drop it into the raw folder and type `/workdesk:epic` or `/workdesk:tool`.
+- **Links that were taken out are found again.** The first time that `workdesk raw` or `workdesk tidy` runs, it looks for the raw files that epics, tools and context documents no longer name. It reads the versions that a newer one replaced, and the records Claude Code keeps of its sessions on this computer, but only the parts that hold the text of those documents. A file that is still there goes into the raw folder, ready for `/workdesk:epic` or `/workdesk:tool`. One that is not there is named. Claude Code deletes old session records, after 30 days unless you changed that, so do this soon.
 
 ### Drafts in your own voice
 
@@ -405,7 +414,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 - **The profile names nobody.** `/workdesk:voice` takes out any name of a person it finds in it, and otherwise leaves it as it is.
 - The profile is a document like any other. Read it, and say what is wrong with it: `/workdesk:voice I never say cheers`.
 - **Every draft is checked against a list of signs of AI writing**, in `skills/draft/signs-of-ai-writing.md`. It is based on [Wikipedia's guide](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing). Where you really write that way, your profile wins.
-- **A draft is saved with the project it is about**, also when you ask for it somewhere else. When the work belongs to a saved epic, the epic links to it.
+- **A draft is saved with the project it is about**, also when you ask for it somewhere else. When the work belongs to a saved epic or tool, that document links to it.
 - Facts Claude could not confirm are listed under Check before you send it. Your spelling mistakes are not copied.
 
 ## Run the web app yourself
@@ -418,7 +427,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk`           | Start the web app if it is not running, and open it in the browser    |
 | `workdesk serve`     | Run the web app in this terminal until you press Ctrl-C               |
 | `workdesk stop`      | Stop the web app that `workdesk` started                              |
-| `workdesk list`      | List the documents of the project you are in, then the epics and other documents that belong to no project (`--fast` skips refiling and change log updates) |
+| `workdesk list`      | List the documents of the project you are in, then the epics, tools and other documents that belong to no project (`--fast` skips refiling and change log updates) |
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
 | `workdesk show plan <id> --step <n>` | Focus a saved plan on step `n` and its dependencies             |
@@ -427,7 +436,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
 | `workdesk digest-days` | Group saved day records by goal for a period (`--since`, `--until`)  |
 | `workdesk spend [id]` | Summarize recent Claude Code token spend from local session logs (`--days 7`, `--top`) |
-| `workdesk raw`       | List what is in the raw folder of each epic, and what was made from it |
+| `workdesk raw`       | List what is in the raw folder of each epic and tool, and what was made from it |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout, and copy in the files they name elsewhere |
 | `workdesk names`     | List the words in your documents that may be the name of a person     |
 | `workdesk update`    | Update the plugin through Claude Code, install the command again, and restart the web app if it is running |
@@ -511,13 +520,13 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 ```
 ~/Documents/Workdesk/<Folder>/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>.md
 ~/Documents/Workdesk/<Folder>/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-slug>/<picture>.png
-~/Documents/Workdesk/Raw/<epic's title-slug>/<raw document>
+~/Documents/Workdesk/Raw/<title-slug of the epic or tool>/<raw document>
 ~/Documents/Workdesk/<Folder>/layout.json
 ~/Documents/Workdesk/.changes/<kind>/<project>/<id>.json
 ```
 
-- `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Context Documents`, `Voice Profiles` or `Drafts`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
-- `<project>` is the name of the repository's main folder. A worktree files under its repository, and a bare repository kept in a hidden folder, such as `~/src/acme-api/.bare`, files under the folder that holds it. Outside a repository it is the name of the current folder. Epics, context documents and voice profiles belong to no project, so for them it is always `Workdesk`.
+- `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Tools`, `Context Documents`, `Voice Profiles` or `Drafts`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
+- `<project>` is the name of the repository's main folder. A worktree files under its repository, and a bare repository kept in a hidden folder, such as `~/src/acme-api/.bare`, files under the folder that holds it. Outside a repository it is the name of the current folder. Epics, tools, context documents and voice profiles belong to no project, so for them it is always `Workdesk`.
 - `save` adds front matter to each file: the title, project, branch, commit, time and folder (a document that belongs to no project has `none` for the branch and commit, and no folder), and `replaces` with the id of the earlier document when it was saved with `--replaces`. Archiving adds `archived` with the time. A context document has `raw_sum`, the SHA-256 sum of its raw file, or `none` when that file was edited later.
 - `Raw` holds the raw documents. It is the one folder there that is not a kind of document, so no kind can have that name.
 - `.changes` holds the change log of each document, with a copy of its text as it was last seen, to compare with the next time.
@@ -554,8 +563,8 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - A section the layout marks as numbered that is not a numbered list starting with `1.`. In a numbered checklist, a step whose written number is not its place in the list
 - In `## Steps` of a plan, an unticked step that starts with a word such as Read, Investigate or Decide and so changes nothing, one without `Done when:`, and one whose `Read:` line names a file that is not there. A file is looked for in the repository, beside it and in the current folder, and a file that an earlier step names may be missing. `workdesk tidy` does not look for the files
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
-- A section the layout marks as a list of repositories, such as `## Repositories` in an epic, with an item that does not start with a folder's name in backticks
-- The title of an epic or a context document that is not in title case
+- A section the layout marks as a list of repositories, such as `## Repositories` in an epic or a tool, with an item that does not start with a folder's name in backticks
+- The title of an epic, a tool or a context document that is not in title case
 - A placeholder from the template left in place
 - A code fence that is never closed
 - An image whose file is not there, that is not a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file, or that says nothing between its square brackets about what it shows. Images on the web, and images written as code, are not checked
@@ -595,8 +604,8 @@ workdesk help
 - `save` and `check` copy each image file a document names into the document's own folder, and change its path to the copy. An image already in that folder is left as it is. `check` also copies a changed title into the front matter, which is where the lists read it. `save` looks for a relative path in the project's folder of saved documents, then in the current folder. `check` looks beside the file.
 - `save --replaces <id>` saves the document in place of an earlier one of the same kind and project. `<id>` is the earlier file's name without `.md`, or the file itself. The earlier file is not changed. It is refused, and nothing is saved, when no such document exists. This works for every kind. To undo it, delete the `replaces` line from the new file's front matter.
 - `save --in <folder>` saves the document as if the command ran in that folder, so with that repository's project, branch and commit. Give images their full path.
-- `save` and `check` also copy each document a text names in another place into Workdesk, as [Documents a document names](#documents-a-document-names) says. `save --raw-folder <name>` names the folder in `Raw` for the raw file of a context document, such as the name of its epic. Without it the file goes into `Raw` itself. A file that is in the raw folder with the same content already is not copied again.
-- `raw` prints the raw folder of each epic, the ones that list this repository first, then `Raw` itself, with the files in each. It makes a folder that is not there yet, and first does what `tidy` does for the files that saved documents name.
+- `save` and `check` also copy each document a text names in another place into Workdesk, as [Documents a document names](#documents-a-document-names) says. `save --raw-folder <name>` names the folder in `Raw` for the raw file of a context document, such as the name of its epic or tool. Without it the file goes into `Raw` itself. A file that is in the raw folder with the same content already is not copied again.
+- `raw` prints the raw folder of each epic and tool, the ones that list this repository first, then `Raw` itself, with the files in each. It makes a folder that is not there yet, and first does what `tidy` does for the files that saved documents name.
 - `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. A document of another project whose list of repositories names this one is listed too. After the line `For every project:` come the documents that belong to no project, the one that was changed last first. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. An archived document is left out in the same way, and its line ends with `(archived)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
 - `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. A whole id is also found in another project, when no document here matches. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file, and for an archived one an `Archived: <time>` line does. With no id it never picks an archived document. An `Image: <path>` line follows for each screenshot in the document.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.

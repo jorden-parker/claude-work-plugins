@@ -157,7 +157,7 @@ workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/context.json" <<'WORKDESK'
 WORKDESK
 ```
 
-**When the document is for an epic,** add `--raw-folder "<the epic's name>"` after `save`. The raw file is then kept in that epic's raw folder. A file that is in the raw folder already stays where it is.
+**When the document is for an epic or a tool,** add `--raw-folder "<its name>"` after `save`. The raw file is then kept in the raw folder of that epic or tool. A file that is in the raw folder already stays where it is.
 
 For a newer version of a document saved before, add `--replaces <id>` after `save`, with the id of the earlier one: its file's name without `.md`. The earlier one is kept as history.
 
@@ -174,9 +174,9 @@ Then tell the user, in a few lines:
 - the file, and its reference `#context:<id>`, which loads it in any message
 - that the raw file is kept in Workdesk, so the one it was copied from can be deleted
 - every line of `## Unclear`, so they can settle it now
-- when it does not belong to an epic yet: that `/workdesk:epic` adds it to one
+- when it does not belong to an epic or a tool yet: that `/workdesk:epic` or `/workdesk:tool` adds it to one
 
-When you came here from `/workdesk:epic`, go back to it now and name the document there.
+When you came here from `/workdesk:epic` or `/workdesk:tool`, go back to it now and name the document there.
 
 ## 6. Change a saved context document
 

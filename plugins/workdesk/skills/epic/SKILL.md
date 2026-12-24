@@ -228,7 +228,9 @@ The word in front of each file says what to do:
 - **`saved`:** done. When it is in this epic's folder and `## Documents` does not name its reference, add it.
 - **`missing`:** a document names a file that is no longer there. When a waiting file is clearly that file, do not take it in again: correct the path in the document the line names, and check that document with the layout of its kind. Otherwise tell the user which file is missing, and that dropping it into the raw folder repairs it. Do the same for a `Not kept in Workdesk:` line.
 
-A file directly in `Raw`, or in a folder that no epic has, belongs to the epic it is clearly about. With one epic saved, it is that one. Ask about all the unclear ones in one question.
+**Take in only the folders of epics.** `workdesk raw` lists the folders of tools too, with `#tool:<id>` in their first line. Leave those: `/workdesk:tool` takes them in.
+
+A file directly in `Raw`, or in a folder that no epic or tool has, belongs to the one it is clearly about. With one epic saved and no tool, it is that one. Leave a file that is about a tool, and tell the user that `/workdesk:tool` takes it in. Ask about all the unclear ones in one question.
 
 Leave every file where it is. Never move, rename or delete one, also when it is taken in: the documents name it by its path.
 

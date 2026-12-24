@@ -1,0 +1,56 @@
+{
+  "kind": "tool",
+  "label": "Tool",
+  "pluralLabel": "Tools",
+  "tone": "red",
+  "command": "/workdesk:tool",
+  "commandPurpose": "keeps the notes, documents and repositories of a tool you build and share in one place",
+  "attributesLabel": "Tool",
+  "titleGuidance": "<The tool's name, in title case>",
+  "isTitleCased": true,
+  "filedUnder": "Workdesk",
+  "hasRawFolder": true,
+  "sections": [
+    {
+      "name": "Link",
+      "guidance": "<The address where a teammate finds the tool, such as its repository, its package page or its announcement.>",
+      "isAttribute": true
+    },
+    {
+      "name": "Goal",
+      "guidance": "<What the tool is for, which problem it takes away, and what done looks like, in two or three sentences.>",
+      "emphasis": "lead"
+    },
+    {
+      "name": "Audience",
+      "guidance": "<Bullets: each team or role the tool is for, starting with its name, then what they use it for and what they need to have or know first.>"
+    },
+    {
+      "name": "Background",
+      "guidance": "<Bullets: each fact, constraint, decision, role or term that any session working on the tool needs, with where it was read.>"
+    },
+    {
+      "name": "Install and usage",
+      "guidance": "<How a teammate installs, updates and runs the tool: what must be there first, then the exact commands in code blocks, each with what it does.>"
+    },
+    {
+      "name": "Repositories",
+      "guidance": "<Bullets: one for each repository involved, starting with the name of its main folder in backticks, then what it does for the tool. Under it: its path and its remote.>",
+      "isRepositoryList": true
+    },
+    {
+      "name": "Documents",
+      "guidance": "<Bullets: each document that gives context, starting with its reference, its path or its link, then what to read it for.>",
+      "emphasis": "reference"
+    },
+    {
+      "name": "Notes",
+      "guidance": "<Bullets, newest first: each note starts with its day in bold, written YYYY-MM-DD.>"
+    },
+    {
+      "name": "Open questions",
+      "guidance": "<Bullets: what needs an answer, and who can give it.>",
+      "emphasis": "attention"
+    }
+  ]
+}

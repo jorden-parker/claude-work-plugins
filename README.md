@@ -42,13 +42,13 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 3. When you want to stop, run `/workdesk:handoff`.
 4. In a new session, run `/workdesk:pickup` to carry on.
 
-The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type for everything else: epics, raw documents, tickets, pull requests, your days and performance reviews.
+The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type for everything else: epics, tools you build, raw documents, tickets, pull requests, your days and performance reviews.
 
 ### The commands of workdesk
 
 | Command               | What it writes or does                                                    |
 | --------------------- | ------------------------------------------------------------------------- |
-| `/workdesk:setup`     | Asks a few questions, then sets up the terminal command, your tone of voice, your goals and your epics |
+| `/workdesk:setup`     | Asks a few questions, then sets up the terminal command, your tone of voice, your goals, your epics and the tools you build |
 | `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It names the saved plan of the work, and replaces the handoff it carried on from, which is kept as an earlier version |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
 | `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions). Takes people's names out of every saved document |
@@ -62,6 +62,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:goals`     | The goals that day records are filed under                                |
 | `/workdesk:progress`  | A summary of a period by goal, for a performance review                   |
 | `/workdesk:epic`      | The notes, documents and repositories of an epic, found from any folder. Drop documents in its raw folder to have them taken in |
+| `/workdesk:tool`      | The same for a tool you build and share with teammates, with who it is for and how to install and use it |
 | `/workdesk:context`   | A raw document, such as a Word file, a PDF or pasted notes, as clean and correctly spelled markdown |
 | `/workdesk:draft`     | A message, comment, email or document in your own tone of voice, saved with its project. Nothing is sent |
 | `/workdesk:voice`     | How you write, learned from your own pull requests and comments at work. The first draft sets it up |

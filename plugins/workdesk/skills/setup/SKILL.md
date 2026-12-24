@@ -1,7 +1,7 @@
 ---
 name: setup
-description: Set up Workdesk interactively: CLI command, tone of voice, goals, and epics. Use when asked to set up, configure, get started with Workdesk, or add epics and goals.
-argument-hint: "[what to set up: command, voice, goals or epics]"
+description: Set up Workdesk interactively: CLI command, tone of voice, goals, epics, and tools you build. Use when asked to set up, configure, get started with Workdesk, or add epics, tools and goals.
+argument-hint: "[what to set up: command, voice, goals, epics or tools]"
 model: sonnet
 context: fork
 allowed-tools: Bash(workdesk *) Bash(command -v workdesk) Bash(git rev-parse *) Bash(git remote get-url *) Bash(ls *)
@@ -27,6 +27,7 @@ command -v workdesk
 workdesk list voice
 workdesk list goals --all
 workdesk list epic
+workdesk list tool
 git rev-parse --show-toplevel
 ls ..
 ```
@@ -40,12 +41,12 @@ ls ..
 - Use the question tool of this session when it has one, with choices the user can click. Otherwise ask in plain text with numbered choices.
 - **One part at a time, at most three questions at once,** each short and in plain words. Start each part with one line that says what it is for.
 - Put the choice you would make first and mark it as recommended. Every part can be skipped.
-- Offer what you found as choices, such as the name of a repository. Never offer a made-up goal, epic, person or date.
-- Take the answers as they come: half a sentence, a pasted page or a list of files. Correct the spelling and grammar yourself, and write the names of projects and epics in title case, such as Checkout Web, also in your questions. Ask again only when you cannot tell what was meant.
+- Offer what you found as choices, such as the name of a repository. Never offer a made-up goal, epic, tool, person or date.
+- Take the answers as they come: half a sentence, a pasted page or a list of files. Correct the spelling and grammar yourself, and write the names of projects, epics and tools in title case, such as Checkout Web, also in your questions. Ask again only when you cannot tell what was meant.
 - **Save each part before you ask about the next,** so that nothing is lost when the user stops halfway.
 - Wait for the answers. Never answer a question for the user.
 
-First ask which parts to set up, all of them recommended, and leave out the ones that are done: the terminal command, tone of voice, goals, epics.
+First ask which parts to set up, all of them recommended, and leave out the ones that are done: the terminal command, tone of voice, goals, epics, tools.
 
 ## 3. The terminal command
 
@@ -87,15 +88,29 @@ For an epic that is saved already, ask only whether there is something to add.
 
 When the first epic is saved, tell the user its raw folder, which the command printed: documents dropped there are taken in the next time they type `/workdesk:epic`.
 
-## 7. Finish
+## 7. Tools
+
+Ask which tools of their own they build and share with teammates, such as a developer tool. An epic that the team plans and tracks belongs to step 6. Then take them one at a time, the most important first. For each one, ask:
+
+1. **What is it for, and who uses it?** Ask for the teams or roles, and for the link where a teammate finds it, if it has one.
+2. **Which repositories hold it, and how does a teammate install and use it?** Offer this repository, when it is one, and the folders beside it that are repositories, with several choices allowed. None is a fine answer to either.
+3. **What should Claude read or know?** Files, links, pasted text and loose notes, in any state, as for an epic.
+
+Then run `/workdesk:tool` with everything they gave for that tool. It turns each raw document into clean markdown with `/workdesk:context`, and saves the tool's document. When it is saved, ask whether there is another tool. Stop asking when they say no.
+
+For a tool that is saved already, ask only whether there is something to add.
+
+When the first tool is saved, tell the user its raw folder, which the command printed: documents dropped there are taken in the next time they type `/workdesk:tool`.
+
+## 8. Finish
 
 When a part was saved, open the list once with `workdesk open` (if that fails, carry on).
 
 Then tell the user, in a short list:
 
-- what is set up now, with the name of each epic and its repositories
+- what is set up now, with the name of each epic and tool and its repositories
 - what was skipped, and that `/workdesk:setup <part>` does it later
 - anything that failed, with what the command said
-- every open question the epics and their documents still have
+- every open question the epics, the tools and their documents still have
 
-End with the three commands to remember: `/workdesk:epic <note>` adds to an epic, and without a note takes in what was dropped in its raw folder, `/workdesk:pickup epic` loads one in a new session, and `/workdesk:plan <work>` plans the next piece of work.
+End with the three commands to remember: `/workdesk:epic <note>` adds to an epic, and without a note takes in what was dropped in its raw folder, `/workdesk:pickup epic` loads one in a new session (for a tool, both work the same with `tool` in the place of `epic`), and `/workdesk:plan <work>` plans the next piece of work.

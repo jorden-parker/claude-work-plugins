@@ -26,6 +26,7 @@ const COMMANDS_WITH_WORDS = [
       { text: 'voice', description: 'how you write, for drafts that sound like you' },
       { text: 'goals', description: 'the goals of your review period' },
       { text: 'epics', description: 'the epics you work on, with their notes and repositories' },
+      { text: 'tools', description: 'the tools you build and share with teammates' },
     ],
   },
   {
@@ -49,6 +50,7 @@ const COMMANDS_WITH_WORDS = [
       { text: 'plan', description: 'pick up a saved plan' },
       { text: 'log', description: 'pick up a saved work log' },
       { text: 'epic', description: 'load a saved epic' },
+      { text: 'tool', description: 'load a saved tool you build' },
       { text: 'context', description: 'load a saved context document' },
       { text: 'ticket', description: 'load a saved ticket draft' },
       { text: 'review', description: 'load a saved review' },

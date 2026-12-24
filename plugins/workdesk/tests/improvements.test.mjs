@@ -1884,7 +1884,7 @@ test('standalone skills fork context, log stays on session model, park is zero-s
   const readSkill = name => readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
   const frontMatterOf = text => /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ''
 
-  const standaloneSkills = ['context', 'goals', 'progress', 'pr-guide', 'review', 'tidy', 'voice', 'epic', 'setup']
+  const standaloneSkills = ['context', 'goals', 'progress', 'pr-guide', 'review', 'tidy', 'voice', 'epic', 'tool', 'setup']
   for (const name of standaloneSkills) {
     assert.match(frontMatterOf(readSkill(name)), /^context: fork$/m, `${name} sets context: fork`)
   }

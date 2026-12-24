@@ -1,6 +1,6 @@
 ---
 name: pickup
-description: Load a saved Workdesk document (handoff, plan, log, ticket, review, PR guide, day, goals, progress, epic, context, voice, or draft) to continue or list saved docs.
+description: Load a saved Workdesk document (handoff, plan, log, ticket, review, PR guide, day, goals, progress, epic, tool, context, voice, or draft) to continue or list saved docs.
 argument-hint: "[kind] [id | list]"
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 ---
@@ -13,7 +13,7 @@ The user's arguments: $ARGUMENTS
 
 ## 1. Load it
 
-The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `context`, `voice` and `draft`.
+The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `tool`, `context`, `voice` and `draft`.
 
 - With no arguments, load the newest handoff that is not finished:
 
@@ -30,7 +30,7 @@ The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `
 
 - When the first word is not a kind, it is the id of a handoff, or part of one. Pass it to `workdesk show handoff`.
 - When the last word is `list`, run `workdesk list` or `workdesk list <kind>`, show the user its output, and stop.
-- **Epics, context documents, voice profiles, goals, day records and progress reports belong to no project,** so the same ones are found from every folder. For an epic the user names, find its id with `workdesk list epic`. `workdesk show epic` alone loads an epic that lists this repository, or else the one that was changed last. When it was the second, name the other epics in step 3.
+- **Epics, tools, context documents, voice profiles, goals, day records and progress reports belong to no project,** so the same ones are found from every folder. For an epic the user names, find its id with `workdesk list epic`. `workdesk show epic` alone loads an epic that lists this repository, or else the one that was changed last. When it was the second, name the other epics in step 3. The same holds for a tool, with `workdesk list tool` and `workdesk show tool`.
 - Treat any words after these as extra instructions from the user.
 - Words that read as an instruction, such as `only step 3`, are never an id. They are extra instructions wherever they come: `/workdesk:pickup handoff only step 3` loads the newest handoff.
 
@@ -38,7 +38,7 @@ The command skips a document whose checklist is all ticked, unless every one of 
 
 When the command reports that nothing is saved or that nothing matches, tell the user what it said and stop. When it answers `show takes a kind` for one of the kinds above, nothing of that kind has been saved yet: tell the user so and stop. When it reports several matches, show them and ask which one.
 
-When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. Skip a file with an `archived:` line in its front matter. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Context Documents`, `Voice Profiles` and `Drafts`. Epics, context documents, voice profiles, goals, day records and progress reports are in the subfolder `Workdesk`.
+When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. Skip a file with an `archived:` line in its front matter. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Tools`, `Context Documents`, `Voice Profiles` and `Drafts`. Epics, tools, context documents, voice profiles, goals, day records and progress reports are in the subfolder `Workdesk`.
 
 A handoff names another saved document as `#<kind>:<id>`. Load only the handoff:
 
@@ -79,6 +79,7 @@ Before changing anything, tell the user in a few lines:
 - for a handoff, a plan or a work log: the current state as you just confirmed it, the first unticked item that can start, and every difference you found between the document and the repository
 - for a plan: that typing `/workdesk:build <id>` carries it out
 - for an epic: its repositories, and the documents it names with what each is for. Load one of them only when the work needs it, with `workdesk show <kind> <id>`
+- for a tool: who it is for, how to install and use it, its repositories, and the documents it names with what each is for. Load one of them only when the work needs it, as for an epic
 - the open questions it lists
 
 ## 4. Continue

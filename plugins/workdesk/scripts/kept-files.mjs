@@ -314,7 +314,7 @@ export const describeFailure = failure =>
 
 /**
  * Copies the documents a saved file names in another place, such as the Downloads folder, into Workdesk, and
- * changes each path to the copy. A raw document goes to the raw folder, and so do the files an epic names. Any
+ * changes each path to the copy. A raw document goes to the raw folder, and so do the files an epic or a tool names. Any
  * other file goes to the document's own folder, beside its screenshots.
  */
 export const keepNamedFiles = (layout, filePath, { rawFolderName, isSavedBefore = false } = {}) => {
@@ -384,7 +384,7 @@ export const rawFolderNameFor = (document, owners) => {
   return owner === undefined ? undefined : rawFolderNameOf(owner.path)
 }
 
-/** The document with a raw folder that has this title, such as an epic. */
+/** The document with a raw folder that has this title, such as an epic or a tool. */
 export const findRawFolderOwner = title => {
   const kinds = allKinds()
 
@@ -522,7 +522,7 @@ export const keepFilesOfSavedDocuments = layouts => {
     })
 }
 
-/** Says for every file in the raw folders whether a document was made from it. The epics of this project come first. */
+/** Says for every file in the raw folders whether a document was made from it. The epics and tools of this project come first. */
 export const describeRawFolders = (layouts, project) => {
   const layoutOf = layoutFinder(layouts)
   const everyDocument = listDocuments()

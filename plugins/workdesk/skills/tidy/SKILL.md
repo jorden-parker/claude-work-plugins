@@ -28,7 +28,7 @@ This runs a mechanical pass across non-handoff documents:
 - Normalises `*` and `+` bullets to `-` and removes extra blank lines outside code fences.
 - Removes accidental backticks around existing `#<kind>:<id>` links.
 
-In the active documents of every kind, handoffs too, it also copies into Workdesk each document they name in another place, such as the Downloads folder, and changes the path to the copy. It prints a `Kept in Workdesk:` line for each. The first time, it also puts back the raw files of epics and context documents whose links were taken out before. When it did, tell the user that `/workdesk:epic` takes them in.
+In the active documents of every kind, handoffs too, it also copies into Workdesk each document they name in another place, such as the Downloads folder, and changes the path to the copy. It prints a `Kept in Workdesk:` line for each. The first time, it also puts back the raw files of epics, tools and context documents whose links were taken out before. When it did, tell the user that `/workdesk:epic` takes in those of epics, and `/workdesk:tool` those of tools.
 
 Tell the user in a line or two what it printed. When it lists documents that do not follow their layout yet, show the user that list and carry on. Do not rewrite those other kinds unless the user asks.
 

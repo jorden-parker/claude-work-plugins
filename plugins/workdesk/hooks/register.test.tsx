@@ -553,6 +553,33 @@ test('a # token that cannot name a document, such as an issue number, lists noth
   expect(commandRunCount).toBe(0)
 })
 
+test('a saved tool is picked and referred to like every other kind', async ($, on) => {
+  let argsTheSkillReceived: string | undefined
+  let paneAskedFor: unknown
+  const listed = [NEWER_ID, PLAN_ID].map(id => `tool  /store/Tools/Workdesk/${id}.md  Release Helper\n`).join('')
+  on('process.run', listedBy(listed))
+  on('prompt.autocomplete', () => ({ suggestions: [] }))
+  on('ui.open', (_, e) => {
+    paneAskedFor = e
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: PLAN_ID } }
+  })
+  on('command.run', (_, e) => {
+    argsTheSkillReceived = e.args
+
+    return { text: 'skill ran' }
+  })
+
+  expect((await suggestionsWhileTyping($, '#tool')).map(suggestion => suggestion.text)).toEqual([
+    `#tool:${NEWER_ID}`,
+    `#tool:${PLAN_ID}`,
+  ])
+  await $.command.run(typedPickup('tool'))
+
+  expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Pick up: tool' })
+  expect(argsTheSkillReceived).toBe(`tool ${PLAN_ID}`)
+})
+
 test('saved documents come before rows another plugin adds for #', async ($, on) => {
   const otherPluginRow = { text: '#other', label: 'Another plugin' }
   on('process.run', listedBy(EVERY_KIND_LISTED))
@@ -575,6 +602,8 @@ for (const typedBefore of ['/workdesk:setup ', '/setup ']) {
     { typed: 'G', offered: ['goals'] },
     { typed: 'e', offered: ['epics'] },
     { typed: 'epics', offered: [] },
+    { typed: 't', offered: ['tools'] },
+    { typed: 'tools', offered: [] },
     { typed: 'x', offered: [] },
   ]) {
     test(`"${typedBefore}${typed}" offers ${offered.join() || 'nothing'}`, async ($, on) => {
@@ -1243,6 +1272,8 @@ for (const [typedBefore, token, expected] of [
   ['/tidy ', 'n', ['names']],
   ['/workdesk:pickup ', 'l', ['list', 'log']],
   ['/pickup ', 'p', ['plan', 'pr-guide', 'progress']],
+  ['/workdesk:pickup ', 't', ['tool', 'ticket']],
+  ['/pickup ', 'to', ['tool']],
 ] as const) {
   test(`"${typedBefore}${token}" autocompletes to ${expected.join(', ')}`, async ($, on) => {
     on('prompt.autocomplete', () => ({ suggestions: [] }))

@@ -1,7 +1,7 @@
 {
   "name": "workdesk",
-  "version": "1.32.0",
-  "description": "Write up work in fixed layouts and read it in one local web app: handoffs, work logs, plans, Shortcut ticket drafts, pull request reviews and guides, day records, goals, progress reports, epics, context documents and drafts in your own tone of voice. Each is saved as a markdown file, with or without the app running",
+  "version": "1.33.0",
+  "description": "Write up work in fixed layouts and read it in one local web app: handoffs, work logs, plans, Shortcut ticket drafts, pull request reviews and guides, day records, goals, progress reports, epics, internal tools, context documents and drafts in your own tone of voice. Each is saved as a markdown file, with or without the app running",
   "author": {
     "name": "Jorden Parker"
   },
@@ -15,6 +15,7 @@
     "pull request",
     "journal",
     "epic",
+    "internal tool",
     "tone of voice",
     "web app"
   ],

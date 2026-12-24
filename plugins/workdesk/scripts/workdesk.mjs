@@ -103,7 +103,7 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics (--all: every project, --since <day>, --history: replaced and archived ones too, --fast: skip refiling and change logs)" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics and tools (--all: every project, --since <day>, --history: replaced and archived ones too, --fast: skip refiling and change logs)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies)" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
@@ -114,7 +114,7 @@ const COMMAND_GUIDE = [
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
   { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --top [n], --current [--json], or for one document id)' },
-  { name: 'raw', takes: '', purpose: 'list the raw documents dropped in the raw folder of each epic, and what was made from each' },
+  { name: 'raw', takes: '', purpose: 'list the raw documents dropped in the raw folder of each epic and tool, and what was made from each' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind, and copy in the documents it names elsewhere' },
   { name: 'names', takes: '[name] [words]', purpose: 'list the words in every saved document that may be the name of a person, print where one is, or write other words in its place' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
@@ -170,7 +170,7 @@ const MARK_VERIFIED_USAGE = 'mark-verified takes <file> and an optional [commit]
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/
 const MAX_PARK_TEXT_LENGTH = 500
 const SAFE_PROJECT_PATTERN = /^[A-Za-z0-9._ -]{1,100}$/
-const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic.\n'
+const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic and tool.\n'
 const EVERY_PROJECT_HEADING = 'For every project:'
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
