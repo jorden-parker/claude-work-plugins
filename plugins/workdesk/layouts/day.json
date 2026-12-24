@@ -6,6 +6,7 @@
   "command": "/workdesk:day",
   "commandPurpose": "records a day's work under your goals",
   "titleGuidance": "<The day written YYYY-MM-DD, a colon, then the day's main result in a few words>",
+  "filedUnder": "Workdesk",
   "sections": [
     {
       "name": "Summary",

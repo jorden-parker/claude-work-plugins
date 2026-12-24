@@ -416,9 +416,13 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk`           | Start the web app if it is not running, and open it in the browser    |
 | `workdesk serve`     | Run the web app in this terminal until you press Ctrl-C               |
 | `workdesk stop`      | Stop the web app that `workdesk` started                              |
-| `workdesk list`      | List the documents of the project you are in, then the epics and other documents that belong to no project |
+| `workdesk list`      | List the documents of the project you are in, then the epics and other documents that belong to no project (`--fast` skips refiling and change log updates) |
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
+| `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
+| `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
+| `workdesk digest-days` | Group saved day records by goal for a period (`--since`, `--until`)  |
+| `workdesk spend [id]` | Summarize recent Claude Code token spend from local session logs (`--days 7`) |
 | `workdesk raw`       | List what is in the raw folder of each epic, and what was made from it |
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout, and copy in the files they name elsewhere |
 | `workdesk names`     | List the words in your documents that may be the name of a person     |
@@ -517,7 +521,7 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 - Documents are never written inside a repository.
 - A document with screenshots or copied files has a folder of the same name beside it that holds them. The document names each screenshot by a path relative to its own file, so other markdown viewers show them too, and each copied file by its full path.
 - To delete a document, delete its file, that folder when it has one, and its file in `.changes`, which holds a copy of its text.
-- Day records, goals and progress reports are filed under the project the command was run from, and are found from every project.
+- Day records, goals and progress reports belong to no project and are filed under `Workdesk`, so they are found from every project.
 - A voice profile belongs to no project. It is filed under `Workdesk`, which its layout sets with `filedUnder`, and every project lists it.
 - Versions before 0.4.0 saved into `~/.claude/workdesk/<kind>` and `~/.claude/handoffs`. Move those folders into `~/Documents/Workdesk`, naming them as above, to keep seeing them.
 
@@ -559,9 +563,13 @@ Headings inside code fences are ignored, and `###` headings are allowed inside a
 workdesk open [page or file]
 workdesk serve
 workdesk stop
-workdesk list [kind] [--all] [--history] [--since <YYYY-MM-DD>]
+workdesk list [kind] [--all] [--fast] [--history] [--since <YYYY-MM-DD>]
 workdesk kinds
 workdesk show <kind> [id]
+workdesk park [<thought> | --list] [--all] [--project <name> | --no-project]
+workdesk collect-day [YYYY-MM-DD]
+workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]
+workdesk spend [--days <number>] [document-id]
 workdesk template <layout>
 workdesk save [--replaces <id>] [--in <folder>] [--raw-folder <name>] [--no-open] <layout> < document.md
 workdesk check [--no-open] <layout> <file>
@@ -647,7 +655,7 @@ Until version 1.0.0 these commands lived in five more plugins. The documents and
 - The web app draws all markdown, with GitHub's additions (tables, checklists, strikethrough, bare links), using shadcn components. Raw HTML in a document is shown as text, not run.
 - The Copy buttons copy text only. A screenshot has to be added by hand where the text is pasted, such as in Shortcut or GitHub.
 - An image on the web is not shown, because the app loads nothing from the internet.
-- It has no search. Apart from ticking a box, it cannot edit or delete a document.
+- It supports full-text search across saved documents via `/api/search` and quick-parking thoughts via `/api/park`. Apart from ticking boxes, archiving/restoring and parking thoughts, it cannot edit or delete a document.
 - `open` knows how to start a browser on macOS and Linux. Elsewhere, set `WORKDESK_BROWSER`.
 - A web app left running keeps the server code it started with. After changing `scripts/` in a checkout, run `workdesk stop` and open it again. A rebuilt `web/` shows on the next reload.
 - The zsh completions are checked for syntax only, not by completing in a real zsh.

@@ -25,7 +25,7 @@ export const NextStepPeek = ({ anchor, stepNumber, ...pal }: NextStepPeekProps) 
       window.removeEventListener('scroll', look)
       window.removeEventListener('resize', look)
     }
-  })
+  }, [anchor])
 
   if (outOfSight === undefined) {
     return null

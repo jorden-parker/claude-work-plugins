@@ -1,7 +1,8 @@
 ---
 name: voice
-description: Learn how the user writes, from their own pull requests, reviews and comments at work and from texts they give, and save it as a voice profile that drafts are written from. Use when the user asks to set up, learn, update or show their tone of voice or writing style, or says that a draft does not sound like them.
+description: Learn how the user writes from work PRs, reviews, comments, and sample texts into a voice profile. Use when asked to learn, update, or show tone of voice.
 argument-hint: "[texts or files you wrote, voice notes, or what to change]"
+model: sonnet
 allowed-tools: Bash(workdesk *) Bash(gh auth status) Bash(gh pr view *)
 ---
 
@@ -23,7 +24,7 @@ There is one profile for all projects, filed under `Workdesk` and not under the 
 
 **A saved profile is what you know. Never collect it again on your own.** Steps 2 and 3 are only for when none is saved, or when the user asks in words to learn the voice again. Otherwise run no `gh` command, and do not ask for texts.
 
-**The plugin brings voice notes about the user,** in `${CLAUDE_PLUGIN_ROOT}/skills/voice/voice-notes.md`. They were made from texts on another computer, and the user has read them. Read them every time this command runs. When the saved profile does not name them with their date under `## Based on`, merge them as step 6 says, whatever else the user asked for.
+**The plugin brings voice notes about the user,** in `${CLAUDE_PLUGIN_ROOT}/skills/voice/voice-notes.md`. They were made from texts on another computer, and the user has read them. Check whether the saved profile's `## Based on` already mentions the plugin voice notes and their date before reading `${CLAUDE_PLUGIN_ROOT}/skills/voice/voice-notes.md`. Only read the file if `## Based on` does not list them or to merge notes whose date changed, as step 6 says, whatever else the user asked for.
 
 **A saved profile names nobody.** When it holds the name of a person, also the user's own, put a neutral word in its place, as step 6 says. Apart from these two things and what the user asks for, leave the profile as it is.
 
@@ -35,7 +36,7 @@ There is one profile for all projects, filed under `Workdesk` and not under the 
 
 ## 2. Collect what the user wrote
 
-**From work, on GitHub.** Learn the voice from the user's pull requests, reviews and comments at work. Personal repositories are not evidence, unless the user says to use them too.
+**From work, on GitHub.** Learn the voice from the user's pull requests, reviews and comments at work. Personal repositories are not evidence, unless the user says to use them too. (When the user asks for a quick starter profile and wants to skip GitHub scanning for now, skip `gh` and build the starter profile from `voice-notes.md` and any texts they paste.)
 
 First see which accounts this computer has, and who owns the repositories the user is active in:
 
@@ -58,7 +59,7 @@ Then read what the user wrote there, once for each work owner. The command keeps
 
 ```bash
 gh api graphql -F filter='is:pr involves:@me user:<owner> sort:updated-desc' -f query='query($filter: String!) {
-  search(query: $filter, type: ISSUE, first: 40) { issueCount nodes { ... on PullRequest {
+  search(query: $filter, type: ISSUE, first: 25) { issueCount nodes { ... on PullRequest {
     title body createdAt url viewerDidAuthor
     comments(last: 40) { nodes { body createdAt viewerDidAuthor } }
     reviews(last: 20) { nodes { body createdAt viewerDidAuthor } }
@@ -67,7 +68,7 @@ gh api graphql -F filter='is:pr involves:@me user:<owner> sort:updated-desc' -f 
     description: (if .viewerDidAuthor and (.body | test("Generated with|Co-Authored-By: (Claude|Copilot|Cursor)"; "i") | not) then {title, body, createdAt} else null end),
     comments: (.comments.nodes | mine),
     reviews: (.reviews.nodes | mine),
-    inline: ([.reviewThreads.nodes[].comments.nodes[]] | mine)}]}'
+    inline: ([.reviewThreads.nodes[].comments.nodes[]] | mine)} | select(.description != null or (.comments | length) > 0 or (.reviews | length) > 0 or (.inline | length) > 0)]}'
 ```
 
 When most of the recent texts look written by AI, run it again with `created:<2023-01-01` added to the filter, or another date before the user began to use such tools. Review comments and replies count most: people type those themselves.
@@ -157,7 +158,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

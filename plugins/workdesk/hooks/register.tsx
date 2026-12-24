@@ -1,13 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PromptAutocompleteInput, PromptAutocompleteSuggestion, Register, ToolCallInput } from 'claude-code'
 
-import type { OpenChecklist, SavedDocument } from '../types'
+import type { OpenChecklist, SavedDocument, SessionActivity } from '../types'
 
 const PICKUP_COMMAND = 'workdesk:pickup'
 // Each command that works on one saved document, as it is typed when it names none.
 const COMMANDS_THAT_PICK = [
-  { command: 'workdesk:build', typed: '', kind: 'plan', verb: 'Build' },
-  { command: 'workdesk:plan', typed: 'simplify', kind: 'plan', verb: 'Simplify' },
+  { command: 'workdesk:build', typed: '', kind: 'plan', verb: 'Build', activityUpdate: { isBuildActive: true } },
+  { command: 'workdesk:plan', typed: 'simplify', kind: 'plan', verb: 'Simplify', activityUpdate: { hasPlanned: true } },
 ] as const
 // Each command whose first word is one of a few, which the typeahead lists while that word is typed.
 const COMMANDS_WITH_WORDS = [
@@ -38,10 +38,25 @@ const EXIT_CODE_WHEN_NOT_A_KIND = 2
 const DOCUMENT_PATH_PATTERN = /\/(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md/g
 const OPENED_LINE_PATTERN = /^(?:File|Saved [a-z-]+): .*\/([^/]+)\.md$/gm
 const OPENING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:show|save)\b/
-const RECORD_KEEPING_COMMAND_PATTERN = /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push)\b/
+const SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+save\b/
+const CHECKING_OR_SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:save|check)\b/
+const RECORD_KEEPING_COMMAND_PATTERN =
+  /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b/
+const BUILD_COMMAND_TEXT_PATTERN = /^\/(?:workdesk:)?build(?:\s|$)/
 const FILE_CHANGING_TOOLS = ['Edit', 'Write', 'NotebookEdit']
 const HOTKEYS = '123456789'
 const MAX_PICKER_ROWS = 14
+const AUTOCOMPLETE_CACHE_TTL_MS = 4000
+const DIRTY_SESSION_WORK_CALLS = 8
+const CHECKPOINT_NUDGE_WORK_CALLS = 25
+
+const INITIAL_SESSION_ACTIVITY: SessionActivity = {
+  workCalls: 0,
+  callsSinceCheckpoint: 0,
+  hasPlanned: false,
+  isBuildActive: false,
+  hasNudgedCheckpoint: false,
+}
 
 const savedDocuments = atom(
   { plugin: 'workdesk', key: 'savedDocuments' } as const,
@@ -53,6 +68,12 @@ const openChecklists = atom(
   { plugin: 'workdesk', key: 'openChecklists' } as const,
   [],
   { shape: 'open-checklists-1' },
+)
+
+const sessionActivity = atom(
+  { plugin: 'workdesk', key: 'sessionActivity' } as const,
+  INITIAL_SESSION_ACTIVITY,
+  { shape: 'session-activity-1' },
 )
 
 type ListedDocument = SavedDocument & { kind: string; path: string }
@@ -94,6 +115,15 @@ const documentsOpenedBy = (e: ToolCallInput, output: string): string[] => {
     ...(e.tool === 'Bash' && OPENING_COMMAND_PATTERN.test(pathOrCommand) ? idsNamedIn(output, OPENED_LINE_PATTERN) : []),
   ]
 }
+
+const isDocumentEdited = (e: ToolCallInput): boolean =>
+  FILE_CHANGING_TOOLS.includes(e.tool) && idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length > 0
+
+const isSaveCommand = (e: ToolCallInput): boolean =>
+  e.tool === 'Bash' && SAVING_COMMAND_PATTERN.test(pathOrCommandOf(e))
+
+const isSaveOrCheckCommand = (e: ToolCallInput): boolean =>
+  e.tool === 'Bash' && CHECKING_OR_SAVING_COMMAND_PATTERN.test(pathOrCommandOf(e))
 
 const isWork = (e: ToolCallInput, isReadOnly: boolean): boolean =>
   e.tool === 'Bash'
@@ -158,7 +188,7 @@ const askToTick = (documents: ListedDocument[]): string =>
     '- When you change an item, correct the section that says where the work stands too, such as `## Current state` in a handoff, so that it agrees with the ticks.',
     '- When this work belongs to none of its items, change nothing.',
     '',
-    'Then give the user your last answer again, whole, with what you ticked. They may see only your final message.',
+    'Then reply briefly with what you ticked (or that nothing in the checklist was finished).',
   ].join('\n')
 
 const loadAsReference = async ($: EngineInterface, reference: string): Promise<string[]> => {
@@ -226,12 +256,37 @@ const wordsToComplete = ({ text, start, token }: PromptAutocompleteInput): Promp
 }
 
 export const register: Register = on => {
+  let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
+
   on('tool.call', async ($, e, next) => {
     const answer = await next(e)
 
     if (answer.deny === undefined) {
-      if (isWork(e, answer.isReadOnly === true) && !(await isPlanReader($, e.agentId))) {
+      const documentEdited = isDocumentEdited(e)
+
+      if (documentEdited || isSaveOrCheckCommand(e)) {
+        autocompleteCache = undefined
+      }
+
+      if (documentEdited || isSaveCommand(e)) {
+        await update(
+          $,
+          sessionActivity,
+          activity => ({ ...activity, callsSinceCheckpoint: 0, hasNudgedCheckpoint: false }),
+          { lasts: 'transcript' },
+        )
+      } else if (isWork(e, answer.isReadOnly === true) && !(await isPlanReader($, e.agentId))) {
         await rememberWork($)
+        await update(
+          $,
+          sessionActivity,
+          activity => ({
+            ...activity,
+            workCalls: activity.workCalls + 1,
+            callsSinceCheckpoint: activity.callsSinceCheckpoint + 1,
+          }),
+          { lasts: 'transcript' },
+        )
       }
 
       await rememberOpened($, documentsOpenedBy(e, answer.text ?? ''))
@@ -275,7 +330,37 @@ export const register: Register = on => {
     const references = loaded.flat()
     await rememberOpened($, idsNamedIn(references.join('\n'), OPENED_LINE_PATTERN))
 
-    return references.length === 0 ? next(e) : next({ ...e, context: [...(e.context ?? []), ...references] })
+    const [activity, checklists] = await Promise.all([read($, sessionActivity), read($, openChecklists)])
+    const trimmedText = e.text.trim()
+    const notes: string[] = []
+
+    if (BUILD_COMMAND_TEXT_PATTERN.test(trimmedText) && (activity.hasPlanned || activity.workCalls >= DIRTY_SESSION_WORK_CALLS)) {
+      notes.push(
+        'Note: This session already holds prior exploration context; briefly remind the user that typing `/clear` before `/workdesk:build` saves tokens.',
+      )
+    }
+
+    if (activity.isBuildActive && !trimmedText.startsWith('/') && checklists.length > 0) {
+      notes.push(
+        "Note: This plain reply runs on the session's default model (not Sonnet); remind the user to prefix `/workdesk:build <answer>` if steps remain.",
+      )
+    }
+
+    if (activity.callsSinceCheckpoint >= CHECKPOINT_NUDGE_WORK_CALLS && !activity.hasNudgedCheckpoint) {
+      await update(
+        $,
+        sessionActivity,
+        current => ({ ...current, hasNudgedCheckpoint: true }),
+        { lasts: 'transcript' },
+      )
+      notes.push(
+        `Note: ${activity.callsSinceCheckpoint} work tool calls since the last Workdesk save or checklist edit; suggest a quick \`/workdesk:handoff\` or checklist tick before context grows costly.`,
+      )
+    }
+
+    const extraContext = [...references, ...notes]
+
+    return extraContext.length === 0 ? next(e) : next({ ...e, context: [...(e.context ?? []), ...extraContext] })
   }).catch(($, e, next) => next(e))
 
   on('prompt.autocomplete', { token: /^#/ }, async ($, e, next) => {
@@ -286,7 +371,21 @@ export const register: Register = on => {
     }
 
     const [, kindTyped = '', idPartTyped] = typedSoFar
-    const [beneath, documents] = await Promise.all([next(e), listSavedDocuments($)])
+    const now = Date.now()
+    const cached =
+      autocompleteCache !== undefined && now - autocompleteCache.at < AUTOCOMPLETE_CACHE_TTL_MS
+        ? autocompleteCache.documents
+        : undefined
+    const [beneath, listed] = await Promise.all([
+      next(e),
+      cached !== undefined ? undefined : $.process.run([`${$.plugin.root}/bin/workdesk`, 'list', '--fast']),
+    ])
+    const documents =
+      cached !== undefined ? cached : listed !== undefined && listed.exitCode === 0 ? parseListedDocuments(listed.stdout) : []
+
+    if (cached === undefined && listed !== undefined && listed.exitCode === 0) {
+      autocompleteCache = { at: now, documents }
+    }
 
     return {
       suggestions: [
@@ -325,17 +424,17 @@ export const register: Register = on => {
       : next({ ...e, args: `${kind} ${picked.id}` })
   }).catch(($, e, next) => next(e))
 
-  for (const { command, typed, kind, verb } of COMMANDS_THAT_PICK) {
+  for (const { command, typed, kind, verb, activityUpdate } of COMMANDS_THAT_PICK) {
     on('command.run', { command }, async ($, e, next) => {
       const picked = e.args.trim().toLowerCase() === typed ? await pickDocument($, kind, verb) : 'nothing to pick'
 
-      if (picked === 'nothing to pick') {
-        return next(e)
+      if (picked === 'nothing picked') {
+        return { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
       }
 
-      return picked === 'nothing picked'
-        ? { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
-        : next({ ...e, args: `${typed} ${picked.id}`.trim() })
+      await update($, sessionActivity, activity => ({ ...activity, ...activityUpdate }), { lasts: 'transcript' })
+
+      return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${typed} ${picked.id}`.trim() })
     }).catch(($, e, next) => next(e))
   }
 

@@ -1,8 +1,9 @@
 ---
 name: context
-description: Turn a raw document into clean, well formatted and correctly spelled markdown, and save it as context to refer to later. It takes a Word file, a PDF, a web page, an export, a transcript, an email, meeting notes, a photo of text or pasted text. Use when the user asks to clean up, convert, format, proofread or import a raw document into Workdesk, to take in the raw folder, or to add a document to an epic.
+description: Turn a raw file, link, PDF, Word doc, transcript, email, or notes into clean markdown. Use when asked to clean up, convert, or import a raw doc or process Raw/.
 argument-hint: "[the file, link or pasted text. Nothing: what waits in the raw folder]"
-allowed-tools: Bash(workdesk *)
+model: sonnet
+allowed-tools: Bash(workdesk *) Bash(textutil *) Bash(pandoc *)
 ---
 
 # Turn a raw document into clean markdown
@@ -97,7 +98,7 @@ Rules the command checks:
 - The first line is the title: `# ` and at most 100 characters in title case, such as `# Checkout Brief`. Put a name that is always written in lower case in backticks.
 - The four sections appear once each, with these exact names, in this order. No other `#` or `##` headings: the document's own headings start at `###`.
 - No section is empty. A section with nothing to record contains only the line `None.` With no doubts left, `## Unclear` is `None.`
-- Inside `## Document`, no line is only the word `None`. Where the raw document has one, write `_None_`.
+- Inside `## Document`, no line may be only `None`, `None.`, `- None`, `* None`, or `+ None`. Where the raw document has one, write `_None_` (or `- _None_`).
 - A line that is only text in angle brackets reads as a placeholder left over. Put it in backticks or in a code fence.
 - No code fence is left open.
 
@@ -110,7 +111,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

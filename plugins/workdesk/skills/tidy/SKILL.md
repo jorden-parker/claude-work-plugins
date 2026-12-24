@@ -1,7 +1,8 @@
 ---
 name: tidy
-description: Bring this project's saved documents up to date by running mechanical formatting fixes (`workdesk tidy`), linking saved plans on handoffs that name none, and tidying already-created handoffs and plans into the current scannable structure, with numbered steps and no quotes of the user, while keeping earlier versions with `--replaces`. Also takes people's names out of every saved document of every kind. Use when the user asks to tidy Workdesk documents, clean up old handoffs or plans, remove quotes or people's names from them, or link a saved plan to a handoff.
+description: Tidy saved Workdesk documents, link plans on handoffs, rewrite old plans/handoffs with --replaces, and strip people's names. Use when asked to tidy docs or remove names.
 argument-hint: "[kind] [id | all | names]"
+model: sonnet
 allowed-tools: Bash(workdesk *)
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: pickup
-description: Load a saved document into the session, either a handoff to continue its work, or a plan, work log, ticket draft, review, PR guide, day record, goals, progress report, epic, context document, voice profile or draft to work from. Use when the user asks to pick up a handoff, to continue from a previous session, to list this project's saved documents, or to load, reopen or continue a saved plan, log, ticket or other Workdesk document.
+description: Load a saved Workdesk document (handoff, plan, log, ticket, review, PR guide, day, goals, progress, epic, context, voice, or draft) to continue or list saved docs.
 argument-hint: "[kind] [id | list]"
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 ---
@@ -30,7 +30,7 @@ The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `
 
 - When the first word is not a kind, it is the id of a handoff, or part of one. Pass it to `workdesk show handoff`.
 - When the last word is `list`, run `workdesk list` or `workdesk list <kind>`, show the user its output, and stop.
-- **An epic, a context document and a voice profile belong to no project,** so the same ones are found from every folder. For an epic the user names, find its id with `workdesk list epic`. `workdesk show epic` alone loads an epic that lists this repository, or else the one that was changed last. When it was the second, name the other epics in step 3.
+- **Epics, context documents, voice profiles, goals, day records and progress reports belong to no project,** so the same ones are found from every folder. For an epic the user names, find its id with `workdesk list epic`. `workdesk show epic` alone loads an epic that lists this repository, or else the one that was changed last. When it was the second, name the other epics in step 3.
 - Treat any words after these as extra instructions from the user.
 - Words that read as an instruction, such as `only step 3`, are never an id. They are extra instructions wherever they come: `/workdesk:pickup handoff only step 3` loads the newest handoff.
 
@@ -38,7 +38,7 @@ The command skips a document whose checklist is all ticked, unless every one of 
 
 When the command reports that nothing is saved or that nothing matches, tell the user what it said and stop. When it answers `show takes a kind` for one of the kinds above, nothing of that kind has been saved yet: tell the user so and stop. When it reports several matches, show them and ask which one.
 
-When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. Skip a file with an `archived:` line in its front matter. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Context Documents`, `Voice Profiles` and `Drafts`. An epic, a context document and a voice profile are in the subfolder `Workdesk`.
+When the `workdesk` command cannot run at all, do not stop: read the newest file in the kind's folder of `~/Documents/Workdesk/` yourself, in the subfolder named after the repository's main folder. Skip a file with an `archived:` line in its front matter. The folders are `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Context Documents`, `Voice Profiles` and `Drafts`. Epics, context documents, voice profiles, goals, day records and progress reports are in the subfolder `Workdesk`.
 
 A handoff names another saved document as `#<kind>:<id>`. Load only the handoff:
 

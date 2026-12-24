@@ -1,7 +1,8 @@
 ---
 name: epic
-description: Keep the notes and context of an epic in one document, with the documents to read and the repositories involved, so any session in any folder can load it. Use when the user asks to start, record or show the context of an epic or a larger project, asks a question about an epic by its name, to add a note, a document, a decision or a repository to it, to take in the documents dropped in its raw folder, or to save project notes.
+description: Keep an epic's notes, context documents, and repositories in one place across folders. Use when asked to start, update, show, or query an epic, or ingest its raw folder.
 argument-hint: "[the epic, or a note, document or repository to add. Nothing: take in the raw folder]"
+model: sonnet
 allowed-tools: Bash(workdesk *) Bash(date *) Bash(ls *) Bash(git remote get-url *) Bash(git rev-parse *)
 ---
 
@@ -36,10 +37,10 @@ The second prints the raw folder of each epic, with the documents the user dropp
 
 When none of them does, ask. Never leave an epic out because it lists other repositories.
 
-- **The user names an epic that is saved, or gives something to add:** go to step 6, and take in that epic's raw folder as step 7 says.
+- **The user names an epic that is saved, or gives a note, repository, or specific item to add:** go ONLY to step 6 (do not automatically trigger step 7 raw-folder ingestion and interrupt their flow). After checking in step 6, if `workdesk raw` showed `waiting` or `changed` files for that epic, add one quiet line at the end: `<N> raw file(s) waiting — run /workdesk:epic when ready to take them in.`
 - **The user asks something about an epic:** read it with `workdesk show epic <id>`, and the documents it names that the question needs with `workdesk show <kind> <id>`. Answer from them, say which document the answer is from, and stop. Change nothing.
 - **The user names an epic that is not saved:** make a new one, from step 2 on. Look for it under another name in the list first, so that you do not make a second one.
-- **The user gives nothing:** when epics are saved, first take in their raw folders as step 7 says. Then open the epic that is meant, or else the first one listed, with `workdesk open "<file>"` (if that fails, carry on), tell the user its goal, its repositories, its documents and its open questions in a few lines, name its raw folder and the other epics, and stop. When none is saved, ask which epic it is and what it is for, and stop.
+- **The user explicitly asks to take in raw files, or gives nothing:** when epics are saved, first take in their raw folders as step 7 says. Then, when no arguments were given, open the epic that is meant, or else the first one listed, with `workdesk open "<file>"` (if that fails, carry on), tell the user its goal, its repositories, its documents and its open questions in a few lines, name its raw folder and the other epics, and stop. When none is saved, ask which epic it is and what it is for, and stop.
 
 ## 2. Collect what is known
 
@@ -146,7 +147,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

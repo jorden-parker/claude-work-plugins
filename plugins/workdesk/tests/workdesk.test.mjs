@@ -253,7 +253,14 @@ const FOLDER_OF_KIND = {
   draft: 'Drafts',
 }
 
-const PROJECT_OF_KIND = { epic: 'Workdesk', context: 'Workdesk', voice: 'Workdesk' }
+const PROJECT_OF_KIND = {
+  epic: 'Workdesk',
+  context: 'Workdesk',
+  voice: 'Workdesk',
+  goals: 'Workdesk',
+  day: 'Workdesk',
+  progress: 'Workdesk',
+}
 
 const savedIdsOf = (kind, project = PROJECT_OF_KIND[kind] ?? 'acme-api') => {
   const projectDir = join(sandbox.storeDir, FOLDER_OF_KIND[kind] ?? kind, project)
@@ -1692,7 +1699,7 @@ test('list refuses a day that is not written YYYY-MM-DD, and an option it does n
     assert.equal(refused.status, 2, listArguments.join(' '))
     assert.match(
       refused.stderr,
-      /^list takes a kind, --all for every project, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
+      /^list takes a kind, --all for every project, --fast to list without refiling or updating change logs, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
     )
   }
 })
@@ -2860,6 +2867,10 @@ const COMMAND_NAMES = [
   'show',
   'raw',
   'tidy',
+  'park',
+  'collect-day',
+  'digest-days',
+  'spend',
   'template',
   'save',
   'check',
@@ -3134,7 +3145,7 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'show', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'completions', ''), ['fish', 'zsh', 'bash'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', ''), [''])
-  assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--history', '--since'])
+  assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--fast', '--history', '--since'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', '--a'), ['--all'])
 })
 
@@ -3155,7 +3166,7 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk show '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk completions z'), ['zsh'])
   assert.deepEqual(completeInFish('workdesk list plan '), [''])
-  assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--history', '--since'])
+  assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--fast', '--history', '--since'])
   assert.ok(
     completeInFish(`workdesk template ${LAYOUT_FILES.plan.slice(0, -3)}`).some(completion =>
       completion.endsWith('plan.json'),

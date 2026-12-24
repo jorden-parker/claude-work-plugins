@@ -276,6 +276,43 @@ test('fenced code blocks render a copy button that copies the code text', async 
   expect(writeText).toHaveBeenCalledWith('const answer = 42')
 })
 
+test('copying a code block inside a checklist item does not toggle the checkbox or strike through the code', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  const onTick = vi.fn()
+
+  const { container } = render(
+    <Markdown
+      text={'- [x] Run the suite\n\n  ```sh\n  npm test\n  ```'}
+      onTick={onTick}
+    />,
+  )
+
+  await userEvent.click(screen.getByRole('button', { name: 'Copy code block' }))
+  expect(writeText).toHaveBeenCalledWith('npm test')
+  expect(onTick).not.toHaveBeenCalled()
+
+  const pre = container.querySelector('pre')
+  expect(pre).not.toBeNull()
+  expect(pre?.closest('label')).toBeNull()
+})
+
+test('copy button falls back to execCommand when navigator.clipboard is unavailable', async () => {
+  const originalClipboard = navigator.clipboard
+  const execCommand = vi.fn().mockReturnValue(true)
+  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+  document.execCommand = execCommand
+
+  try {
+    render(<Markdown text={'```sh\necho fallback\n```'} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Copy code block' }))
+    expect(execCommand).toHaveBeenCalledWith('copy')
+    expect(screen.getByRole('button', { name: 'Copy code block' })).toHaveTextContent('Copied')
+  } finally {
+    Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true })
+  }
+})
+
 test('a saved screenshot is drawn from its address and opens in full size', () => {
   render(
     <Markdown

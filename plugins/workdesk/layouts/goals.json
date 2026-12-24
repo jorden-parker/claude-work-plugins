@@ -6,6 +6,7 @@
   "command": "/workdesk:goals",
   "commandPurpose": "saves the goals your days are recorded under",
   "titleGuidance": "<Goals for, then the period in words>",
+  "filedUnder": "Workdesk",
   "sections": [
     {
       "name": "Period",

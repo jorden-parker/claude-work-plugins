@@ -1,6 +1,6 @@
 ---
 name: build
-description: Carry out a saved plan at a lower cost. It runs on Sonnet, gets Opus for the hard steps, and puts screenshots of the result in the plan.
+description: Carry out a saved plan on Sonnet, delegating hard steps to Opus and adding result screenshots.
 argument-hint: "[part of the plan's id] [only step 3] [your answer]"
 disable-model-invocation: true
 model: sonnet
@@ -31,11 +31,11 @@ When this session loaded a handoff before, its `## User instructions and constra
 
 Then run `git status --short --branch`. When uncommitted changes that are not part of this plan touch the same files, or an open question decides the next step, ask the user before you change anything.
 
-Tell the user in two lines which plan this is, how many steps are left, and which of them are hard. When this session runs on Opus or a stronger model, add that this run costs more than one on Sonnet, and carry on.
+Tell the user in two lines which plan this is, how many steps are left, and which of them are hard. When this session runs on Opus or a stronger model, add that this run costs more than one on Sonnet, and carry on. When useful, `workdesk spend <id>` shows the session cost of the plan.
 
 ## 2. Do each step in order
 
-Do the steps one at a time, from the top. A step with a `Depends on:` line starts only once every step it names is ticked: until then, leave it and do the first unticked step that can start. Call each step by the number in its line.
+Do the steps one at a time, from the top. A step with a `Depends on:` line starts only once every step it names is ticked: until then, leave it and do the first unticked step that can start. Call each step by the number in its line. If the plan has zero `Needs judgement:` steps and `plan-reader` passed, running `/model haiku` or keeping Sonnet stays ultra-cheap.
 
 When the user named the steps to do and one of them depends on a step that is not ticked, say which, and ask before you do either.
 

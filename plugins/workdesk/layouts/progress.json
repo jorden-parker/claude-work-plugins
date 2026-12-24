@@ -6,6 +6,7 @@
   "command": "/workdesk:progress",
   "commandPurpose": "sums up your day records by goal, for a performance review",
   "titleGuidance": "<Progress, then the period in words>",
+  "filedUnder": "Workdesk",
   "sections": [
     {
       "name": "Period",

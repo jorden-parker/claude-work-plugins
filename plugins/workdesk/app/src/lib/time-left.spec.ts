@@ -16,10 +16,24 @@ test.each([
   ['- [ ] Write it (about half an hour)', 'About 30 min left'],
   ['- [ ] Write it (about an hour)', 'About 1 h left'],
   ['- [ ] Write it (about half a day)', 'About 4 h left'],
+  ['- [ ] Write it (about 1 day)', 'About 8 h left'],
   ['- [ ] Write it (20 to 30 min)', 'About 30 min left'],
   ['- [ ] Write it (~2 h)', 'About 2 h left'],
+  ['- [ ] Add middleware: 20 min', 'About 20 min left'],
+  ['- [ ] 1. 20 min: Add middleware', 'About 20 min left'],
+  ['- [ ] Set TTL (about 24 hours) (about 15 min)', 'About 15 min left'],
 ])('%s is read as an estimate', (step, timeLeft) => {
   expect(describeTimeLeft(step)).toBe(timeLeft)
+})
+
+test.each([
+  '- [ ] Set cache TTL (about 24 hours)',
+  '- [ ] Increase timeout (30 seconds)',
+  '- [ ] Increase timeout (about 45 seconds)',
+  '- [ ] Expire cookie (about 30 days)',
+  '- [ ] Run load test (about 12 hours)',
+])('ignores technical duration mention: %s', step => {
+  expect(describeTimeLeft(step)).toBeUndefined()
 })
 
 test('when a step has no estimate, the sum is the least it takes', () => {

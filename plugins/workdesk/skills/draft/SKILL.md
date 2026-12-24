@@ -1,7 +1,8 @@
 ---
 name: draft
-description: Draft a text in the user's own tone of voice, so that it reads as written by them and not by an AI, and save it with the project it belongs to. It covers a message, an email, a comment, a pull request description, an update or a document. Use when the user asks to draft, write, reword or humanise something that goes out in their name. For a Shortcut ticket use the ticket skill, and for a pull request review the review skill.
+description: Draft a message, email, comment, PR description, or update in the user's own voice. Use when asked to draft, reword, or humanise outgoing text (not tickets or reviews).
 argument-hint: "[what to write, for whom, and what it must say]"
+model: sonnet
 allowed-tools: Bash(workdesk *) Bash(git log *) Bash(git diff *) Bash(gh pr view *)
 ---
 
@@ -22,7 +23,7 @@ workdesk list voice --all
 ```
 
 - **A profile is listed:** read the file of the first one, whole. It is the one in use.
-- **None is listed, or the command answers `list takes one of`:** this is the first draft, so the voice is set up first. Tell the user so in one line, and run `/workdesk:voice`. When the profile is saved, come back here and write the draft in the same turn.
+- **None is listed, or the command answers `list takes one of`:** this is the first draft, so the voice is set up first. Tell the user so in one line, and run `/workdesk:voice`. When the profile is saved, come back here and write the draft in the same turn. If the user asks for a quick draft and wants to skip GitHub scanning for now, `/workdesk:voice` can bootstrap a starter profile immediately from `${CLAUDE_PLUGIN_ROOT}/skills/voice/voice-notes.md` plus any examples they paste, so they are not blocked.
 
 Never draft without a profile, and never make up a voice. When the profile cannot be made, because there is nothing to learn from, ask the user for two or three texts they wrote.
 
@@ -92,7 +93,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

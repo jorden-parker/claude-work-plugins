@@ -1,6 +1,6 @@
 'use client'
 
-import { MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from 'lucide-react'
+import { MonitorIcon, MoonIcon, PaletteIcon, SunIcon, XIcon } from 'lucide-react'
 import { useSyncExternalStore } from 'react'
 
 import { PaperPal } from '@/components/paper-pal'
@@ -26,6 +26,19 @@ export const LookControls = () => {
         className="look-drawer w-[min(24rem,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-2xl"
       >
         <div className="grid grid-cols-1 gap-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold">Look</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Close"
+              popoverTarget="look"
+              popoverTargetAction="hide"
+            >
+              <XIcon />
+            </Button>
+          </div>
           <fieldset>
             <legend className="pb-2 text-sm font-semibold">Light or dark</legend>
             <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">

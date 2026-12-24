@@ -1,8 +1,21 @@
 'use client'
 
-import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, ChevronUpIcon, CircleAlertIcon, InfoIcon, PartyPopperIcon } from 'lucide-react'
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CircleAlertIcon,
+  CrosshairIcon,
+  InfoIcon,
+  PartyPopperIcon,
+  PauseIcon,
+  PlayIcon,
+  RotateCcwIcon,
+} from 'lucide-react'
 import Link from 'next/link'
-import { useEffect, useState, ViewTransition } from 'react'
+import { useEffect, useRef, useState, ViewTransition } from 'react'
 
 import { CopyButton } from '@/components/copy-button'
 import { Desk, DeskLamp } from '@/components/desk'
@@ -15,19 +28,35 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
-import { documentAddress } from '@/lib/addresses'
-import { reasonOf, saveArchived, saveTick, type ChangeLogEntry, type DocumentData, type LinkDetail, type Progress as ProgressCount, type Section, type VersionSummary } from '@/lib/api'
+import { documentAddress, resumeCommandFor } from '@/lib/addresses'
+import {
+  reasonOf,
+  saveArchived,
+  saveTick,
+  type ChangeLogEntry,
+  type DocumentData,
+  type LinkDetail,
+  type Progress as ProgressCount,
+  type Section,
+  type VersionSummary,
+} from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
 import { Markdown, linkClass } from '@/lib/markdown'
-import { pairShortSections } from '@/lib/sheet-layout'
-import { readTaskLines, stepAnchor } from '@/lib/task-lines'
-import { describeTimeLeft } from '@/lib/time-left'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
+import { pairShortSections } from '@/lib/sheet-layout'
+import { formatDocumentSpend } from '@/lib/spend'
+import { extractStepBlock, readTaskLines, stepAnchor } from '@/lib/task-lines'
+import { describeTimeLeft, estimateMinutesOf } from '@/lib/time-left'
 import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
-const CODE_FENCE_PATTERN = /^(```|~~~)/
+const CODE_FENCE_PATTERN = /^\s*(```|~~~)/
 const TASK_LINE_PATTERN = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/
+const DEFAULT_FOCUS_MINUTES = 15
+
+const isEditableTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
 
 const withTaskMarked = (section: Section, taskNumber: number, isDone: boolean): Section => {
   let isInCodeFence = false
@@ -86,7 +115,7 @@ type SheetSectionProps = {
 
 const SheetSection = ({ section, anchor, stepAnchors, isPaired, pal, onTick }: SheetSectionProps) => {
   const [hideCompleted, setHideCompleted] = useState(false)
-  const [isCollapsed, setIsCollapsed] = useState(false)
+  const [isCollapsed, setIsCollapsed] = useState(section.emphasis === 'reference')
   const { progress } = section
   const hasTrail = progress !== undefined && progress.total > 0
   const hasPartialProgress = hasTrail && progress.done > 0 && progress.done < progress.total
@@ -149,6 +178,155 @@ const SheetSection = ({ section, anchor, stepAnchors, isPaired, pal, onTick }: S
           />
         </div>
       )}
+    </section>
+  )
+}
+
+const formatClock = (seconds: number) => {
+  const clamped = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(clamped / 60)
+  const remainder = clamped % 60
+
+  return `${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`
+}
+
+type FocusStepCardProps = {
+  section: Section
+  stepNumber: number
+  totalSteps: number
+  stepLineNumber: number
+  estimatedMinutes: number
+  stepAnchors: Record<string, string>
+  onMarkDone: () => void
+  onExit: () => void
+}
+
+const FocusStepCard = ({
+  section,
+  stepNumber,
+  totalSteps,
+  stepLineNumber,
+  estimatedMinutes,
+  stepAnchors,
+  onMarkDone,
+  onExit,
+}: FocusStepCardProps) => {
+  const totalSeconds = Math.max(60, Math.round(estimatedMinutes * 60))
+  const [remainingSeconds, setRemainingSeconds] = useState(totalSeconds)
+  const [isRunning, setIsRunning] = useState(false)
+  const { title: stepTitle, details: stepDetails } = extractStepBlock(section.body, stepLineNumber)
+
+  useEffect(() => {
+    if (!isRunning || remainingSeconds <= 0) {
+      return
+    }
+    const interval = setInterval(() => {
+      setRemainingSeconds(previous => {
+        if (previous <= 1) {
+          setIsRunning(false)
+          return 0
+        }
+
+        return previous - 1
+      })
+    }, 1000)
+
+    return () => clearInterval(interval)
+  }, [isRunning, remainingSeconds])
+
+  const elapsedPercent = ((totalSeconds - remainingSeconds) / totalSeconds) * 100
+
+  return (
+    <section aria-label="Focus mode" className="reveal mx-auto my-8 w-full max-w-2xl">
+      <Card>
+        <CardHeader className="border-b">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" className="tabular-nums">
+                Step {stepNumber} of {totalSteps}
+              </Badge>
+              <span className="text-xs text-muted-foreground">{section.name}</span>
+            </div>
+            <Button type="button" variant="ghost" size="sm" onClick={onExit}>
+              Exit focus (Esc)
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-5">
+          <div className="text-lg font-medium leading-snug">
+            <Markdown
+              text={stepTitle}
+              links={section.links}
+              linkDetails={section.linkDetails}
+              images={section.images}
+              stepAnchors={stepAnchors}
+            />
+          </div>
+          {stepDetails === '' ? null : (
+            <div className="rounded-lg border bg-muted/40 p-4">
+              <Markdown
+                text={stepDetails}
+                links={section.links}
+                linkDetails={section.linkDetails}
+                images={section.images}
+                stepAnchors={stepAnchors}
+              />
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-2 rounded-lg border bg-background p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                {remainingSeconds === 0
+                  ? 'Time box complete — take a breath or keep going.'
+                  : `Time box (${Math.round(estimatedMinutes)} min)`}
+              </span>
+              <span aria-label="Time remaining" className="font-mono text-sm font-medium tabular-nums">
+                {formatClock(remainingSeconds)}
+              </span>
+            </div>
+            <Progress value={elapsedPercent} aria-label="Time box progress" className="h-2" />
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (remainingSeconds === 0) {
+                    setRemainingSeconds(totalSeconds)
+                    setIsRunning(true)
+                  } else {
+                    setIsRunning(was => !was)
+                  }
+                }}
+              >
+                {isRunning ? <PauseIcon data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
+                {isRunning ? 'Pause' : 'Start'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setIsRunning(false)
+                  setRemainingSeconds(totalSeconds)
+                }}
+              >
+                <RotateCcwIcon data-icon="inline-start" />
+                Reset
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+        <CardFooter className="flex flex-wrap items-center justify-between gap-2">
+          <Button type="button" onClick={onMarkDone}>
+            <CheckIcon data-icon="inline-start" />
+            Mark done
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={onExit}>
+            Exit focus (Esc)
+          </Button>
+        </CardFooter>
+      </Card>
     </section>
   )
 }
@@ -234,7 +412,19 @@ const ChangeLog = ({ entries }: { entries: ChangeLogEntry[] }) => {
   )
 }
 
-const LinkedDocumentRow = ({ href, tone, title, label, progress }: { href: string; tone?: string; title: string; label: string; progress?: ProgressCount }) => (
+const LinkedDocumentRow = ({
+  href,
+  tone,
+  title,
+  label,
+  progress,
+}: {
+  href: string
+  tone?: string
+  title: string
+  label: string
+  progress?: ProgressCount
+}) => (
   <Link
     href={href}
     transitionTypes={NAV_FORWARD}
@@ -253,19 +443,38 @@ const useSectionInView = (anchors: string[]) => {
   const watched = anchors.join(' ')
 
   useEffect(() => {
+    const anchorList = watched === '' ? [] : watched.split(' ')
     const findCurrent = () => {
-      const passed = watched.split(' ').filter(anchor => {
+      if (anchorList.length === 0) {
+        return
+      }
+      const { scrollHeight } = window.document.documentElement
+      const isAtBottom =
+        scrollHeight > window.innerHeight &&
+        window.scrollY > 0 &&
+        window.scrollY + window.innerHeight >= scrollHeight - 24
+
+      if (isAtBottom) {
+        setCurrent(anchorList[anchorList.length - 1])
+        return
+      }
+
+      const passed = anchorList.filter(anchor => {
         const heading = window.document.getElementById(anchor)
 
         return heading !== null && heading.closest('section')!.getBoundingClientRect().top < window.innerHeight * READING_LINE
       })
-      setCurrent(passed.at(-1) ?? watched.split(' ')[0])
+      setCurrent(passed.at(-1) ?? anchorList[0])
     }
 
     findCurrent()
     window.addEventListener('scroll', findCurrent, { passive: true })
+    window.addEventListener('hashchange', findCurrent)
 
-    return () => window.removeEventListener('scroll', findCurrent)
+    return () => {
+      window.removeEventListener('scroll', findCurrent)
+      window.removeEventListener('hashchange', findCurrent)
+    }
   }, [watched])
 
   return current
@@ -304,10 +513,32 @@ const shortenHomeDir = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+\
 
 export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentData }) => {
   const [document, setDocument] = useState(initialDocument)
-  const [syncedDocument, setSyncedDocument] = useState(initialDocument)
   const [failure, setFailure] = useState<{ title: string; reason: string }>()
   const [timesFinished, setTimesFinished] = useState(0)
-  const { title, fields, isArchived = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [] } = document
+  const [isFocusMode, setIsFocusMode] = useState(false)
+  const pendingTicksRef = useRef(0)
+  const confirmedDocumentRef = useRef(initialDocument)
+
+  useEffect(() => {
+    const isSameIdentity =
+      confirmedDocumentRef.current.kind === initialDocument.kind &&
+      confirmedDocumentRef.current.project === initialDocument.project &&
+      confirmedDocumentRef.current.id === initialDocument.id
+
+    if (!isSameIdentity) {
+      pendingTicksRef.current = 0
+      confirmedDocumentRef.current = initialDocument
+      setDocument(initialDocument)
+      setTimesFinished(0)
+      setFailure(undefined)
+      setIsFocusMode(false)
+    } else if (pendingTicksRef.current === 0) {
+      confirmedDocumentRef.current = initialDocument
+      setDocument(initialDocument)
+    }
+  }, [initialDocument])
+
+  const { title, fields, isArchived = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [], spend } = document
   const savedAt = describeSavedAt(document.id)
   const pal = { seed: documentAddress(document), tone: kindInfo.tone }
   const progress = totalProgressOf(sections)
@@ -330,10 +561,42 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
         ]),
   )
   const firstUnfinished = setBody.find(({ section: { progress } }) => progress !== undefined && progress.done < progress.total)
-  const nextStepNumber =
+  const unfinishedTasks =
     firstUnfinished === undefined
       ? undefined
-      : readTaskLines(firstUnfinished.section.body, firstUnfinished.section.stepDependencies).nextStepNumber
+      : readTaskLines(firstUnfinished.section.body, firstUnfinished.section.stepDependencies)
+  const nextStep = unfinishedTasks?.nextStep
+  const nextStepNumber = unfinishedTasks?.nextStepNumber
+  const canFocus = !isArchived && firstUnfinished !== undefined && nextStep !== undefined
+  const canResume =
+    !isArchived &&
+    firstUnfinished !== undefined &&
+    (document.kind === 'plan' || document.kind === 'handoff' || document.kind === 'log')
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && isFocusMode) {
+        event.preventDefault()
+        setIsFocusMode(false)
+        return
+      }
+      if (
+        event.key === 'f' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isEditableTarget(event.target) &&
+        (canFocus || isFocusMode)
+      ) {
+        event.preventDefault()
+        setIsFocusMode(was => !was)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [canFocus, isFocusMode])
 
   const outgoingByHref = new Map<string, LinkDetail>()
   for (const section of sections) {
@@ -347,30 +610,37 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   }
   const outgoingLinks = [...outgoingByHref.values()]
 
-  if (syncedDocument !== initialDocument) {
-    setSyncedDocument(initialDocument)
-    setDocument(initialDocument)
-  }
-
   const tick = async (sectionNumber: number, taskNumber: number, isDone: boolean) => {
-    const before = document
+    const identity = confirmedDocumentRef.current
 
+    pendingTicksRef.current += 1
     setFailure(undefined)
-    setDocument({
-      ...document,
-      sections: sections.map((section, position) =>
+    setDocument(current => ({
+      ...current,
+      sections: current.sections.map((section, position) =>
         position === sectionNumber ? withTaskMarked(section, taskNumber, isDone) : section,
       ),
-    })
+    }))
     try {
-      const saved = await saveTick(before, sectionNumber, taskNumber, isDone)
+      const saved = await saveTick(identity, sectionNumber, taskNumber, isDone)
 
-      setDocument(saved)
-      if (!isAllDone(totalProgressOf(before.sections)) && isAllDone(totalProgressOf(saved.sections))) {
-        setTimesFinished(was => was + 1)
+      pendingTicksRef.current = Math.max(0, pendingTicksRef.current - 1)
+      if (pendingTicksRef.current === 0) {
+        const wasAllDone = isAllDone(totalProgressOf(confirmedDocumentRef.current.sections))
+        confirmedDocumentRef.current = saved
+        setDocument(saved)
+        if (!wasAllDone && isAllDone(totalProgressOf(saved.sections))) {
+          setTimesFinished(was => was + 1)
+        }
       }
     } catch (thrown) {
-      setDocument(before)
+      pendingTicksRef.current = Math.max(0, pendingTicksRef.current - 1)
+      setDocument(current => ({
+        ...current,
+        sections: current.sections.map((section, position) =>
+          position === sectionNumber ? withTaskMarked(section, taskNumber, !isDone) : section,
+        ),
+      }))
       setFailure({ title: 'The tick was not saved', reason: reasonOf(thrown) })
     }
   }
@@ -378,13 +648,17 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
   const archive = async () => {
     setFailure(undefined)
     try {
-      setDocument(await saveArchived(document, !isArchived))
+      const saved = await saveArchived(document, !isArchived)
+      confirmedDocumentRef.current = saved
+      setDocument(saved)
     } catch (thrown) {
       setFailure({ title: `The ${kindInfo.label.toLowerCase()} was not ${isArchived ? 'restored' : 'archived'}`, reason: reasonOf(thrown) })
     }
   }
 
   const ArchiveButtonIcon = isArchived ? ArchiveRestoreIcon : ArchiveIcon
+  const reference = `#${document.kind}:${document.id}`
+  const resumeCommand = resumeCommandFor(document)
 
   return (
     <article className="grid grid-cols-1">
@@ -394,7 +668,9 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           <div className="grid min-w-0 basis-full grid-cols-1 gap-4 md:basis-auto md:pb-8">
             <div className="grid grid-cols-1 justify-items-start gap-3">
               <KindBadge tone={kindInfo.tone} label={kindInfo.label} />
-              <h1 className="max-w-3xl text-4xl leading-[1.08] font-heading font-semibold tracking-(--title-tracking) text-balance sm:text-5xl">{title}</h1>
+              <h1 className="max-w-3xl text-4xl leading-[1.08] font-heading font-semibold tracking-(--title-tracking) text-balance sm:text-5xl">
+                {title}
+              </h1>
             </div>
             <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
               <MetaEntry term="Saved" value={savedAt.day === undefined ? fields.created : `${savedAt.day} ${savedAt.time}`} />
@@ -404,6 +680,22 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             <div className="flex flex-wrap gap-2">
               <CopyButton text={title} label={`Copy ${kindInfo.titleLabel}`} />
               <CopyButton text={document.copyAll} label="Copy all" spokenLabel="Copy all sections as markdown" />
+              <CopyButton text={reference} label="Copy #ref" spokenLabel={`Copy reference ${reference}`} />
+              {canResume ? (
+                <CopyButton text={resumeCommand} label="Copy resume" spokenLabel={`Copy resume command ${resumeCommand}`} />
+              ) : null}
+              {canFocus || isFocusMode ? (
+                <Button
+                  type="button"
+                  variant={isFocusMode ? 'secondary' : 'outline'}
+                  size="sm"
+                  aria-pressed={isFocusMode}
+                  onClick={() => setIsFocusMode(was => !was)}
+                >
+                  <CrosshairIcon data-icon="inline-start" />
+                  {isFocusMode ? 'Exit focus' : 'Focus'}
+                </Button>
+              ) : null}
               <Button type="button" variant="outline" size="sm" onClick={archive}>
                 <ArchiveButtonIcon data-icon="inline-start" />
                 {isArchived ? 'Restore' : 'Archive'}
@@ -439,11 +731,11 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             <ViewTransition name={palTransitionName(pal.seed)} share="pal-move" default="none">
               <span className="pal-perch relative z-1 block">
                 <PaperPal
-                  key={progress.done}
+                  key={timesFinished}
                   {...pal}
                   mood={moodOf({ progress, isArchived })}
                   isWatching
-                  className={cn('h-20 md:h-32', timesFinished > 0 && 'pal-hop')}
+                  className={cn('h-20 md:h-32', isAllDone(progress) && timesFinished > 0 && 'pal-hop')}
                 />
               </span>
             </ViewTransition>
@@ -458,123 +750,166 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           <AlertDescription>{failure.reason}</AlertDescription>
         </Alert>
       )}
-      <div className="grid grid-cols-1 gap-x-0 gap-y-6 lg:grid-cols-[minmax(0,1fr)_min(20rem,30%)]">
-        <div className="sheet grid grid-cols-2 content-start">
-          {setBody.map(({ section, sectionNumber }, position) => (
-            <SheetSection
-              key={section.name}
-              section={section}
-              anchor={`section-${sectionNumber + 1}`}
-              stepAnchors={stepAnchors}
-              isPaired={isPaired[position]}
-              pal={pal}
-              onTick={(taskNumber, isDone) => tick(sectionNumber, taskNumber, isDone)}
-            />
-          ))}
-          {unsetBody.length === 0 ? null : (
-            <p className="col-span-full text-xs text-muted-foreground">
-              Nothing recorded: {unsetBody.map(({ section }) => section.name).join(' · ')}
-            </p>
-          )}
-        </div>
-        <aside
-          aria-label={attributes.length > 0 ? kindInfo.attributesLabel : 'Document details'}
-          className="contents lg:sticky lg:top-16 lg:grid lg:max-h-[calc(100dvh-4.5rem)] lg:grid-cols-1 lg:content-start lg:gap-5 lg:self-start lg:overflow-y-auto lg:pt-8 lg:pr-1 lg:pb-20 lg:*:not-first:ml-8"
-        >
-          {setBody.length < 2 ? (
-            <span className="max-lg:hidden" />
-          ) : (
-            <Outline sections={setBody} tone={kindInfo.tone} />
-          )}
-          {attributes.length === 0 ? null : (
-            <Card className="luggage-tag bg-ds-amber-100 pt-9">
-              {setAttributes.length === 0 ? (
-                <CardContent className="text-xs text-muted-foreground">
-                  Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
-                </CardContent>
-              ) : (
-                <>
-                  <CardContent className="divide-y">
-                    {setAttributes.map(({ section, sectionNumber }) => (
-                      <AttributeField key={section.name} section={section} anchor={`section-${sectionNumber + 1}`} />
-                    ))}
-                  </CardContent>
-                  {unsetAttributes.length === 0 ? null : (
-                    <CardFooter className="py-3 text-xs text-muted-foreground">
-                      Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
-                    </CardFooter>
-                  )}
-                </>
-              )}
+      {isFocusMode ? (
+        firstUnfinished !== undefined && nextStep !== undefined && nextStepNumber !== undefined && unfinishedTasks !== undefined ? (
+          <FocusStepCard
+            key={`${firstUnfinished.sectionNumber}-${nextStep.taskNumber}`}
+            section={firstUnfinished.section}
+            stepNumber={nextStepNumber}
+            totalSteps={unfinishedTasks.steps.length}
+            stepLineNumber={nextStep.lineNumber}
+            estimatedMinutes={estimateMinutesOf(nextStep.text) ?? DEFAULT_FOCUS_MINUTES}
+            stepAnchors={stepAnchors}
+            onMarkDone={() => tick(firstUnfinished.sectionNumber, nextStep.taskNumber, true)}
+            onExit={() => setIsFocusMode(false)}
+          />
+        ) : (
+          <section aria-label="Focus mode" className="reveal mx-auto my-8 w-full max-w-2xl">
+            <Card>
+              <CardContent className="grid justify-items-center gap-4 py-6 text-center">
+                <PaperPal {...pal} mood="proud" className="h-20" />
+                <div className="grid gap-1">
+                  <p className="font-heading text-xl font-semibold">All done</p>
+                  <p className="text-sm text-muted-foreground">Every step in this {kindInfo.label.toLowerCase()} is ticked.</p>
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={() => setIsFocusMode(false)}>
+                  Exit focus (Esc)
+                </Button>
+              </CardContent>
             </Card>
-          )}
-          {outgoingLinks.length === 0 && backlinks.length === 0 ? null : (
+          </section>
+        )
+      ) : (
+        <div className="grid grid-cols-1 gap-x-0 gap-y-6 lg:grid-cols-[minmax(0,1fr)_min(20rem,30%)]">
+          <div className="sheet grid grid-cols-2 content-start">
+            {setBody.map(({ section, sectionNumber }, position) => (
+              <SheetSection
+                key={section.name}
+                section={section}
+                anchor={`section-${sectionNumber + 1}`}
+                stepAnchors={stepAnchors}
+                isPaired={isPaired[position]}
+                pal={pal}
+                onTick={(taskNumber, isDone) => tick(sectionNumber, taskNumber, isDone)}
+              />
+            ))}
+            {unsetBody.length === 0 ? null : (
+              <p className="col-span-full text-xs text-muted-foreground">
+                Nothing recorded: {unsetBody.map(({ section }) => section.name).join(' · ')}
+              </p>
+            )}
+          </div>
+          <aside
+            aria-label={attributes.length > 0 ? kindInfo.attributesLabel : 'Document details'}
+            className="contents lg:sticky lg:top-16 lg:grid lg:max-h-[calc(100dvh-4.5rem)] lg:grid-cols-1 lg:content-start lg:gap-5 lg:self-start lg:overflow-y-auto lg:pt-8 lg:pr-1 lg:pb-20 lg:*:not-first:ml-8"
+          >
+            {setBody.length < 2 ? (
+              <span className="max-lg:hidden" />
+            ) : (
+              <Outline sections={setBody} tone={kindInfo.tone} />
+            )}
+            {attributes.length === 0 ? null : (
+              <Card className="luggage-tag bg-ds-amber-100 pt-9">
+                {setAttributes.length === 0 ? (
+                  <CardContent className="text-xs text-muted-foreground">
+                    Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
+                  </CardContent>
+                ) : (
+                  <>
+                    <CardContent className="divide-y">
+                      {setAttributes.map(({ section, sectionNumber }) => (
+                        <AttributeField key={section.name} section={section} anchor={`section-${sectionNumber + 1}`} />
+                      ))}
+                    </CardContent>
+                    {unsetAttributes.length === 0 ? null : (
+                      <CardFooter className="py-3 text-xs text-muted-foreground">
+                        Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
+                      </CardFooter>
+                    )}
+                  </>
+                )}
+              </Card>
+            )}
+            {outgoingLinks.length === 0 && backlinks.length === 0 ? null : (
+              <Card size="sm" className="gap-3">
+                <CardHeader>
+                  <CardTitle className="text-xs font-medium text-muted-foreground">Linked documents</CardTitle>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 gap-3">
+                  {outgoingLinks.length === 0 ? null : (
+                    <div className="grid grid-cols-1 gap-1.5">
+                      <h3 className="text-xs font-medium text-muted-foreground">Links to</h3>
+                      <ul className="grid grid-cols-1 gap-1">
+                        {outgoingLinks.map(detail => (
+                          <li key={detail.href}>
+                            <LinkedDocumentRow
+                              href={detail.href}
+                              tone={detail.tone}
+                              title={detail.title}
+                              label={detail.label}
+                              progress={detail.progress}
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {backlinks.length === 0 ? null : (
+                    <div className="grid grid-cols-1 gap-1.5">
+                      <h3 className="text-xs font-medium text-muted-foreground">Referenced by</h3>
+                      <ul className="grid grid-cols-1 gap-1">
+                        {backlinks.map(backlink => {
+                          const href = documentAddress(backlink)
+
+                          return (
+                            <li key={href}>
+                              <LinkedDocumentRow href={href} tone={backlink.tone} title={backlink.title} label={backlink.label} />
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
             <Card size="sm" className="gap-3">
               <CardHeader>
-                <CardTitle className="text-xs font-medium text-muted-foreground">Linked documents</CardTitle>
+                <CardTitle className="text-xs font-medium text-muted-foreground">Details</CardTitle>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 gap-3">
-                {outgoingLinks.length === 0 ? null : (
-                  <div className="grid grid-cols-1 gap-1.5">
-                    <h3 className="text-xs font-medium text-muted-foreground">Links to</h3>
+              <CardContent className="grid grid-cols-1 gap-3 text-sm">
+                <div className="grid gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">File</span>
+                    <CopyButton text={document.path} label="Copy path" spokenLabel="Copy file path" variant="ghost" />
+                  </div>
+                  <p className="font-mono text-xs break-all text-muted-foreground">{shortenHomeDir(document.path)}</p>
+                </div>
+                {spend !== undefined && spend.totalUsd > 0 ? (
+                  <div className="grid gap-1 border-t pt-3">
+                    <span className="text-xs font-medium text-muted-foreground">Spend</span>
+                    <p className="font-mono text-xs text-muted-foreground tabular-nums">{formatDocumentSpend(spend)}</p>
+                  </div>
+                ) : null}
+                {earlierVersions.length === 0 ? null : (
+                  <div className="grid grid-cols-1 gap-1.5 border-t pt-3">
+                    <h3 className="text-xs font-medium text-muted-foreground">Earlier versions</h3>
                     <ul className="grid grid-cols-1 gap-1">
-                      {outgoingLinks.map(detail => (
-                        <li key={detail.href}>
-                          <LinkedDocumentRow href={detail.href} tone={detail.tone} title={detail.title} label={detail.label} progress={detail.progress} />
+                      {earlierVersions.map(version => (
+                        <li key={version.id}>
+                          <VersionLink document={document} version={version} />
                         </li>
                       ))}
                     </ul>
                   </div>
                 )}
-                {backlinks.length === 0 ? null : (
-                  <div className="grid grid-cols-1 gap-1.5">
-                    <h3 className="text-xs font-medium text-muted-foreground">Referenced by</h3>
-                    <ul className="grid grid-cols-1 gap-1">
-                      {backlinks.map(backlink => {
-                        const href = documentAddress(backlink)
-
-                        return (
-                          <li key={href}>
-                            <LinkedDocumentRow href={href} tone={backlink.tone} title={backlink.title} label={backlink.label} />
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  </div>
-                )}
               </CardContent>
             </Card>
-          )}
-          <Card size="sm" className="gap-3">
-            <CardHeader>
-              <CardTitle className="text-xs font-medium text-muted-foreground">Details</CardTitle>
-            </CardHeader>
-            <CardContent className="grid grid-cols-1 gap-3 text-sm">
-              <div className="grid gap-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-muted-foreground">File</span>
-                  <CopyButton text={document.path} label="Copy path" spokenLabel="Copy file path" variant="ghost" />
-                </div>
-                <p className="font-mono text-xs break-all text-muted-foreground">{shortenHomeDir(document.path)}</p>
-              </div>
-              {earlierVersions.length === 0 ? null : (
-                <div className="grid grid-cols-1 gap-1.5 border-t pt-3">
-                  <h3 className="text-xs font-medium text-muted-foreground">Earlier versions</h3>
-                  <ul className="grid grid-cols-1 gap-1">
-                    {earlierVersions.map(version => (
-                      <li key={version.id}>
-                        <VersionLink document={document} version={version} />
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-          {changeLog.length === 0 ? null : <ChangeLog entries={changeLog} />}
-        </aside>
-      </div>
-      {firstUnfinished === undefined || nextStepNumber === undefined || isArchived ? null : (
+            {changeLog.length === 0 ? null : <ChangeLog entries={changeLog} />}
+          </aside>
+        </div>
+      )}
+      {isFocusMode || firstUnfinished === undefined || nextStepNumber === undefined || isArchived ? null : (
         <NextStepPeek
           anchor={stepAnchor(`section-${firstUnfinished.sectionNumber + 1}`, nextStepNumber)}
           stepNumber={nextStepNumber}

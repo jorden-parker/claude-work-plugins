@@ -38,6 +38,14 @@ test('every theme can be picked', () => {
   }
 })
 
+test('the look popover has an accessible close button', () => {
+  render(<LookControls />)
+
+  const close = screen.getByRole('button', { name: 'Close', hidden: true })
+  expect(close).toHaveAttribute('popovertarget', 'look')
+  expect(close).toHaveAttribute('popovertargetaction', 'hide')
+})
+
 test('light, dark and system can be picked, and system leaves the choice to the computer', async () => {
   render(<LookControls />)
 

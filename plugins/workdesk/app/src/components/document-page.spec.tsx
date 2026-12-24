@@ -196,7 +196,7 @@ test('checklist section can hide and show completed items while preserving task 
   )
 })
 
-test('reference sections can be collapsed and expanded', async () => {
+test('reference sections start collapsed and can be expanded and collapsed again', async () => {
   const doc = plan('- [ ] Add the middleware.', 0)
   doc.sections.push({
     name: 'Transcript',
@@ -209,12 +209,12 @@ test('reference sections can be collapsed and expanded', async () => {
   render(<DocumentPage initialDocument={doc} />)
   const transcript = screen.getByRole('region', { name: 'Transcript' })
 
-  expect(within(transcript).getByText('Detailed logs here.')).toBeInTheDocument()
-  await userEvent.click(within(transcript).getByRole('button', { name: 'Hide' }))
   expect(within(transcript).queryByText('Detailed logs here.')).toBeNull()
-
   await userEvent.click(within(transcript).getByRole('button', { name: 'Show' }))
   expect(within(transcript).getByText('Detailed logs here.')).toBeInTheDocument()
+
+  await userEvent.click(within(transcript).getByRole('button', { name: 'Hide' }))
+  expect(within(transcript).queryByText('Detailed logs here.')).toBeNull()
 })
 
 test('unset attributes are tucked under Not set in the attributes card', () => {
@@ -412,4 +412,136 @@ test('scrolling does not draw the sections again, so what is focused or highligh
 
   expect(screen.getByRole('link', { name: 'Risks' })).toHaveAttribute('aria-current', 'location')
   expect(document.querySelector('[data-stop="here"]')).toBe(step)
+})
+
+test('rapid checkbox clicks do not let an earlier PUT response overwrite a newer optimistic toggle', async () => {
+  let resolveFirst!: (value: Response) => void
+  let resolveSecond!: (value: Response) => void
+  const firstResponse = new Promise<Response>(resolve => {
+    resolveFirst = resolve
+  })
+  const secondResponse = new Promise<Response>(resolve => {
+    resolveSecond = resolve
+  })
+  const fetchMock = vi.fn().mockReturnValueOnce(firstResponse).mockReturnValueOnce(secondResponse)
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<DocumentPage initialDocument={plan('- [ ] First task\n- [ ] Second task', 0)} />)
+
+  await userEvent.click(screen.getByRole('checkbox', { name: 'First task' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Second task' }))
+
+  expect(screen.getByRole('checkbox', { name: 'First task' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Second task' })).toBeChecked()
+
+  await act(async () => {
+    resolveFirst(new Response(JSON.stringify(plan('- [x] First task\n- [ ] Second task', 1)), { status: 200 }))
+    await Promise.resolve()
+  })
+
+  // Earlier server response must NOT uncheck Second task while second PUT is still in flight
+  expect(screen.getByRole('checkbox', { name: 'First task' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Second task' })).toBeChecked()
+
+  await act(async () => {
+    resolveSecond(new Response(JSON.stringify(plan('- [x] First task\n- [x] Second task', 2)), { status: 200 }))
+    await Promise.resolve()
+  })
+
+  expect(screen.getByRole('checkbox', { name: 'First task' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Second task' })).toBeChecked()
+})
+
+test('header paper pal hops on finishing all steps, and does not hop when unticking a step', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(plan('- [x] Add the middleware.\n- [x] Remove the old check.', 2)), { status: 200 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify(plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const { container } = render(<DocumentPage initialDocument={plan('- [x] Add the middleware.\n- [ ] Remove the old check.', 1)} />)
+  const headerPal = () => container.querySelector('header .pal')
+
+  expect(headerPal()).not.toHaveClass('pal-hop')
+
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Remove the old check.' }))
+  await waitFor(() => expect(headerPal()).toHaveClass('pal-hop'))
+
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Remove the old check.' }))
+  await waitFor(() => expect(headerPal()).not.toHaveClass('pal-hop'))
+})
+
+test('focus mode isolates the next step with its sub-bullets, time-box controls, and mark done flow', async () => {
+  const bodyInitial = [
+    '- [ ] 1. Add the middleware (about 20 minutes)',
+    '  - Read: `src/auth.ts`',
+    '  - Done when: `npm test` passes',
+    '- [ ] 2. Remove the old check (about 10 minutes)',
+  ].join('\n')
+  const bodyAfterFirst = bodyInitial.replace('- [ ] 1.', '- [x] 1.')
+  const bodyAfterAll = bodyAfterFirst.replace('- [ ] 2.', '- [x] 2.')
+
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(plan(bodyAfterFirst, 1)), { status: 200 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify(plan(bodyAfterAll, 2)), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const { container } = render(<DocumentPage initialDocument={plan(bodyInitial, 0)} />)
+
+  // Open via keyboard shortcut `f`
+  await userEvent.keyboard('f')
+
+  const getFocusRegion = () => screen.getByRole('region', { name: 'Focus mode' })
+  expect(within(getFocusRegion()).getByText('Step 1 of 2')).toBeInTheDocument()
+  expect(within(getFocusRegion()).getByText(/Add the middleware/)).toBeInTheDocument()
+  expect(within(getFocusRegion()).getByText(/src\/auth\.ts/)).toBeInTheDocument()
+  expect(within(getFocusRegion()).getByLabelText('Time remaining')).toHaveTextContent('20:00')
+  expect(screen.queryByRole('region', { name: 'Goal' })).toBeNull()
+
+  // Toggle timer Start -> Pause -> Reset
+  await userEvent.click(within(getFocusRegion()).getByRole('button', { name: 'Start' }))
+  expect(within(getFocusRegion()).getByRole('button', { name: 'Pause' })).toBeInTheDocument()
+  await userEvent.click(within(getFocusRegion()).getByRole('button', { name: 'Reset' }))
+  expect(within(getFocusRegion()).getByRole('button', { name: 'Start' })).toBeInTheDocument()
+
+  // Mark done advances to step 2 and resets time-box to 10:00
+  await userEvent.click(within(getFocusRegion()).getByRole('button', { name: 'Mark done' }))
+  await waitFor(() => expect(within(getFocusRegion()).getByText('Step 2 of 2')).toBeInTheDocument())
+  expect(within(getFocusRegion()).getByText(/Remove the old check/)).toBeInTheDocument()
+  expect(within(getFocusRegion()).getByLabelText('Time remaining')).toHaveTextContent('10:00')
+
+  // Mark final step done -> confetti and completion card
+  await userEvent.click(within(getFocusRegion()).getByRole('button', { name: 'Mark done' }))
+  await waitFor(() => expect(confettiIn(container)).not.toBeNull())
+  expect(within(getFocusRegion()).getByText('All done')).toBeInTheDocument()
+
+  // Esc exits focus mode
+  await userEvent.keyboard('{Escape}')
+  expect(screen.queryByRole('region', { name: 'Focus mode' })).toBeNull()
+  expect(screen.getByRole('region', { name: 'Goal' })).toBeInTheDocument()
+})
+
+test('header includes 1-click Copy #ref and resume command buttons, and details card shows spend', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+  const doc: DocumentData = {
+    ...plan('- [ ] 1. Add middleware', 0),
+    spend: {
+      totalUsd: 0.42,
+      cacheHitRate: 0.81,
+      byModel: { opus: { usd: 0.28, turns: 4 }, sonnet: { usd: 0.14, turns: 8 } },
+    },
+  }
+
+  render(<DocumentPage initialDocument={doc} />)
+
+  await userEvent.click(screen.getByRole('button', { name: 'Copy reference #plan:2026-12-16-090000-move-sign-in' }))
+  expect(writeText).toHaveBeenCalledWith('#plan:2026-12-16-090000-move-sign-in')
+
+  await userEvent.click(screen.getByRole('button', { name: 'Copy resume command /workdesk:build 2026-12-16-090000-move-sign-in' }))
+  expect(writeText).toHaveBeenCalledWith('/workdesk:build 2026-12-16-090000-move-sign-in')
+
+  expect(screen.getByText('$0.42 (81% cache) · opus $0.28, sonnet $0.14')).toBeInTheDocument()
 })

@@ -37,6 +37,42 @@ export type KindInfo = {
   notice?: string
 }
 
+export type NextStepSummary = { number: number; text: string }
+
+export type ModelSpend = { usd: number; turns: number }
+
+export type SpendSummary = {
+  totalUsd: number
+  cacheHitRate: number
+  byModel: Record<string, ModelSpend>
+}
+
+export type WeeklySpend = SpendSummary & {
+  days: number
+  sessions: number
+}
+
+export type SearchResult = {
+  kind: string
+  project: string
+  id: string
+  title: string
+  snippet: string
+}
+
+export type SearchResponse = {
+  query: string
+  results: SearchResult[]
+}
+
+export type ParkResponse = {
+  kind: 'parking-lot'
+  project: 'Workdesk'
+  id: 'parking-lot'
+  path: string
+  item: string
+}
+
 export type DocumentSummary = {
   kind: string
   project: string
@@ -46,6 +82,10 @@ export type DocumentSummary = {
   branch?: string
   isArchived?: boolean
   progress?: Progress
+  updatedAt?: string
+  nextStep?: NextStepSummary
+  minutesLeft?: number
+  hasUnestimatedSteps?: boolean
 }
 
 export type IndexData = {
@@ -83,6 +123,7 @@ export type DocumentData = {
   earlierVersions?: VersionSummary[]
   replacedBy?: VersionSummary
   backlinks?: BacklinkSummary[]
+  spend?: SpendSummary
   kindInfo: KindInfo
   copyAll: string
   sections: Section[]
@@ -154,3 +195,39 @@ export const saveArchived = async (document: DocumentData, isArchived: boolean) 
 
   return saved
 }
+
+export const searchDocuments = async (query: string, includeArchived = false, signal?: AbortSignal) => {
+  const params = new URLSearchParams({ q: query, archived: includeArchived ? 'true' : 'false' })
+
+  return readJson<SearchResponse>(await fetch(`/api/search?${params}`, { signal }))
+}
+
+export const parkThought = async (text: string, project?: string) => {
+  const saved = await readJson<ParkResponse>(
+    await fetch('/api/park', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(project === undefined ? { text } : { text, project }),
+    }),
+  )
+
+  await fetchIndexAhead()
+
+  return saved
+}
+
+const fetchSpend = async (address: string): Promise<WeeklySpend | undefined> => {
+  try {
+    const data = await fetchJson<Partial<WeeklySpend>>(address)
+
+    return typeof data?.totalUsd === 'number' && typeof data?.days === 'number' ? (data as WeeklySpend) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export const useSpend = (days = 7) =>
+  useSWR<WeeklySpend | undefined>(`/api/spend?days=${days}`, fetchSpend, {
+    shouldRetryOnError: false,
+    revalidateOnFocus: false,
+  })

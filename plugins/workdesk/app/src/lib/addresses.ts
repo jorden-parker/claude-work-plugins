@@ -18,3 +18,14 @@ export const readDocumentIdentity = (query: Pick<URLSearchParams, 'get'> | null)
 
   return kind && project && id ? { kind, project, id } : undefined
 }
+
+export const resumeCommandFor = ({ kind, id }: Pick<DocumentIdentity, 'kind' | 'id'>) => {
+  if (kind === 'plan') {
+    return `/workdesk:build ${id}`
+  }
+  if (kind === 'handoff') {
+    return `/workdesk:pickup ${id}`
+  }
+
+  return `/workdesk:pickup ${kind} ${id}`
+}

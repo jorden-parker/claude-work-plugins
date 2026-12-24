@@ -1,8 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { SWRConfig } from 'swr'
 
 import type { IndexData } from '@/lib/api'
 import { IndexPage } from '@/components/index-page'
+
+const dayCardsOf = (container: HTMLElement) => container.querySelector('.day-cards') as HTMLElement
 
 const index: IndexData = {
   kinds: {
@@ -19,8 +22,8 @@ const index: IndexData = {
 const now = new Date('2026-12-16T12:00:00')
 
 test('the list shows every document newest first, linked to its page, grouped by day', () => {
-  render(<IndexPage index={index} selection={{}} now={now} />)
-  const links = screen.getAllByRole('link', { name: /gateway|Old billing/ })
+  const { container } = render(<IndexPage index={index} selection={{}} now={now} />)
+  const links = within(dayCardsOf(container)).getAllByRole('link', { name: /gateway|Old billing/ })
 
   expect(links.map(link => link.getAttribute('href'))).toEqual([
     '/doc?kind=plan&project=acme-api&id=2026-12-16-090000-move-sign-in',
@@ -93,19 +96,19 @@ test('rows show progress badges for documents with checklists', () => {
 })
 
 test('search filters documents by title, project, or branch and offers clear filters when empty', async () => {
-  render(<IndexPage index={index} selection={{}} now={now} />)
+  const { container } = render(<IndexPage index={index} selection={{}} now={now} />)
 
   const input = screen.getByRole('searchbox', { name: 'Filter documents' })
   await userEvent.type(input, 'billing')
 
-  expect(screen.getByText('Old billing work')).toBeInTheDocument()
+  expect(within(dayCardsOf(container)).getByText('Old billing work')).toBeInTheDocument()
   expect(screen.queryByText('Move sign-in to the gateway')).toBeNull()
 
   await userEvent.click(screen.getByRole('button', { name: 'Clear filter' }))
-  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  expect(within(dayCardsOf(container)).getByText('Move sign-in to the gateway')).toBeInTheDocument()
 
   await userEvent.type(input, 'main')
-  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  expect(within(dayCardsOf(container)).getByText('Move sign-in to the gateway')).toBeInTheDocument()
   expect(screen.queryByText('Old billing work')).toBeNull()
 
   await userEvent.clear(input)
@@ -113,19 +116,19 @@ test('search filters documents by title, project, or branch and offers clear fil
   expect(screen.getByText('No matching documents.')).toBeInTheDocument()
 
   await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
-  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
-  expect(screen.getByText('Old billing work')).toBeInTheDocument()
+  expect(within(dayCardsOf(container)).getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  expect(within(dayCardsOf(container)).getByText('Old billing work')).toBeInTheDocument()
 })
 
 test('hide all done toggle hides completed documents and can show them again', async () => {
-  render(<IndexPage index={index} selection={{}} now={now} />)
+  const { container } = render(<IndexPage index={index} selection={{}} now={now} />)
 
   await userEvent.click(screen.getByRole('button', { name: 'Hide all done' }))
-  expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  expect(within(dayCardsOf(container)).getByText('Move sign-in to the gateway')).toBeInTheDocument()
   expect(screen.queryByText('Old billing work')).toBeNull()
 
   await userEvent.click(screen.getByRole('button', { name: 'Show all done' }))
-  expect(screen.getByText('Old billing work')).toBeInTheDocument()
+  expect(within(dayCardsOf(container)).getByText('Old billing work')).toBeInTheDocument()
 })
 
 test('the filters open from one button on a narrow screen, and close once a filter is picked', async () => {
@@ -192,7 +195,10 @@ const answerChanges = (failingId?: string) => {
     fetchMock.mock.calls.flatMap(([address, options]) => (options?.method === 'PUT' ? [[address, options.body]] : []))
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  window.history.replaceState(null, '', '/')
+})
 
 const PLAN_ARCHIVED_ADDRESS = '/api/doc/plan/acme-api/2026-12-16-090000-move-sign-in/archived'
 const HANDOFF_ARCHIVED_ADDRESS = '/api/doc/handoff/billing/2020-01-01-090000-old-billing-work/archived'
@@ -301,4 +307,178 @@ test('the ticks can be cleared without changing anything', async () => {
 
   expect(screen.getByRole('checkbox', { name: 'Select Old billing work' })).not.toBeChecked()
   expect(changesSent()).toEqual([])
+})
+
+test('up next launchpad shows unfinished active docs sorted by updatedAt with next step, time left, stale indicator, and resume copy', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+  const richIndex: IndexData = {
+    ...index,
+    documents: [
+      {
+        kind: 'handoff',
+        project: 'billing',
+        id: '2026-12-01-090000-stale-handoff',
+        title: 'Stale billing handoff',
+        progress: { done: 1, total: 3 },
+        updatedAt: '2026-12-01T12:00:00Z',
+        nextStep: { number: 2, text: 'Verify webhook retries' },
+        minutesLeft: 15,
+      },
+      {
+        kind: 'plan',
+        project: 'acme-api',
+        id: '2026-12-16-090000-move-sign-in',
+        title: 'Move sign-in to the gateway',
+        progress: { done: 2, total: 5 },
+        updatedAt: '2026-12-16T10:00:00Z',
+        nextStep: { number: 3, text: 'Remove legacy middleware' },
+        minutesLeft: 25,
+      },
+      {
+        kind: 'handoff',
+        project: 'billing',
+        id: '2020-01-01-090000-done-handoff',
+        title: 'Completed handoff',
+        progress: { done: 3, total: 3 },
+        updatedAt: '2026-12-16T11:00:00Z',
+      },
+    ],
+  }
+
+  render(<IndexPage index={richIndex} selection={{}} now={now} />)
+
+  const upNext = screen.getByRole('region', { name: 'Up next' })
+  const items = within(upNext).getAllByRole('listitem')
+  expect(items).toHaveLength(2)
+  expect(items[0]).toHaveTextContent('Move sign-in to the gateway')
+  expect(items[0]).toHaveTextContent('Remove legacy middleware')
+  expect(items[0]).toHaveTextContent('~25 min left')
+  expect(items[1]).toHaveTextContent('Stale billing handoff')
+  expect(items[1]).toHaveTextContent('Verify webhook retries')
+  expect(items[1]).toHaveTextContent('~15 min left')
+  expect(items[1]).toHaveTextContent('15d quiet')
+
+  await userEvent.click(within(upNext).getByRole('button', { name: 'Copy resume command for Move sign-in to the gateway' }))
+  expect(writeText).toHaveBeenCalledWith('/workdesk:build 2026-12-16-090000-move-sign-in')
+
+  await userEvent.click(within(upNext).getByRole('button', { name: 'Copy resume command for Stale billing handoff' }))
+  expect(writeText).toHaveBeenCalledWith('/workdesk:pickup 2026-12-01-090000-stale-handoff')
+})
+
+test('quick win filter toggle appears for docs <= 20 min and filters the list', async () => {
+  const timedIndex: IndexData = {
+    ...index,
+    documents: [
+      { ...index.documents[0], minutesLeft: 45 },
+      { kind: 'handoff', project: 'billing', id: '2026-12-16-080000-quick-fix', title: 'Quick cache fix', progress: { done: 0, total: 1 }, minutesLeft: 15 },
+    ],
+  }
+
+  const { container } = render(<IndexPage index={timedIndex} selection={{}} now={now} />)
+  const quickWinBtn = screen.getByRole('button', { name: 'Quick wins (< 20 min)' })
+
+  await userEvent.click(quickWinBtn)
+  expect(quickWinBtn).toHaveAttribute('aria-pressed', 'true')
+  expect(within(dayCardsOf(container)).getByText('Quick cache fix')).toBeInTheDocument()
+  expect(within(dayCardsOf(container)).queryByText('Move sign-in to the gateway')).toBeNull()
+})
+
+test('quick park form posts to /api/park with optional project, clears input, and confirms', async () => {
+  const fetchMock = vi.fn(async (address: string) =>
+    address === '/api/park'
+      ? new Response(JSON.stringify({ kind: 'parking-lot', project: 'Workdesk', id: 'parking-lot', path: '/tmp/parking-lot.md', item: 'Check rate limit' }), { status: 200 })
+      : new Response(JSON.stringify(index), { status: 200 }),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<IndexPage index={index} selection={{ project: 'acme-api' }} now={now} />)
+
+  await userEvent.keyboard('n')
+  const input = screen.getByRole('textbox', { name: 'Park a thought for later' })
+  expect(input).toHaveFocus()
+
+  await userEvent.type(input, 'Check rate limit')
+  await userEvent.click(screen.getByRole('button', { name: 'Park' }))
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/park',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check rate limit', project: 'acme-api' }),
+    }),
+  )
+  expect(await screen.findByText('Parked to Parking Lot.')).toBeInTheDocument()
+  expect(input).toHaveValue('')
+})
+
+test('debounced body search queries /api/search and displays matching snippets, and filter state persists in URL', async () => {
+  const fetchMock = vi.fn(async (address: string) => {
+    if (address.startsWith('/api/search')) {
+      return new Response(
+        JSON.stringify({
+          query: 'jwt',
+          results: [
+            {
+              kind: 'plan',
+              project: 'acme-api',
+              id: '2026-12-16-090000-move-sign-in',
+              title: 'Move sign-in to the gateway',
+              snippet: 'Validate JWT signature at the edge',
+            },
+          ],
+        }),
+        { status: 200 },
+      )
+    }
+
+    return new Response(JSON.stringify({}), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const { unmount } = render(<IndexPage index={index} selection={{}} now={now} />)
+
+  await userEvent.keyboard('/')
+  const searchInput = screen.getByRole('searchbox', { name: 'Filter documents' })
+  expect(searchInput).toHaveFocus()
+
+  await userEvent.type(searchInput, 'jwt')
+  expect(await screen.findByText('Validate JWT signature at the edge')).toBeInTheDocument()
+  expect(window.location.search).toContain('q=jwt')
+
+  await userEvent.click(screen.getByRole('button', { name: 'Hide all done' }))
+  expect(window.location.search).toContain('hideDone=1')
+
+  // Remounting restores search and hideDone from URL query params
+  unmount()
+  render(<IndexPage index={index} selection={{}} now={now} />)
+  expect(screen.getByRole('searchbox', { name: 'Filter documents' })).toHaveValue('jwt')
+  expect(screen.getByRole('button', { name: 'Show all done' })).toBeInTheDocument()
+
+  // Escape clears search
+  await userEvent.keyboard('{Escape}')
+  expect(screen.getByRole('searchbox', { name: 'Filter documents' })).toHaveValue('')
+})
+
+test('weekly spend pill appears in the desk header when /api/spend returns positive spend', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (address: string) =>
+      address.startsWith('/api/spend')
+        ? new Response(
+            JSON.stringify({ days: 7, totalUsd: 1.42, cacheHitRate: 0.84, sessions: 5, byModel: {} }),
+            { status: 200 },
+          )
+        : new Response(JSON.stringify({}), { status: 404 }),
+    ),
+  )
+
+  render(
+    <SWRConfig value={{ provider: () => new Map() }}>
+      <IndexPage index={index} selection={{}} now={now} />
+    </SWRConfig>,
+  )
+
+  expect(await screen.findByText('7d spend: $1.42 · 84% cache')).toBeInTheDocument()
 })

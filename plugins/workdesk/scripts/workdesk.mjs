@@ -41,8 +41,9 @@ import {
   splitByProject,
   tidyDocuments,
 } from './documents.mjs'
-import { describeDocument, describeIndex, pageAddressOf } from './api.mjs'
+import { describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs'
 import { moveChanges, recordChanges } from './changes.mjs'
+import { collectDay, digestDays } from './collectors.mjs'
 import {
   describeRawFolders,
   findRawFolderOwner,
@@ -52,7 +53,9 @@ import {
   rawFolderNameOf,
 } from './kept-files.mjs'
 import { restoreLostFiles } from './lost-files.mjs'
+import { listParked, parkThought } from './park.mjs'
 import { findName, findPossibleNames, replaceName } from './people.mjs'
+import { summarizeSpend } from './spend.mjs'
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -98,12 +101,16 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics (--all: every project, --since <day>, --history: replaced and archived ones too)" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics (--all: every project, --since <day>, --history: replaced and archived ones too, --fast: skip refiling and change logs)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
+  { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
+  { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
+  { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
+  { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, or for one document id)' },
   { name: 'raw', takes: '', purpose: 'list the raw documents dropped in the raw folder of each epic, and what was made from each' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind, and copy in the documents it names elsewhere' },
   { name: 'names', takes: '[name] [words]', purpose: 'list the words in every saved document that may be the name of a person, print where one is, or write other words in its place' },
@@ -126,14 +133,35 @@ const SAVE_OPTIONS = {
 const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
+  fast: { type: 'boolean', purpose: 'list without refiling or updating change logs' },
   history: { type: 'boolean', purpose: 'also list the documents that are archived or that a newer one replaces' },
   since: { type: 'string', purpose: 'only documents saved on or after this day, YYYY-MM-DD' },
 }
+const PARK_OPTIONS = {
+  list: { type: 'boolean' },
+  all: { type: 'boolean' },
+  project: { type: 'string' },
+  'no-project': { type: 'boolean' },
+}
+const PARK_USAGE =
+  'park takes a thought to save (with optional --project <name> or --no-project), or --list (with optional --all) to show parked items.\n'
+const COLLECT_DAY_USAGE = 'collect-day takes an optional day formatted YYYY-MM-DD.\n'
+const DIGEST_DAYS_OPTIONS = {
+  since: { type: 'string' },
+  until: { type: 'string' },
+}
+const DIGEST_DAYS_USAGE = 'digest-days takes optional --since <YYYY-MM-DD> and --until <YYYY-MM-DD>.\n'
+const SPEND_OPTIONS = {
+  days: { type: 'string' },
+}
+const SPEND_USAGE = 'spend takes optional --days <number> and an optional document id.\n'
+const MAX_PARK_TEXT_LENGTH = 500
+const SAFE_PROJECT_PATTERN = /^[A-Za-z0-9._ -]{1,100}$/
 const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic.\n'
 const EVERY_PROJECT_HEADING = 'For every project:'
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
-  'list takes a kind, --all for every project, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
+  'list takes a kind, --all for every project, --fast to list without refiling or updating change logs, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
 const NAMES_USAGE = 'names takes nothing, a name to look for, or a name and the words to write in its place. Put quotes around each.\n'
 const MAX_SAMPLE_LENGTH = 90
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
@@ -543,11 +571,13 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
 
 const list = (...listArguments) => {
   const {
-    values: { all: isEveryProject = false, history: isWithHistory = false, since },
+    values: { all: isEveryProject = false, fast: isFast = false, history: isWithHistory = false, since },
     positionals: [kind, ...unexpectedArguments],
   } = readOptions(listArguments, LIST_OPTIONS, LIST_USAGE)
 
-  refile()
+  if (!isFast) {
+    refile()
+  }
 
   if (unexpectedArguments.length > 0 || (since !== undefined && !DAY_PATTERN.test(since))) {
     exitWith(2, LIST_USAGE)
@@ -559,7 +589,9 @@ const list = (...listArguments) => {
   const kinds = allKinds()
   const project = isEveryProject ? undefined : resolveProjectName()
   const saved = listDocuments({ kind, project })
-  saved.forEach(recordChanges)
+  if (!isFast) {
+    saved.forEach(recordChanges)
+  }
   const documents = saved.filter(
     document =>
       (isWithHistory || isActive(document)) &&
@@ -584,6 +616,102 @@ const list = (...listArguments) => {
           ...(ofEveryProject.length === 0 ? [] : [`${EVERY_PROJECT_HEADING}\n`]),
           ...ofEveryProject.map(describeListed),
         ].join(''),
+  )
+}
+
+const park = (...parkArguments) => {
+  const {
+    values: { list: isList = false, all: isAll = false, project: projectOption, 'no-project': noProject = false },
+    positionals,
+  } = readOptions(parkArguments, PARK_OPTIONS, PARK_USAGE)
+
+  if (isList || positionals.length === 0) {
+    const items = listParked({ includeDone: isAll })
+
+    process.stdout.write(
+      items.length === 0
+        ? 'Parking lot is empty.\n'
+        : items.map(({ text, isDone }) => `- [${isDone ? 'x' : ' '}] ${text}\n`).join(''),
+    )
+    return
+  }
+
+  const text = positionals.join(' ').trim()
+
+  if (text === '') {
+    exitWith(2, PARK_USAGE)
+  }
+
+  const project = noProject
+    ? undefined
+    : projectOption !== undefined
+      ? projectOption.trim() || undefined
+      : resolveProjectName()
+  const parked = parkThought(text, { project })
+
+  process.stdout.write(`Parked: ${parked.item}\nFile: ${parked.path}\n`)
+}
+
+const collectDayCommand = (...collectArguments) => {
+  if (collectArguments.length > 1) {
+    exitWith(2, COLLECT_DAY_USAGE)
+  }
+
+  const [day] = collectArguments
+
+  if (day !== undefined && !DAY_PATTERN.test(day)) {
+    exitWith(2, COLLECT_DAY_USAGE)
+  }
+
+  process.stdout.write(collectDay(day))
+}
+
+const digestDaysCommand = (...digestArguments) => {
+  const {
+    values: { since, until },
+    positionals,
+  } = readOptions(digestArguments, DIGEST_DAYS_OPTIONS, DIGEST_DAYS_USAGE)
+
+  if (
+    positionals.length > 0 ||
+    (since !== undefined && !DAY_PATTERN.test(since)) ||
+    (until !== undefined && !DAY_PATTERN.test(until))
+  ) {
+    exitWith(2, DIGEST_DAYS_USAGE)
+  }
+
+  process.stdout.write(digestDays({ since, until }))
+}
+
+const spendCommand = (...spendArguments) => {
+  const {
+    values: { days: daysOption },
+    positionals,
+  } = readOptions(spendArguments, SPEND_OPTIONS, SPEND_USAGE)
+
+  if (positionals.length > 1) {
+    exitWith(2, SPEND_USAGE)
+  }
+
+  const days = daysOption === undefined ? 7 : Number(daysOption)
+
+  if (!Number.isFinite(days) || days <= 0) {
+    exitWith(2, SPEND_USAGE)
+  }
+
+  const [documentId] = positionals
+  const summary = summarizeSpend({ days, documentId })
+  const scope = documentId === undefined ? `last ${summary.days} day${summary.days === 1 ? '' : 's'}` : documentId
+  const models = Object.entries(summary.byModel)
+    .map(([model, usd]) => `${model} $${usd.toFixed(4)}`)
+    .join(', ')
+
+  process.stdout.write(
+    [
+      `Spend (${scope}): $${summary.totalUsd.toFixed(4)} across ${summary.sessions} session${summary.sessions === 1 ? '' : 's'}`,
+      `Cache hit rate: ${(summary.cacheHitRate * 100).toFixed(1)}%`,
+      ...(models === '' ? [] : [`By model: ${models}`]),
+    ].join('\n') + '\n',
   )
 }
 
@@ -657,6 +785,16 @@ const routeRead = ({ pathname, searchParams, segments }) => {
   }
   if (area === 'api' && pathname === '/api/index') {
     return asJson(200, describeIndex())
+  }
+  if (area === 'api' && pathname === '/api/search') {
+    return asJson(200, searchDocuments(searchParams.get('q') ?? '', { includeArchived: searchParams.get('archived') === 'true' }))
+  }
+  if (area === 'api' && pathname === '/api/spend') {
+    const rawDays = searchParams.get('days')
+    const parsedDays = rawDays === null || rawDays === '' ? 7 : Number(rawDays)
+    const days = Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : 7
+
+    return asJson(200, summarizeSpend({ days }))
   }
   if (area === 'api' && rest[0] === 'doc' && rest.length === 4) {
     const document = readDocument(...rest.slice(1))
@@ -776,6 +914,59 @@ const routeChange = async (request, { document, field, whenMissing, apply }) => 
     : asJson(200, describeDocument(changed))
 }
 
+const routePark = async request => {
+  if (request.headers.origin !== `http://${request.headers.host}`) {
+    return asJson(403, { error: 'A document can be changed only from the Workdesk page.' })
+  }
+  if (!/^application\/json(;|$)/.test(request.headers['content-type'] ?? '')) {
+    return asJson(415, { error: 'Send the change as JSON.' })
+  }
+  if (Number(request.headers['content-length'] ?? 0) > MAX_CHANGE_BODY_BYTES) {
+    return asJson(413, { error: 'The change is too large.' })
+  }
+
+  let body
+
+  try {
+    body = await readBody(request)
+  } catch {
+    return asJson(413, { error: 'The change is too large.' })
+  }
+
+  let parsed
+
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return asJson(400, { error: 'Send {"text": "..."} with 1 to 500 characters.' })
+  }
+
+  const text = typeof parsed?.text === 'string' ? parsed.text.replace(/\s+/g, ' ').trim() : ''
+
+  if (text.length === 0 || text.length > MAX_PARK_TEXT_LENGTH) {
+    return asJson(400, { error: `Send {"text": "..."} with 1 to ${MAX_PARK_TEXT_LENGTH} characters.` })
+  }
+
+  let project
+
+  if (parsed.project !== undefined && parsed.project !== null && parsed.project !== '') {
+    if (typeof parsed.project !== 'string' || !SAFE_PROJECT_PATTERN.test(parsed.project.trim())) {
+      return asJson(400, { error: 'Invalid project name.' })
+    }
+    project = parsed.project.trim()
+  }
+
+  const parked = parkThought(text, { project })
+
+  return asJson(200, {
+    kind: parked.kind,
+    project: parked.project,
+    id: parked.id,
+    path: parked.path,
+    item: parked.item,
+  })
+}
+
 const answerRequest = async (request, response) => {
   const port = request.socket.localPort
 
@@ -790,6 +981,11 @@ const answerRequest = async (request, response) => {
 
     if (request.method === 'PUT' && change !== undefined) {
       const answer = await routeChange(request, change)
+
+      return send(request, response, answer.status, answer.contentType, answer.body, answer.headers)
+    }
+    if (request.method === 'POST' && address?.pathname === '/api/park') {
+      const answer = await routePark(request)
 
       return send(request, response, answer.status, answer.contentType, answer.body, answer.headers)
     }
@@ -1067,6 +1263,10 @@ const COMMANDS = {
   list,
   kinds: printKinds,
   show,
+  park,
+  'collect-day': collectDayCommand,
+  'digest-days': digestDaysCommand,
+  spend: spendCommand,
   raw: printRawFolders,
   tidy,
   names,

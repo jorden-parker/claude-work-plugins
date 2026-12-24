@@ -70,6 +70,7 @@ const NAMED_FILE_PATTERN = /`((?:[^\s`/~<>*{}:]+\/)+[^\s`/<>*{}:]+\.[A-Za-z0-9]+
 const SECTION_EMPHASES = ['lead', 'attention', 'reference']
 const MISWRITTEN_NOTHING_TO_RECORD_PATTERN = /^([-*+]\s+)?None\.?$/
 const FRONT_MATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
+const RAW_FRONT_MATTER_PATTERN = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/
 const FRONT_MATTER_FIELD_PATTERN = /^([a-z_]+): (.*)$/
 const SAFE_NAME_PATTERN = /^[A-Za-z0-9._-]+$/
 const KIND_FOLDER_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9 ._-]*$/
@@ -1045,6 +1046,7 @@ const tidyFile = (layout, filePath) => {
 
   if (isChanged) {
     writeFileSync(filePath, prefix + tidiedBody)
+    invalidateDocumentCache(filePath)
   }
 
   return { isChanged, problems: findLayoutProblems(layout, parseDocument(tidiedBody)) }
@@ -1111,7 +1113,7 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
 
   const fileText = readFileSync(document.path, 'utf8')
   const lines = fileText.split('\n')
-  const bodyStart = fileText.length - splitFrontMatter(fileText.replace(/\r/g, '')).body.length
+  const bodyStart = (RAW_FRONT_MATTER_PATTERN.exec(fileText)?.[0] ?? '').length
   let lineStart = 0
   let currentSectionNumber = -1
   let currentTaskNumber = 0
@@ -1146,6 +1148,7 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
       if ((currentMark !== ' ') !== isDone) {
         lines[position] = line.replace(TASK_LINE_PATTERN, `$1${wantedMark}$3`)
         writeFileSync(document.path, lines.join('\n'))
+        invalidateDocumentCache(document.path)
       }
 
       return readDocument(kind, project, id)
@@ -1164,6 +1167,7 @@ export const setFrontMatterField = (path, name, value) => {
   const newFrontMatter = lines.length === 0 ? '' : `${['---', ...lines, '---'].join('\n')}\n`
 
   writeFileSync(path, newFrontMatter + fileText.slice(frontMatter.length))
+  invalidateDocumentCache(path)
 }
 
 export const setArchived = (kind, project, id, isArchived) => {
@@ -1202,6 +1206,8 @@ const moveDocument = (kindDir, project, id, filedUnder) => {
 
     writeFileSync(path, movedFrontMatter + fileText.slice(frontMatter.length))
     utimesSync(path, atime, mtime)
+    invalidateDocumentCache(oldPath)
+    invalidateDocumentCache(path)
   } catch {
     return existsSync(path) ? path : undefined
   }
@@ -1279,6 +1285,7 @@ export const finishCheckedFile = (layout, filePath) => {
 
     writeImages(imagesDirOf(filePath), images.newImages)
     writeFileSync(filePath, namedFrontMatter + images.linkFrom(basename(filePath, '.md')))
+    invalidateDocumentCache(filePath)
   }
 }
 
@@ -1310,21 +1317,47 @@ const listDocumentIds = projectDir =>
         .map(entry => basename(entry.name, '.md'))
     : []
 
+const documentCache = new Map()
+
+export const invalidateDocumentCache = path => {
+  if (path === undefined) {
+    documentCache.clear()
+  } else {
+    documentCache.delete(path)
+  }
+}
+
 export const readDocument = (kind, project, id, kinds = allKinds()) => {
   if (!isKind(kind, kinds) || !isSafeName(project) || !isSafeName(id)) {
     return undefined
   }
 
   const path = join(kinds[kind].rootDir(), project, `${id}.md`)
+  const stats = statSync(path, { throwIfNoEntry: false, bigint: true })
 
-  if (!existsSync(path)) {
+  if (stats === undefined || !stats.isFile()) {
+    documentCache.delete(path)
     return undefined
+  }
+
+  const cached = documentCache.get(path)
+
+  if (
+    cached !== undefined &&
+    cached.mtimeNs === stats.mtimeNs &&
+    cached.ctimeNs === stats.ctimeNs &&
+    cached.size === stats.size &&
+    cached.ino === stats.ino &&
+    cached.kind === kind &&
+    cached.project === project &&
+    cached.id === id
+  ) {
+    return cached.document
   }
 
   const { fields, body } = splitFrontMatter(readFileSync(path, 'utf8').replace(/\r/g, ''))
   const parsed = parseDocument(body)
-
-  return {
+  const document = {
     kind,
     project,
     id,
@@ -1335,6 +1368,19 @@ export const readDocument = (kind, project, id, kinds = allKinds()) => {
     isArchived: fields.archived !== undefined,
     sections: parsed.sections,
   }
+
+  documentCache.set(path, {
+    mtimeNs: stats.mtimeNs,
+    ctimeNs: stats.ctimeNs,
+    size: stats.size,
+    ino: stats.ino,
+    kind,
+    project,
+    id,
+    document,
+  })
+
+  return document
 }
 
 // A whole id names one document, so a reference to it holds from any project.

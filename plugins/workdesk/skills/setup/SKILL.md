@@ -1,7 +1,8 @@
 ---
 name: setup
-description: Set Workdesk up by asking the user a few questions and doing the rest, namely the terminal command, their tone of voice, the goals they are measured on, and the epics they work on with their notes, documents and repositories. Use when the user asks to set up, configure or get started with Workdesk, or to be walked through adding their epics and goals.
+description: Set up Workdesk interactively: CLI command, tone of voice, goals, and epics. Use when asked to set up, configure, get started with Workdesk, or add epics and goals.
 argument-hint: "[what to set up: command, voice, goals or epics]"
+model: sonnet
 allowed-tools: Bash(workdesk *) Bash(command -v workdesk) Bash(git rev-parse *) Bash(git remote get-url *) Bash(ls *)
 ---
 

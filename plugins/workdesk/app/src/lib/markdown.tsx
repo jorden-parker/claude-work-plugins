@@ -276,6 +276,9 @@ export const Markdown = ({
       }
       const parts = Children.toArray(children)
       const isNestedList = (child: ReactNode) => ['ul', 'ol'].includes(tagNameOf(child) ?? '')
+      const isBlockChild = (child: ReactNode) => ['pre', 'blockquote', 'ul', 'ol', 'table'].includes(tagNameOf(child) ?? '')
+      const inlineParts = parts.filter(child => !isBlockChild(child))
+      const blockParts = parts.filter(isBlockChild)
       const id = `${idPrefix}-task-${task.number}`
       const labelId = `${id}-label`
       const isNextUp = highlightNextStep && lineNumber === nextStepLine
@@ -301,7 +304,7 @@ export const Markdown = ({
             <label
               id={labelId}
               onClick={event => {
-                if (onTick !== undefined && !(event.target as Element).closest('a')) {
+                if (onTick !== undefined && !(event.target as Element).closest('a, button')) {
                   onTick(task.number, !task.isDone)
                 }
               }}
@@ -311,10 +314,18 @@ export const Markdown = ({
                 task.isDone && 'text-muted-foreground line-through decoration-1',
               )}
             >
-              {parts.filter(child => !isNestedList(child))}
+              {inlineParts}
             </label>
           </div>
-          {parts.filter(isNestedList)}
+          {blockParts.map((child, position) =>
+            isNestedList(child) ? (
+              child
+            ) : (
+              <div key={position} className={cn('mt-2 grid grid-cols-1 gap-2', isStop ? 'ml-9.5' : 'ml-6.5')}>
+                {child}
+              </div>
+            ),
+          )}
         </li>
       )
     },

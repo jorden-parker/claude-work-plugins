@@ -1,0 +1,936 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { describeDocument, describeIndex, estimateStepMinutes, searchDocuments } from '../scripts/api.mjs'
+import { collectDay, digestDays } from '../scripts/collectors.mjs'
+import { invalidateDocumentCache, readDocument, setTaskDone } from '../scripts/documents.mjs'
+import { listParked, parkThought, parkingLotPath } from '../scripts/park.mjs'
+import { summarizeSpend } from '../scripts/spend.mjs'
+
+const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
+const WORKDESK_SCRIPT = join(PLUGIN_DIR, 'scripts', 'workdesk.mjs')
+const LAYOUT_OF = kind => join(PLUGIN_DIR, 'layouts', `${kind}.json`)
+
+let sandbox
+let savedEnv
+
+const createSandbox = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'workdesk-improvements-'))
+  const homeDir = join(dir, 'home')
+  const storeDir = join(dir, 'store')
+  const handoffsDir = join(dir, 'handoffs')
+  const repoDir = join(dir, 'acme-api')
+  const claudeConfigDir = join(homeDir, '.claude')
+
+  mkdirSync(homeDir, { recursive: true })
+  mkdirSync(storeDir, { recursive: true })
+  mkdirSync(handoffsDir, { recursive: true })
+  mkdirSync(repoDir, { recursive: true })
+  mkdirSync(claudeConfigDir, { recursive: true })
+
+  const env = {
+    ...process.env,
+    HOME: homeDir,
+    CLAUDE_CONFIG_DIR: claudeConfigDir,
+    CLAUDE_WORKDESK_DIR: storeDir,
+    CLAUDE_HANDOFFS_DIR: handoffsDir,
+    LOCO_HOME: join(homeDir, '.loco'),
+    WORKDESK_BROWSER: 'true',
+    WORKDESK_NO_GH: '1',
+  }
+
+  return { dir, homeDir, storeDir, handoffsDir, repoDir, claudeConfigDir, env }
+}
+
+const runWorkdesk = (args, { input, cwd = sandbox.repoDir, env = sandbox.env } = {}) =>
+  spawnSync(process.execPath, [WORKDESK_SCRIPT, ...args], {
+    cwd,
+    env,
+    input,
+    encoding: 'utf8',
+  })
+
+const findFreePort = () =>
+  new Promise((resolve, reject) => {
+    const probe = createServer()
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address()
+      probe.close(error => (error ? reject(error) : resolve(port)))
+    })
+  })
+
+const waitForHealth = async port => {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/health`)
+      if (response.ok) {
+        return true
+      }
+    } catch {
+      // retry
+    }
+    await new Promise(resolve => setTimeout(resolve, 60))
+  }
+  return false
+}
+
+const startServer = async t => {
+  const port = await findFreePort()
+  const env = { ...sandbox.env, WORKDESK_PORT: String(port) }
+  const opened = runWorkdesk(['open'], { env })
+  assert.equal(opened.status, 0, opened.stderr)
+  assert.equal(await waitForHealth(port), true, 'server became healthy')
+  t.after(() => runWorkdesk(['stop'], { env, cwd: tmpdir() }))
+
+  return `http://127.0.0.1:${port}`
+}
+
+const writeLayout = (folderName, layout) => {
+  const dir = join(sandbox.storeDir, folderName)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'layout.json'), `${JSON.stringify(layout, null, 2)}\n`)
+}
+
+const writeDocFile = (folderName, project, id, content) => {
+  const dir = join(sandbox.storeDir, folderName, project)
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, `${id}.md`)
+  writeFileSync(path, content)
+  return path
+}
+
+const PLAN_LAYOUT = JSON.parse(readFileSync(LAYOUT_OF('plan'), 'utf8'))
+const GOALS_LAYOUT = JSON.parse(readFileSync(LAYOUT_OF('goals'), 'utf8'))
+const DAY_LAYOUT = JSON.parse(readFileSync(LAYOUT_OF('day'), 'utf8'))
+const EPIC_LAYOUT = JSON.parse(readFileSync(LAYOUT_OF('epic'), 'utf8'))
+const LOG_LAYOUT = JSON.parse(readFileSync(LAYOUT_OF('log'), 'utf8'))
+
+const makePlanDoc = ({
+  title = 'Improve search speed',
+  project = 'acme-api',
+  branch = 'feat/search',
+  created = '2026-12-24T09:00:00+0000',
+  extraFrontMatter = '',
+  goal = 'Make search instant.',
+  steps = '- [ ] 1. Build search index (about 20 minutes)\n  - Done when: index builds cleanly.',
+  lineEnding = '\n',
+} = {}) =>
+  [
+    '---',
+    `title: ${JSON.stringify(title)}`,
+    `project: ${project}`,
+    `branch: ${branch}`,
+    'commit: abc1234',
+    `created: ${created}`,
+    ...(extraFrontMatter ? [extraFrontMatter] : []),
+    '---',
+    '',
+    `# ${title}`,
+    '',
+    '## Goal',
+    '',
+    goal,
+    '',
+    '## Background',
+    '',
+    '- Read from `src/search.ts`.',
+    '',
+    '## Scope',
+    '',
+    '- In scope: search index.',
+    '',
+    '## Approach',
+    '',
+    'Use in-memory lookup.',
+    '',
+    '## Steps',
+    '',
+    steps,
+    '',
+    '## Risks',
+    '',
+    '- Cache staleness.',
+    '',
+    '## Checks',
+    '',
+    '- Run unit tests.',
+    '',
+    '## Open questions',
+    '',
+    'None.',
+    '',
+  ].join(lineEnding)
+
+beforeEach(() => {
+  sandbox = createSandbox()
+  savedEnv = {
+    HOME: process.env.HOME,
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    CLAUDE_WORKDESK_DIR: process.env.CLAUDE_WORKDESK_DIR,
+    CLAUDE_HANDOFFS_DIR: process.env.CLAUDE_HANDOFFS_DIR,
+    LOCO_HOME: process.env.LOCO_HOME,
+    WORKDESK_NO_GH: process.env.WORKDESK_NO_GH,
+  }
+  process.env.HOME = sandbox.homeDir
+  process.env.CLAUDE_CONFIG_DIR = sandbox.claudeConfigDir
+  process.env.CLAUDE_WORKDESK_DIR = sandbox.storeDir
+  process.env.CLAUDE_HANDOFFS_DIR = sandbox.handoffsDir
+  process.env.LOCO_HOME = sandbox.env.LOCO_HOME
+  process.env.WORKDESK_NO_GH = '1'
+  invalidateDocumentCache()
+})
+
+afterEach(() => {
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) {
+      delete process.env[key]
+    } else {
+      process.env[key] = value
+    }
+  }
+  invalidateDocumentCache()
+  rmSync(sandbox.dir, { recursive: true, force: true })
+})
+
+test('list --fast skips refiling and change log updates while listing documents', () => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  writeLayout('Epics', EPIC_LAYOUT)
+  writeDocFile('Plans', 'acme-api', '2026-12-24-090000-fast-plan', makePlanDoc())
+  const unfiledEpicPath = writeDocFile(
+    'Epics',
+    'acme-api',
+    '2026-12-24-090100-billing-epic',
+    [
+      '---',
+      'title: "Billing Epic"',
+      'project: acme-api',
+      'branch: main',
+      'commit: abc1234',
+      'created: 2026-12-24T09:01:00+0000',
+      '---',
+      '',
+      '# Billing Epic',
+      '',
+      '## Summary',
+      '',
+      'Billing work.',
+      '',
+    ].join('\n'),
+  )
+
+  const fastList = runWorkdesk(['list', '--fast'])
+  assert.equal(fastList.status, 0, fastList.stderr)
+  assert.match(fastList.stdout, /2026-12-24-090000-fast-plan/)
+  assert.equal(existsSync(unfiledEpicPath), true, '--fast does not refile epics')
+  assert.equal(existsSync(join(sandbox.storeDir, '.changes')), false, '--fast does not write .changes')
+
+  const normalList = runWorkdesk(['list'])
+  assert.equal(normalList.status, 0, normalList.stderr)
+  assert.equal(existsSync(unfiledEpicPath), false, 'normal list refiles epics')
+  assert.equal(existsSync(join(sandbox.storeDir, 'Epics', 'Workdesk', '2026-12-24-090100-billing-epic.md')), true)
+  assert.equal(existsSync(join(sandbox.storeDir, '.changes')), true, 'normal list writes .changes')
+
+  // Verify completions and help expose --fast and the new commands
+  const helpOut = runWorkdesk(['help']).stdout
+  for (const cmd of ['park', 'collect-day', 'digest-days', 'spend']) {
+    assert.match(helpOut, new RegExp(`^  ${cmd}\\b`, 'm'))
+  }
+  assert.match(runWorkdesk(['completions', 'bash']).stdout, /--fast/)
+  assert.match(runWorkdesk(['completions', 'zsh']).stdout, /--fast/)
+  assert.match(runWorkdesk(['completions', 'fish']).stdout, /-l fast/)
+})
+
+test('readDocument caches unchanged files and invalidates on edit or deletion', () => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const id = '2026-12-24-091000-cache-test'
+  const filePath = writeDocFile('Plans', 'acme-api', id, makePlanDoc({ title: 'Cache v1' }))
+
+  const first = readDocument('plan', 'acme-api', id)
+  const second = readDocument('plan', 'acme-api', id)
+  assert.equal(first, second, 'second read returns exact cached object when unchanged')
+  assert.equal(first.title, 'Cache v1')
+
+  // Same-size edit ("Cache v1" -> "Cache v2")
+  const editedContent = readFileSync(filePath, 'utf8').replaceAll('Cache v1', 'Cache v2')
+  const future = new Date(Date.now() + 2000)
+  writeFileSync(filePath, editedContent)
+  utimesSync(filePath, future, future)
+
+  const third = readDocument('plan', 'acme-api', id)
+  assert.notEqual(third, first, 'cache invalidates on file change')
+  assert.equal(third.title, 'Cache v2')
+
+  rmSync(filePath)
+  assert.equal(readDocument('plan', 'acme-api', id), undefined, 'cache invalidates on delete')
+})
+
+test('findBacklinks preserves active-only and unique cross-project semantics', () => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const targetId = '2026-12-24-092000-target-plan'
+  const sameProjId = '2026-12-24-092100-same-project'
+  const otherProjId = '2026-12-24-092200-other-project'
+  const archivedId = '2026-12-24-092300-archived-linker'
+
+  writeDocFile('Plans', 'acme-api', targetId, makePlanDoc({ title: 'Target Plan' }))
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    sameProjId,
+    makePlanDoc({ title: 'Same Project Linker', goal: `Depends on #plan:${targetId}.` }),
+  )
+  writeDocFile(
+    'Plans',
+    'billing',
+    otherProjId,
+    makePlanDoc({ project: 'billing', title: 'Other Project Linker', goal: `Links to #plan:${targetId}.` }),
+  )
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    archivedId,
+    makePlanDoc({
+      title: 'Archived Linker',
+      extraFrontMatter: 'archived: 2026-12-24T10:00:00+0000',
+      goal: `Old link to #plan:${targetId}.`,
+    }),
+  )
+
+  const described = describeDocument(readDocument('plan', 'acme-api', targetId))
+  assert.deepEqual(
+    described.backlinks.map(b => `${b.project}/${b.id}`).sort(),
+    [`acme-api/${sameProjId}`, `billing/${otherProjId}`].sort(),
+  )
+
+  // If a second project also has the same targetId, cross-project ref from a third project becomes ambiguous
+  writeDocFile('Plans', 'payments', targetId, makePlanDoc({ project: 'payments', title: 'Duplicate ID Plan' }))
+  const describedAfterDup = describeDocument(readDocument('plan', 'acme-api', targetId))
+  assert.deepEqual(
+    describedAfterDup.backlinks.map(b => `${b.project}/${b.id}`),
+    [`acme-api/${sameProjId}`],
+    'ambiguous cross-project id is not attributed as a backlink',
+  )
+})
+
+test('setTaskDone toggles tasks accurately in CRLF files without offset drift', () => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const id = '2026-12-24-093000-crlf-plan'
+  const steps = [
+    '- [ ] 1. First CRLF step (about 10 minutes)',
+    '  - Done when: step one works.',
+    '- [ ] 2. Second CRLF step (about 15 minutes)',
+    '  - Done when: step two works.',
+  ].join('\r\n')
+  const filePath = writeDocFile('Plans', 'acme-api', id, makePlanDoc({ title: 'CRLF Plan', steps, lineEnding: '\r\n' }))
+
+  assert.ok(readFileSync(filePath, 'utf8').includes('\r\n'), 'file uses CRLF')
+
+  // Section 4 is "## Steps" (0: Goal, 1: Background, 2: Scope, 3: Approach, 4: Steps)
+  const ticked = setTaskDone('plan', 'acme-api', id, { sectionNumber: 4, taskNumber: 0, isDone: true })
+  assert.ok(ticked, 'first task ticked')
+  const rawAfterTick = readFileSync(filePath, 'utf8')
+  assert.match(rawAfterTick, /- \[x\] 1\. First CRLF step/)
+  assert.match(rawAfterTick, /- \[ \] 2\. Second CRLF step/)
+  assert.ok(rawAfterTick.includes('\r\n'), 'CRLF preserved')
+
+  const tickedSecond = setTaskDone('plan', 'acme-api', id, { sectionNumber: 4, taskNumber: 1, isDone: true })
+  assert.ok(tickedSecond, 'second task ticked')
+  assert.match(readFileSync(filePath, 'utf8'), /- \[x\] 2\. Second CRLF step/)
+
+  const unticked = setTaskDone('plan', 'acme-api', id, { sectionNumber: 4, taskNumber: 0, isDone: false })
+  assert.ok(unticked, 'first task unticked')
+  assert.match(readFileSync(filePath, 'utf8'), /- \[ \] 1\. First CRLF step/)
+})
+
+test('describeIndex enriches documents with updatedAt, nextStep, minutesLeft, and hasUnestimatedSteps', () => {
+  // Unit check time-estimate parser edge cases
+  assert.equal(estimateStepMinutes('Write migration (about 15 minutes)'), 15)
+  assert.equal(estimateStepMinutes('Refactor auth (~2 h)'), 120)
+  assert.equal(estimateStepMinutes('Write tests (20 to 30 min)'), 30)
+  assert.equal(estimateStepMinutes('Migrate schema - half a day'), 240)
+  assert.equal(estimateStepMinutes('Update docs: 20 min'), 20)
+  assert.equal(estimateStepMinutes('Configure Redis TTL (about 24 hours)'), undefined)
+  assert.equal(estimateStepMinutes('Set request timeout (30 seconds)'), undefined)
+  assert.equal(estimateStepMinutes('Set TTL (about 24 hours) (about 15 min)'), 15)
+
+  writeLayout('Plans', PLAN_LAYOUT)
+  const blockedId = '2026-12-24-094000-plan-with-deps'
+  const allEstimatedId = '2026-12-24-094100-all-estimated'
+  const doneId = '2026-12-24-094200-all-done'
+
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    blockedId,
+    makePlanDoc({
+      title: 'Blocked Step Plan',
+      steps: [
+        '- [ ] 1. **Wait on step 2** (about 15 minutes)',
+        '  - Depends on: step 2',
+        '- [ ] 2. **Run migration** with `TTL (about 24 hours)` (~2 h)',
+        '- [ ] 3. Set request timeout (30 seconds)',
+        '- [x] 4. Already finished (about 45 minutes)',
+      ].join('\n'),
+    }),
+  )
+
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    allEstimatedId,
+    makePlanDoc({
+      title: 'All Estimated Plan',
+      steps: [
+        '- [ ] 1. Write parser: 20 min',
+        '- [ ] 2. Ship release - half a day',
+      ].join('\n'),
+    }),
+  )
+
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    doneId,
+    makePlanDoc({
+      title: 'Done Plan',
+      steps: '- [x] 1. Finished everything (about 30 minutes)',
+    }),
+  )
+
+  const index = describeIndex()
+  const blockedDoc = index.documents.find(d => d.id === blockedId)
+  assert.ok(blockedDoc.updatedAt && !Number.isNaN(Date.parse(blockedDoc.updatedAt)), 'has valid ISO updatedAt')
+  assert.deepEqual(blockedDoc.nextStep, {
+    number: 2,
+    text: 'Run migration with `TTL (about 24 hours)`',
+  })
+  // Step 1 (15) + Step 2 (120) = 135; Step 3 has no valid estimate (30 seconds ignored) -> hasUnestimatedSteps: true
+  assert.equal(blockedDoc.minutesLeft, 135)
+  assert.equal(blockedDoc.hasUnestimatedSteps, true)
+
+  const allEstDoc = index.documents.find(d => d.id === allEstimatedId)
+  assert.equal(allEstDoc.minutesLeft, 260)
+  assert.equal(Object.hasOwn(allEstDoc, 'hasUnestimatedSteps'), false)
+  assert.deepEqual(allEstDoc.nextStep, { number: 1, text: 'Write parser: 20 min' })
+
+  const doneDoc = index.documents.find(d => d.id === doneId)
+  assert.equal(Object.hasOwn(doneDoc, 'nextStep'), false)
+  assert.equal(Object.hasOwn(doneDoc, 'minutesLeft'), false)
+  assert.equal(Object.hasOwn(doneDoc, 'hasUnestimatedSteps'), false)
+})
+
+test('searchDocuments and GET /api/search match bodies and metadata with snippets and archive filter', async t => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const activeId = '2026-12-24-095000-active-search'
+  const archivedId = '2026-12-24-095100-archived-search'
+  const oldId = '2026-12-24-094900-old-version'
+  const newId = '2026-12-24-095200-new-version'
+
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    activeId,
+    makePlanDoc({
+      title: 'Token Bucket Limiter',
+      branch: 'feat/rate-limit',
+      goal: 'Protect the checkout endpoint with a distributed Redis token bucket limiter against burst traffic.',
+    }),
+  )
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    archivedId,
+    makePlanDoc({
+      title: 'Archived Redis Work',
+      extraFrontMatter: 'archived: 2026-12-24T11:00:00+0000',
+      goal: 'Old Redis token bucket experiment.',
+    }),
+  )
+  writeDocFile('Plans', 'acme-api', oldId, makePlanDoc({ title: 'Old Redis Draft', goal: 'Superseded Redis idea.' }))
+  writeDocFile(
+    'Plans',
+    'acme-api',
+    newId,
+    makePlanDoc({ title: 'New Draft', extraFrontMatter: `replaces: ${oldId}`, goal: 'No cache mention here.' }),
+  )
+
+  assert.deepEqual(searchDocuments('   '), { query: '', results: [] })
+
+  const activeOnly = searchDocuments('REDIS')
+  assert.equal(activeOnly.query, 'REDIS')
+  assert.equal(activeOnly.results.length, 1)
+  assert.equal(activeOnly.results[0].id, activeId)
+  assert.match(activeOnly.results[0].snippet, /Redis token bucket/i)
+  assert.ok(activeOnly.results[0].snippet.length <= 125)
+
+  const withArchived = searchDocuments('redis', { includeArchived: true })
+  assert.deepEqual(
+    withArchived.results.map(r => r.id),
+    [archivedId, activeId],
+    'includes archived when requested, still excludes replaced',
+  )
+
+  // Branch match
+  assert.equal(searchDocuments('feat/rate-limit').results[0]?.id, activeId)
+
+  // HTTP endpoint check
+  const baseUrl = await startServer(t)
+  const resp = await fetch(`${baseUrl}/api/search?q=redis&archived=false`)
+  assert.equal(resp.status, 200)
+  const payload = await resp.json()
+  assert.equal(payload.results.length, 1)
+  assert.equal(payload.results[0].id, activeId)
+
+  const respArchived = await fetch(`${baseUrl}/api/search?q=redis&archived=true`)
+  const payloadArchived = await respArchived.json()
+  assert.equal(payloadArchived.results.length, 2)
+})
+
+test('workdesk park CLI and POST /api/park store thoughts securely in Parking Lot', async t => {
+  // Empty listing initially
+  const emptyList = runWorkdesk(['park', '--list'])
+  assert.equal(emptyList.status, 0, emptyList.stderr)
+  assert.equal(emptyList.stdout, 'Parking lot is empty.\n')
+
+  // Park via CLI with default project
+  const parkedCli = runWorkdesk(['park', 'Check', 'flaky', 'billing', 'webhook'])
+  assert.equal(parkedCli.status, 0, parkedCli.stderr)
+  assert.match(parkedCli.stdout, /^Parked: \d{4}-\d{2}-\d{2} \d{2}:\d{2} Check flaky billing webhook \(acme-api\)\nFile: /)
+  assert.equal(existsSync(join(sandbox.storeDir, 'Parking Lot', 'layout.json')), true)
+  assert.equal(existsSync(parkingLotPath()), true)
+  assert.equal(existsSync(join(sandbox.storeDir, '.changes', 'parking-lot', 'Workdesk', 'parking-lot.json')), true)
+
+  // Park via CLI with --no-project
+  const parkedNoProj = runWorkdesk(['park', '--no-project', 'Buy standing desk mat'])
+  assert.equal(parkedNoProj.status, 0, parkedNoProj.stderr)
+  assert.match(parkedNoProj.stdout, /Buy standing desk mat\n/)
+  assert.doesNotMatch(parkedNoProj.stdout, /\(acme-api\)/)
+
+  // List parked items
+  const listed = runWorkdesk(['park'])
+  assert.equal(listed.status, 0)
+  assert.match(listed.stdout, /Check flaky billing webhook/)
+  assert.match(listed.stdout, /Buy standing desk mat/)
+
+  // Replace "None." when parking lot was cleared
+  writeFileSync(
+    parkingLotPath(),
+    readFileSync(parkingLotPath(), 'utf8').replace(/## Items[\s\S]*$/, '## Items\n\nNone.\n'),
+  )
+  invalidateDocumentCache(parkingLotPath())
+  parkThought('Fresh thought after None', { project: 'ops' })
+  const rawLot = readFileSync(parkingLotPath(), 'utf8')
+  assert.doesNotMatch(rawLot, /^None\.$/m)
+  assert.match(rawLot, /- \[ \] \d{4}-\d{2}-\d{2} \d{2}:\d{2} Fresh thought after None \(ops\)/)
+  assert.equal(listParked().length, 1)
+
+  // HTTP POST /api/park + security checks
+  const baseUrl = await startServer(t)
+
+  // Missing Origin -> 403
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/park`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'No origin' }),
+      })
+    ).status,
+    403,
+  )
+
+  // Wrong Origin -> 403
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/park`, {
+        method: 'POST',
+        headers: { Origin: 'http://evil.example', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'Bad origin' }),
+      })
+    ).status,
+    403,
+  )
+
+  // Wrong Content-Type -> 415
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/park`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, 'Content-Type': 'text/plain' },
+        body: 'plain',
+      })
+    ).status,
+    415,
+  )
+
+  // Empty text -> 400
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/park`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: '   ' }),
+      })
+    ).status,
+    400,
+  )
+
+  // Text > 500 chars -> 400
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/park`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'a'.repeat(501) }),
+      })
+    ).status,
+    400,
+  )
+
+  // Body > 1024 bytes -> 413
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/park`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'x'.repeat(1100) }),
+      })
+    ).status,
+    413,
+  )
+
+  // POST to another route -> 405
+  assert.equal((await fetch(`${baseUrl}/api/index`, { method: 'POST' })).status, 405)
+
+  // Valid POST /api/park -> 200
+  const okResp = await fetch(`${baseUrl}/api/park`, {
+    method: 'POST',
+    headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: 'Add dark mode toggle shortcut', project: 'web-ui' }),
+  })
+  assert.equal(okResp.status, 200)
+  const okJson = await okResp.json()
+  assert.equal(okJson.kind, 'parking-lot')
+  assert.equal(okJson.project, 'Workdesk')
+  assert.equal(okJson.id, 'parking-lot')
+  assert.match(okJson.item, /Add dark mode toggle shortcut \(web-ui\)$/)
+})
+
+test('workdesk collect-day and digest-days gather deterministic day evidence and weekday gaps', () => {
+  writeLayout('Goals', GOALS_LAYOUT)
+  writeLayout('Day Records', DAY_LAYOUT)
+  writeLayout('Work Logs', LOG_LAYOUT)
+
+  // Init a git repo with a commit on 2026-12-22
+  const gitEnv = {
+    ...sandbox.env,
+    GIT_AUTHOR_NAME: 'Dev User',
+    GIT_AUTHOR_EMAIL: 'dev@example.com',
+    GIT_COMMITTER_NAME: 'Dev User',
+    GIT_COMMITTER_EMAIL: 'dev@example.com',
+    GIT_AUTHOR_DATE: '2026-12-22T14:30:00+0000',
+    GIT_COMMITTER_DATE: '2026-12-22T14:30:00+0000',
+  }
+  assert.equal(spawnSync('git', ['init'], { cwd: sandbox.repoDir, env: gitEnv }).status, 0)
+  assert.equal(spawnSync('git', ['config', 'user.email', 'dev@example.com'], { cwd: sandbox.repoDir, env: gitEnv }).status, 0)
+  assert.equal(spawnSync('git', ['config', 'user.name', 'Dev User'], { cwd: sandbox.repoDir, env: gitEnv }).status, 0)
+  writeFileSync(join(sandbox.repoDir, 'app.js'), 'export const ok = true\n')
+  assert.equal(spawnSync('git', ['add', 'app.js'], { cwd: sandbox.repoDir, env: gitEnv }).status, 0)
+  assert.equal(spawnSync('git', ['commit', '-m', 'Add health endpoint'], { cwd: sandbox.repoDir, env: gitEnv }).status, 0)
+
+  // Goals document
+  writeDocFile(
+    'Goals',
+    'Workdesk',
+    '2026-10-01-090000-q4-goals',
+    [
+      '---',
+      'title: "Goals for Q4 2026"',
+      'project: Workdesk',
+      'branch: none',
+      'commit: none',
+      'created: 2026-10-01T09:00:00+0000',
+      '---',
+      '',
+      '# Goals for Q4 2026',
+      '',
+      '## Period',
+      '',
+      '2026-10-01 to 2026-12-31',
+      '',
+      '## Goals',
+      '',
+      '### Faster Checkout',
+      '',
+      'Cut p95 latency in half.',
+      '',
+      '### Reliability',
+      '',
+      'Zero Sev-1 outages.',
+      '',
+    ].join('\n'),
+  )
+
+  // Work log from 2026-12-22
+  writeDocFile(
+    'Work Logs',
+    'acme-api',
+    '2026-12-22-110000-health-check',
+    [
+      '---',
+      'title: "Health Check Work"',
+      'project: acme-api',
+      'branch: feat/health',
+      'commit: abc1234',
+      'created: 2026-12-22T11:00:00+0000',
+      `cwd: ${sandbox.repoDir}`,
+      '---',
+      '',
+      '# Health Check Work',
+      '',
+      '## Summary',
+      '',
+      'Added health endpoint and verified response headers.',
+      '',
+      '## Done',
+      '',
+      '- [x] 1. Add /health handler',
+      '- [ ] 2. Add metrics',
+      '',
+    ].join('\n'),
+  )
+
+  // Parked item dated 2026-12-22
+  parkThought('Follow up on cache TTL', { project: 'acme-api' })
+  writeFileSync(
+    parkingLotPath(),
+    readFileSync(parkingLotPath(), 'utf8').replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/, '2026-12-22 15:00'),
+  )
+  invalidateDocumentCache(parkingLotPath())
+
+  // Existing day records for 2026-12-21 (Mon) and 2026-12-22 (Tue), leaving 2026-12-23 (Wed) and 2026-12-24 (Thu) as gaps
+  writeDocFile(
+    'Day Records',
+    'Workdesk',
+    '2026-12-21-170000-checkout-cache',
+    [
+      '---',
+      'title: "2026-12-21: Checkout cache shipped"',
+      'project: Workdesk',
+      'branch: none',
+      'commit: none',
+      'created: 2026-12-21T17:00:00+0000',
+      '---',
+      '',
+      '# 2026-12-21: Checkout cache shipped',
+      '',
+      '## Summary',
+      '',
+      'Shipped checkout cache.',
+      '',
+      '## Work by goal',
+      '',
+      '### Faster Checkout',
+      '',
+      '- Shipped Redis cache for cart totals (`abc111`).',
+      '',
+      '## Other work',
+      '',
+      '- Reviewed onboarding PR.',
+      '',
+      '## Not checked',
+      '',
+      'None.',
+      '',
+    ].join('\n'),
+  )
+
+  writeDocFile(
+    'Day Records',
+    'Workdesk',
+    '2026-12-22-170000-health-endpoint',
+    [
+      '---',
+      'title: "2026-12-22: Health endpoint added"',
+      'project: Workdesk',
+      'branch: none',
+      'commit: none',
+      'created: 2026-12-22T17:00:00+0000',
+      '---',
+      '',
+      '# 2026-12-22: Health endpoint added',
+      '',
+      '## Summary',
+      '',
+      'Added health endpoint.',
+      '',
+      '## Work by goal',
+      '',
+      '### Faster Checkout',
+      '',
+      '- Tuned connection pool size (`def222`).',
+      '',
+      '## Other work',
+      '',
+      'None.',
+      '',
+      '## Not checked',
+      '',
+      'None.',
+      '',
+    ].join('\n'),
+  )
+
+  // Test collect-day via CLI
+  const collected = runWorkdesk(['collect-day', '2026-12-22'])
+  assert.equal(collected.status, 0, collected.stderr)
+  assert.match(collected.stdout, /# Day collection: 2026-12-22/)
+  assert.match(collected.stdout, /### Faster Checkout/)
+  assert.match(collected.stdout, /### Reliability/)
+  assert.match(collected.stdout, /2026-12-22-170000-health-endpoint/)
+  assert.match(collected.stdout, /2026-12-22-110000-health-check/)
+  assert.match(collected.stdout, /Added health endpoint and verified response headers/)
+  assert.match(collected.stdout, /Follow up on cache TTL/)
+  assert.match(collected.stdout, /Add health endpoint/)
+  assert.match(collected.stdout, /WORKDESK_NO_GH=1/)
+
+  // Also test direct export
+  assert.match(collectDay('2026-12-22'), /# Day collection: 2026-12-22/)
+
+  // Test digest-days via CLI (Mon 2026-12-19 is Sat, 20 Sun, 21 Mon, 22 Tue, 23 Wed, 24 Thu)
+  const digested = runWorkdesk(['digest-days', '--since', '2026-12-19', '--until', '2026-12-24'])
+  assert.equal(digested.status, 0, digested.stderr)
+  assert.match(digested.stdout, /Days recorded: 2/)
+  assert.match(digested.stdout, /### Faster Checkout[\s\S]*- 2026-12-21: Shipped Redis cache[\s\S]*- 2026-12-22: Tuned connection pool/)
+  assert.match(digested.stdout, /### Reliability\n\nNone\./)
+  assert.match(digested.stdout, /## Other work\n\n- 2026-12-21: Reviewed onboarding PR\./)
+  assert.match(digested.stdout, /2026-12-23 \(Wed\)/)
+  assert.match(digested.stdout, /2026-12-24 \(Thu\)/)
+  assert.doesNotMatch(digested.stdout, /- 2026-12-19/)
+  assert.doesNotMatch(digested.stdout, /- 2026-12-20/)
+  assert.match(digestDays({ since: '2026-12-21', until: '2026-12-22' }), /## Weekday gaps\n\nNone\./)
+})
+
+test('spend tracker deduplicates streamed chunks, computes costs, serves /api/spend, and annotates /api/doc', async t => {
+  writeLayout('Plans', PLAN_LAYOUT)
+  const trackedDocId = '2026-12-24-100000-tracked-plan'
+  const untrackedDocId = '2026-12-24-100100-untracked-plan'
+  writeDocFile('Plans', 'acme-api', trackedDocId, makePlanDoc({ title: 'Tracked Plan' }))
+  writeDocFile('Plans', 'acme-api', untrackedDocId, makePlanDoc({ title: 'Untracked Plan' }))
+
+  const sessionsDir = join(sandbox.claudeConfigDir, 'projects', 'acme-api')
+  mkdirSync(sessionsDir, { recursive: true })
+
+  // Session 1: mentions trackedDocId, has duplicate streamed message.id (keep final chunk) + Opus + Sonnet
+  const session1Path = join(sessionsDir, 'session-1.jsonl')
+  writeFileSync(
+    session1Path,
+    [
+      JSON.stringify({ type: 'user', message: { content: `Working on #plan:${trackedDocId}` } }),
+      // Chunk 1 of msg-1 (partial output_tokens: 1000) — should be superseded by chunk 2
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: 'msg-1',
+          model: 'claude-sonnet-4-5',
+          usage: { input_tokens: 100_000, cache_read_input_tokens: 900_000, cache_creation_input_tokens: 0, output_tokens: 1_000 },
+        },
+      }),
+      // Chunk 2 of msg-1 (final output_tokens: 20_000)
+      // Sonnet cost: 0.1*3 + 0.9*0.30 + 0.02*15 = 0.30 + 0.27 + 0.30 = 0.87
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: 'msg-1',
+          model: 'claude-sonnet-4-5',
+          usage: { input_tokens: 100_000, cache_read_input_tokens: 900_000, cache_creation_input_tokens: 0, output_tokens: 20_000 },
+        },
+      }),
+      // Opus message msg-2
+      // Opus cost: 0.05*15 + 0.05*18.75 + 0.01*75 = 0.75 + 0.9375 + 0.75 = 2.4375
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: 'msg-2',
+          model: 'claude-opus-4-5',
+          usage: { input_tokens: 50_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 50_000, output_tokens: 10_000 },
+        },
+      }),
+      'not valid json line',
+    ].join('\n') + '\n',
+  )
+
+  // Session 2: unrelated doc, Haiku + local/unknown model
+  // Haiku cost: 0.5*0.80 + 0.5*0.08 + 0.1*4 = 0.40 + 0.04 + 0.40 = 0.84
+  const session2Path = join(sessionsDir, 'session-2.jsonl')
+  writeFileSync(
+    session2Path,
+    [
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: 'msg-h1',
+          model: 'claude-haiku-4-5',
+          usage: { input_tokens: 500_000, cache_read_input_tokens: 500_000, cache_creation_input_tokens: 0, output_tokens: 100_000 },
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: 'msg-local',
+          model: 'local-llama',
+          usage: { input_tokens: 100_000, output_tokens: 100_000 },
+        },
+      }),
+    ].join('\n') + '\n',
+  )
+
+  // Direct summarizeSpend across all recent sessions
+  const allSpend = summarizeSpend({ days: 7 })
+  assert.equal(allSpend.days, 7)
+  assert.equal(allSpend.sessions, 2)
+  assert.equal(allSpend.totalUsd, 4.1475) // 0.87 + 2.4375 + 0.84
+  assert.deepEqual(allSpend.byModel, { sonnet: 0.87, opus: 2.4375, haiku: 0.84 })
+  // totalInput = (100k+900k) + (50k+50k) + (500k+500k) + 100k = 2,200,000; cacheRead = 1,400,000 -> 0.6364
+  assert.equal(allSpend.cacheHitRate, 0.6364)
+
+  // Document-attributed spend
+  const docSpend = summarizeSpend({ documentId: trackedDocId })
+  assert.equal(docSpend.sessions, 1)
+  assert.equal(docSpend.totalUsd, 3.3075) // 0.87 + 2.4375
+  assert.deepEqual(docSpend.byModel, { sonnet: 0.87, opus: 2.4375 })
+
+  // CLI workdesk spend
+  const cliSpend = runWorkdesk(['spend', '--days', '7'])
+  assert.equal(cliSpend.status, 0, cliSpend.stderr)
+  assert.match(cliSpend.stdout, /\$4\.1475 across 2 sessions/)
+  assert.match(cliSpend.stdout, /Cache hit rate: 63\.6%/)
+
+  const cliDocSpend = runWorkdesk(['spend', trackedDocId])
+  assert.equal(cliDocSpend.status, 0, cliDocSpend.stderr)
+  assert.match(cliDocSpend.stdout, /\$3\.3075 across 1 session/)
+
+  // HTTP /api/spend and /api/doc spend attribution
+  const baseUrl = await startServer(t)
+  const spendResp = await fetch(`${baseUrl}/api/spend?days=7`)
+  assert.equal(spendResp.status, 200)
+  const spendJson = await spendResp.json()
+  assert.equal(spendJson.totalUsd, 4.1475)
+  assert.equal(spendJson.sessions, 2)
+
+  const trackedResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${trackedDocId}`)
+  assert.equal(trackedResp.status, 200)
+  const trackedJson = await trackedResp.json()
+  assert.equal(trackedJson.spend?.totalUsd, 3.3075)
+  assert.equal(trackedJson.spend?.sessions, 1)
+
+  const untrackedResp = await fetch(`${baseUrl}/api/doc/plan/acme-api/${untrackedDocId}`)
+  assert.equal(untrackedResp.status, 200)
+  const untrackedJson = await untrackedResp.json()
+  assert.equal(Object.hasOwn(untrackedJson, 'spend'), false, 'omits spend when no sessions reference document')
+})

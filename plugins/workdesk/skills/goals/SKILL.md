@@ -1,7 +1,8 @@
 ---
 name: goals
-description: Save or change the goals that day records and progress reports are filed under. Use when the user asks to set, save, record, change, update or show their goals, objectives or OKRs for a review period.
+description: Save or update goals that day records and progress reports file under. Use when asked to set, save, update, or show goals, objectives, or OKRs for a review period.
 argument-hint: "[the goals, or the file that holds them]"
+model: haiku
 allowed-tools: Bash(workdesk *)
 ---
 
@@ -9,7 +10,7 @@ allowed-tools: Bash(workdesk *)
 
 Save the user's goals for a review period with the `workdesk` command, and open them in the Workdesk app. `/workdesk:day` files each day's work under these goals, and `/workdesk:progress` sums the work up by goal, so the name of each goal must stay the same for the whole period.
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Goals/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Goals/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 What the user gave: $ARGUMENTS
 
@@ -75,7 +76,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

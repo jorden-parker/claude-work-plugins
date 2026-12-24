@@ -1,7 +1,8 @@
 ---
 name: progress
-description: Write a progress report from the saved day records, saying what was done for each goal over a period, with days and evidence, and what is missing. Use when the user asks to prepare for a performance review, a self-review, an appraisal or a one-to-one, or asks what they did this week, month, quarter or year, or how they stand against their goals.
+description: Sum up saved day records by goal into a progress report for a period. Use when asked to prep a performance review, self-review, one-to-one, or status against goals.
 argument-hint: "[period]"
+model: sonnet
 allowed-tools: Bash(workdesk *) Bash(date *)
 ---
 
@@ -11,7 +12,7 @@ Sum up the user's saved day records for a period, goal by goal, save the report 
 
 The report repeats what the day records say. It does not rate the user, and it claims no result the records do not state.
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Progress Reports/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Progress Reports/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 The period the user gave: $ARGUMENTS
 
@@ -20,13 +21,17 @@ The period the user gave: $ARGUMENTS
 
 ## 1. Read the goals and the day records
 
+Run `workdesk digest-days` first so Workdesk pre-groups all day records in the period by goal in one command instead of reading files one by one:
+
 ```bash
 date "+%F %A"
 workdesk list goals --all
-workdesk list day --all --since <first day>
+workdesk digest-days --since <first day> --until <last day>
 ```
 
-`<first day>` is the first day of the period, written `YYYY-MM-DD`.
+Fall back to `workdesk list day --all --since <first day>` and reading individual files only if `digest-days` is unavailable or you need full details of a specific record.
+
+`<first day>` is the first day of the period, written `YYYY-MM-DD`, and `<last day>` is the last day.
 
 - **Nothing saved yet.** When a command answers `list takes one of`, nothing of that kind has been saved. That is not a failure.
 - **The goals.** The first goals document listed is the newest: read its file. When the period starts before that document's period, read the goals document before it too. When none is saved, carry on: every item goes under Other work, and `## By goal` holds `None.`
@@ -112,7 +117,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs'
+
 import { recordChanges } from './changes.mjs'
 import {
   NOTHING_TO_RECORD,
@@ -9,13 +11,25 @@ import {
   listSavedImages,
   progressOf,
   stepDependenciesOf,
+  withoutTaskNumber,
 } from './documents.mjs'
+import { summarizeSpend } from './spend.mjs'
 
 const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
 const TASK_PATTERN = /^\[([ xX])\]\s+(.*)$/
+const TOP_LEVEL_CHECKLIST_PATTERN = /^[-*+]\s+\[([ xX])\]\s+(.*)$/
 const CODE_FENCE_PATTERN = /^(```|~~~)/
 const INLINE_BACKTICKS_PATTERN = /(`+)[^\n]*?\1/g
 const REFERENCE_PATTERN = /(?<![\w/])#([a-z][a-z0-9-]*):([a-z0-9-]+)/g
+const MINUTES_IN_HOUR = 60
+const HOURS_IN_WORKDAY = 8
+const MAX_NON_DAY_MINUTES = MINUTES_IN_HOUR * HOURS_IN_WORKDAY
+const ESTIMATE_PATTERN =
+  /(?:(?:\babout\s+|\baround\s+|~\s*|\(|\bto\s+|[-–—:]\s*)(half an|half a|an?|\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|h|days?)|\b(half an|half a)\s+(hour|day))\b(?:,?\s*(?:and\s+)?(\d+)\s*min(?:ute)?s?\b)?/gi
+const TRAILING_PAREN_PATTERN = /\s*\(([^()]*)\)\s*$/
+const MAX_NEXT_STEP_LENGTH = 120
+const MAX_SEARCH_RESULTS = 50
+const SNIPPET_LENGTH = 120
 
 const describeKind = ({ label, pluralLabel, tone, command, commandPurpose, titleLabel, attributesLabel, notice }) => ({
   label,
@@ -28,6 +42,113 @@ const describeKind = ({ label, pluralLabel, tone, command, commandPurpose, title
   notice,
 })
 
+const updatedAtOf = path => {
+  try {
+    return statSync(path).mtime.toISOString()
+  } catch {
+    return undefined
+  }
+}
+
+const amountOf = words => (/^half/i.test(words) ? 0.5 : /^an?$/i.test(words) ? 1 : Number(words))
+
+const minutesInUnit = unit =>
+  /^m/i.test(unit) ? 1 : /^h/i.test(unit) ? MINUTES_IN_HOUR : MINUTES_IN_HOUR * HOURS_IN_WORKDAY
+
+export const estimateStepMinutes = text => {
+  const validEstimates = []
+
+  for (const match of text.matchAll(ESTIMATE_PATTERN)) {
+    const amountWords = match[1] ?? match[3]
+    const unit = match[2] ?? match[4]
+    const extraMinutes = Number(match[5] ?? '0')
+    const minutes = amountOf(amountWords) * minutesInUnit(unit) + extraMinutes
+    const isDayUnit = /^d/i.test(unit)
+
+    if (minutes > 0 && (isDayUnit || minutes <= MAX_NON_DAY_MINUTES)) {
+      validEstimates.push(minutes)
+    }
+  }
+
+  return validEstimates.at(-1)
+}
+
+const cleanStepPreview = rawText => {
+  let cleaned = withoutTaskNumber(rawText).replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
+  const trailingParen = TRAILING_PAREN_PATTERN.exec(cleaned)
+
+  if (trailingParen !== null && estimateStepMinutes(`(${trailingParen[1]})`) !== undefined) {
+    cleaned = cleaned.slice(0, trailingParen.index).trim()
+  }
+
+  return cleaned.length <= MAX_NEXT_STEP_LENGTH ? cleaned : `${cleaned.slice(0, MAX_NEXT_STEP_LENGTH - 1).trimEnd()}…`
+}
+
+const topLevelStepsOf = section => {
+  const steps = []
+
+  for (const line of section.contentLines) {
+    const match = TOP_LEVEL_CHECKLIST_PATTERN.exec(line)
+
+    if (match !== null) {
+      steps.push({ number: steps.length + 1, isDone: match[1] !== ' ', text: match[2].trim() })
+    }
+  }
+
+  return steps
+}
+
+const describeChecklistMeta = (document, kinds) => {
+  const checklistNames = new Set(
+    (kinds[document.kind]?.sections ?? []).filter(section => section.isChecklist).map(section => section.name),
+  )
+  const checklistSections = document.sections.filter(
+    section => checklistNames.has(section.name) && section.body !== NOTHING_TO_RECORD,
+  )
+
+  if (checklistSections.length === 0) {
+    return {}
+  }
+
+  let nextStep
+  const untickedSteps = []
+
+  for (const section of checklistSections) {
+    const steps = topLevelStepsOf(section)
+    const dependencies = stepDependenciesOf(section)
+
+    if (nextStep === undefined) {
+      const candidate = steps.find(
+        step =>
+          !step.isDone &&
+          (dependencies[step.number] ?? []).every(needed => steps[needed - 1]?.isDone === true),
+      )
+
+      if (candidate !== undefined) {
+        nextStep = { number: candidate.number, text: cleanStepPreview(candidate.text) }
+      }
+    }
+
+    for (const step of steps) {
+      if (!step.isDone) {
+        untickedSteps.push(step)
+      }
+    }
+  }
+
+  const estimates = untickedSteps.map(step => estimateStepMinutes(step.text))
+  const known = estimates.filter(minutes => minutes !== undefined)
+  const totalMinutes = known.length === 0 ? 0 : Math.round(known.reduce((sum, minutes) => sum + minutes, 0))
+  const minutesLeft = totalMinutes > 0 ? totalMinutes : undefined
+  const hasUnestimatedSteps = minutesLeft !== undefined && known.length < untickedSteps.length ? true : undefined
+
+  return {
+    ...(nextStep === undefined ? {} : { nextStep }),
+    ...(minutesLeft === undefined ? {} : { minutesLeft }),
+    ...(hasUnestimatedSteps === undefined ? {} : { hasUnestimatedSteps }),
+  }
+}
+
 export const describeIndex = () => {
   const kinds = allKinds()
 
@@ -35,17 +156,105 @@ export const describeIndex = () => {
     kinds: Object.fromEntries(Object.entries(kinds).map(([kind, details]) => [kind, describeKind(details)])),
     documents: listDocuments()
       .filter(document => document.replacedBy === undefined)
-      .map(document => ({
+      .map(document => {
+        const updatedAt = updatedAtOf(document.path)
+
+        return {
+          kind: document.kind,
+          project: document.project,
+          id: document.id,
+          title: document.title,
+          repositories: document.repositories.length === 0 ? undefined : document.repositories,
+          isArchived: document.isArchived,
+          branch: document.fields.branch === 'none' ? undefined : document.fields.branch,
+          progress: documentProgress(document, kinds),
+          ...(updatedAt === undefined ? {} : { updatedAt }),
+          ...describeChecklistMeta(document, kinds),
+        }
+      }),
+  }
+}
+
+const buildSnippet = (rawText, needle) => {
+  const collapsed = rawText.replace(/\s+/g, ' ').trim()
+  const matchIndex = collapsed.toLowerCase().indexOf(needle)
+
+  if (matchIndex === -1) {
+    return undefined
+  }
+  if (collapsed.length <= SNIPPET_LENGTH) {
+    return collapsed
+  }
+
+  const half = Math.floor((SNIPPET_LENGTH - needle.length) / 2)
+  let start = Math.max(0, matchIndex - Math.max(20, half))
+  let end = Math.min(collapsed.length, start + SNIPPET_LENGTH)
+
+  if (end - start < SNIPPET_LENGTH) {
+    start = Math.max(0, end - SNIPPET_LENGTH)
+  }
+
+  const prefix = start > 0 ? '…' : ''
+  const suffix = end < collapsed.length ? '…' : ''
+
+  return `${prefix}${collapsed.slice(start, end).trim()}${suffix}`
+}
+
+export const searchDocuments = (query, { includeArchived = false } = {}) => {
+  const trimmed = typeof query === 'string' ? query.trim() : ''
+
+  if (trimmed === '') {
+    return { query: '', results: [] }
+  }
+
+  const needle = trimmed.toLowerCase()
+  const results = []
+
+  for (const document of listDocuments()) {
+    if (document.replacedBy !== undefined || (!includeArchived && document.isArchived)) {
+      continue
+    }
+
+    let snippet
+
+    for (const section of document.sections) {
+      snippet = buildSnippet(section.body, needle)
+      if (snippet !== undefined) {
+        break
+      }
+    }
+
+    if (snippet === undefined) {
+      const fallbacks = [
+        document.title,
+        document.fields.branch === 'none' ? undefined : document.fields.branch,
+        document.project,
+        document.repositories.length === 0 ? undefined : document.repositories.join(', '),
+      ].filter(Boolean)
+
+      for (const candidate of fallbacks) {
+        snippet = buildSnippet(candidate, needle)
+        if (snippet !== undefined) {
+          break
+        }
+      }
+    }
+
+    if (snippet !== undefined) {
+      results.push({
         kind: document.kind,
         project: document.project,
         id: document.id,
         title: document.title,
-        repositories: document.repositories.length === 0 ? undefined : document.repositories,
-        isArchived: document.isArchived,
-        branch: document.fields.branch === 'none' ? undefined : document.fields.branch,
-        progress: documentProgress(document, kinds),
-      })),
+        snippet,
+      })
+      if (results.length >= MAX_SEARCH_RESULTS) {
+        break
+      }
+    }
   }
+
+  return { query: trimmed, results }
 }
 
 const copyTextOf = (section, sectionLayout) =>
@@ -136,8 +345,38 @@ const describeStepDependencies = section => {
   return Object.keys(stepDependencies).length === 0 ? {} : { stepDependencies }
 }
 
-const findBacklinks = ({ kind, id, path }, kinds) => {
-  const backlinks = listDocuments()
+const buildReferenceLookup = documents => {
+  const byFullKey = new Map()
+  const byKindId = new Map()
+
+  for (const doc of documents) {
+    byFullKey.set(`${doc.kind}/${doc.project}/${doc.id}`, doc)
+    const kindIdKey = `${doc.kind}/${doc.id}`
+    const existing = byKindId.get(kindIdKey)
+
+    if (existing === undefined) {
+      byKindId.set(kindIdKey, [doc])
+    } else {
+      existing.push(doc)
+    }
+  }
+
+  return (refKind, fromProject, refId) => {
+    const inSameProject = byFullKey.get(`${refKind}/${fromProject}/${refId}`)
+
+    if (inSameProject !== undefined) {
+      return inSameProject
+    }
+
+    const elsewhere = byKindId.get(`${refKind}/${refId}`)
+
+    return elsewhere?.length === 1 ? elsewhere[0] : undefined
+  }
+}
+
+const findBacklinks = ({ kind, id, path }, kinds, allDocs = listDocuments()) => {
+  const resolveRef = buildReferenceLookup(allDocs)
+  const backlinks = allDocs
     .filter(other => isActive(other) && other.path !== path)
     .filter(other =>
       other.sections.some(section =>
@@ -145,7 +384,7 @@ const findBacklinks = ({ kind, id, path }, kinds) => {
           ([, refKind, refId]) =>
             refKind === kind &&
             refId === id &&
-            findReferencedDocument(refKind, other.project, refId, kinds)?.path === path,
+            resolveRef(refKind, other.project, refId)?.path === path,
         ),
       ),
     )
@@ -189,6 +428,7 @@ export const describeDocument = document => {
   const kinds = allKinds()
   const details = kinds[kind]
   const layoutOf = sectionName => details.sections?.find(sectionLayout => sectionLayout.name === sectionName)
+  const spend = summarizeSpend({ documentId: id })
 
   return {
     kind,
@@ -200,6 +440,7 @@ export const describeDocument = document => {
     isArchived,
     changeLog: recordChanges(document),
     ...describeVersions(document),
+    ...(spend.sessions > 0 && spend.totalUsd > 0 ? { spend } : {}),
     kindInfo: describeKind(details),
     copyAll: [`# ${title}`, ...sections.map(section => `## ${section.name}\n\n${section.body}`)].join('\n\n'),
     backlinks: findBacklinks(document, kinds),

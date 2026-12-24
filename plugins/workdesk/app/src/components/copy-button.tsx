@@ -1,12 +1,28 @@
 'use client'
 
 import { CheckIcon, CopyIcon, XIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 
 import { Button } from '@/components/ui/button'
 
 const OUTCOME_SHOWN_MS = 1600
 const OUTCOME_LABELS = { copied: 'Copied', failed: 'Not copied' }
+
+const copyViaTextarea = (text: string) => {
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.readOnly = true
+  textarea.style.position = 'fixed'
+  textarea.style.left = '-9999px'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  try {
+    return document.execCommand('copy')
+  } finally {
+    document.body.removeChild(textarea)
+  }
+}
 
 type CopyButtonProps = {
   text: string
@@ -28,12 +44,21 @@ export const CopyButton = ({
 
   useEffect(() => () => clearTimeout(restoreTimer.current), [])
 
-  const copy = async () => {
+  const copy = async (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
     try {
-      await navigator.clipboard.writeText(text)
-      setOutcome('copied')
+      if (navigator.clipboard?.writeText !== undefined) {
+        await navigator.clipboard.writeText(text)
+        setOutcome('copied')
+      } else {
+        setOutcome(copyViaTextarea(text) ? 'copied' : 'failed')
+      }
     } catch {
-      setOutcome('failed')
+      try {
+        setOutcome(copyViaTextarea(text) ? 'copied' : 'failed')
+      } catch {
+        setOutcome('failed')
+      }
     }
     clearTimeout(restoreTimer.current)
     restoreTimer.current = setTimeout(() => setOutcome(undefined), OUTCOME_SHOWN_MS)

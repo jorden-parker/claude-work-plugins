@@ -1,8 +1,9 @@
 ---
 name: log
-description: Write a work log of this session, recording what was done with its evidence and what is still to do. Use when the user asks for a work log, a write-up or summary of the work done, a status update, or a record of what remains.
+description: Write a work log of this session with evidence and remaining work. Use when asked for a work log, work summary, status update, or record of what remains.
 argument-hint: "[focus]"
-allowed-tools: Bash(workdesk *)
+model: sonnet
+allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 ---
 
 # Write a work log
@@ -107,7 +108,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

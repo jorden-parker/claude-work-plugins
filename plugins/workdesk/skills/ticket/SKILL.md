@@ -1,7 +1,8 @@
 ---
 name: ticket
-description: Draft a Shortcut story without creating it in Shortcut, and save every field so each one can be copied into Shortcut by hand. Use when the user asks to draft, write or prepare a Shortcut ticket or story, or to turn a bug, a piece of work or a plan into tickets.
+description: Draft a Shortcut story locally for copy-paste without creating it in Shortcut. Use when asked to draft or prepare a Shortcut ticket, or turn a bug or plan into stories.
 argument-hint: "[what the ticket is for]"
+model: sonnet
 allowed-tools: Bash(workdesk *)
 ---
 
@@ -153,7 +154,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

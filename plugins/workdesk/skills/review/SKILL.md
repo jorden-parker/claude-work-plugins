@@ -1,6 +1,6 @@
 ---
 name: review
-description: Draft a review of a pull request in Conventional Comments without posting it, and open it in Workdesk so each part can be copied into GitHub by hand. Use when the user asks to review, draft a review of, or comment on a pull request, a PR number or URL, or the current branch.
+description: Draft a pull request review in Conventional Comments without posting to GitHub. Use when asked to review, draft a review, or comment on a PR or current branch.
 argument-hint: "[PR number, URL or branch]"
 allowed-tools: Bash(workdesk *) Bash(gh pr view *) Bash(gh pr diff *) Bash(gh pr list *) Bash(git diff *) Bash(git log *) Bash(git show *)
 ---
@@ -22,11 +22,17 @@ The pull request: $ARGUMENTS
 ## 1. Read the change
 
 ```bash
-gh pr view <pr> --json number,title,url,body,baseRefName,headRefName,author,files
-gh pr diff <pr>
+gh pr view <pr> --json number,title,url,body,baseRefName,headRefName,files
+gh pr diff <pr> --name-only
 ```
 
-Without a pull request, use `git log --oneline <base>..HEAD` and `git diff <base>...HEAD`.
+Check the changed file list first. When inspecting a large diff, filter out noisy generated or lock files (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `*.snap`, `dist/`, `web/` build artifacts) instead of dumping them into context:
+
+```bash
+gh pr diff <pr> -- . ':!package-lock.json' ':!pnpm-lock.yaml' ':!yarn.lock' ':!*.snap' ':!dist' ':!web'
+```
+
+Without a pull request, run `git diff --stat <base>...HEAD` first, then `git log --oneline <base>..HEAD` and `git diff <base>...HEAD -- . ':!package-lock.json' ':!pnpm-lock.yaml' ':!yarn.lock' ':!*.snap' ':!dist' ':!web'`.
 
 Read the files around each change, not only the diff, so a comment names real behaviour: callers, tests and config the change touches or forgot. When `gh` is missing or not signed in, say so in one line and fall back to `git diff`.
 
@@ -100,7 +106,7 @@ Nothing in a saved document may look untidy. The user often types fast or speaks
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
 - **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you.
+- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
 - Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.

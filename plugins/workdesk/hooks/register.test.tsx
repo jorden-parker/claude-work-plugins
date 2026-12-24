@@ -530,7 +530,7 @@ test('typing # lists every saved document, narrowed by the kind and the id typed
   const withPartOfAKind = await suggestionsWhileTyping($, '#pl')
   const withPartOfAnId = await suggestionsWhileTyping($, '#handoff:older')
 
-  expect(argvRun.slice(1)).toEqual(['list'])
+  expect(argvRun.slice(1)).toEqual(['list', '--fast'])
   expect(whileTypingTheMark).toEqual([
     { text: `#handoff:${NEWER_ID}`, label: 'Newer work', description: 'handoff 2026-03-05 10:15' },
     { text: `#plan:${PLAN_ID}`, label: 'Gateway plan', description: 'plan 2026-02-02 12:00' },
@@ -843,4 +843,166 @@ test('any other subagent starts from Opus as it was asked for', async ($, on) =>
 
   expect(deny).toBeUndefined()
   expect(started).toEqual({ background: true })
+})
+
+test('rapid # autocomplete keystrokes reuse the cached list --fast result and invalidate on save, check, or edit', async ($, on) => {
+  const listCalls: (readonly string[])[] = []
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') {
+      listCalls.push(e.argv.slice(1))
+    }
+
+    return exitedWith(0, EVERY_KIND_LISTED)
+  })
+  on('prompt.autocomplete', () => ({ suggestions: [] }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await suggestionsWhileTyping($, '#')
+  await suggestionsWhileTyping($, '#p')
+  await suggestionsWhileTyping($, '#pl')
+  await suggestionsWhileTyping($, '#plan:g')
+  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(1)
+
+  await $.tool.call({ tool: 'Bash', command: "workdesk save layouts/plan.json <<'WORKDESK'\n# Gateway plan\nWORKDESK" })
+  await suggestionsWhileTyping($, '#')
+  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(2)
+
+  await $.tool.call({ tool: 'Bash', command: `workdesk check ${PLAN_PATH}` })
+  await suggestionsWhileTyping($, '#')
+  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(3)
+
+  await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: 'a', new_string: 'b' })
+  await suggestionsWhileTyping($, '#')
+  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(4)
+})
+
+test('read-only git inspection commands do not trigger isWork', async ($, on) => {
+  sessionWithPlan(on)
+  await $.tool.call(SHOW_PLAN)
+
+  for (const command of ['git status', 'git diff --stat', 'git log -n 5', 'git show HEAD', 'git branch -a']) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+})
+
+test('dirty-session /workdesk:build warns about /clear after /workdesk:plan or >= 8 work calls, but not in a clean session', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  on('process.run', listedBy(ONE_HANDOFF_LISTED))
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.prompt.submit(typedPrompt('/workdesk:build'))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  await $.command.run(typedPlan(''))
+  await $.prompt.submit(typedPrompt('/workdesk:build'))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('/clear')
+  expect(promptThatEntered?.context?.[0]).toContain('/workdesk:build')
+})
+
+test('dirty-session /build warns about /clear after 8 work calls', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  for (let i = 0; i < 8; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
+
+  await $.prompt.submit(typedPrompt(`/build ${PLAN_ID}`))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('/clear')
+})
+
+test('plain-text reply during an active build with an open checklist reminds to prefix /workdesk:build', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  on('process.run', listedBy(planListedAt('1/3')))
+  on('tool.call', () => ({ result: `File: ${PLAN_PATH}\n\n# Gateway plan\n`, text: `File: ${PLAN_PATH}\n\n# Gateway plan\n` }) as never)
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call(SHOW_PLAN)
+
+  await $.prompt.submit(typedPrompt('Use option A'))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('default model')
+  expect(promptThatEntered?.context?.[0]).toContain('/workdesk:build <answer>')
+
+  await $.prompt.submit(typedPrompt('/workdesk:build Use option A'))
+  expect(promptThatEntered?.context).toBeUndefined()
+})
+
+test('a cancelled build picker does not mark build active for plain-text replies', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  on('process.run', (_, e) =>
+    exitedWith(0, e.argv[2] === 'plan' ? listedAs('plan', 'Plans') : planListedAt('1/3')),
+  )
+  on('tool.call', () => ({ result: `File: ${PLAN_PATH}\n\n# Gateway plan\n`, text: `File: ${PLAN_PATH}\n\n# Gateway plan\n` }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.command.run(typedBuild(''))
+  await $.tool.call(SHOW_PLAN)
+  await $.prompt.submit(typedPrompt('Just asking a question'))
+
+  expect(promptThatEntered?.context).toBeUndefined()
+})
+
+test('hyperfocus checkpoint nudge fires once after 25 work calls and resets after workdesk save or document edit', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  for (let i = 0; i < 25; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
+
+  await $.prompt.submit(typedPrompt('Keep going'))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('/workdesk:handoff')
+
+  await $.prompt.submit(typedPrompt('Still going'))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  await $.tool.call({ tool: 'Bash', command: "workdesk save layouts/handoff.json <<'WORKDESK'\n# Handoff\nWORKDESK" })
+  for (let i = 0; i < 25; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
+
+  await $.prompt.submit(typedPrompt('After save'))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('/workdesk:handoff')
+
+  await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: 'a', new_string: 'b' })
+  for (let i = 0; i < 25; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
+
+  await $.prompt.submit(typedPrompt('After doc edit'))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('/workdesk:handoff')
 })
