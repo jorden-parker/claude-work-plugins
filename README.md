@@ -37,28 +37,34 @@ To have Claude Code update the plugin by itself, run `/plugin`, open **Marketpla
 
 ### Start here
 
-1. In a project, run `/workdesk:plan <the work>` in Claude Code, and say what to change until the plan is right. Then type `/clear` and `/workdesk:build` to have the work done.
-2. When you want to stop, run `/workdesk:handoff`.
-3. In a new session, run `/workdesk:pickup` to carry on.
+1. Once, run `/workdesk:setup` in Claude Code and answer its questions.
+2. In a project, run `/workdesk:plan <the work>` in Claude Code, and say what to change until the plan is right. Then type `/clear` and `/workdesk:build` to have the work done.
+3. When you want to stop, run `/workdesk:handoff`.
+4. In a new session, run `/workdesk:pickup` to carry on.
 
-The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type for everything else: tickets, pull requests, your days and performance reviews.
+The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type for everything else: epics, raw documents, tickets, pull requests, your days and performance reviews.
 
 ### The commands of workdesk
 
 | Command               | What it writes or does                                                    |
 | --------------------- | ------------------------------------------------------------------------- |
+| `/workdesk:setup`     | Asks a few questions, then sets up the terminal command, your tone of voice, your goals and your epics |
 | `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It names the saved plan of the work, and replaces the handoff it carried on from, which is kept as an earlier version |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
 | `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions) |
 | `/workdesk:log`       | A work log: what was done and what is left                                |
 | `/workdesk:plan`      | A plan for a piece of work, in small steps that rest on checked facts     |
-| `/workdesk:build`     | Carries out a saved plan on Sonnet, sends the hard steps to Opus, and puts screenshots of the result in the plan |
+| `/workdesk:build`     | Carries out a saved plan on Sonnet, with Opus for the hard steps, and puts screenshots of the result in the plan |
 | `/workdesk:ticket`    | A Shortcut ticket draft. Nothing is sent to Shortcut                      |
 | `/workdesk:review`    | A pull request review in Conventional Comments. Nothing is posted         |
 | `/workdesk:pr-guide`  | A guide that explains a pull request and the order to read it in          |
 | `/workdesk:day`       | A record of a day's work from evidence, filed under your goals            |
 | `/workdesk:goals`     | The goals that day records are filed under                                |
 | `/workdesk:progress`  | A summary of a period by goal, for a performance review                   |
+| `/workdesk:epic`      | The notes, documents and repositories of an epic, found from every repository it lists |
+| `/workdesk:context`   | A raw document, such as a Word file, a PDF or pasted notes, as clean and correctly spelled markdown |
+| `/workdesk:draft`     | A message, comment, email or document in your own tone of voice, saved with its project. Nothing is sent |
+| `/workdesk:voice`     | How you write, learned from your own pull requests and comments at work. The first draft sets it up |
 
 Type `#` in a message to refer to a saved document: `#handoff:<id>`, `#plan:<id>` and so on for every kind. Claude reads it beside your message.
 
@@ -71,7 +77,7 @@ Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether
 install.sh                         sets up a machine in one line
 plugins/workdesk/
   .claude-plugin/plugin.json
-  skills/<kind>/SKILL.md           one command for each kind of document, pickup and tidy
+  skills/<kind>/SKILL.md           one command for each kind of document, setup, pickup and tidy
   layouts/<kind>.json              the layout of each kind of document
   hooks/                           the picker, the # references and the check for ticks, and their tests
   scripts/                         the workdesk command and the web app's server

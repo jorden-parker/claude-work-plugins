@@ -1,0 +1,46 @@
+{
+  "kind": "epic",
+  "label": "Epic",
+  "pluralLabel": "Epics",
+  "tone": "violet",
+  "command": "/workdesk:epic",
+  "commandPurpose": "keeps the notes, documents and repositories of an epic in one place",
+  "attributesLabel": "Epic",
+  "titleGuidance": "<The epic's name, in title case>",
+  "isTitleCased": true,
+  "sections": [
+    {
+      "name": "Epic link",
+      "guidance": "<The epic's address in the ticket tool.>",
+      "isAttribute": true
+    },
+    {
+      "name": "Goal",
+      "guidance": "<What the epic is for, who it is for, and what done looks like, in two or three sentences.>",
+      "emphasis": "lead"
+    },
+    {
+      "name": "Background",
+      "guidance": "<Bullets: each fact, constraint, decision, person or term that any session working on the epic needs, with where it was read.>"
+    },
+    {
+      "name": "Repositories",
+      "guidance": "<Bullets: one for each repository involved, starting with the name of its main folder in backticks, then what it does for the epic. Under it: its path and its remote.>",
+      "isRepositoryList": true
+    },
+    {
+      "name": "Documents",
+      "guidance": "<Bullets: each document that gives context, starting with its reference, its path or its link, then what to read it for.>",
+      "emphasis": "reference"
+    },
+    {
+      "name": "Notes",
+      "guidance": "<Bullets, newest first: each note starts with its day in bold, written YYYY-MM-DD.>"
+    },
+    {
+      "name": "Open questions",
+      "guidance": "<Bullets: what needs an answer, and who can give it.>",
+      "emphasis": "attention"
+    }
+  ]
+}

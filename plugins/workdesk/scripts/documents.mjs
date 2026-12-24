@@ -39,6 +39,11 @@ const NAMED_IMAGE_PATTERNS = [
   /\]\(<?([^)>\n]+)>?\)/g,
   /([^\s`()[\]<>"'|]+\.(?:png|jpe?g|gif|webp))\b/gi,
 ]
+const REPOSITORY_ITEM_PATTERN = /^[-*+]\s+`([A-Za-z0-9._ -]+)`/
+const WORDS_LOWER_CASE_IN_A_TITLE = new Set(
+  'a an and as at but by for from in into nor of on or per the to via vs with'.split(' '),
+)
+const WORD_KEPT_AS_WRITTEN_PATTERN = /[\p{Lu}\d`/_@]|\p{L}\.\p{L}/u
 const DEPENDS_ON_PATTERN = /\bdepends on:\**\s*([^;.]*)/i
 const NAMES_ANOTHER_DOCUMENT_PATTERN = /#[a-z]/
 const STEP_NUMBERS_PATTERN = /\bsteps?\s+\d+(?:(?:\s*(?:,|and|&|to|-|–)\s*)+\d+)*/gi
@@ -422,6 +427,28 @@ const numberSteps = (layout, markdown) => {
     .join('\n')
 }
 
+const projectNameOf = folderName => folderName.replace(/[^A-Za-z0-9._-]/g, '-')
+
+const findRepositoryListProblems = ({ name, contentLines }) => {
+  const items = contentLines.filter(line => TOP_LEVEL_LIST_ITEM_PATTERN.test(line))
+
+  return items.length > 0 && items.every(line => REPOSITORY_ITEM_PATTERN.test(line))
+    ? []
+    : [
+        `## ${name} must start each item with the name of the repository's main folder in backticks, such as - \`acme-api\`: what it does (or ${NOTHING_TO_RECORD})`,
+      ]
+}
+
+const repositoriesNamedIn = (sections, layoutSections = []) => {
+  const listNames = layoutSections.filter(section => section.isRepositoryList).map(section => section.name)
+
+  return sections
+    .filter(section => listNames.includes(section.name))
+    .flatMap(section => section.contentLines)
+    .flatMap(line => REPOSITORY_ITEM_PATTERN.exec(line)?.[1] ?? [])
+    .map(projectNameOf)
+}
+
 const findSectionProblems = (section, sectionLayout) => {
   const { name, contentLines, body } = section
   const [firstContentLine] = contentLines
@@ -455,6 +482,9 @@ const findSectionProblems = (section, sectionLayout) => {
     !(topLevelItems.length > 0 && topLevelItems.every(line => CHECKLIST_ITEM_PATTERN.test(line)))
       ? [`## ${name} must be a checklist: write each item as - [ ] (or ${NOTHING_TO_RECORD})`]
       : []),
+    ...(sectionLayout?.isRepositoryList && !startsWithNothingToRecord && placeholder === undefined
+      ? findRepositoryListProblems(section)
+      : []),
     ...(isNumberedChecklist(sectionLayout) ? findStepNumberProblems(section) : []),
     ...(sectionLayout?.isChecklist ? findDependencyProblems(section) : []),
     ...(sectionLayout?.isReadyToBuild && !startsWithNothingToRecord ? findUnreadyStepProblems(section) : []),
@@ -466,6 +496,30 @@ const findSectionProblems = (section, sectionLayout) => {
       : []),
   ]
 }
+
+const toTitleCase = title => {
+  const words = title.split(/((?:`[^`]*`|\S)+)/)
+  const isWord = position => position % 2 === 1
+  const lastPosition = words.length - 2
+
+  return words
+    .map((word, position) => {
+      const startsTitle = position === 1 || words[position - 2]?.endsWith(':')
+      const isSmallWord = WORDS_LOWER_CASE_IN_A_TITLE.has(word) && !startsTitle && position !== lastPosition
+
+      return !isWord(position) || isSmallWord || WORD_KEPT_AS_WRITTEN_PATTERN.test(word)
+        ? word
+        : word.replace(/\p{L}/u, letter => letter.toUpperCase())
+    })
+    .join('')
+}
+
+const findTitleCaseProblems = ({ isTitleCased }, title) =>
+  isTitleCased !== true || title === undefined || PLACEHOLDER_PATTERN.test(title) || toTitleCase(title) === title
+    ? []
+    : [
+        `write the title in title case: # ${toTitleCase(title)}. Put a name that is always written in lower case in backticks`,
+      ]
 
 const findSectionSetProblems = (foundNames, requiredNames) => {
   const countOf = name => foundNames.filter(foundName => foundName === name).length
@@ -494,6 +548,7 @@ export const findLayoutProblems = (layout, parsed) => {
       ? [`title is longer than ${MAX_TITLE_LENGTH} characters`]
       : []),
     ...(title !== undefined && PLACEHOLDER_PATTERN.test(title) ? [`placeholder left in the title: ${title}`] : []),
+    ...findTitleCaseProblems(layout, title),
     ...(parsed.strayLines.length > 0
       ? [`text between the title and ## ${layout.sections[0].name} is not allowed: ${parsed.strayLines[0]}`]
       : []),
@@ -527,7 +582,7 @@ const resolveProjectDir = () => {
   return gitCommonDir === '' ? realpathSync(process.cwd()) : repositoryDirOf(realpathSync(resolve(gitCommonDir)))
 }
 
-export const resolveProjectName = () => basename(resolveProjectDir()).replace(/[^A-Za-z0-9._-]/g, '-')
+export const resolveProjectName = () => projectNameOf(basename(resolveProjectDir()))
 
 // A step may read a file of a repository beside this one, or one that an earlier step makes.
 const findMissingFileProblems = (layout, sections) => {
@@ -660,7 +715,7 @@ const findBacktickedReferenceProblems = (sections, project) => {
       sections.flatMap(section =>
         Array.from(nonFencedBody(section.body).matchAll(BACKTICKED_REFERENCE_PATTERN)).flatMap(
           ([, reference, kind, id]) =>
-            readDocument(kind, project, id) === undefined
+            findReferencedDocument(kind, project, id) === undefined
               ? []
               : [`remove backticks around \`${reference}\` in ## ${section.name} so it links to the saved document`],
         ),
@@ -918,7 +973,7 @@ const toChecklistItem = line => {
 const stripBacktickedReferences = (line, project) =>
   isSafeName(project ?? '')
     ? line.replace(BACKTICKED_REFERENCE_PATTERN, (match, reference, kind, id) =>
-        readDocument(kind, project, id) === undefined ? match : reference,
+        findReferencedDocument(kind, project, id) === undefined ? match : reference,
       )
     : line
 
@@ -1100,12 +1155,18 @@ const readForChecking = (layout, filePath) => {
   }
 }
 
-export const addImagesAndStepNumbers = (layout, filePath) => {
-  const { frontMatter, images, isRenumbered } = readForChecking(layout, filePath)
+export const finishCheckedFile = (layout, filePath) => {
+  const { fields, body, frontMatter, images, isRenumbered } = readForChecking(layout, filePath)
+  const { title } = parseDocument(body)
+  const isRenamed = fields.title !== undefined && fields.title !== title
 
-  if (images.newImages.length > 0 || isRenumbered) {
+  if (images.newImages.length > 0 || isRenumbered || isRenamed) {
+    const namedFrontMatter = isRenamed
+      ? frontMatter.replace(/^title: .*$/m, () => `title: ${JSON.stringify(title)}`)
+      : frontMatter
+
     writeImages(imagesDirOf(filePath), images.newImages)
-    writeFileSync(filePath, frontMatter + images.linkFrom(basename(filePath, '.md')))
+    writeFileSync(filePath, namedFrontMatter + images.linkFrom(basename(filePath, '.md')))
   }
 }
 
@@ -1164,17 +1225,37 @@ export const readDocument = (kind, project, id, kinds = allKinds()) => {
   }
 }
 
+// A whole id names one document, so a reference to it holds from any project.
+export const findReferencedDocument = (kind, project, id, kinds = allKinds()) => {
+  const inSameProject = readDocument(kind, project, id, kinds)
+
+  if (inSameProject !== undefined || !isKind(kind, kinds)) {
+    return inSameProject
+  }
+
+  const elsewhere = listFolderNames(kinds[kind].rootDir()).flatMap(
+    otherProject => readDocument(kind, otherProject, id, kinds) ?? [],
+  )
+
+  return elsewhere.length === 1 ? elsewhere[0] : undefined
+}
+
 const versionKeyOf = (kind, project, id) => [kind, project, id].join('/')
 
 export const isActive = ({ replacedBy, isArchived }) => replacedBy === undefined && !isArchived
 
 export const listDocuments = ({ kind, project } = {}) => {
   const kinds = allKinds()
+  const canListRepositories = listedKind => kinds[listedKind].sections?.some(section => section.isRepositoryList) === true
+  const belongsToProject = document =>
+    project === undefined ||
+    document.project === project ||
+    repositoriesNamedIn(document.sections, kinds[document.kind].sections).includes(project)
   const documents = Object.keys(kinds)
     .filter(listedKind => kind === undefined || listedKind === kind)
     .flatMap(listedKind =>
       listFolderNames(kinds[listedKind].rootDir())
-        .filter(listedProject => project === undefined || listedProject === project)
+        .filter(listedProject => project === undefined || listedProject === project || canListRepositories(listedKind))
         .flatMap(listedProject =>
           listDocumentIds(join(kinds[listedKind].rootDir(), listedProject)).flatMap(
             id => readDocument(listedKind, listedProject, id, kinds) ?? [],
@@ -1192,7 +1273,7 @@ export const listDocuments = ({ kind, project } = {}) => {
       ),
   )
 
-  return documents.map(document => ({
+  return documents.filter(belongsToProject).map(document => ({
     ...document,
     replacedBy: newestReplacement.get(versionKeyOf(document.kind, document.project, document.id)),
   }))

@@ -8,7 +8,7 @@
     {
       "name": "workdesk",
       "source": "./plugins/workdesk",
-      "description": "Write up work in fixed layouts and read it in one local web app: /workdesk:handoff, /workdesk:pickup, /workdesk:tidy, /workdesk:log, /workdesk:plan, /workdesk:build, /workdesk:ticket, /workdesk:review, /workdesk:pr-guide, /workdesk:day, /workdesk:goals and /workdesk:progress. Each document is saved as a markdown file, with or without the app running"
+      "description": "Write up work in fixed layouts and read it in one local web app: /workdesk:setup, /workdesk:handoff, /workdesk:pickup, /workdesk:tidy, /workdesk:log, /workdesk:plan, /workdesk:build, /workdesk:ticket, /workdesk:review, /workdesk:pr-guide, /workdesk:day, /workdesk:goals, /workdesk:progress, /workdesk:epic, /workdesk:context, /workdesk:voice and /workdesk:draft. Each document is saved as a markdown file, with or without the app running"
     }
   ]
 }

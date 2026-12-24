@@ -1,6 +1,6 @@
 ---
 name: hard-step
-description: Does one hard step of a saved Workdesk plan on the stronger model. Used by /workdesk:build, which names the step.
+description: Does one hard step of a saved Workdesk plan on the stronger model. Used by /workdesk:build when it runs on a smaller model, which names the step.
 model: opus
 disallowedTools: Agent
 ---

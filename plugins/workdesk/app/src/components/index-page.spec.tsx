@@ -40,10 +40,22 @@ test('the list filters by kind and by project, and counts what each filter holds
   expect(screen.getByRole('link', { name: /All projects\s*2/ })).toHaveAttribute('href', '/')
 })
 
+test('a project is named in title case, keeps its address, and is found by either name', async () => {
+  render(<IndexPage index={index} selection={{ project: 'acme-api' }} now={now} />)
+
+  expect(screen.getByRole('heading', { name: /Everything in Acme API/ })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /^Acme API\s*1/ })).toHaveAttribute('href', '/?project=acme-api')
+  for (const typed of ['acme api', 'acme-api']) {
+    await userEvent.clear(screen.getByRole('searchbox', { name: 'Filter documents' }))
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), typed)
+    expect(screen.getByText('Move sign-in to the gateway')).toBeInTheDocument()
+  }
+})
+
 test('an empty list names the command that writes each kind', () => {
   render(<IndexPage index={index} selection={{ project: 'nowhere' }} now={now} />)
 
-  expect(screen.getByText('Nothing is saved for nowhere yet.')).toBeInTheDocument()
+  expect(screen.getByText('Nothing is saved for Nowhere yet.')).toBeInTheDocument()
   expect(screen.getByText('/workdesk:plan')).toBeInTheDocument()
   expect(screen.getByText('/workdesk:handoff')).toBeInTheDocument()
 })

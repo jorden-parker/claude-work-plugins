@@ -38,7 +38,7 @@ Read enough to name real files, commands and constraints:
 
 - the code, documents and tickets the work touches
 - how the project is built, run and tested
-- what was planned or done before: list this project's saved documents, and read any plan, work log or handoff that is about this work
+- what was planned or done before: list this project's saved documents, and read any epic, plan, work log or handoff that is about this work. An epic names the documents and repositories to look at
 
 ```bash
 workdesk list
@@ -144,7 +144,11 @@ Rules the command checks:
   - `Read:` the file, and the function or lines in it, that show how to do it. The command rejects a file that is not there.
   - `Test:` the test to write first and what it proves, for a step that changes how code behaves.
   - `Depends on:` the numbers of the steps that must be ticked before this one can start, such as `Depends on: steps 1 and 3`.
-- Add `Needs judgement:` and the reason to a step that a smaller model should not do: a design choice, a bug whose cause is not known, security, moving or deleting data, or a change that touches many parts at once. Decide in the plan whatever can be decided now, so that few steps need it.
+- **Do the hard thinking now, not in a step.** You have read the code already. Whoever does a hard step later pays to read it again.
+  - Make each design choice here, and write it in `## Approach` and in the step's `Change:` line.
+  - Find the cause of a bug here, as far as reading and running what is there can show it.
+  - Split a change that touches many parts into steps that each follow one written pattern.
+- Add `Needs judgement:` to a step only when something is left that cannot be decided until the work is under way, and say what that is. Examples are a cause that shows only once an earlier step is done, or a security or data change whose safety depends on what is found. A step that is only long, or whose choice is already made, does not get it.
 - Put them in the order under "The order of the steps" below.
 
 **Risks.** What could go wrong, how it would show, and what to do then, including the step where each risk bites. When there are two or more risks, use a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`).
@@ -226,6 +230,17 @@ When the work changes something a person sees, such as a page, a component, a de
 - Show the part the work is about, with its data loaded. A loading state, a sign-in page or an error of the tool is not evidence.
 - Use a picture this session already took when the page has not changed since.
 - When you cannot take one, because the app does not start, a sign-in is needed or there is no browser tool, write a line that starts with `No screenshot:` and says why, in the place the picture would have.
+
+### Names, spelling and grammar
+
+Nothing in a saved document may look untidy. The user often types fast or speaks, so what they gave can hold typing errors and misheard words.
+
+- **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
+- **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
+- Write people, products and companies as they write themselves, such as GitHub, iOS or npm.
+- Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
+- Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
+- Read the whole document once more before you save it, and correct what is left.
 
 ### Screenshots
 

@@ -231,6 +231,17 @@ When the work changes something a person sees, such as a page, a component, a de
 - Use a picture this session already took when the page has not changed since.
 - When you cannot take one, because the app does not start, a sign-in is needed or there is no browser tool, write a line that starts with `No screenshot:` and says why, in the place the picture would have.
 
+### Names, spelling and grammar
+
+Nothing in a saved document may look untidy. The user often types fast or speaks, so what they gave can hold typing errors and misheard words.
+
+- **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
+- **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
+- Write people, products and companies as they write themselves, such as GitHub, iOS or npm.
+- Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
+- Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
+- Read the whole document once more before you save it, and correct what is left.
+
 ### Screenshots
 
 Put a screenshot in the document when it shows the reader something they need and words would not, such as a page before and after a change, or an error on screen. Write it in the section it belongs to, on a line of its own:

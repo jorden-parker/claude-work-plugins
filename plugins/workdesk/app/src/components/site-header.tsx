@@ -9,6 +9,7 @@ import { PaperPal } from '@/components/paper-pal'
 import { TextSizeControls } from '@/components/text-size-controls'
 import { indexAddress, readDocumentIdentity } from '@/lib/addresses'
 import { fetchIndexAhead, useDocument } from '@/lib/api'
+import { projectNameOf } from '@/lib/project-name'
 import { NAV_BACK } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
@@ -24,7 +25,7 @@ const DocumentCrumbs = () => {
   const { kind, project, kindInfo } = document
   const crumbs = [
     { href: indexAddress({ kind }), label: kindInfo.pluralLabel },
-    { href: indexAddress({ kind, project }), label: project },
+    { href: indexAddress({ kind, project }), label: projectNameOf(project) },
   ]
 
   return (

@@ -21,9 +21,10 @@ import { parseArgs } from 'node:util'
 import {
   IMAGE_CONTENT_TYPES,
   allKinds,
-  addImagesAndStepNumbers,
+  finishCheckedFile,
   documentProgress,
   findProblemsInFile,
+  findReferencedDocument,
   findSavedImage,
   isActive,
   isKind,
@@ -84,12 +85,12 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents, newest first (--all: every project, --since <day>, --history: replaced and archived ones too)" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first (--all: every project, --since <day>, --history: replaced and archived ones too)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id]" },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
-  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and open its page (--replaces <id>: in place of that earlier one, --no-open: only save)' },
-  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, copy in the images added to it, and open its page (--no-open: only check)' },
+  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input, check its layout, save it with a copy of its images and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --no-open: only save)' },
+  { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images added to it, and open its page (--no-open: only check)' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
@@ -104,8 +105,9 @@ const NO_OPEN_FLAG = '--no-open'
 const SAVE_OPTIONS = {
   'no-open': { type: 'boolean' },
   replaces: { type: 'string' },
+  in: { type: 'string' },
 }
-const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, and --no-open.\n'
+const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --in <folder> for the repository it belongs to, and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
   history: { type: 'boolean', purpose: 'also list the documents that are archived or that a newer one replaces' },
@@ -250,10 +252,18 @@ const readOptions = (commandArguments, options, usage) => {
 
 const save = (...saveArguments) => {
   const {
-    values: { replaces },
+    values: { replaces, in: projectDir },
     positionals: [layoutFile],
   } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE)
   const layout = readLayoutOrExit('save', layoutFile)
+
+  if (projectDir !== undefined) {
+    if (statSync(projectDir, { throwIfNoEntry: false })?.isDirectory() !== true) {
+      exitWith(2, `--in needs the folder of a repository on this computer. ${projectDir} is not one.\n`)
+    }
+    process.chdir(projectDir)
+  }
+
   const saved = saveDocument(layout, readFileSync(0, 'utf8'), replaces)
 
   if (saved.problems.length > 0) {
@@ -291,7 +301,7 @@ const check = (...checkArguments) => {
       `${documentFile} does not follow the ${layout.kind} layout. Fix these in the file:\n${listProblems(problems)}\n`,
     )
   }
-  addImagesAndStepNumbers(layout, documentFile)
+  finishCheckedFile(layout, documentFile)
   process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeOpening(checkArguments, documentFile)}`)
 }
 
@@ -351,7 +361,11 @@ const show = (kind, idPart = '', ...unexpectedArguments) => {
   }
 
   const project = resolveProjectName()
-  const documents = listDocuments({ kind, project })
+  const ofProject = listDocuments({ kind, project })
+  const elsewhere = ofProject.some(document => document.id.includes(idPart))
+    ? undefined
+    : findReferencedDocument(kind, project, idPart)
+  const documents = elsewhere === undefined ? ofProject : listDocuments({ kind, project: elsewhere.project })
   const namedExactly = documents.filter(document => document.id === idPart)
   const matching = idPart === '' ? pickNewestUnfinished(documents) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart))
 
