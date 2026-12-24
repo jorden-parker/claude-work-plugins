@@ -326,7 +326,7 @@ When the check lists problems, fix exactly those in the file and check again.
 
 Make a new plan from a saved one: the same goal, in simple steps that rest on facts proven today. The old plan says what is wanted. It proves nothing about the code.
 
-1. **Load it** with `workdesk show plan <part of the id>`. With no id, the command prints the newest plan that is not finished. Tell the user which one it is.
+1. **Load it** with `workdesk show plan <part of the id>`. When the user picked a plan from the list, its whole id is given. With no id, the command prints the newest plan that is not finished. Tell the user which one it is.
 2. **Keep what the user decided:** the goal, the scope, and each choice and answer the plan records. A plan never gets simpler by leaving out something they asked for. When the goal itself is too large for one plan, section 4 says how to plan its first part.
 3. **Prove every fact again,** as section 1 says, against the code as it is now. Look also for what the old plan missed. Ask the user only as section 2 says.
 4. **Check each ticked step.** Run its check, or look for its result.

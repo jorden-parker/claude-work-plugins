@@ -40,6 +40,7 @@ const typedCommand = (command: string, args: string) => ({
 
 const typedPickup = (args: string) => typedCommand('workdesk:pickup', args)
 const typedBuild = (args: string) => typedCommand('workdesk:build', args)
+const typedPlan = (args: string) => typedCommand('workdesk:plan', args)
 
 const exitedWith = (exitCode: number, stdout: string, stderr = '') => ({
   value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
@@ -170,6 +171,75 @@ test('a build picker closed without a pick builds nothing', async ($, on) => {
   })
 
   const answer = await $.command.run(typedBuild(''))
+
+  expect(hasSkillRun).toBe(false)
+  expect(answer.text).toBe('Nothing picked.')
+})
+
+for (const typed of ['simplify', ' Simplify ']) {
+  test(`typed as "${typed}" with several plans, plan simplifies the plan picked`, async ($, on) => {
+    let paneAskedFor: unknown
+    let argsTheSkillReceived: string | undefined
+    let argvRun: readonly string[] = []
+    on('process.run', (_, e) => {
+      argvRun = e.argv
+
+      return exitedWith(0, listedAs('plan', 'Plans'))
+    })
+    on('ui.open', (_, e) => {
+      paneAskedFor = e
+
+      return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: OLDER_ID } }
+    })
+    on('command.run', (_, e) => {
+      argsTheSkillReceived = e.args
+
+      return { text: 'skill ran' }
+    })
+
+    await $.command.run(typedPlan(typed))
+
+    expect(argvRun.slice(1)).toEqual(['list', 'plan'])
+    expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Simplify: plan' })
+    expect(argsTheSkillReceived).toBe(`simplify ${OLDER_ID}`)
+  })
+}
+
+for (const typed of ['', 'simplify older', 'simplify the sign-in page', 'move sign-in to the gateway']) {
+  test(`typed with "${typed}", plan runs as typed and lists nothing`, async ($, on) => {
+    let listRunCount = 0
+    let argsTheSkillReceived: string | undefined
+    on('process.run', () => {
+      listRunCount += 1
+
+      return exitedWith(0, listedAs('plan', 'Plans'))
+    })
+    on('command.run', (_, e) => {
+      argsTheSkillReceived = e.args
+
+      return { text: 'skill ran' }
+    })
+
+    await $.command.run(typedPlan(typed))
+
+    expect(listRunCount).toBe(0)
+    expect(argsTheSkillReceived).toBe(typed)
+  })
+}
+
+test('a simplify picker closed without a pick changes no plan', async ($, on) => {
+  let hasSkillRun = false
+  on('process.run', listedBy(listedAs('plan', 'Plans')))
+  on('ui.open', () => ({
+    value: { isPlaced: true as const, origin: { kind: 'person' as const } },
+  }))
+  on('command.run', () => {
+    hasSkillRun = true
+
+    return { text: 'skill ran' }
+  })
+
+  const answer = await $.command.run(typedPlan('simplify'))
 
   expect(hasSkillRun).toBe(false)
   expect(answer.text).toBe('Nothing picked.')

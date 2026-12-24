@@ -4,8 +4,11 @@ import type { EngineInterface, Register, ToolCallInput } from 'claude-code'
 import type { OpenChecklist, SavedDocument } from '../types'
 
 const PICKUP_COMMAND = 'workdesk:pickup'
-const BUILD_COMMAND = 'workdesk:build'
-const KIND_BUILT = 'plan'
+// Each command that works on one saved document, as it is typed when it names none.
+const COMMANDS_THAT_PICK = [
+  { command: 'workdesk:build', typed: '', kind: 'plan', verb: 'Build' },
+  { command: 'workdesk:plan', typed: 'simplify', kind: 'plan', verb: 'Simplify' },
+] as const
 const HARD_STEP_AGENT = 'workdesk:hard-step'
 const PLAN_READER_AGENT = 'workdesk:plan-reader'
 const STRONG_MODEL_PATTERN = /opus|fable/i
@@ -293,17 +296,19 @@ export const register: Register = on => {
       : next({ ...e, args: `${kind} ${picked.id}` })
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: BUILD_COMMAND }, async ($, e, next) => {
-    const picked = e.args.trim() === '' ? await pickDocument($, KIND_BUILT, 'Build') : 'nothing to pick'
+  for (const { command, typed, kind, verb } of COMMANDS_THAT_PICK) {
+    on('command.run', { command }, async ($, e, next) => {
+      const picked = e.args.trim().toLowerCase() === typed ? await pickDocument($, kind, verb) : 'nothing to pick'
 
-    if (picked === 'nothing to pick') {
-      return next(e)
-    }
+      if (picked === 'nothing to pick') {
+        return next(e)
+      }
 
-    return picked === 'nothing picked'
-      ? { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
-      : next({ ...e, args: picked.id })
-  }).catch(($, e, next) => next(e))
+      return picked === 'nothing picked'
+        ? { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
+        : next({ ...e, args: `${typed} ${picked.id}`.trim() })
+    }).catch(($, e, next) => next(e))
+  }
 
   on('agent.spawn', ($, e, next) => {
     if (e.subagentType !== HARD_STEP_AGENT || e.resume !== undefined) {

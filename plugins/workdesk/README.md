@@ -103,6 +103,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:tidy [kind] [id \| all]` | Bring older documents up to date mechanically, link saved plans on handoffs that name none, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept |
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
+| `/workdesk:plan simplify [id]` | Make a saved plan again in simple steps, with every fact proven anew. The earlier version is kept |
 | `/workdesk:build [id] [only step 3]` | Carry out a saved plan on Sonnet, with hard steps on Opus and screenshots of the result in the plan |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
 | `/workdesk:review [pr]`        | Draft a pull request review in [Conventional Comments](https://conventionalcomments.org/). Nothing is posted |
@@ -122,10 +123,11 @@ With no number, both use the pull request of the branch you are on.
 
 ### The picker
 
-`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. `/workdesk:build` typed alone opens the list of plans, and builds the one you pick. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. Documents with every item ticked come last.
+`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. `/workdesk:build` typed alone opens the list of plans, and builds the one you pick. `/workdesk:plan simplify` opens the same list, and makes the one you pick again. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. Documents with every item ticked come last.
 
 - With one document of the kind, it loads that one.
 - `/workdesk:build` with words after it opens no list. It builds the plan whose id you typed, or the newest unfinished one when the words are an instruction, such as `only step 3`.
+- `/workdesk:plan simplify` with words after it opens no list either. It takes the plan whose id you typed.
 - `/workdesk:pickup <kind> list` prints the documents instead.
 - The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document that is not finished is loaded, or the newest one when all are.
 
@@ -179,7 +181,7 @@ None of this makes a wrong plan impossible. When `/workdesk:build` finds that a 
 
 ### Making an existing plan simple
 
-`/workdesk:plan simplify #plan:<id>` makes a plan you already have again. Without an id it takes the newest one that is not finished.
+`/workdesk:plan simplify` makes a plan you already have again. It opens the list of plans to pick from when there are two or more. To name one yourself, type part of its id: `/workdesk:plan simplify gateway`.
 
 - It keeps the goal, the scope and what you decided. It proves every fact again, against the code as it is now, and writes the steps new.
 - A ticked step is checked too. When its result is there, it leaves the list. When it is not, it becomes a step again, and Claude tells you.
@@ -300,7 +302,7 @@ Every kind of document can hold screenshots that Claude took. Ask for one, such 
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | The web app cannot start, or its port is taken  | The document is saved. The command says `Not opened in the app:` and why, and Claude carries on   |
 | The `workdesk` command cannot run at all        | Claude writes the file itself into the kind's folder, and says it was saved without the layout check |
-| The picker cannot be shown                      | `/workdesk:pickup` and `/workdesk:build` load the newest unfinished document                      |
+| The picker cannot be shown                      | `/workdesk:pickup`, `/workdesk:build` and `/workdesk:plan simplify` load the newest unfinished document |
 
 A file Claude wrote itself still shows in the web app, and `workdesk check <layout> <file>` checks it later.
 
