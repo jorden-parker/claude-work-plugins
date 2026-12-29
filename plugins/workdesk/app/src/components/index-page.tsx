@@ -461,7 +461,7 @@ const EmptyState = ({ index, selection }: { index: IndexData; selection: Selecti
 }
 
 const PalsOnDesk = ({ documents, index }: { documents: DocumentSummary[]; index: IndexData }) => (
-  <div aria-hidden="true" className="pal-row relative z-1 flex h-16 min-w-0 flex-1 flex-wrap items-end justify-end gap-x-2.5 gap-y-8 sm:gap-x-4">
+  <div aria-hidden="true" className="pal-row relative z-1 flex h-16 min-w-0 flex-1 flex-wrap items-end justify-end gap-x-2.5 gap-y-8 @min-[37rem]/desk:gap-x-4">
     {documents.slice(0, PALS_ON_DESK).map((document, position) => (
       <Link
         key={documentAddress(document)}
@@ -814,17 +814,17 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
 
   return (
     <div className="grid grid-cols-1 gap-6 sm:gap-8">
-      <Desk className="flex flex-col gap-x-10 gap-y-10 pt-10 sm:pt-14 md:flex-row md:items-end md:justify-between">
-        <div className="grid max-w-xl min-w-0 gap-2.5 md:pb-10">
-          <h1 className="flex min-w-0 flex-wrap items-baseline gap-x-4 font-display text-[min(2.25rem,11vw)] leading-none text-balance sm:text-5xl">
-            <span className="min-w-0"><InlineTitle text={title} /></span>
+      <Desk className="flex flex-col gap-x-10 gap-y-6 pt-8 @min-[37rem]/desk:pt-12 @min-[84rem]/desk:flex-row @min-[84rem]/desk:items-end @min-[84rem]/desk:justify-between">
+        <div className="grid min-w-0 gap-2.5 @min-[37rem]/desk:pr-32 @min-[84rem]/desk:max-w-xl @min-[84rem]/desk:pr-0 @min-[84rem]/desk:pb-10">
+          <h1 className="min-w-0 font-display text-[min(2.25rem,11vw)] leading-[1.15] text-balance @min-[37rem]/desk:text-5xl @min-[37rem]/desk:leading-[1.15] [&_code]:box-decoration-clone">
+            <InlineTitle text={title} />{' '}
             <span className="text-muted-foreground">{visible.length}</span>
           </h1>
           {showSpendPill ? (
             <details className="group min-w-0">
               <summary
                 title={weeklySpendTooltip(spend)}
-                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-full border bg-card/80 px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
+                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-[0.75rem] border bg-card/80 px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
               >
                 {spendScope} · {formatWeeklySpend(spend)}
                 <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 group-open:rotate-180" />
@@ -837,316 +837,318 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
         </div>
         <div className="flex min-w-0 flex-1 items-end justify-end">
           <PalsOnDesk documents={visible} index={index} />
-          <DeskLamp className="ml-3 h-32 max-sm:h-24" />
+          <DeskLamp className="ml-3 h-24 @min-[37rem]/desk:-mt-16 @min-[37rem]/desk:h-32 @min-[84rem]/desk:mt-0" />
         </div>
       </Desk>
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-[min(16rem,32%)_minmax(0,1fr)] md:gap-8">
-        <Button
-          type="button"
-          variant="outline"
-          className="justify-between md:hidden"
-          aria-expanded={areFiltersOpen}
-          aria-controls="filters"
-          onClick={() => setAreFiltersOpen(was => !was)}
-        >
-          Filters
-          <ChevronDownIcon data-icon="inline-end" className={cn('transition-transform', areFiltersOpen && 'rotate-180')} />
-        </Button>
-        <nav
-          id="filters"
-          aria-label="Filters"
-          className={cn(
-            'grid-cols-1 content-start gap-6 md:sticky md:top-22 md:grid md:max-h-[calc(100dvh-7rem)] md:self-start md:overflow-y-auto',
-            areFiltersOpen ? 'grid' : 'hidden',
-          )}
-        >
-          <FilterGroup
-            heading="Kind"
-            onPick={closeFilters}
-            links={[
-              { href: filterHref({ project }, filterState), label: 'All kinds', count: ofProject.length, isCurrent: kind === undefined },
-              ...Object.entries(index.kinds).map(([listedKind, kindInfo]) => ({
-                href: filterHref({ kind: listedKind, project }, filterState),
-                label: kindInfo.pluralLabel,
-                tone: kindInfo.tone ?? 'none',
-                count: ofProject.filter(document => document.kind === listedKind).length,
-                isCurrent: kind === listedKind,
-              })),
-            ]}
-          />
-          <FilterGroup
-            heading="Project"
-            onPick={closeFilters}
-            links={[
-              { href: filterHref({ kind }, filterState), label: 'All projects', count: ofKind.length, isCurrent: project === undefined },
-              ...projects.map(listedProject => ({
-                href: filterHref({ kind, project: listedProject }, filterState),
-                label: isProjectFolder(listedProject) ? (
-                  <span className="font-mono text-xs">{projectNameOf(listedProject)}</span>
-                ) : (
-                  projectNameOf(listedProject)
-                ),
-                count: ofKind.filter(document => projectsOf(document).includes(listedProject)).length,
-                isCurrent: project === listedProject,
-              })),
-            ]}
-          />
-        </nav>
-        <ViewTransition key={indexAddress({ kind, project })} name="index-list" share="auto" enter="auto" default="none">
-          <div className="grid grid-cols-1 content-start gap-6">
-            <div className="grid grid-cols-1 gap-2">
-              <form onSubmit={handlePark} aria-label="Quick park" className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={parkInputRef}
-                  type="text"
-                  value={parkText}
-                  onChange={event => setParkText(event.target.value)}
-                  aria-label="Park a thought for later"
-                  placeholder="Park a thought for later… (n)"
-                  className="h-8 min-w-0 flex-1 basis-56 rounded-lg border border-input bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base"
-                />
-                <Button type="submit" variant="outline" size="sm" title="Park thought (n)" disabled={isParking || parkText.trim() === ''}>
-                  <PlusIcon data-icon="inline-start" />
-                  Park
-                  <kbd aria-hidden="true" className="ml-1 hidden rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline">
-                    n
-                  </kbd>
-                </Button>
-              </form>
-              {parkNotice === undefined ? null : (
-                <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span>{parkNotice}</span>
-                  <Link
-                    href={PARKING_LOT_ADDRESS}
-                    transitionTypes={NAV_FORWARD}
-                    className="font-medium text-foreground underline underline-offset-4 hover:text-primary"
-                  >
-                    Open Parking Lot
-                  </Link>
+      <div className="@container/page">
+        <div className="grid grid-cols-1 gap-6 @min-[45rem]/page:grid-cols-[min(16rem,32%)_minmax(0,1fr)] @min-[45rem]/page:gap-8">
+          <Button
+            type="button"
+            variant="outline"
+            className="justify-between @min-[45rem]/page:hidden"
+            aria-expanded={areFiltersOpen}
+            aria-controls="filters"
+            onClick={() => setAreFiltersOpen(was => !was)}
+          >
+            Filters
+            <ChevronDownIcon data-icon="inline-end" className={cn('transition-transform', areFiltersOpen && 'rotate-180')} />
+          </Button>
+          <nav
+            id="filters"
+            aria-label="Filters"
+            className={cn(
+              'grid-cols-1 content-start gap-6 @min-[45rem]/page:sticky @min-[45rem]/page:top-22 @min-[45rem]/page:grid @min-[45rem]/page:max-h-[calc(100dvh-7rem)] @min-[45rem]/page:self-start @min-[45rem]/page:overflow-y-auto',
+              areFiltersOpen ? 'grid' : 'hidden',
+            )}
+          >
+            <FilterGroup
+              heading="Kind"
+              onPick={closeFilters}
+              links={[
+                { href: filterHref({ project }, filterState), label: 'All kinds', count: ofProject.length, isCurrent: kind === undefined },
+                ...Object.entries(index.kinds).map(([listedKind, kindInfo]) => ({
+                  href: filterHref({ kind: listedKind, project }, filterState),
+                  label: kindInfo.pluralLabel,
+                  tone: kindInfo.tone ?? 'none',
+                  count: ofProject.filter(document => document.kind === listedKind).length,
+                  isCurrent: kind === listedKind,
+                })),
+              ]}
+            />
+            <FilterGroup
+              heading="Project"
+              onPick={closeFilters}
+              links={[
+                { href: filterHref({ kind }, filterState), label: 'All projects', count: ofKind.length, isCurrent: project === undefined },
+                ...projects.map(listedProject => ({
+                  href: filterHref({ kind, project: listedProject }, filterState),
+                  label: isProjectFolder(listedProject) ? (
+                    <span className="font-mono text-xs">{projectNameOf(listedProject)}</span>
+                  ) : (
+                    projectNameOf(listedProject)
+                  ),
+                  count: ofKind.filter(document => projectsOf(document).includes(listedProject)).length,
+                  isCurrent: project === listedProject,
+                })),
+              ]}
+            />
+          </nav>
+          <ViewTransition key={indexAddress({ kind, project })} name="index-list" share="auto" enter="auto" default="none">
+            <div className="grid grid-cols-1 content-start gap-6">
+              <div className="grid grid-cols-1 gap-2">
+                <form onSubmit={handlePark} aria-label="Quick park" className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={parkInputRef}
+                    type="text"
+                    value={parkText}
+                    onChange={event => setParkText(event.target.value)}
+                    aria-label="Park a thought for later"
+                    placeholder="Park a thought for later… (n)"
+                    className="h-8 min-w-0 flex-1 basis-56 rounded-lg border border-input bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base"
+                  />
+                  <Button type="submit" variant="outline" size="sm" title="Park thought (n)" disabled={isParking || parkText.trim() === ''}>
+                    <PlusIcon data-icon="inline-start" />
+                    Park
+                    <kbd aria-hidden="true" className="ml-1 hidden rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline">
+                      n
+                    </kbd>
+                  </Button>
+                </form>
+                {parkNotice === undefined ? null : (
+                  <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <span>{parkNotice}</span>
+                    <Link
+                      href={PARKING_LOT_ADDRESS}
+                      transitionTypes={NAV_FORWARD}
+                      className="font-medium text-foreground underline underline-offset-4 hover:text-primary"
+                    >
+                      Open Parking Lot
+                    </Link>
+                  </p>
+                )}
+                {parkError === undefined ? null : (
+                  <Alert variant="destructive" role="alert">
+                    <CircleAlertIcon />
+                    <AlertTitle>Could not park thought</AlertTitle>
+                    <AlertDescription>{parkError}</AlertDescription>
+                  </Alert>
+                )}
+              </div>
+              {shown.length > 0 || search !== '' || archivedCount > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-0 flex-1 basis-80">
+                    <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      ref={searchInputRef}
+                      type="search"
+                      value={search}
+                      onChange={event => setSearch(event.target.value)}
+                      aria-label="Filter documents"
+                      placeholder="Filter by title, project, branch or text…"
+                      className="h-8 w-full rounded-lg border border-input bg-background pr-8 pl-8 text-sm text-ellipsis outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
+                    />
+                    {search === '' ? (
+                      <kbd
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline"
+                      >
+                        /
+                      </kbd>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSearch('')}
+                        aria-label="Clear filter"
+                        className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        <XIcon className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {hasAnyAllDone ? (
+                    <Button
+                      type="button"
+                      variant={hideAllDone ? 'secondary' : 'outline'}
+                      size="sm"
+                      onClick={() => setHideAllDone(was => !was)}
+                    >
+                      {hideAllDone ? 'Show all done' : 'Hide all done'}
+                    </Button>
+                  ) : null}
+                  {hasAnyQuickWin || quickWinOnly ? (
+                    <Button
+                      type="button"
+                      variant={quickWinOnly ? 'secondary' : 'outline'}
+                      size="sm"
+                      aria-pressed={quickWinOnly}
+                      onClick={() => setQuickWinOnly(was => !was)}
+                    >
+                      Quick wins (&lt; 20 min)
+                    </Button>
+                  ) : null}
+                  {archivedCount > 0 ? (
+                    <Button
+                      type="button"
+                      variant={showArchived ? 'secondary' : 'outline'}
+                      size="sm"
+                      onClick={() => setShowArchived(was => !was)}
+                    >
+                      {showArchived ? 'Hide archived' : `Show archived (${archivedCount})`}
+                    </Button>
+                  ) : null}
+                  {active.length > 0 ? (
+                    <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={selectAllToArchive}>
+                      <ArchiveIcon data-icon="inline-start" />
+                      Archive all ({active.length})
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {activeSearchWarning === undefined ? null : (
+                <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <CircleAlertIcon className="size-3.5 shrink-0" />
+                  <span>{activeSearchWarning}</span>
                 </p>
               )}
-              {parkError === undefined ? null : (
-                <Alert variant="destructive" role="alert">
+              {upNextEntries.length === 0 ? null : (
+                <UpNextStrip
+                  entries={upNextEntries}
+                  index={index}
+                  now={now}
+                  pinnedAddress={activePinnedAddress}
+                  onTogglePin={togglePin}
+                />
+              )}
+              {shown.length === 0 && archivedCount > 0 ? (
+                <Card>
+                  <CardContent>
+                    <p className="text-sm text-muted-foreground">Everything here is archived.</p>
+                  </CardContent>
+                </Card>
+              ) : shown.length === 0 ? (
+                <EmptyState index={index} selection={{ kind, project }} />
+              ) : visible.length === 0 ? (
+                <Card>
+                  <CardContent className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-sm text-muted-foreground">No matching documents.</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setSearch('')
+                        setHideAllDone(false)
+                        setQuickWinOnly(false)
+                      }}
+                    >
+                      Clear filters
+                    </Button>
+                  </CardContent>
+                </Card>
+              ) : (
+                <div className="day-cards">
+                  {days.map(day => (
+                    <Card key={day ?? 'none'} className="gap-0 py-0">
+                      <CardHeader className="border-b py-3">
+                        <CardTitle>
+                          <h2 className="text-sm font-medium">{describeDay(day, now)}</h2>
+                        </CardTitle>
+                      </CardHeader>
+                      <ul className="row-glide @container divide-y">
+                        {visible
+                          .filter(document => describeSavedAt(document.id).day === day)
+                          .map(document => {
+                            const address = documentAddress(document)
+
+                            return (
+                              <DocumentRow
+                                key={address}
+                                document={document}
+                                index={index}
+                                isTicked={ticked.has(address)}
+                                snippet={activeSnippets.get(address)}
+                                canPin={isUpNextCandidate(document) && !upNextAddresses.has(address)}
+                                onTick={isTicked => tick([document], isTicked)}
+                                onPin={togglePin}
+                              />
+                            )
+                          })}
+                      </ul>
+                    </Card>
+                  ))}
+                </div>
+              )}
+              {failure === undefined ? null : (
+                <Alert variant="destructive" role="alert" className="reveal">
                   <CircleAlertIcon />
-                  <AlertTitle>Could not park thought</AlertTitle>
-                  <AlertDescription>{parkError}</AlertDescription>
+                  <AlertTitle>{failure.title}</AlertTitle>
+                  <AlertDescription>
+                    {failure.reasons.map(reason => (
+                      <p key={reason}>{reason}</p>
+                    ))}
+                  </AlertDescription>
                 </Alert>
               )}
-            </div>
-            {shown.length > 0 || search !== '' || archivedCount > 0 ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-0 flex-1 basis-56">
-                  <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <input
-                    ref={searchInputRef}
-                    type="search"
-                    value={search}
-                    onChange={event => setSearch(event.target.value)}
-                    aria-label="Filter documents"
-                    placeholder="Filter by title, project, branch or text… (/)"
-                    className="h-8 w-full rounded-lg border border-input bg-background pr-8 pl-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
-                  />
-                  {search === '' ? (
-                    <kbd
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline"
-                    >
-                      /
-                    </kbd>
-                  ) : (
-                    <button
+              {undoAction === undefined ? null : (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="reveal sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-3 shadow-lg"
+                >
+                  <span className="text-sm">{undoAction.message}</span>
+                  <div className="flex items-center gap-2">
+                    <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => undoArchive(undoAction)}>
+                      Undo
+                    </Button>
+                    <Button
                       type="button"
-                      onClick={() => setSearch('')}
-                      aria-label="Clear filter"
-                      className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Dismiss"
+                      onClick={() => {
+                        clearTimeout(undoTimerRef.current)
+                        setUndoAction(undefined)
+                      }}
                     >
-                      <XIcon className="size-3.5" />
-                    </button>
+                      <XIcon />
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {selected.length === 0 ? null : (
+                <section
+                  aria-label="Selected documents"
+                  className="reveal sticky bottom-4 flex flex-wrap items-center gap-2 rounded-lg border bg-background p-3 shadow-lg"
+                >
+                  <span role="status" className="mr-auto text-sm font-medium tabular-nums">
+                    {selected.length} selected
+                  </span>
+                  <Button type="button" variant="ghost" size="sm" disabled={isSaving} onClick={() => setTicked(new Set())}>
+                    Clear
+                  </Button>
+                  {selectedToRestore.length === 0 ? null : (
+                    <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => archive(selectedToRestore, false)}>
+                      <ArchiveRestoreIcon data-icon="inline-start" />
+                      Restore {selectedToRestore.length}
+                    </Button>
                   )}
-                </div>
-                {hasAnyAllDone ? (
-                  <Button
-                    type="button"
-                    variant={hideAllDone ? 'secondary' : 'outline'}
-                    size="sm"
-                    onClick={() => setHideAllDone(was => !was)}
-                  >
-                    {hideAllDone ? 'Show all done' : 'Hide all done'}
-                  </Button>
-                ) : null}
-                {hasAnyQuickWin || quickWinOnly ? (
-                  <Button
-                    type="button"
-                    variant={quickWinOnly ? 'secondary' : 'outline'}
-                    size="sm"
-                    aria-pressed={quickWinOnly}
-                    onClick={() => setQuickWinOnly(was => !was)}
-                  >
-                    Quick wins (&lt; 20 min)
-                  </Button>
-                ) : null}
-                {archivedCount > 0 ? (
-                  <Button
-                    type="button"
-                    variant={showArchived ? 'secondary' : 'outline'}
-                    size="sm"
-                    onClick={() => setShowArchived(was => !was)}
-                  >
-                    {showArchived ? 'Hide archived' : `Show archived (${archivedCount})`}
-                  </Button>
-                ) : null}
-                {active.length > 0 ? (
-                  <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={selectAllToArchive}>
-                    <ArchiveIcon data-icon="inline-start" />
-                    Archive all ({active.length})
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-            {activeSearchWarning === undefined ? null : (
-              <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <CircleAlertIcon className="size-3.5 shrink-0" />
-                <span>{activeSearchWarning}</span>
-              </p>
-            )}
-            {upNextEntries.length === 0 ? null : (
-              <UpNextStrip
-                entries={upNextEntries}
-                index={index}
-                now={now}
-                pinnedAddress={activePinnedAddress}
-                onTogglePin={togglePin}
-              />
-            )}
-            {shown.length === 0 && archivedCount > 0 ? (
-              <Card>
-                <CardContent>
-                  <p className="text-sm text-muted-foreground">Everything here is archived.</p>
-                </CardContent>
-              </Card>
-            ) : shown.length === 0 ? (
-              <EmptyState index={index} selection={{ kind, project }} />
-            ) : visible.length === 0 ? (
-              <Card>
-                <CardContent className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-sm text-muted-foreground">No matching documents.</p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setSearch('')
-                      setHideAllDone(false)
-                      setQuickWinOnly(false)
-                    }}
-                  >
-                    Clear filters
-                  </Button>
-                </CardContent>
-              </Card>
-            ) : (
-              <div className="day-cards">
-                {days.map(day => (
-                  <Card key={day ?? 'none'} className="gap-0 py-0">
-                    <CardHeader className="border-b py-3">
-                      <CardTitle>
-                        <h2 className="text-sm font-medium">{describeDay(day, now)}</h2>
-                      </CardTitle>
-                    </CardHeader>
-                    <ul className="row-glide @container divide-y">
-                      {visible
-                        .filter(document => describeSavedAt(document.id).day === day)
-                        .map(document => {
-                          const address = documentAddress(document)
-
-                          return (
-                            <DocumentRow
-                              key={address}
-                              document={document}
-                              index={index}
-                              isTicked={ticked.has(address)}
-                              snippet={activeSnippets.get(address)}
-                              canPin={isUpNextCandidate(document) && !upNextAddresses.has(address)}
-                              onTick={isTicked => tick([document], isTicked)}
-                              onPin={togglePin}
-                            />
-                          )
-                        })}
-                    </ul>
-                  </Card>
-                ))}
-              </div>
-            )}
-            {failure === undefined ? null : (
-              <Alert variant="destructive" role="alert" className="reveal">
-                <CircleAlertIcon />
-                <AlertTitle>{failure.title}</AlertTitle>
-                <AlertDescription>
-                  {failure.reasons.map(reason => (
-                    <p key={reason}>{reason}</p>
-                  ))}
-                </AlertDescription>
-              </Alert>
-            )}
-            {undoAction === undefined ? null : (
-              <div
-                role="status"
-                aria-live="polite"
-                className="reveal sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-3 shadow-lg"
-              >
-                <span className="text-sm">{undoAction.message}</span>
-                <div className="flex items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => undoArchive(undoAction)}>
-                    Undo
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label="Dismiss"
-                    onClick={() => {
-                      clearTimeout(undoTimerRef.current)
-                      setUndoAction(undefined)
-                    }}
-                  >
-                    <XIcon />
-                  </Button>
-                </div>
-              </div>
-            )}
-            {selected.length === 0 ? null : (
-              <section
-                aria-label="Selected documents"
-                className="reveal sticky bottom-4 flex flex-wrap items-center gap-2 rounded-lg border bg-background p-3 shadow-lg"
-              >
-                <span role="status" className="mr-auto text-sm font-medium tabular-nums">
-                  {selected.length} selected
-                </span>
-                <Button type="button" variant="ghost" size="sm" disabled={isSaving} onClick={() => setTicked(new Set())}>
-                  Clear
-                </Button>
-                {selectedToRestore.length === 0 ? null : (
-                  <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => archive(selectedToRestore, false)}>
-                    <ArchiveRestoreIcon data-icon="inline-start" />
-                    Restore {selectedToRestore.length}
-                  </Button>
-                )}
-                {selectedToArchive.length === 0 ? null : (
-                  <Button
-                    ref={archiveSelectedRef}
-                    type="button"
-                    size="sm"
-                    disabled={isSaving}
-                    onClick={() => archive(selectedToArchive, true)}
-                  >
-                    <ArchiveIcon data-icon="inline-start" />
-                    Archive {selectedToArchive.length}
-                  </Button>
-                )}
-              </section>
-            )}
-          </div>
-        </ViewTransition>
+                  {selectedToArchive.length === 0 ? null : (
+                    <Button
+                      ref={archiveSelectedRef}
+                      type="button"
+                      size="sm"
+                      disabled={isSaving}
+                      onClick={() => archive(selectedToArchive, true)}
+                    >
+                      <ArchiveIcon data-icon="inline-start" />
+                      Archive {selectedToArchive.length}
+                    </Button>
+                  )}
+                </section>
+              )}
+            </div>
+          </ViewTransition>
+        </div>
       </div>
     </div>
   )

@@ -587,7 +587,7 @@ const Outline = ({ sections, tone }: { sections: { section: Section; sectionNumb
   const sectionInView = useSectionInView(sections.map(({ sectionNumber }) => `section-${sectionNumber + 1}`))
 
   return (
-    <nav aria-label="On this page" className="max-lg:order-first max-lg:mt-6">
+    <nav aria-label="On this page" className="@max-[61rem]/page:order-first @max-[61rem]/page:mt-6">
       <ul className="index-tabs">
         {sections.map(({ section, sectionNumber }) => (
           <li key={section.name}>
@@ -821,11 +821,11 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
     <article className="grid grid-cols-1">
       {timesFinished === 0 ? null : <PaperConfetti key={timesFinished} />}
       <header>
-        <Desk className="flex flex-wrap items-end justify-end gap-x-8 gap-y-2 pt-8 sm:pt-12 md:flex-nowrap md:justify-between">
-          <div className="grid min-w-0 basis-full grid-cols-1 gap-4 md:basis-auto md:pb-8">
+        <Desk className="flex flex-wrap items-end justify-end gap-x-8 gap-y-2 pt-8 @min-[37rem]/desk:pt-12 @min-[45rem]/desk:flex-nowrap @min-[45rem]/desk:justify-between">
+          <div className="grid min-w-0 basis-full grid-cols-1 gap-4 @min-[45rem]/desk:basis-auto @min-[45rem]/desk:pb-8">
             <div className="grid grid-cols-1 justify-items-start gap-3">
               <KindBadge tone={kindInfo.tone} label={kindInfo.label} />
-              <h1 className="max-w-3xl text-4xl leading-[1.08] font-heading font-semibold tracking-(--title-tracking) text-balance sm:text-5xl">
+              <h1 className="max-w-3xl text-[min(2.25rem,11vw)] leading-[1.08] font-heading font-semibold tracking-(--title-tracking) text-balance @min-[37rem]/desk:text-5xl @min-[37rem]/desk:leading-[1.08]">
                 <InlineTitle text={title} />
               </h1>
             </div>
@@ -898,11 +898,11 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                   {...pal}
                   mood={moodOf({ progress, isArchived })}
                   isWatching
-                  className={cn('h-20 md:h-32', isAllDone(progress) && timesFinished > 0 && 'pal-hop')}
+                  className={cn('h-20 @min-[45rem]/desk:h-32', isAllDone(progress) && timesFinished > 0 && 'pal-hop')}
                 />
               </span>
             </ViewTransition>
-            <DeskLamp className="ml-1 h-28 md:h-44" />
+            <DeskLamp className="ml-1 h-28 @min-[45rem]/desk:h-44" />
           </div>
         </Desk>
       </header>
@@ -962,138 +962,140 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           </section>
         )
       ) : (
-        <div className="grid grid-cols-1 gap-x-0 gap-y-6 lg:grid-cols-[minmax(0,1fr)_min(20rem,30%)]">
-          <div className="sheet grid grid-cols-2 content-start">
-            {setBody.map(({ section, sectionNumber }, position) => (
-              <SheetSection
-                key={section.name}
-                section={section}
-                anchor={`section-${sectionNumber + 1}`}
-                stepAnchors={stepAnchors}
-                isPaired={isPaired[position]}
-                pal={pal}
-                onTick={(taskNumber, isDone) => tick(sectionNumber, taskNumber, isDone)}
-              />
-            ))}
-            {unsetBody.length === 0 ? null : (
-              <p className="col-span-full text-xs text-muted-foreground">
-                Nothing recorded: {unsetBody.map(({ section }) => section.name).join(' · ')}
-              </p>
-            )}
-          </div>
-          <aside
-            aria-label={attributes.length > 0 ? kindInfo.attributesLabel : 'Document details'}
-            className="contents lg:sticky lg:top-16 lg:grid lg:max-h-[calc(100dvh-4.5rem)] lg:grid-cols-1 lg:content-start lg:gap-5 lg:self-start lg:overflow-y-auto lg:pt-8 lg:pr-1 lg:pb-20 lg:*:not-first:ml-8"
-          >
-            {setBody.length < 2 ? (
-              <span className="max-lg:hidden" />
-            ) : (
-              <Outline sections={setBody} tone={kindInfo.tone} />
-            )}
-            {attributes.length === 0 ? null : (
-              <Card className="luggage-tag bg-ds-amber-100 pt-9">
-                {setAttributes.length === 0 ? (
-                  <CardContent className="text-xs text-muted-foreground">
-                    Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
-                  </CardContent>
-                ) : (
-                  <>
-                    <CardContent className="divide-y">
-                      {setAttributes.map(({ section, sectionNumber }) => (
-                        <AttributeField key={section.name} section={section} anchor={`section-${sectionNumber + 1}`} />
-                      ))}
+        <div className="@container/page">
+          <div className="grid grid-cols-1 gap-x-0 gap-y-6 @min-[61rem]/page:grid-cols-[minmax(0,1fr)_min(20rem,30%)]">
+            <div className="sheet grid grid-cols-2 content-start">
+              {setBody.map(({ section, sectionNumber }, position) => (
+                <SheetSection
+                  key={section.name}
+                  section={section}
+                  anchor={`section-${sectionNumber + 1}`}
+                  stepAnchors={stepAnchors}
+                  isPaired={isPaired[position]}
+                  pal={pal}
+                  onTick={(taskNumber, isDone) => tick(sectionNumber, taskNumber, isDone)}
+                />
+              ))}
+              {unsetBody.length === 0 ? null : (
+                <p className="col-span-full text-xs text-muted-foreground">
+                  Nothing recorded: {unsetBody.map(({ section }) => section.name).join(' · ')}
+                </p>
+              )}
+            </div>
+            <aside
+              aria-label={attributes.length > 0 ? kindInfo.attributesLabel : 'Document details'}
+              className="contents @min-[61rem]/page:sticky @min-[61rem]/page:top-16 @min-[61rem]/page:grid @min-[61rem]/page:max-h-[calc(100dvh-4.5rem)] @min-[61rem]/page:grid-cols-1 @min-[61rem]/page:content-start @min-[61rem]/page:gap-5 @min-[61rem]/page:self-start @min-[61rem]/page:overflow-y-auto @min-[61rem]/page:pt-8 @min-[61rem]/page:pr-1 @min-[61rem]/page:pb-20 @min-[61rem]/page:*:not-first:ml-8"
+            >
+              {setBody.length < 2 ? (
+                <span className="@max-[61rem]/page:hidden" />
+              ) : (
+                <Outline sections={setBody} tone={kindInfo.tone} />
+              )}
+              {attributes.length === 0 ? null : (
+                <Card className="luggage-tag bg-ds-amber-100 pt-9">
+                  {setAttributes.length === 0 ? (
+                    <CardContent className="text-xs text-muted-foreground">
+                      Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
                     </CardContent>
-                    {unsetAttributes.length === 0 ? null : (
-                      <CardFooter className="py-3 text-xs text-muted-foreground">
-                        Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
-                      </CardFooter>
+                  ) : (
+                    <>
+                      <CardContent className="divide-y">
+                        {setAttributes.map(({ section, sectionNumber }) => (
+                          <AttributeField key={section.name} section={section} anchor={`section-${sectionNumber + 1}`} />
+                        ))}
+                      </CardContent>
+                      {unsetAttributes.length === 0 ? null : (
+                        <CardFooter className="py-3 text-xs text-muted-foreground">
+                          Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
+                        </CardFooter>
+                      )}
+                    </>
+                  )}
+                </Card>
+              )}
+              {outgoingLinks.length === 0 && backlinks.length === 0 ? null : (
+                <Card size="sm" className="gap-3">
+                  <CardHeader>
+                    <CardTitle className="text-xs font-medium text-muted-foreground">Linked documents</CardTitle>
+                  </CardHeader>
+                  <CardContent className="grid grid-cols-1 gap-3">
+                    {outgoingLinks.length === 0 ? null : (
+                      <div className="grid grid-cols-1 gap-1.5">
+                        <h3 className="text-xs font-medium text-muted-foreground">Links to</h3>
+                        <ul className="grid grid-cols-1 gap-1">
+                          {outgoingLinks.map(detail => (
+                            <li key={detail.href}>
+                              <LinkedDocumentRow
+                                href={detail.href}
+                                tone={detail.tone}
+                                title={detail.title}
+                                label={detail.label}
+                                progress={detail.progress}
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
-                  </>
-                )}
-              </Card>
-            )}
-            {outgoingLinks.length === 0 && backlinks.length === 0 ? null : (
+                    {backlinks.length === 0 ? null : (
+                      <div className="grid grid-cols-1 gap-1.5">
+                        <h3 className="text-xs font-medium text-muted-foreground">Referenced by</h3>
+                        <ul className="grid grid-cols-1 gap-1">
+                          {backlinks.map(backlink => {
+                            const href = documentAddress(backlink)
+
+                            return (
+                              <li key={href}>
+                                <LinkedDocumentRow href={href} tone={backlink.tone} title={backlink.title} label={backlink.label} />
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
               <Card size="sm" className="gap-3">
                 <CardHeader>
-                  <CardTitle className="text-xs font-medium text-muted-foreground">Linked documents</CardTitle>
+                  <CardTitle className="text-xs font-medium text-muted-foreground">Details</CardTitle>
                 </CardHeader>
-                <CardContent className="grid grid-cols-1 gap-3">
-                  {outgoingLinks.length === 0 ? null : (
-                    <div className="grid grid-cols-1 gap-1.5">
-                      <h3 className="text-xs font-medium text-muted-foreground">Links to</h3>
+                <CardContent className="grid grid-cols-1 gap-3 text-sm">
+                  <div className="grid gap-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted-foreground">File</span>
+                      <CopyButton text={document.path} label="Copy path" spokenLabel="Copy file path" variant="ghost" />
+                    </div>
+                    <p className="font-mono text-xs break-all text-muted-foreground">{shortenHomeDir(document.path)}</p>
+                  </div>
+                  {spend !== undefined && (spend.totalUsd > 0 || (spend.unpricedTokens ?? 0) > 0) ? (
+                    <div className="grid gap-1 border-t pt-3">
+                      <span className="text-xs font-medium text-muted-foreground">Spend</span>
+                      <p
+                        title={SPEND_ESTIMATE_TOOLTIP}
+                        className="font-mono text-xs text-muted-foreground tabular-nums"
+                      >
+                        {formatDocumentSpend(spend)}
+                      </p>
+                    </div>
+                  ) : null}
+                  {earlierVersions.length === 0 ? null : (
+                    <div className="grid grid-cols-1 gap-1.5 border-t pt-3">
+                      <h3 className="text-xs font-medium text-muted-foreground">Earlier versions</h3>
                       <ul className="grid grid-cols-1 gap-1">
-                        {outgoingLinks.map(detail => (
-                          <li key={detail.href}>
-                            <LinkedDocumentRow
-                              href={detail.href}
-                              tone={detail.tone}
-                              title={detail.title}
-                              label={detail.label}
-                              progress={detail.progress}
-                            />
+                        {earlierVersions.map(version => (
+                          <li key={version.id}>
+                            <VersionLink document={document} version={version} />
                           </li>
                         ))}
                       </ul>
                     </div>
                   )}
-                  {backlinks.length === 0 ? null : (
-                    <div className="grid grid-cols-1 gap-1.5">
-                      <h3 className="text-xs font-medium text-muted-foreground">Referenced by</h3>
-                      <ul className="grid grid-cols-1 gap-1">
-                        {backlinks.map(backlink => {
-                          const href = documentAddress(backlink)
-
-                          return (
-                            <li key={href}>
-                              <LinkedDocumentRow href={href} tone={backlink.tone} title={backlink.title} label={backlink.label} />
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    </div>
-                  )}
                 </CardContent>
               </Card>
-            )}
-            <Card size="sm" className="gap-3">
-              <CardHeader>
-                <CardTitle className="text-xs font-medium text-muted-foreground">Details</CardTitle>
-              </CardHeader>
-              <CardContent className="grid grid-cols-1 gap-3 text-sm">
-                <div className="grid gap-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-muted-foreground">File</span>
-                    <CopyButton text={document.path} label="Copy path" spokenLabel="Copy file path" variant="ghost" />
-                  </div>
-                  <p className="font-mono text-xs break-all text-muted-foreground">{shortenHomeDir(document.path)}</p>
-                </div>
-                {spend !== undefined && (spend.totalUsd > 0 || (spend.unpricedTokens ?? 0) > 0) ? (
-                  <div className="grid gap-1 border-t pt-3">
-                    <span className="text-xs font-medium text-muted-foreground">Spend</span>
-                    <p
-                      title={SPEND_ESTIMATE_TOOLTIP}
-                      className="font-mono text-xs text-muted-foreground tabular-nums"
-                    >
-                      {formatDocumentSpend(spend)}
-                    </p>
-                  </div>
-                ) : null}
-                {earlierVersions.length === 0 ? null : (
-                  <div className="grid grid-cols-1 gap-1.5 border-t pt-3">
-                    <h3 className="text-xs font-medium text-muted-foreground">Earlier versions</h3>
-                    <ul className="grid grid-cols-1 gap-1">
-                      {earlierVersions.map(version => (
-                        <li key={version.id}>
-                          <VersionLink document={document} version={version} />
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-            {changeLog.length === 0 ? null : <ChangeLog entries={changeLog} />}
-          </aside>
+              {changeLog.length === 0 ? null : <ChangeLog entries={changeLog} />}
+            </aside>
+          </div>
         </div>
       )}
       {isFocusMode || firstUnfinished === undefined || nextStepNumber === undefined || isArchived ? null : (

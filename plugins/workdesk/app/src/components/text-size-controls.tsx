@@ -55,7 +55,7 @@ export const TextSizeControls = () => {
       >
         <AArrowDownIcon />
       </Button>
-      <span aria-live="polite" className="w-10 text-center text-xs text-muted-foreground tabular-nums">
+      <span aria-live="polite" className="w-10 text-center @max-[30rem]/header:sr-only text-xs text-muted-foreground tabular-nums">
         {percent}%
       </span>
       <Button

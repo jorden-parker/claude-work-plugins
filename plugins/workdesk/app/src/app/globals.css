@@ -842,7 +842,7 @@
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: 1.5rem;
-  @media (width >= 90rem) {
+  @container page (width >= 87rem) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     & > :only-child {
       grid-column: 1 / -1;
@@ -952,7 +952,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
-  @media (width >= 64rem) {
+  @container page (width >= 61rem) {
     display: grid;
     justify-items: start;
     gap: 0.25rem;
@@ -976,7 +976,7 @@
   @media (pointer: coarse) {
     padding-block: 0.6rem;
   }
-  @media (width >= 64rem) {
+  @container page (width >= 61rem) {
     border-left: 0;
     border-radius: 0 calc(var(--radius) * 1.4) calc(var(--radius) * 1.4) 0;
     &:hover,

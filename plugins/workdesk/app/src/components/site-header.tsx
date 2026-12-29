@@ -38,10 +38,10 @@ const DocumentCrumbs = () => {
   ]
 
   return (
-    <div className="order-last flex min-w-0 basis-full flex-wrap items-center gap-x-2 sm:order-none sm:flex-1 sm:basis-0">
+    <div className="order-last flex min-w-0 basis-full flex-wrap items-center gap-x-2 @min-[54rem]/header:order-none @min-[54rem]/header:flex-1 @min-[54rem]/header:basis-0">
       {crumbs.map((crumb, position) => (
         <span key={crumb.href} className="reveal flex min-w-0 items-center gap-2 text-muted-foreground">
-          <span aria-hidden className={cn('text-muted-foreground/50', position === 0 && 'max-sm:hidden')}>
+          <span aria-hidden className={cn('text-muted-foreground/50', position === 0 && '@max-[54rem]/header:hidden')}>
             /
           </span>
           <Link
@@ -134,11 +134,12 @@ const HeaderQuickPark = () => {
         variant={isOpen ? 'secondary' : 'ghost'}
         size="sm"
         title="Park a thought (n)"
+        className="@max-[16rem]/header:ml-auto"
         aria-expanded={isOpen}
         onClick={() => setIsOpen(was => !was)}
       >
         <PlusIcon data-icon="inline-start" />
-        Park
+        <span className="@max-[30rem]/header:sr-only">Park</span>
       </Button>
       {isOpen || isParked ? (
         <div
@@ -190,8 +191,8 @@ const HeaderQuickPark = () => {
 }
 
 export const SiteHeader = () => (
-  <header className="site-header sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
-    <nav aria-label="Breadcrumb" className="mx-auto flex min-h-14 max-w-page flex-wrap items-center gap-x-2 px-4 py-2 text-sm sm:px-6">
+  <header className="site-header @container/header sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
+    <nav aria-label="Breadcrumb" className="mx-auto flex min-h-14 max-w-page flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2 text-sm sm:px-6">
       <Link
         href="/"
         transitionTypes={NAV_BACK}
@@ -200,7 +201,7 @@ export const SiteHeader = () => (
         className="flex items-center gap-2 rounded-sm font-display text-base"
       >
         <PaperPal seed="workdesk" tone="amber" isWatching className="h-8" />
-        Workdesk
+        <span className="@max-[23.25rem]/header:sr-only">Workdesk</span>
       </Link>
       <Suspense>
         <DocumentCrumbs />
