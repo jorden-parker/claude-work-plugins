@@ -29,6 +29,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 | Have a plan carried out                           | `/workdesk:build`                                |
 | Do one step of a plan                             | `/workdesk:build only step 3`                    |
 | Have Sonnet do a full review of a build            | `/workdesk:build full review`                    |
+| Verify or screenshot a local web app              | `/workdesk:verify http://localhost:3000`         |
 | Write down what this session did                  | `/workdesk:log`                                  |
 | Keep the notes and context of an epic             | `/workdesk:epic faster checkout`                 |
 | Take in the documents I dropped in the raw folder | `/workdesk:epic`                                 |
@@ -111,6 +112,7 @@ With no number, both use the pull request of the branch you are on.
 - **To see what is saved**, run `/workdesk:pickup list`.
 - **Automatic mid-turn handoff at 30% context:** When live session context reaches `30%` (`WORKDESK_AUTO_HANDOFF_PCT`, default `30`) and at least `80000` tokens (`WORKDESK_AUTO_HANDOFF_MIN_TOKENS`, default `80000` to avoid cache-thrashing on smaller 200k windows; set either to `0` to disable, or `WORKDESK_AUTO_HANDOFF_MIN_TOKENS=0` to trigger strictly at 30%), Workdesk triggers a 2-stage soft-to-hard pivot: first warning Claude to wrap up, then after 3 grace work calls or `+3%` headroom blocking non-handoff edits and commands (with a `classic.Stop` backstop if the turn tries to end without saving). Once idle, a 1-click **Baton Pass** pane opens (`1` clear & pick up or prefill `/workdesk:build` when a plan is linked, `2` clear & prefill next command, `3` stay here with `+15%` snooze), falling back gracefully to a toast/log outside the terminal.
 - **Automatic Pit-Stop guardrail:** After 4+ work tool calls in a session, Workdesk checks session size before running your next prompt and opens a quick Pit-Stop prompt when context reaches `120000` tokens or estimated spend reaches `$3.00` (offering **Save handoff now**, **Continue (+40k / +$2)**, or **Silence for this session**). Configure thresholds with `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`, or set either to `0` to disable it.
+- **Local browser verification guardrail:** Workdesk automatically steers `agent-browser` skill invocations and loopback `agent-browser` CLI calls to `/workdesk:verify` and `workdesk browser` unless you explicitly ask for `agent-browser` or target an external non-loopback site or desktop app.
 
 ## Commands
 
@@ -125,6 +127,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:plan <work>`        | Plan a piece of work: goal, scope, approach, a checklist of steps with time estimates, risks   |
 | `/workdesk:plan simplify [id]` | Make a saved plan again in simple steps, with every fact proven anew. The earlier version is kept |
 | `/workdesk:build [id] [only step 3] [full review]` | Carry out a saved plan on Haiku, with stronger models for blocked steps, focused or full Sonnet verification and screenshots of the result in the plan |
+| `/workdesk:verify [url or what to verify]` | Verify, screenshot, or interactively test a local loopback web app with `workdesk browser` (preferred over `agent-browser` for loopback apps) |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
 | `/workdesk:review [pr]`        | Draft a pull request review in [Conventional Comments](https://conventionalcomments.org/). Nothing is posted |
 | `/workdesk:pr-guide [pr]`      | Explain a pull request and the order to read it in. Nothing is posted                          |
@@ -477,6 +480,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk mark-verified <file> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
 | `workdesk build-lessons [plan file]` | Show recent planning lessons from this repository, prioritizing a named plan and its earlier versions |
 | `workdesk build-packet <plan file>` | Prepare evidence for a focused independent review, with the plan revision, Git baseline and actual check logs |
+| `workdesk browser <verify\|start\|...>` | Verify or interactively drive a local loopback web app in a sandboxed Chromium browser (`--remote-debugging-pipe`, no TCP port) |
 | `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
 | `workdesk digest-days` | Group saved day records by goal for a period (`--since`, `--until`)  |
@@ -595,6 +599,8 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 | `CLAUDE_HANDOFFS_DIR` | Where handoffs are saved                         | `<CLAUDE_WORKDESK_DIR>/Handoffs`      |
 | `WORKDESK_PORT`       | The port the web app listens on                  | `4747`                                |
 | `WORKDESK_BROWSER`    | The command that opens an address in the browser | `open` on macOS, `xdg-open` elsewhere |
+| `WORKDESK_CHROME_BIN` | Chromium-family executable used by `workdesk browser` | Auto-detected Chrome, Chromium, Brave, or Edge |
+| `WORKDESK_BROWSER_EXTRA_ORIGINS` | Comma-separated extra `http(s)://host[:port]` origins allowed by `workdesk browser` (env-only opt-in, no wildcards) | Loopback only (`127.0.0.1`, `localhost`, `[::1]`) |
 | `WORKDESK_AUTO_HANDOFF_PCT` | Context-window percentage threshold for automatic mid-turn handoff (`0` disables) | `30` |
 | `WORKDESK_AUTO_HANDOFF_MIN_TOKENS` | Minimum token floor before automatic mid-turn handoff triggers (`0` removes floor) | `80000` |
 | `WORKDESK_PITSTOP_TOKENS` | Token threshold for the automatic Pit-Stop guardrail (`0` disables) | `120000` |
@@ -640,6 +646,9 @@ workdesk build-lessons [plan file]
 workdesk build-lessons record <plan file> <step number or review> <from> <to> < lesson.json
 workdesk build-packet <plan file> --revision <revision> --baseline <full commit> < checks.json
 workdesk build-packet <plan file> --revision <revision> --baseline <full commit> --fingerprint
+workdesk browser verify <url> [--spec <file|->] [--viewport <WxH>] [--theme <light|dark>] [--screenshot] [--before <file.png>] [--expect-change]
+workdesk browser start [--headed] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
+workdesk browser <open|snapshot|click|fill|select|press|hover|scroll|viewport|theme|wait|style|logs|screenshot|export-check|status|stop>
 workdesk park [<thought> | --list] [--all] [--project <name> | --no-project]
 workdesk collect-day [YYYY-MM-DD]
 workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]
@@ -672,6 +681,7 @@ workdesk help
 - `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. A whole id is also found in another project, when no document here matches. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file, and for an archived one an `Archived: <time>` line does. With no id it never picks an archived document. An `Image: <path>` line follows for each screenshot in the document.
 - `search` matches saved documents across all kinds by body text, title, branch, project or repository, and prints one line per match (`#<kind>:<id>  <title>  — <snippet>`). Pass `--kind <kind>` to narrow to one kind and `--archived` to include archived documents.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
+- `browser` verifies and interactively drives local loopback web apps using an already-installed Chromium-family browser (no runtime npm dependencies, no binary downloads, and zero permanent MCP tool-schema overhead). It speaks CDP over `--remote-debugging-pipe` with no open debugging TCP port, launches an ephemeral `0700` profile with a mock keychain and basic password store deleted on exit (never accessing the system keychain), jails navigation/subresources/redirects to the target loopback origin (with `--allow-origin` for extra loopback origins and env-only `WORKDESK_BROWSER_EXTRA_ORIGINS` for human opt-in to non-loopback local hosts), blocks downloads/file pickers/popups, exposes no arbitrary JS eval or shell execution flags, strips control/bidi chars and secrets from output, and saves screenshots privately (`0600` inside a `0700` temp directory). `verify` runs one-shot health checks (console errors, uncaught exceptions, HTTP 4xx/5xx, horizontal overflow, broken images, blank render, optional `--check-contrast` and `--strict-a11y`, and PNG pixel diffs via `--before` / `--expect-change`). Interactive sessions (`start` … `stop`) use a token-authenticated `0600` Unix socket with a 3-minute idle auto-kill, compact AXTree snapshots, action deltas, and `export-check` to replay discovered flows via `verify --spec -`.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version. A Claude Code session that is already open keeps the old version until you restart it. When `loco` is on your PATH, `update` also updates loco's copy of the plugin and checks loco's record to confirm it matches the installed version.
 - `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), numbers the steps of a numbered checklist, normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched. Before that, in the active documents of every kind, handoffs too, it copies in the files they name in another place and changes those paths.
 - `names` lists each word that may be the name of a person, in every document of every project, also in archived documents and earlier versions. `names "Sam Lee"` prints the lines that hold a name. `names "Sam Lee" "the designer"` writes the second in place of the first, in the documents and their change logs, and prints each line it changed. It leaves code, paths, links and sections whose layout sets `holdsNames`. A name that is also an ordinary word, such as Mark, is replaced only where the capital letter shows that it is a name. It prints what it left. It reads saved documents only. The files in `Raw` stay as you dropped them, with the names they hold.

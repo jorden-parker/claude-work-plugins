@@ -2555,6 +2555,8 @@ test('the server answers nothing outside its documents and assets', async t => {
   for (const path of notFoundPaths) {
     assert.equal((await fetchPage(`${baseUrl}${path}`)).status, 404, path)
   }
+  assert.equal((await fetch(`${baseUrl}/doc`, { method: 'HEAD' })).status, 200)
+  assert.equal((await fetch(`${baseUrl}/doc?kind=plan&project=acme-api&id=2020-01-01-000000-missing`, { method: 'HEAD' })).status, 404)
   assert.equal((await fetch(`${baseUrl}/`, { method: 'POST' })).status, 405)
   assert.equal((await fetch(`${baseUrl}/api/index`, { method: 'PUT' })).status, 405)
   assert.equal(await requestWithHost(`${baseUrl}/`, 'evil.example'), 403)
@@ -3521,6 +3523,7 @@ const COMMAND_NAMES = [
   'mark-verified',
   'build-lessons',
   'build-packet',
+  'browser',
   'install',
   'update',
   'uninstall',
@@ -4768,4 +4771,38 @@ test('a change log that is damaged or cannot be written never stops a document f
   assert.equal(runWorkdesk(['list', 'plan']).status, 0)
   assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [['Saved']])
   assert.equal(save('plan', VALID_PLAN).status, 0)
+})
+
+test('the verify skill and tightened prompts steer local loopback browser checks to workdesk browser', () => {
+  const verifySkill = readFileSync(join(PLUGIN_DIR, 'skills', 'verify', 'SKILL.md'), 'utf8')
+  const frontMatter = /^---\n([\s\S]*?)\n---/.exec(verifySkill)?.[1] ?? ''
+
+  assert.match(frontMatter, /^name: verify$/m)
+  assert.doesNotMatch(frontMatter, /^disable-model-invocation:/m)
+  assert.doesNotMatch(frontMatter, /^context:\s*fork$/m)
+  assert.match(frontMatter, /^allowed-tools: Bash\(workdesk \*\) Read$/m)
+  assert.match(frontMatter, /^description:.*loopback/mi)
+  assert.match(frontMatter, /^description:.*agent-browser/mi)
+
+  for (const needle of ['workdesk browser verify', 'workdesk browser start', 'workdesk browser stop', 'export-check', 'Read']) {
+    assert.ok(verifySkill.includes(needle), `verify skill includes ${needle}`)
+  }
+
+  for (const name of ['build', 'plan', 'handoff', 'pickup']) {
+    const skill = readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
+    assert.doesNotMatch(skill, /built-in `workdesk browser verify/, `${name} avoids colliding "built-in" wording`)
+    assert.doesNotMatch(skill, /or the browser tool this session has/, `${name} avoids equal-choice fallback wording`)
+    assert.ok(skill.includes('Do not use `agent-browser`'), `${name} explicitly avoids agent-browser for loopback apps`)
+  }
+
+  const planSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'plan', 'SKILL.md'), 'utf8')
+  const checksSection = /\*\*Checks\.\*\*[\s\S]*?(?=\n\n)/.exec(planSkill)?.[0] ?? ''
+  assert.ok(checksSection.includes('workdesk browser verify'), 'plan Checks mentions workdesk browser verify')
+  assert.ok(checksSection.includes('Done when:'), 'plan Checks ties workdesk browser verify to Done when:')
+
+  for (const agentName of ['build-verifier', 'step-recovery', 'hard-step']) {
+    const agent = readFileSync(join(PLUGIN_DIR, 'agents', `${agentName}.md`), 'utf8')
+    assert.ok(agent.includes('workdesk browser verify'), `${agentName} mentions workdesk browser verify`)
+    assert.ok(agent.includes('agent-browser'), `${agentName} warns against agent-browser for loopback apps`)
+  }
 })

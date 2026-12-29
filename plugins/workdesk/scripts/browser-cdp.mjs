@@ -1,0 +1,740 @@
+import { spawn } from 'node:child_process'
+import { accessSync, constants, lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+const EXTRA_HOST_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])$/i
+const CONTROL_AND_BIDI_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu
+const SECRET_TEXT = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/gi
+const SECRET_ASSIGNMENT = /\b(password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)(\s*[:=]\s*)(['"])[^'"\s]{8,}\3/gi
+const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi
+const SENSITIVE_QUERY_KEYS = new Set([
+  'token', 'access_token', 'id_token', 'refresh_token', 'key', 'api_key', 'apikey',
+  'secret', 'client_secret', 'password', 'passwd', 'auth', 'code', 'session',
+  'sessionid', 'jwt', 'sig', 'signature',
+])
+const MAX_CDP_BUFFER_BYTES = 32 * 1024 * 1024
+const MAX_EVENT_LOG_ITEMS = 200
+const ALLOWED_DATA_URL_PATTERN = /^data:(?:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)|font\/[a-z0-9.+-]+)[;,]/i
+
+const MACOS_BROWSER_PATHS = [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+]
+const PATH_BROWSER_NAMES = [
+  'google-chrome',
+  'google-chrome-stable',
+  'chromium',
+  'chromium-browser',
+  'brave-browser',
+  'microsoft-edge',
+]
+
+const isExecutableFile = candidate => {
+  try {
+    const resolved = realpathSync(candidate)
+    if (!lstatSync(resolved).isFile()) return undefined
+    accessSync(resolved, constants.X_OK)
+    return resolved
+  } catch {
+    return undefined
+  }
+}
+
+export const findBrowserBinary = () => {
+  const override = process.env.WORKDESK_CHROME_BIN
+  if (override !== undefined && override.trim() !== '') {
+    const resolved = isExecutableFile(override.trim())
+    if (resolved === undefined) {
+      throw new Error(`WORKDESK_CHROME_BIN is not an executable file: ${override.trim()}`)
+    }
+    return resolved
+  }
+
+  for (const appPath of MACOS_BROWSER_PATHS) {
+    const resolved = isExecutableFile(appPath)
+    if (resolved !== undefined) return resolved
+  }
+
+  const dirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
+  for (const dir of dirs) {
+    for (const name of PATH_BROWSER_NAMES) {
+      const resolved = isExecutableFile(join(dir, name))
+      if (resolved !== undefined) return resolved
+    }
+  }
+
+  return undefined
+}
+
+const stripIpv6Brackets = host => host.replace(/^\[|\]$/g, '')
+
+const normalizeHttpOrigin = url => {
+  if (url.protocol === 'ws:') return `http://${url.host}`
+  if (url.protocol === 'wss:') return `https://${url.host}`
+  return url.origin
+}
+
+const assertCleanUrlString = rawUrl => {
+  if (typeof rawUrl !== 'string' || rawUrl.trim() === '') {
+    throw new Error('URL must be a non-empty string.')
+  }
+  if (/[\u0000-\u001f\u007f\\]/.test(rawUrl) || /\s/.test(rawUrl.trim())) {
+    throw new Error('URL contains invalid characters.')
+  }
+  return rawUrl.trim()
+}
+
+export const parseLoopbackUrl = (rawUrl, { allowWs = false, originOnly = false } = {}) => {
+  const trimmed = assertCleanUrlString(rawUrl)
+  let parsed
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error(`Invalid URL: ${rawUrl}`)
+  }
+  const allowedProtocols = allowWs ? ['http:', 'https:', 'ws:', 'wss:'] : ['http:', 'https:']
+  if (!allowedProtocols.includes(parsed.protocol)) {
+    throw new Error(`Blocked URL scheme "${parsed.protocol}". Only http:// and https:// loopback URLs are allowed.`)
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('URLs with embedded credentials are not allowed.')
+  }
+  const hostname = parsed.hostname.toLowerCase()
+  if (!LOOPBACK_HOSTS.has(hostname)) {
+    throw new Error(`Blocked non-loopback host "${hostname}". Only 127.0.0.1, localhost, and [::1] are allowed.`)
+  }
+  if (originOnly && ((parsed.pathname !== '/' && parsed.pathname !== '') || parsed.search !== '' || parsed.hash !== '')) {
+    throw new Error(`Origin must not include a path, query, or fragment: ${rawUrl}`)
+  }
+  return {
+    url: parsed.href,
+    origin: normalizeHttpOrigin(parsed),
+    protocol: parsed.protocol,
+    hostname,
+    port: parsed.port,
+  }
+}
+
+export const parseExtraOriginsEnv = (rawEnv = process.env.WORKDESK_BROWSER_EXTRA_ORIGINS) => {
+  if (typeof rawEnv !== 'string' || rawEnv.trim() === '') return []
+  const origins = []
+  for (const entry of rawEnv.split(',')) {
+    const trimmed = entry.trim()
+    if (trimmed === '') continue
+    if (trimmed.includes('*')) {
+      throw new Error('WORKDESK_BROWSER_EXTRA_ORIGINS must not contain wildcards.')
+    }
+    const clean = assertCleanUrlString(trimmed)
+    let parsed
+    try {
+      parsed = new URL(clean)
+    } catch {
+      throw new Error(`Invalid origin in WORKDESK_BROWSER_EXTRA_ORIGINS: ${trimmed}`)
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Only http/https origins are allowed in WORKDESK_BROWSER_EXTRA_ORIGINS: ${trimmed}`)
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      throw new Error('WORKDESK_BROWSER_EXTRA_ORIGINS must not contain credentials.')
+    }
+    if ((parsed.pathname !== '/' && parsed.pathname !== '') || parsed.search !== '' || parsed.hash !== '') {
+      throw new Error(`WORKDESK_BROWSER_EXTRA_ORIGINS entries must be bare origins: ${trimmed}`)
+    }
+    const hostname = parsed.hostname.toLowerCase()
+    if (hostname === '0.0.0.0' || hostname === '[::]' || !EXTRA_HOST_PATTERN.test(hostname)) {
+      throw new Error(`Invalid host in WORKDESK_BROWSER_EXTRA_ORIGINS: ${hostname}`)
+    }
+    origins.push({ origin: parsed.origin, hostname })
+  }
+  return origins
+}
+
+export const createOriginPolicy = (initialOrigins = [], extraOrigins = []) => {
+  const allowedOrigins = new Set()
+  const extraHosts = new Set()
+
+  const addLoopbackOrigin = rawUrl => {
+    const parsed = parseLoopbackUrl(rawUrl, { originOnly: false })
+    allowedOrigins.add(parsed.origin)
+    return parsed
+  }
+
+  for (const item of initialOrigins) {
+    addLoopbackOrigin(item)
+  }
+
+  for (const item of extraOrigins) {
+    const entries = typeof item === 'string' ? parseExtraOriginsEnv(item) : [item]
+    for (const entry of entries) {
+      if (entry && typeof entry.origin === 'string' && typeof entry.hostname === 'string') {
+        allowedOrigins.add(entry.origin)
+        if (!LOOPBACK_HOSTS.has(entry.hostname)) {
+          extraHosts.add(stripIpv6Brackets(entry.hostname))
+        }
+      }
+    }
+  }
+
+  const isAllowedHttpOrWs = (rawUrl, allowWs) => {
+    let parsed
+    try {
+      parsed = new URL(rawUrl)
+    } catch {
+      return false
+    }
+    const protocols = allowWs ? ['http:', 'https:', 'ws:', 'wss:'] : ['http:', 'https:']
+    if (!protocols.includes(parsed.protocol)) return false
+    if (parsed.username !== '' || parsed.password !== '') return false
+    return allowedOrigins.has(normalizeHttpOrigin(parsed))
+  }
+
+  const isAllowedNavigation = rawUrl => {
+    if (rawUrl === 'about:blank') return true
+    return isAllowedHttpOrWs(rawUrl, false)
+  }
+
+  const isAllowedRequest = rawUrl => {
+    if (rawUrl === 'about:blank') return true
+    if (ALLOWED_DATA_URL_PATTERN.test(rawUrl)) return true
+    if (rawUrl.startsWith('blob:')) {
+      return isAllowedHttpOrWs(rawUrl.slice(5), false)
+    }
+    return isAllowedHttpOrWs(rawUrl, true)
+  }
+
+  const hostResolverRules = () => {
+    const excludes = ['localhost', '127.0.0.1', '::1']
+    for (const host of extraHosts) {
+      if (/^[A-Za-z0-9.:-]+$/.test(host) && !excludes.includes(host)) {
+        excludes.push(host)
+      }
+    }
+    return `MAP * ~NOTFOUND , ${excludes.map(host => `EXCLUDE ${host}`).join(' , ')}`
+  }
+
+  return {
+    allowedOrigins,
+    addLoopbackOrigin,
+    isAllowedNavigation,
+    isAllowedRequest,
+    hostResolverRules,
+    listOrigins: () => Array.from(allowedOrigins),
+  }
+}
+
+export const redactSecrets = text => {
+  if (typeof text !== 'string') return ''
+  return text
+    .replace(SECRET_TEXT, '[REDACTED]')
+    .replace(SECRET_ASSIGNMENT, '$1$2$3[REDACTED]$3')
+    .replace(BEARER_PATTERN, '$1[REDACTED]')
+}
+
+export const sanitizePageText = (text, maxLen = 200) => {
+  if (typeof text !== 'string') return ''
+  const cleaned = redactSecrets(text)
+    .replace(CONTROL_AND_BIDI_PATTERN, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim()
+  if (cleaned.length <= maxLen) return cleaned
+  return `${cleaned.slice(0, Math.max(0, maxLen - 3))}...`
+}
+
+export const sanitizeUrlForLog = (rawUrl, maxLen = 220) => {
+  if (typeof rawUrl !== 'string') return ''
+  let out = rawUrl
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.username || parsed.password) {
+      parsed.username = parsed.username ? 'REDACTED' : ''
+      parsed.password = parsed.password ? 'REDACTED' : ''
+    }
+    let mutated = false
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+        parsed.searchParams.set(key, 'REDACTED')
+        mutated = true
+      }
+    }
+    if (mutated || parsed.username || parsed.password) {
+      out = parsed.href
+    }
+  } catch {
+    // Fall through to text sanitization for non-URL strings (e.g. data: or truncated values).
+  }
+  return sanitizePageText(out, maxLen)
+}
+
+export const createCdpConnection = (readStream, writeStream, { defaultTimeoutMs = 15000 } = {}) => {
+  let buffer = Buffer.alloc(0)
+  let nextId = 1
+  let closed = false
+  const pending = new Map()
+  const listeners = new Map()
+
+  const rejectAllPending = err => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(err)
+    }
+    pending.clear()
+  }
+
+  const dispatchMessage = raw => {
+    let msg
+    try {
+      msg = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (typeof msg.id === 'number' && pending.has(msg.id)) {
+      const entry = pending.get(msg.id)
+      pending.delete(msg.id)
+      clearTimeout(entry.timer)
+      if (msg.error) {
+        entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message ?? JSON.stringify(msg.error)}`))
+      } else {
+        entry.resolve(msg.result ?? {})
+      }
+      return
+    }
+    if (typeof msg.method === 'string') {
+      const handlers = listeners.get(msg.method)
+      if (handlers) {
+        for (const handler of Array.from(handlers)) {
+          try {
+            handler(msg.params ?? {}, msg.sessionId)
+          } catch {
+            // Event handler errors must not break CDP message dispatch.
+          }
+        }
+      }
+    }
+  }
+
+  const onData = chunk => {
+    if (closed) return
+    buffer = buffer.length === 0 ? Buffer.from(chunk) : Buffer.concat([buffer, chunk])
+    if (buffer.length > MAX_CDP_BUFFER_BYTES) {
+      destroy(new Error('CDP pipe buffer exceeded 32 MB limit.'))
+      return
+    }
+    let nulIndex = buffer.indexOf(0)
+    while (nulIndex !== -1) {
+      const raw = buffer.subarray(0, nulIndex).toString('utf8')
+      buffer = buffer.subarray(nulIndex + 1)
+      if (raw.length > 0) dispatchMessage(raw)
+      nulIndex = buffer.indexOf(0)
+    }
+  }
+
+  const onClose = () => {
+    if (closed) return
+    closed = true
+    rejectAllPending(new Error('CDP connection closed.'))
+  }
+
+  readStream.on('data', onData)
+  readStream.on('end', onClose)
+  readStream.on('close', onClose)
+  readStream.on('error', err => destroy(err))
+  writeStream.on('error', err => destroy(err))
+
+  const send = (method, params = {}, sessionId = undefined, timeoutMs = defaultTimeoutMs) => {
+    if (closed) return Promise.reject(new Error(`CDP connection is closed (cannot call ${method}).`))
+    const id = nextId
+    nextId += 1
+    const payload = sessionId === undefined ? { id, method, params } : { id, method, params, sessionId }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms.`))
+      }, timeoutMs)
+      if (typeof timer.unref === 'function') timer.unref()
+      pending.set(id, { method, resolve, reject, timer })
+      try {
+        writeStream.write(`${JSON.stringify(payload)}\0`)
+      } catch (err) {
+        clearTimeout(timer)
+        pending.delete(id)
+        reject(err)
+      }
+    })
+  }
+
+  const on = (event, handler) => {
+    let set = listeners.get(event)
+    if (set === undefined) {
+      set = new Set()
+      listeners.set(event, set)
+    }
+    set.add(handler)
+  }
+
+  const off = (event, handler) => {
+    const set = listeners.get(event)
+    if (set !== undefined) set.delete(handler)
+  }
+
+  const destroy = err => {
+    if (closed) return
+    closed = true
+    buffer = Buffer.alloc(0)
+    rejectAllPending(err ?? new Error('CDP connection destroyed.'))
+    readStream.removeListener('data', onData)
+  }
+
+  return { send, on, off, destroy }
+}
+
+const pushBounded = (list, item) => {
+  if (list.length >= MAX_EVENT_LOG_ITEMS) list.shift()
+  list.push(item)
+}
+
+const formatConsoleArgs = args => {
+  if (!Array.isArray(args)) return ''
+  return sanitizePageText(
+    args
+      .map(arg => {
+        if (arg === null || typeof arg !== 'object') return String(arg)
+        if (typeof arg.value === 'string') return arg.value
+        if (arg.value !== undefined) return JSON.stringify(arg.value)
+        if (typeof arg.description === 'string') return arg.description
+        return String(arg.type ?? '')
+      })
+      .join(' '),
+    240,
+  )
+}
+
+export const buildChromeArgs = ({ profileDir, headed = false, originPolicy }) => [
+  ...(headed ? [] : ['--headless=new']),
+  '--remote-debugging-pipe',
+  `--host-resolver-rules=${originPolicy.hostResolverRules()}`,
+  '--proxy-server=direct://',
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-extensions',
+  '--disable-component-extensions-with-background-pages',
+  '--disable-sync',
+  '--disable-background-networking',
+  '--disable-component-update',
+  '--disable-default-apps',
+  '--disable-domain-reliability',
+  '--disable-client-side-phishing-detection',
+  '--use-mock-keychain',
+  '--password-store=basic',
+  '--metrics-recording-only',
+  '--no-pings',
+  '--mute-audio',
+  '--disable-features=MediaRouter,AutofillServerCommunication,Translate,OptimizationHints',
+  `--user-data-dir=${profileDir}`,
+  'about:blank',
+]
+
+export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTargetIds, mainSessionId }) => {
+  const blockedRequestIds = new Set()
+  const inflightRequestIds = new Set()
+  const requestMeta = new Map()
+  const knownSessions = new Set([mainSessionId])
+
+  const handleFetchPaused = async (params, sid) => {
+    const requestId = params.requestId
+    const rawUrl = params.request?.url ?? ''
+    if (originPolicy.isAllowedRequest(rawUrl)) {
+      await cdp.send('Fetch.continueRequest', { requestId }, sid).catch(() => {})
+      return
+    }
+    if (params.networkId) blockedRequestIds.add(params.networkId)
+    pushBounded(events.blockedRequests, {
+      url: sanitizeUrlForLog(rawUrl),
+      type: sanitizePageText(params.resourceType ?? '', 30),
+    })
+    await cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sid).catch(() => {})
+  }
+
+  cdp.on('Fetch.requestPaused', handleFetchPaused)
+
+  cdp.on('Target.attachedToTarget', async params => {
+    const sid = params.sessionId
+    const info = params.targetInfo ?? {}
+    if (sid === undefined || knownSessions.has(sid)) return
+    knownSessions.add(sid)
+    try {
+      if (info.type === 'page' && info.targetId && !allowedTargetIds.has(info.targetId)) {
+        await cdp.send('Target.closeTarget', { targetId: info.targetId }).catch(() => {})
+        return
+      }
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sid).catch(() => {})
+      await cdp.send('Network.enable', {}, sid).catch(() => {})
+    } finally {
+      if (params.waitingForDebugger) {
+        await cdp.send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => {})
+      }
+    }
+  })
+
+  cdp.on('Target.targetCreated', params => {
+    const info = params.targetInfo ?? {}
+    if (info.type === 'page' && info.targetId && !allowedTargetIds.has(info.targetId)) {
+      cdp.send('Target.closeTarget', { targetId: info.targetId }).catch(() => {})
+    }
+  })
+
+  cdp.on('Page.javascriptDialogOpening', (params, sid) => {
+    pushBounded(events.dialogs, {
+      type: sanitizePageText(params.type ?? 'alert', 20),
+      message: sanitizePageText(params.message ?? '', 160),
+    })
+    cdp.send('Page.handleJavaScriptDialog', { accept: false }, sid).catch(() => {})
+  })
+
+  cdp.on('Page.fileChooserOpened', () => {
+    pushBounded(events.dialogs, { type: 'fileChooser', message: 'File chooser blocked.' })
+  })
+
+  cdp.on('Runtime.consoleAPICalled', (params, sid) => {
+    if (sid !== undefined && sid !== mainSessionId) return
+    if (params.type === 'error' || params.type === 'assert') {
+      pushBounded(events.consoleErrors, formatConsoleArgs(params.args))
+    } else if (params.type === 'warning') {
+      pushBounded(events.consoleWarnings, formatConsoleArgs(params.args))
+    }
+  })
+
+  cdp.on('Runtime.exceptionThrown', (params, sid) => {
+    if (sid !== undefined && sid !== mainSessionId) return
+    const details = params.exceptionDetails ?? {}
+    const msg = details.exception?.description ?? details.text ?? 'Uncaught exception'
+    pushBounded(events.pageErrors, sanitizePageText(String(msg), 240))
+  })
+
+  cdp.on('Log.entryAdded', (params, sid) => {
+    if (sid !== undefined && sid !== mainSessionId) return
+    const entry = params.entry ?? {}
+    if (entry.level === 'error') {
+      const text = sanitizePageText(entry.text ?? '', 240)
+      if (entry.url && !originPolicy.isAllowedRequest(entry.url)) return
+      if (/ERR_BLOCKED_BY_CLIENT/i.test(text)) return
+      pushBounded(events.consoleErrors, entry.url ? `${text} (${sanitizeUrlForLog(entry.url)})` : text)
+    }
+  })
+
+  cdp.on('Network.requestWillBeSent', (params, sid) => {
+    if (sid !== undefined && sid !== mainSessionId) return
+    if (!params.requestId) return
+    const url = params.request?.url ?? ''
+    if (url === 'about:blank' || ALLOWED_DATA_URL_PATTERN.test(url)) return
+    inflightRequestIds.add(params.requestId)
+    events.inflightCount = inflightRequestIds.size
+    requestMeta.set(params.requestId, { url, method: params.request?.method ?? 'GET' })
+  })
+
+  cdp.on('Network.responseReceived', (params, sid) => {
+    if (sid !== undefined && sid !== mainSessionId) return
+    const status = params.response?.status ?? 0
+    const url = params.response?.url ?? ''
+    if (status >= 400 && originPolicy.isAllowedRequest(url)) {
+      pushBounded(events.failedRequests, {
+        status,
+        url: sanitizeUrlForLog(url),
+        method: requestMeta.get(params.requestId)?.method ?? 'GET',
+      })
+    }
+  })
+
+  cdp.on('Network.loadingFinished', (params, sid) => {
+    if (sid !== undefined && sid !== mainSessionId) return
+    inflightRequestIds.delete(params.requestId)
+    events.inflightCount = inflightRequestIds.size
+    requestMeta.delete(params.requestId)
+    blockedRequestIds.delete(params.requestId)
+  })
+
+  cdp.on('Network.loadingFailed', (params, sid) => {
+    if (sid !== undefined && sid !== mainSessionId) return
+    inflightRequestIds.delete(params.requestId)
+    events.inflightCount = inflightRequestIds.size
+    const meta = requestMeta.get(params.requestId)
+    requestMeta.delete(params.requestId)
+    if (blockedRequestIds.delete(params.requestId)) return
+    if (params.errorText === 'net::ERR_BLOCKED_BY_CLIENT') return
+    if (params.canceled) return
+    const url = meta?.url ?? ''
+    if (url && !originPolicy.isAllowedRequest(url)) return
+    pushBounded(events.failedRequests, {
+      status: 0,
+      error: sanitizePageText(params.errorText ?? 'loading failed', 80),
+      url: sanitizeUrlForLog(url),
+      method: meta?.method ?? 'GET',
+    })
+  })
+}
+
+export const shortTmpRoot = () => {
+  const defaultTmp = realpathSync(tmpdir())
+  if (process.platform !== 'win32' && join(defaultTmp, 'wd-b-XXXXXX', 's').length > 96) {
+    try {
+      return realpathSync('/tmp')
+    } catch {
+      return defaultTmp
+    }
+  }
+  return defaultTmp
+}
+
+export const launchCdpBrowser = async ({
+  headed = false,
+  allowOrigins = [],
+  extraOrigins = parseExtraOriginsEnv(),
+  timeoutMs = 15000,
+  chromeBin,
+} = {}) => {
+  const executable = chromeBin ?? findBrowserBinary()
+  if (executable === undefined) {
+    throw new Error('No Chromium-family browser found (Chrome, Chromium, Brave, or Edge). Set WORKDESK_CHROME_BIN to a browser executable.')
+  }
+
+  const originPolicy = createOriginPolicy(allowOrigins, extraOrigins)
+  const profileDir = mkdtempSync(join(shortTmpRoot(), 'wd-c-'))
+  let child
+  let cdp
+  let closed = false
+
+  const close = async () => {
+    if (closed) return
+    closed = true
+    if (cdp !== undefined) {
+      await cdp.send('Browser.close', {}, undefined, 500).catch(() => {})
+      cdp.destroy(new Error('Browser closed.'))
+    }
+    if (child !== undefined && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // Process may already have exited.
+      }
+      await new Promise(resolve => {
+        const timer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Ignore exit race.
+          }
+          resolve()
+        }, 400)
+        if (typeof timer.unref === 'function') timer.unref()
+        child.once('exit', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+    }
+    rmSync(profileDir, { recursive: true, force: true })
+  }
+
+  try {
+    child = spawn(executable, buildChromeArgs({ profileDir, headed, originPolicy }), {
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+    })
+    const stderrChunks = []
+    child.stderr.on('data', chunk => {
+      if (stderrChunks.length < 20) stderrChunks.push(chunk.toString('utf8'))
+    })
+    child.once('error', err => {
+      cdp?.destroy(err)
+    })
+    child.once('exit', () => {
+      cdp?.destroy(new Error(`Browser exited early.${stderrChunks.length ? ` ${sanitizePageText(stderrChunks.join(''), 200)}` : ''}`))
+    })
+
+    cdp = createCdpConnection(child.stdio[4], child.stdio[3], { defaultTimeoutMs: timeoutMs })
+
+    const events = {
+      consoleErrors: [],
+      consoleWarnings: [],
+      pageErrors: [],
+      failedRequests: [],
+      blockedRequests: [],
+      dialogs: [],
+      inflightCount: 0,
+    }
+
+    const { targetInfos } = await cdp.send('Target.getTargets')
+    const initialPage = (targetInfos ?? []).find(info => info.type === 'page')
+    const targetId = initialPage?.targetId ?? (await cdp.send('Target.createTarget', { url: 'about:blank' })).targetId
+    const allowedTargetIds = new Set([targetId])
+    for (const info of targetInfos ?? []) {
+      if (info.type === 'page' && info.targetId !== targetId) {
+        await cdp.send('Target.closeTarget', { targetId: info.targetId }).catch(() => {})
+      }
+    }
+
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+    attachSecurityAndLogging({ cdp, originPolicy, events, allowedTargetIds, mainSessionId: sessionId })
+
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {})
+    await cdp.send('Browser.resetPermissions', {}).catch(() => {})
+    await cdp.send('Target.setDiscoverTargets', { discover: true }).catch(() => {})
+    await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => {})
+    await cdp.send('Page.enable', {}, sessionId)
+    await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId).catch(() => {})
+    await cdp.send('DOM.enable', {}, sessionId)
+    await cdp.send('Accessibility.enable', {}, sessionId)
+    await cdp.send('Network.enable', {}, sessionId)
+    await cdp.send('Runtime.enable', {}, sessionId)
+    await cdp.send('Log.enable', {}, sessionId)
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId)
+
+    const markLogCursor = () => ({
+      consoleErrors: events.consoleErrors.length,
+      consoleWarnings: events.consoleWarnings.length,
+      pageErrors: events.pageErrors.length,
+      failedRequests: events.failedRequests.length,
+      blockedRequests: events.blockedRequests.length,
+      dialogs: events.dialogs.length,
+    })
+
+    const logsSince = cursor => ({
+      consoleErrors: events.consoleErrors.slice(cursor.consoleErrors),
+      consoleWarnings: events.consoleWarnings.slice(cursor.consoleWarnings),
+      pageErrors: events.pageErrors.slice(cursor.pageErrors),
+      failedRequests: events.failedRequests.slice(cursor.failedRequests),
+      blockedRequests: events.blockedRequests.slice(cursor.blockedRequests),
+      dialogs: events.dialogs.slice(cursor.dialogs),
+    })
+
+    const resetEvents = () => {
+      events.consoleErrors.length = 0
+      events.consoleWarnings.length = 0
+      events.pageErrors.length = 0
+      events.failedRequests.length = 0
+      events.blockedRequests.length = 0
+      events.dialogs.length = 0
+    }
+
+    return {
+      cdp,
+      targetId,
+      sessionId,
+      chromePid: child.pid,
+      originPolicy,
+      events,
+      resetEvents,
+      markLogCursor,
+      logsSince,
+      close,
+    }
+  } catch (err) {
+    await close()
+    throw err
+  }
+}

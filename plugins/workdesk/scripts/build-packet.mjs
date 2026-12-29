@@ -258,6 +258,30 @@ const checkNodeEvidence = ({ command, exitCode, output }) => {
     'The Node test counts do not establish the observed check result.')
 }
 
+const checkBrowserEvidence = ({ command, exitCode, output }) => {
+  if (!/^workdesk\s+browser\s+verify(?:\s|$)/.test(command)) return
+  const verdicts = [...output.matchAll(/^Browser verification: (PASS|FAIL)\r?$/gm)]
+  requireFocused(verdicts.length === 1, 'The browser verification output has no unique PASS/FAIL verdict.')
+  const verdict = verdicts[0][1]
+  requireFocused(exitCode === 0 ? verdict === 'PASS' : verdict === 'FAIL',
+    'The browser verification verdict does not match the observed exit code.')
+  const summaries = [...output.matchAll(/^Checks: (\d+)\/(\d+) passed \(([^)\r\n]+)\)\r?$/gm)]
+  requireFocused(summaries.length === 1, 'The browser verification output has no unique checks summary.')
+  const passed = Number(summaries[0][1])
+  const total = Number(summaries[0][2])
+  const stats = summaries[0][3]
+  requireFocused(total > 0 && passed <= total, 'The browser verification output has invalid check counts.')
+  if (exitCode === 0) {
+    requireFocused(
+      passed === total &&
+      /\bconsoleErrors=0\b/.test(stats) &&
+      /\bpageErrors=0\b/.test(stats) &&
+      /\bnonBlank=yes\b/.test(stats),
+      'The browser verification summary does not establish a clean passing page.',
+    )
+  }
+}
+
 const checkEvidence = (input, { commands, redCommands }) => {
   requireFocused(typeof input === 'string' && Buffer.byteLength(input) <= MAX_INPUT_BYTES, 'Check evidence is missing or too large.')
   let parsed
@@ -272,6 +296,7 @@ const checkEvidence = (input, { commands, redCommands }) => {
       'A check has empty, oversized or potentially sensitive output.')
     const report = { command: entry.command, exitCode: entry.exitCode, output }
     checkNodeEvidence(report)
+    checkBrowserEvidence(report)
     return report
   })
   for (const command of commands) {

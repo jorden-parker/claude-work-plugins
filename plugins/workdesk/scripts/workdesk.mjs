@@ -49,6 +49,7 @@ import {
 import { describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs'
 import { findSavedPlan, listBuildLessons, recordBuildLesson } from './build-lessons.mjs'
 import { buildPacket } from './build-packet.mjs'
+import { browserCommand } from './browser.mjs'
 import { moveChanges, recordChanges } from './changes.mjs'
 import { collectDay, digestDays, isValidCalendarDay } from './collectors.mjs'
 import {
@@ -118,6 +119,7 @@ const COMMAND_GUIDE = [
   { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
   { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
   { name: 'build-packet', takes: '<plan file>', purpose: 'prepare bounded independent review evidence from a saved plan and Git (--revision <revision>, --baseline <commit>, check results as JSON on standard input, --fingerprint: compare the review state without writing a packet)' },
+  { name: 'browser', takes: '<verify|start|...>', purpose: 'verify or interactively drive a local loopback web app in a sandboxed headless browser' },
   { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
@@ -1155,7 +1157,7 @@ const notFound = area =>
   area === 'api' ? asJson(404, { error: 'Nothing is saved at this address.' }) : webPage('404.html', 404)
 const redirectTo = address => ({ status: 302, contentType: PLAIN_TEXT, body: '', headers: { Location: address } })
 
-const routeRead = ({ pathname, searchParams, segments }) => {
+const routeRead = ({ pathname, searchParams, segments }, method = 'GET') => {
   const [area, ...rest] = segments
 
   if (pathname === '/') {
@@ -1163,6 +1165,10 @@ const routeRead = ({ pathname, searchParams, segments }) => {
   }
   if (pathname === '/doc') {
     const [kind, project, id] = ['kind', 'project', 'id'].map(name => searchParams.get(name))
+
+    if (method === 'HEAD' && !searchParams.has('kind') && !searchParams.has('project') && !searchParams.has('id')) {
+      return webPage('doc.html')
+    }
 
     return kind && project && id && readDocument(kind, project, id) !== undefined ? webPage('doc.html') : undefined
   }
@@ -1417,7 +1423,7 @@ const answerRequest = async (request, response) => {
       return send(request, response, 405, PLAIN_TEXT, 'This address can only be read.\n', { Allow: 'GET, HEAD' })
     }
 
-    const answer = (address === undefined ? undefined : routeRead(address)) ?? notFound(address?.segments[0])
+    const answer = (address === undefined ? undefined : routeRead(address, request.method)) ?? notFound(address?.segments[0])
 
     return send(request, response, answer.status, answer.contentType, answer.body, answer.headers)
   } catch (failure) {
@@ -1785,6 +1791,7 @@ const COMMANDS = {
   'mark-verified': markVerified,
   'build-lessons': buildLessonsCommand,
   'build-packet': buildPacketCommand,
+  browser: browserCommand,
   list,
   kinds: printKinds,
   show,

@@ -2009,7 +2009,7 @@ test('standalone skills fork context, interactive skills remain inline, log stay
     assert.match(frontMatterOf(readSkill(name)), /^context: fork$/m, `${name} sets context: fork`)
   }
 
-  const inlineSkills = ['handoff', 'pickup', 'plan', 'build', 'log', 'day', 'draft', 'ticket', 'epic', 'tool', 'setup']
+  const inlineSkills = ['handoff', 'pickup', 'plan', 'build', 'verify', 'log', 'day', 'draft', 'ticket', 'epic', 'tool', 'setup']
   for (const name of inlineSkills) {
     assert.doesNotMatch(frontMatterOf(readSkill(name)), /^context:\s*fork$/m, `${name} remains inline`)
   }

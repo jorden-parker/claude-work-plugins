@@ -147,6 +147,98 @@ const AUTO_HANDOFF_DENY_MESSAGE =
   'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'
 const AUTO_HANDOFF_ALREADY_SAVED_DENY =
   'Workdesk Auto-Handoff: Handoff already saved for this session. Give a brief 2-line summary of current state and first next step, then stop so the user can continue in a fresh session.'
+const AGENT_BROWSER_SKILL_PATTERN = /^(?:[^:\s]+:)?agent-browser$/i
+const EXPLICIT_AGENT_BROWSER_PATTERN = /\bagent[-_\s]browser\b/i
+const NEGATED_AGENT_BROWSER_PATTERN = /\b(?:don'?t|do\s+not|never|avoid|stop|instead\s+of|rather\s+than|not|no)\s+(?:us(?:e|ing)\s+)?(?:the\s+)?agent[-_\s]browser\b/i
+const LOOPBACK_TARGET_PATTERN = /(?:https?:\/\/|wss?:\/\/|\/\/|(?<![.\w/-]))(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#\s"'`]|$)/i
+const EXTERNAL_AGENT_BROWSER_APP_PATTERN = /\b(?:electron|slack|discord|figma|notion|spotify|vs\s*code|vscode|vercel[- ]sandbox|agentcore)\b/i
+const AGENT_BROWSER_SEGMENT_PATTERN = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*)\s+)*)(?:(?:command|exec|env)\s+)*(?:(?:npx|bunx|pnpx)(?:\s+(?:--yes|-y|--no-install))*\s+|(?:pnpm|yarn)\s+(?:dlx|exec)\s+)?(?:["']?(?:[^\s"'`]+\/)?)?agent-browser["']?(?:\s|$)/
+const AGENT_BROWSER_GENERIC_SKILL_GET_PATTERN = /\bskills\s+(?:get\s+(?:core|dogfood|derive-client)\b|list\b)/i
+const AGENT_BROWSER_LOOPBACK_DENY =
+  'Workdesk Browser: Use `workdesk browser verify <url>` (or `workdesk browser start` / `open` / `snapshot` / `click` / `fill` / `screenshot` / `stop` for interactive flows) instead of `agent-browser` for local loopback apps. Invoke `/workdesk:verify` or run `workdesk browser --help` for options.'
+const AGENT_BROWSER_SKILL_DENY =
+  'Workdesk Browser: Use `/workdesk:verify` and `workdesk browser verify <url>` (or `workdesk browser start` ... `stop` for interactive flows) instead of `agent-browser` for local loopback apps. Only use `agent-browser` if the user explicitly requested it or for a non-loopback external site or desktop app (pass the non-loopback URL or app name in `args`).'
+const AGENT_BROWSER_LOOPBACK_REMINDER =
+  'Workdesk Browser reminder: for any local loopback app (`localhost`, `127.0.0.1`, `[::1]`), use `/workdesk:verify` and `workdesk browser` instead of `agent-browser`.'
+
+type PromptBrowserContext = {
+  allowsAgentBrowser: boolean
+  hasExternalTarget: boolean
+  hasLoopbackTarget: boolean
+}
+
+const DEFAULT_PROMPT_BROWSER_CONTEXT: PromptBrowserContext = {
+  allowsAgentBrowser: false,
+  hasExternalTarget: false,
+  hasLoopbackTarget: false,
+}
+
+const hasNonLoopbackUrl = (text: string): boolean => {
+  for (const match of text.matchAll(/https?:\/\/(\[[0-9a-f:]+\]|[^/:?\s"'`<>)]+)/gi)) {
+    const host = (match[1] ?? '').replace(/^[^@]*@/, '').toLowerCase()
+    if (host !== '' && !['localhost', '127.0.0.1', '[::1]'].includes(host)) {
+      return true
+    }
+  }
+  return false
+}
+
+const extractAgentBrowserSegments = (command: string): string[] => {
+  const head = command.split('<<')[0] ?? ''
+  return head
+    .split(/&&|\|\||;|\||\r?\n/)
+    .map(segment => segment.trim())
+    .filter(segment => AGENT_BROWSER_SEGMENT_PATTERN.test(segment))
+}
+
+const classifyPromptBrowserContext = (text: string): PromptBrowserContext => ({
+  allowsAgentBrowser: EXPLICIT_AGENT_BROWSER_PATTERN.test(text) && !NEGATED_AGENT_BROWSER_PATTERN.test(text),
+  hasLoopbackTarget: LOOPBACK_TARGET_PATTERN.test(text),
+  hasExternalTarget: hasNonLoopbackUrl(text) || EXTERNAL_AGENT_BROWSER_APP_PATTERN.test(text),
+})
+
+const checkAgentBrowserGuard = (
+  e: ToolCallInput,
+  promptContext: PromptBrowserContext,
+): { deny?: string; reminder?: string } | undefined => {
+  if (e.tool === 'Skill' && typeof e.skill === 'string' && AGENT_BROWSER_SKILL_PATTERN.test(e.skill)) {
+    const args = typeof e.args === 'string' ? e.args : ''
+    if (LOOPBACK_TARGET_PATTERN.test(args) && !promptContext.allowsAgentBrowser) {
+      return { deny: AGENT_BROWSER_LOOPBACK_DENY }
+    }
+    if (promptContext.allowsAgentBrowser) {
+      return undefined
+    }
+    if (hasNonLoopbackUrl(args) || EXTERNAL_AGENT_BROWSER_APP_PATTERN.test(args)) {
+      return { reminder: AGENT_BROWSER_LOOPBACK_REMINDER }
+    }
+    if (promptContext.hasExternalTarget && !promptContext.hasLoopbackTarget) {
+      return { reminder: AGENT_BROWSER_LOOPBACK_REMINDER }
+    }
+    return { deny: AGENT_BROWSER_SKILL_DENY }
+  }
+
+  if (e.tool === 'Bash') {
+    const segments = extractAgentBrowserSegments(e.command)
+    if (segments.length === 0 || promptContext.allowsAgentBrowser) {
+      return undefined
+    }
+    for (const segment of segments) {
+      if (LOOPBACK_TARGET_PATTERN.test(segment)) {
+        return { deny: AGENT_BROWSER_LOOPBACK_DENY }
+      }
+      if (
+        AGENT_BROWSER_GENERIC_SKILL_GET_PATTERN.test(segment) &&
+        !(promptContext.hasExternalTarget && !promptContext.hasLoopbackTarget)
+      ) {
+        return { deny: AGENT_BROWSER_SKILL_DENY }
+      }
+    }
+    return undefined
+  }
+
+  return undefined
+}
 
 const INITIAL_SESSION_ACTIVITY: SessionActivity = {
   workCalls: 0,
@@ -637,6 +729,7 @@ const scopedScoutCall = async ($: EngineInterface, e: ToolCallInput): Promise<To
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
   let isBatonPassOpen = false
+  let promptBrowserContext: PromptBrowserContext = DEFAULT_PROMPT_BROWSER_CONTEXT
 
   on('tool.call', async ($, e, next) => {
     const activity = e.agentId === undefined ? undefined : await read($, sessionActivity)
@@ -677,12 +770,20 @@ export const register: Register = on => {
         }
       }
     }
+    const browserGuard = checkAgentBrowserGuard(call, promptBrowserContext)
+    if (browserGuard?.deny !== undefined) {
+      return { deny: browserGuard.deny }
+    }
     const answer = await next(call)
     if (e.agentId === undefined && e.tool === 'Agent' && e.subagent_type === PLAN_SCOUT_AGENT && (await read($, sessionActivity)).planScoutActive) {
       await update($, sessionActivity, activity => ({ ...activity, planScoutActive: false, planScoutRoots: [] }), { lasts: 'transcript' })
     }
 
     if (answer.deny === undefined) {
+      const baseAnswer =
+        browserGuard?.reminder !== undefined
+          ? { ...answer, context: [...(answer.context ?? []), browserGuard.reminder] }
+          : answer
       const documentEdited = isDocumentEdited(e)
 
       if (documentEdited || isSaveOrCheckCommand(e)) {
@@ -734,9 +835,9 @@ export const register: Register = on => {
             { lasts: 'transcript' },
           )
           return {
-            ...answer,
+            ...baseAnswer,
             context: [
-              ...(answer.context ?? []),
+              ...(baseAnswer.context ?? []),
               `Workdesk Auto-Handoff: Saved #handoff:${savedHandoffId}. Reply with a 2-line summary of the current state and first next step, and stop immediately.`,
             ],
           }
@@ -758,9 +859,9 @@ export const register: Register = on => {
               { lasts: 'transcript' },
             )
             return {
-              ...answer,
+              ...baseAnswer,
               context: [
-                ...(answer.context ?? []),
+                ...(baseAnswer.context ?? []),
                 'Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. Run /workdesk:handoff and save via `workdesk save`, then stop.',
               ],
             }
@@ -799,11 +900,12 @@ export const register: Register = on => {
                 ? ` (~${Math.round(usage.tokens / 1000)}k/${Math.round(usage.window / 1000)}k)`
                 : ''
               const note = `Workdesk Auto-Handoff: Context reached ${Math.round(usage.percent)}%${tokenRatio} (threshold ${thresholds.pctThreshold}%). You have up to ${AUTO_HANDOFF_GRACE_WORK_CALLS} grace work calls — finish only the immediate coherent edit or check, then run /workdesk:handoff and stop.`
-              return { ...answer, context: [...(answer.context ?? []), note] }
+              return { ...baseAnswer, context: [...(baseAnswer.context ?? []), note] }
             }
           }
         }
       }
+      return baseAnswer
     }
 
     return answer
@@ -902,6 +1004,7 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('prompt.submit', async ($, e, next) => {
+    promptBrowserContext = classifyPromptBrowserContext(e.text)
     const referencesNamed = [...new Set(Array.from(e.text.matchAll(REFERENCE_PATTERN), ([reference]) => reference))]
     const loaded = await Promise.all(referencesNamed.map(reference => loadAsReference($, reference)))
     const references = loaded.flat()
@@ -1319,6 +1422,7 @@ export const register: Register = on => {
 
   on('session.load', async ($, e, next) => {
     isBatonPassOpen = false
+    promptBrowserContext = DEFAULT_PROMPT_BROWSER_CONTEXT
     return next(e)
   }).catch(($, e, next) => next(e))
 

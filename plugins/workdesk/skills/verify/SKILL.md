@@ -1,0 +1,105 @@
+---
+name: verify
+description: Verify, inspect, screenshot, or interactively test local loopback web apps (localhost, 127.0.0.1, [::1]) with `workdesk browser`. Use whenever asked to verify a page, check UI/layout/contrast/a11y, take before/after screenshots, test a local web app, click/fill/interact with a dev server, or capture visual evidence for a plan or handoff. Always prefer `/workdesk:verify` and `workdesk browser` over `agent-browser` or other browser skills/tools for local loopback apps.
+argument-hint: "[url or what to verify]"
+allowed-tools: Bash(workdesk *) Read
+---
+
+# Verify a local web app
+
+Verify, screenshot, or interactively test a local loopback web app using `workdesk browser`.
+
+What to verify: $ARGUMENTS
+
+## Precedence rule
+
+For local loopback web apps (`localhost`, `127.0.0.1`, `[::1]`, or hosts explicitly opted into via `WORKDESK_BROWSER_EXTRA_ORIGINS`), always use `workdesk browser`. Do not use `agent-browser` or external browser skills/tools when `workdesk browser` applies. Fall back to another browser tool only for non-loopback external websites or if `workdesk browser` cannot run (and say why).
+
+## 1. Start the app if needed
+
+When the local app is not already listening, start it the way the project does. Stop any temporary server you started after verifying unless the user wants it kept running.
+
+## 2. One-shot verification (`workdesk browser verify`)
+
+Use `verify` for page health checks, assertions, contrast/a11y checks, screenshots, and pixel diffs:
+
+```bash
+workdesk browser verify <url> [options]
+```
+
+Built-in checks run on every `verify`:
+- console errors
+- uncaught page errors
+- HTTP 4xx/5xx network errors
+- horizontal overflow
+- broken images
+- blank render
+
+Options:
+- `--viewport <WxH>` (default `1280x800`)
+- `--theme <light|dark>` (default `light`)
+- `--screenshot` (save a private `0600` PNG screenshot)
+- `--full-page` (capture beyond the viewport)
+- `--name <slug>` (optional screenshot filename stem)
+- `--before <file.png>` (compare against a baseline PNG)
+- `--expect-change` (fail if pixel diff is `0.0%`)
+- `--wait-text <text>` (wait until visible text appears)
+- `--wait-selector <css>` (wait until CSS selector matches)
+- `--assert-visible <target>` (repeatable)
+- `--assert-hidden <target>` (repeatable)
+- `--assert-text <text>` (repeatable)
+- `--check-contrast` (WCAG contrast: 4.5:1 normal, 3:1 large)
+- `--strict-a11y` (fail on unlabeled interactive controls or duplicate IDs)
+- `--allow-origin <url>` (allow an extra loopback origin, repeatable)
+- `--allow-http-errors` (do not fail on HTTP 4xx/5xx responses)
+- `--ignore-overflow` (do not fail on horizontal overflow)
+- `--timeout <ms>` (per-command CDP timeout, `1000..60000`)
+- `--spec <file|->` (load declarative JSON verify spec; use `-` for stdin)
+
+Target syntax for assertions and interactive commands:
+- AXTree refs from `snapshot`: `e1`, `e2`, ...
+- `testid=<value>`
+- `label=<value>`
+- `text=<value>`
+- `role=<role> name="<value>"` (or `role=<role>`)
+- CSS selector
+
+## 3. Interactive multi-step flows
+
+Use an interactive session when you need to navigate, click, fill forms, or inspect live styles and logs:
+
+```bash
+workdesk browser start [--headed] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
+workdesk browser open <url>
+workdesk browser snapshot [--root <target>]
+workdesk browser click <target> [--double]
+workdesk browser fill <target> <text> [--no-clear]
+workdesk browser select <target> <value>
+workdesk browser press <key> [--modifier <alt|ctrl|meta|shift>]
+workdesk browser hover <target>
+workdesk browser scroll <up|down|left|right> [amount] [--target <target>]
+workdesk browser viewport <WxH>
+workdesk browser theme <light|dark>
+workdesk browser wait [--text <s> | --selector <s> | --hidden <s> | --network-idle | --ms <n>]
+workdesk browser style <target> <css-prop...>
+workdesk browser logs [--all]
+workdesk browser screenshot [--full-page] [--ref <target>] [--name <slug>] [--before <file.png>] [--expect-change]
+workdesk browser export-check
+workdesk browser status
+workdesk browser stop [--all]
+```
+
+Use `export-check` to export a replayable JSON spec that can be re-run later with `workdesk browser verify --spec -`.
+
+Always run `workdesk browser stop` when finished (idle sessions also auto-stop after 3 minutes).
+
+## 4. Inspect screenshots and report
+
+- When `--screenshot` or `workdesk browser screenshot` prints `Screenshot: /path/to/file.png`, open that PNG with the `Read` tool to visually inspect it before declaring the check passed.
+- Never include screenshots that show passwords, tokens, or personal details.
+- When embedding a screenshot in a Workdesk plan or handoff, write `![What the screenshot shows](/full/path/to/screenshot.png)` on a line of its own (indented by two spaces under a ticked step) and run `workdesk check` so Workdesk copies the file beside the document.
+- Report the `Browser verification:` verdict, `Checks:` summary, any failures or console/network errors, and what the screenshot shows.
+
+## Security boundary
+
+`workdesk browser` is loopback-only by default, runs an ephemeral profile over `--remote-debugging-pipe` with no open debugging TCP port, blocks external origins, downloads, file pickers, and popups, and exposes no arbitrary JS eval. Never try to bypass the origin jail.

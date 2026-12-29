@@ -266,3 +266,24 @@ test('a bare repository with two linked worktrees can create and review a packet
   assert.match(packet(file, undefined, { cwd: feature, base: baseline }).output, /^Mode: focused/)
   assert.match(packet(file, undefined, { cwd: root }).output, /^Mode: full/)
 })
+
+test('focused review validates workdesk browser verify summaries and rejects failing or dirty runs', t => {
+  const { put, save, packet, log } = fixture(t)
+  const cmd = 'workdesk browser verify http://127.0.0.1:4747/'
+  const file = save({
+    steps: `- [ ] 1. Update \`src/source.mjs\` (about 5 minutes)\n  - Done when: \`${cmd}\` passes.`,
+    checks: `- \`${cmd}\` passes.`,
+  })
+  put('src/source.mjs', 'export const result = 2\n')
+  const passLog = 'Browser verification: PASS\nURL: http://127.0.0.1:4747/\nViewport: 1280x800 (light)\nChecks: 6/6 passed (consoleErrors=0, pageErrors=0, networkErrors=0, blockedExternal=0, overflowX=0, brokenImages=0, nonBlank=yes)\n'
+  const made = packet(file, [log(passLog, cmd, 0)])
+  assert.match(made.output, /^Mode: focused/m, made.output)
+
+  const dirtyLog = passLog.replace('consoleErrors=0', 'consoleErrors=1').replace('6/6', '5/6')
+  assert.match(packet(file, [log(dirtyLog, cmd, 0)]).output, /^Mode: full[\s\S]*browser verification/)
+
+  const mismatchedLog = passLog.replace('PASS', 'FAIL')
+  assert.match(packet(file, [log(mismatchedLog, cmd, 0)]).output, /^Mode: full[\s\S]*browser verification/)
+
+  assert.match(packet(file, [log('Browser verification: PASS\n', cmd, 0)]).output, /^Mode: full[\s\S]*browser verification/)
+})
