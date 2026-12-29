@@ -16,13 +16,17 @@ export type BatonPassPrompt = {
   contextTokens: number
   contextWindow: number
   totalUsd?: number
+  isOpus?: boolean
 }
 export type SessionActivity = {
   workCalls: number
+  readCalls?: number
   callsSinceCheckpoint: number
   hasPlanned: boolean
   isBuildActive: boolean
   hasNudgedCheckpoint: boolean
+  hasNudgedOpusModel?: boolean
+  lowEffortTurn?: boolean
   fromPickup?: boolean
   planScoutPending?: boolean
   planScoutActive?: boolean

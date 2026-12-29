@@ -136,6 +136,16 @@ export const DIRTY_SESSION_WORK_CALLS = 8
 export const CHECKPOINT_NUDGE_WORK_CALLS = 25
 export const CACHE_COOLING_WORK_CALLS = 12
 export const CACHE_COOLING_IDLE_MS = 5 * 60 * 1000
+export const CACHE_COOLING_MIN_RECACHE_TOKENS = 40_000
+export const READ_HEAVY_MIN_CALLS = 12
+export const OPUS_TOAST_MIN_WORK_CALLS = 6
+export const LOW_EFFORT_COMMANDS = [
+  'workdesk:handoff',
+  'workdesk:log',
+  'workdesk:organise',
+  'workdesk:tidy',
+  'workdesk:goals',
+] as const
 
 export const PITSTOP_PANE = 'workdesk-pitstop'
 export const DEFAULT_PITSTOP_TOKENS = 120_000
@@ -158,6 +168,7 @@ export const AUTO_HANDOFF_MAX_PCT = 95
 export const SAVED_HANDOFF_LINE_PATTERN = /^Saved handoff: .*[/\\]([^/\\]+)\.md$/m
 export const LINKED_PLAN_HANDOFF_PATTERN =
   /Continue #plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+) by typing \/workdesk:build/
+export const LINKED_PLAN_FALLBACK_PATTERN = /#plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)/
 export const HANDOFF_SKILL_PATTERN = /^(?:workdesk:)?handoff$/i
 export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN =
   /^(?:["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/)?(?:[^;\s"'|&]+\/)?workdesk["']?\s+(?:save|check|list|show|template|browser)\b|git\s+(?:status|log|diff|branch|rev-parse|show)\b|cd(?:\s|$))/

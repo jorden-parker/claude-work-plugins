@@ -17,9 +17,9 @@ const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const SECRET_TEXT = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/i;
 const SECRET_ASSIGNMENT = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*['"][^'"\s]{8,}['"]/i;
 const SAFE_CODE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|sh|fish|zsh|sql|md|txt|html|css|scss|json|toml|ya?ml)$/i;
-const RISKY_PATH = /(?:^|[/._ -])(?:auth(?:entication|orization)?|security|secrets?|credentials?|passwords?|tokens?|permissions?|crypto(?:graphy)?|migrations?|deploy(?:ment)?|infra(?:structure)?|payments?|billing|lockfiles?)(?:$|[/._ -])|(?:^|\/)(?:package-lock\.json|package\.json|Cargo\.lock|go\.sum|Dockerfile|Makefile)$/i;
+const RISKY_PATH = /(?:^|[/._ -])(?:auth(?:entication|orization)?|security|secrets?|credentials?|passwords?|(?:auth|access|refresh|session|api)[._ -]?tokens?|permissions?|crypto(?:graphy)?|migrations?|deploy(?:ment)?|infra(?:structure)?|payments?|billing|lockfiles?)(?:$|[/._ -])|(?:^|\/)(?:package-lock\.json|Cargo\.lock|go\.sum|Dockerfile|Makefile)$/i;
 const RISKY_CHANGE = /\b(?:needs judgement|deploy(?:ment)?|production database|permissions?|authentication|authorization|encryption|credentials?|passwords?|secrets?|payment processing|schema migration|delete (?:data|records)|send (?:email|messages)|post (?:messages|publicly))\b/i;
-const RISKY_INSTRUCTION = /!\[|\bNo screenshot:|#[a-z][a-z0-9-]*:[a-z0-9-]+/i;
+const RISKY_INSTRUCTION = /!\[|\bNo screenshot:/i;
 const COMMAND_PATTERN = /^(?:node|npm|npx|pnpm|yarn|bun|deno|python3?|uv|pytest|poetry|pipenv|go|cargo|rustc|make|cmake|ctest|meson|ninja|swift|xcodebuild|dotnet|mvn|gradle|ruby|bundle|rake|rspec|php|composer|dart|flutter|bash|sh|zsh|fish|shellcheck|git|rg|grep|test|find|jq|vitest|jest|ruff|eslint|tsc|mypy|tox|nox|workdesk|\.\/[\w./-]+)(?:\s|$)/;
 const isCommand = (text) => COMMAND_PATTERN.test(text);
 const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -112,13 +112,22 @@ const mentions = (line, path) => {
     return new RegExp('(?:^|[\\s"\'`(])' + literal + '(?=$|[\\s"\'`:),.;])').test(line);
 };
 const linesOfStep = (step) => Array.isArray(step.lines) ? step.lines.filter((line) => typeof line === 'string') : [];
+const hasOnlyAssumptions = (text) => {
+    const trimmed = text.trim();
+    if (/^(?:[-*+]\s*)?None\.?$/i.test(trimmed))
+        return true;
+    const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    return (lines.length >= 2 &&
+        /^###\s+Assumptions\s*$/i.test(lines[0]) &&
+        lines.slice(1).every(line => !line.startsWith('###')));
+};
 const planDetails = (plan) => {
     const steps = stepsOf(sectionOf(plan, 'Steps') ?? { contentLines: [] });
     requireFocused(steps.length > 0 && steps.every(step => step.isDone), 'Focused review needs every plan step to be completed.');
     const instructions = steps.flatMap(step => linesOfStep(step).filter(line => !/^\s*[-*+]\s+\**(?:Done when|Depends on):/i.test(line)));
     requireFocused(!instructions.filter(line => !/^\s*[-*+]\s+\**Read:/i.test(line)).some(line => RISKY_CHANGE.test(line)), 'A step has a potentially high-risk change or judgement call.');
     const questions = sectionOf(plan, 'Open questions')?.body.trim();
-    requireFocused(/^(?:[-*+]\s*)?None\.?$/i.test(questions ?? ''), 'The plan has open questions or missing question evidence.');
+    requireFocused(hasOnlyAssumptions(questions ?? ''), 'The plan has open questions or missing question evidence.');
     const stepChecks = steps.map(step => {
         const stepLines = linesOfStep(step);
         const lines = stepLines.filter(line => /\bDone when:/i.test(line));
@@ -136,7 +145,7 @@ const planDetails = (plan) => {
     const redCommands = stepChecks.filter(step => step.red).flatMap(step => step.commands);
     return { instructions, commands, redCommands };
 };
-const DIFF_OPTIONS = ['--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--unified=32'];
+const DIFF_OPTIONS = ['--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--unified=6'];
 const candidateSnapshot = (root, base, instructions) => {
     const head = gitText(root, 'rev-parse', '--verify', 'HEAD^{commit}').trim();
     requireFocused(COMMIT.test(head) && gitAt(root, ['merge-base', '--is-ancestor', base, head], { allowed: [0, 1] }).status === 0, 'The plan baseline is not an ancestor of this checkout.');

@@ -86,6 +86,12 @@ export type LiveUsage = {
   hasTokens: boolean
   window: number
   totalUsd?: number
+  promptCache?: {
+    isWarm: boolean
+    ttl: '5m' | '1h'
+    expiresAt?: number
+    recacheTokens?: number
+  }
 }
 
 export async function readLiveUsage($: EngineInterface): Promise<LiveUsage | undefined> {
@@ -100,6 +106,24 @@ export async function readLiveUsage($: EngineInterface): Promise<LiveUsage | und
   const hasTokens = tokens > 0
   const totalUsd =
     typeof usage.cost?.usd === 'number' && Number.isFinite(usage.cost.usd) ? usage.cost.usd : undefined
+  const rawCache = usage.promptCache
+  const promptCache: LiveUsage['promptCache'] =
+    rawCache !== undefined &&
+    typeof rawCache.isWarm === 'boolean' &&
+    (rawCache.ttl === '5m' || rawCache.ttl === '1h')
+      ? {
+          isWarm: rawCache.isWarm,
+          ttl: rawCache.ttl,
+          ...(typeof rawCache.expiresAt === 'number' && Number.isFinite(rawCache.expiresAt)
+            ? { expiresAt: rawCache.expiresAt }
+            : {}),
+          ...(typeof rawCache.recacheTokens === 'number' &&
+          Number.isFinite(rawCache.recacheTokens) &&
+          rawCache.recacheTokens >= 0
+            ? { recacheTokens: rawCache.recacheTokens }
+            : {}),
+        }
+      : undefined
 
   return {
     percent: usage.context.percent,
@@ -107,5 +131,6 @@ export async function readLiveUsage($: EngineInterface): Promise<LiveUsage | und
     hasTokens,
     window: usage.context.window,
     ...(totalUsd !== undefined ? { totalUsd } : {}),
+    ...(promptCache !== undefined ? { promptCache } : {}),
   }
 }

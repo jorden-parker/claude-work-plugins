@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Verify, inspect, screenshot, or interactively test local loopback web apps (localhost, 127.0.0.1, [::1]) with `workdesk browser`. Use whenever asked to verify a page, check UI/layout/contrast/a11y, take before/after screenshots, test a local web app, click/fill/interact with a dev server, or capture visual evidence for a plan or handoff. Always prefer `/workdesk:verify` and `workdesk browser` over external browser skills or tools for local loopback apps.
+description: Verify, screenshot, or test local loopback web apps (localhost, 127.0.0.1, [::1]) with workdesk browser. Always prefer this over external browser tools for loopback apps.
 argument-hint: "[url or what to verify]"
 allowed-tools: Bash(workdesk *) Read
 ---

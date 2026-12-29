@@ -2,6 +2,7 @@
 name: tidy
 description: Tidy saved Workdesk documents, link plans on handoffs, rewrite old plans/handoffs with --replaces, and strip people's names. Use when asked to tidy docs or remove names.
 argument-hint: "[kind] [id | all | names]"
+disable-model-invocation: true
 model: sonnet
 context: fork
 allowed-tools: Bash(workdesk *)

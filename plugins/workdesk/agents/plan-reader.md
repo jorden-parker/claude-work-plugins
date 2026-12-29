@@ -2,6 +2,8 @@
 name: plan-reader
 description: Reads a saved Workdesk plan on a small model, as the one who has to carry it out, and reports each step it could not do without guessing. Used by /workdesk:plan, which names the plan.
 model: haiku
+effort: low
+maxTurns: 10
 disallowedTools: Agent, Edit, Write, NotebookEdit
 ---
 

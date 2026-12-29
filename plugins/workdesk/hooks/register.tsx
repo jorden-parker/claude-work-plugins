@@ -23,6 +23,7 @@ import {
   BUILD_AGENTS,
   BUILD_COMMAND_TEXT_PATTERN,
   CACHE_COOLING_IDLE_MS,
+  CACHE_COOLING_MIN_RECACHE_TOKENS,
   CACHE_COOLING_WORK_CALLS,
   CHECKPOINT_NUDGE_WORK_CALLS,
   COMMANDS_THAT_PICK,
@@ -33,16 +34,19 @@ import {
   DO_THE_HARD_STEP_HERE,
   DO_THE_RECOVERY_HERE,
   HAIKU_SCOUT_MODEL_PATTERN,
+  HANDOFF_SKILL_PATTERN,
   HARD_STEP_AGENT,
   HOTKEYS,
   KIND_PICKED_WITH_NO_ARGUMENTS,
   LOCAL_MODEL_PATTERN,
+  LOW_EFFORT_COMMANDS,
   NON_LOCAL_CLAUDE_MODEL_PATTERN,
   NOTHING_PICKED_TEXT,
   NO_PAID_BUILD_AGENT,
   NO_PLAN_SCOUT,
   OPENED_LINE_PATTERN,
   OPUS_SCOUT_MODEL_PATTERN,
+  OPUS_TOAST_MIN_WORK_CALLS,
   PARK_COMMAND,
   PARK_LIST_FLAGS_PATTERN,
   PICKER_HINT,
@@ -54,12 +58,14 @@ import {
   PITSTOP_SNOOZE_TOKENS,
   PITSTOP_SNOOZE_USD,
   PLAN_SCOUT_AGENT,
+  READ_HEAVY_MIN_CALLS,
   REFERENCE_PATTERN,
   REFERENCE_TYPED_SO_FAR_PATTERN,
   STEP_RECOVERY_AGENT,
   STRONG_MODEL_PATTERN,
 } from './constants'
 import {
+  compactHandoffSkillPrompt,
   continueAfterBatonClear,
   describeAutoHandoffLimit,
   extractLinkedPlanId,
@@ -158,6 +164,9 @@ const rememberWork = async ($: EngineInterface): Promise<void> => {
   }
 }
 
+const hasEnoughActivity = (activity: SessionActivity, minWork: number): boolean =>
+  activity.workCalls >= minWork || (activity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS
+
 export { continueAfterBatonClear, nextCommandForBatonPass }
 
 export const register: Register = on => {
@@ -222,19 +231,23 @@ export const register: Register = on => {
 
     if (answer.deny === undefined) {
       const documentEdited = isDocumentEdited(e)
+      const saveCommand = isSaveCommand(e)
+      const workCall = isWork(e, answer.isReadOnly === true)
+      let didWork = false
 
       if (documentEdited || isSaveOrCheckCommand(e)) {
         autocompleteCache = undefined
       }
 
-      if (documentEdited || isSaveCommand(e)) {
+      if (documentEdited || saveCommand) {
         await update(
           $,
           sessionActivity,
           current => ({ ...current, callsSinceCheckpoint: 0, hasNudgedCheckpoint: false }),
           { lasts: 'transcript' },
         )
-      } else if (isWork(e, answer.isReadOnly === true) && !(await isReadOnlyPlanAgent($, e.agentId))) {
+      } else if (workCall && !(await isReadOnlyPlanAgent($, e.agentId))) {
+        didWork = true
         await rememberWork($)
         await update(
           $,
@@ -246,6 +259,13 @@ export const register: Register = on => {
           }),
           { lasts: 'transcript' },
         )
+      } else if (e.agentId === undefined && !workCall) {
+        await update(
+          $,
+          sessionActivity,
+          current => ({ ...current, readCalls: (current.readCalls ?? 0) + 1 }),
+          { lasts: 'transcript' },
+        )
       }
 
       await rememberOpened($, documentsOpenedBy(e, answer.text ?? ''))
@@ -253,6 +273,30 @@ export const register: Register = on => {
       if (e.agentId === undefined) {
         const savedHandoffId = extractSavedHandoffId(e, answer.text ?? '')
         const afterActivity = await read($, sessionActivity)
+
+        if (
+          didWork &&
+          !afterActivity.hasNudgedOpusModel &&
+          !afterActivity.hasPlanned &&
+          afterActivity.workCalls >= OPUS_TOAST_MIN_WORK_CALLS
+        ) {
+          const opusToastEnv = await $.env.get('WORKDESK_OPUS_TOAST').catch(() => undefined)
+
+          if (opusToastEnv !== '0') {
+            const model = await $.session.model().catch(() => '')
+
+            if (STRONG_MODEL_PATTERN.test(model)) {
+              await update($, sessionActivity, current => ({ ...current, hasNudgedOpusModel: true }), {
+                lasts: 'transcript',
+              })
+              $.ui.toast(
+                afterActivity.fromPickup === true
+                  ? 'Workdesk: Working off a handoff on Opus — /model sonnet cuts session cost ~2–3x (or /workdesk:plan + /workdesk:build on Haiku for multi-step work).'
+                  : 'Workdesk: Routine edits on Opus — /model sonnet or /workdesk:plan + /workdesk:build (Haiku) cuts session cost 2–10x.',
+              )
+            }
+          }
+        }
 
         if (
           savedHandoffId !== undefined &&
@@ -280,7 +324,7 @@ export const register: Register = on => {
           }
         }
 
-        if (afterActivity.autoHandoffPhase === 'winding_down' && isWork(e, answer.isReadOnly === true)) {
+        if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
           const nextGrace = (afterActivity.autoHandoffGraceCalls ?? 0) + 1
           const usage = await readLiveUsage($)
 
@@ -310,8 +354,8 @@ export const register: Register = on => {
         } else if (
           (afterActivity.autoHandoffPhase ?? 'idle') === 'idle' &&
           !afterActivity.autoHandoffSilenced &&
-          afterActivity.workCalls >= AUTO_HANDOFF_MIN_WORK_CALLS &&
-          isWork(e, answer.isReadOnly === true)
+          hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
+          (workCall || (afterActivity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS)
         ) {
           const usage = await readLiveUsage($)
 
@@ -344,8 +388,50 @@ export const register: Register = on => {
     return answer
   }).catch(($, e, next) => next(e))
 
+  on('turn.step', async function* ($, e, next) {
+    let shouldLowerEffort = false
+
+    if (e.agentId === undefined && e.effort !== undefined && e.effort !== 'low') {
+      try {
+        const [activity, rawEnv] = await Promise.all([
+          read($, sessionActivity),
+          $.env.get('WORKDESK_LOW_EFFORT_BOOKKEEPING').catch(() => undefined),
+        ])
+        shouldLowerEffort =
+          rawEnv !== '0' &&
+          (activity.autoHandoffPhase === 'required' ||
+            activity.autoHandoffPhase === 'saved' ||
+            activity.lowEffortTurn === true)
+      } catch {
+        shouldLowerEffort = false
+      }
+    }
+
+    return yield* shouldLowerEffort ? next({ ...e, effort: 'low' }) : next(e)
+  })
+
+  on('skill.prompt', async ($, e, next) => {
+    const result = await next(e)
+
+    if (HANDOFF_SKILL_PATTERN.test(e.skill)) {
+      const activity = await read($, sessionActivity)
+
+      if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
+        return { text: compactHandoffSkillPrompt(result.text) }
+      }
+    }
+
+    return result
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId !== undefined && (await read($, sessionActivity)).planScoutAgentId === e.agentId) {
+    if (e.agentId === undefined) {
+      if ((await read($, sessionActivity)).lowEffortTurn) {
+        await update($, sessionActivity, current => ({ ...current, lowEffortTurn: false }), {
+          lasts: 'transcript',
+        })
+      }
+    } else if ((await read($, sessionActivity)).planScoutAgentId === e.agentId) {
       await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
         lasts: 'transcript',
       })
@@ -376,7 +462,7 @@ export const register: Register = on => {
     } else if (
       (activity.autoHandoffPhase ?? 'idle') === 'idle' &&
       !activity.autoHandoffSilenced &&
-      activity.workCalls >= AUTO_HANDOFF_MIN_WORK_CALLS &&
+      hasEnoughActivity(activity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
       !e.stop_hook_active
     ) {
       const usage = await readLiveUsage($)
@@ -444,10 +530,11 @@ export const register: Register = on => {
     const references = loaded.flat()
     await rememberOpened($, idsNamedIn(references.join('\n'), OPENED_LINE_PATTERN))
 
-    const [activity, checklists, now] = await Promise.all([
+    const [activity, checklists, now, live] = await Promise.all([
       read($, sessionActivity),
       read($, openChecklists),
       nowMs($),
+      readLiveUsage($),
     ])
     const trimmedText = e.text.trim()
     const notes: string[] = []
@@ -477,21 +564,30 @@ export const register: Register = on => {
       )
     }
 
-    if (
-      !trimmedText.startsWith('/') &&
-      activity.workCalls >= CACHE_COOLING_WORK_CALLS &&
-      activity.lastTurnAt !== undefined &&
-      now - activity.lastTurnAt >= CACHE_COOLING_IDLE_MS
-    ) {
-      notes.push(
-        'Note: Prompt cache likely expired after 5+ min idle on a large session; mention that /workdesk:handoff + /clear can save tokens if continuing.',
-      )
+    if (!trimmedText.startsWith('/') && hasEnoughActivity(activity, CACHE_COOLING_WORK_CALLS)) {
+      if (live?.promptCache !== undefined) {
+        const coldTokens = live.promptCache.recacheTokens ?? live.tokens
+
+        if (live.promptCache.isWarm === false && coldTokens >= CACHE_COOLING_MIN_RECACHE_TOKENS) {
+          notes.push(
+            `Note: Prompt cache expired (${live.promptCache.ttl} TTL, ~${Math.round(coldTokens / 1000)}k tokens to recache); mention that /workdesk:handoff + /clear can save tokens if continuing.`,
+          )
+        }
+      } else if (
+        activity.workCalls >= CACHE_COOLING_WORK_CALLS &&
+        activity.lastTurnAt !== undefined &&
+        now - activity.lastTurnAt >= CACHE_COOLING_IDLE_MS
+      ) {
+        notes.push(
+          'Note: Prompt cache likely expired after 5+ min idle on a large session; mention that /workdesk:handoff + /clear can save tokens if continuing.',
+        )
+      }
     }
 
     let resetAutoHandoffFromDone: Partial<SessionActivity> = {}
 
     if (activity.autoHandoffPhase === 'done' && !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)) {
-      const [live, thresholds] = await Promise.all([readLiveUsage($), readAutoHandoffThresholds($, activity)])
+      const thresholds = await readAutoHandoffThresholds($, activity)
       resetAutoHandoffFromDone = {
         autoHandoffPhase: 'idle',
         autoHandoffGraceCalls: 0,
@@ -512,7 +608,7 @@ export const register: Register = on => {
     if (
       !autoHandoffActive &&
       !activity.pitStopSilenced &&
-      activity.workCalls >= PITSTOP_MIN_WORK_CALLS &&
+      hasEnoughActivity(activity, PITSTOP_MIN_WORK_CALLS) &&
       !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)
     ) {
       const [rawTokens, rawUsd] = await Promise.all([
@@ -525,7 +621,6 @@ export const register: Register = on => {
       const usdThreshold = activity.pitStopNextUsd ?? envUsd
 
       if (tokenThreshold > 0 || usdThreshold > 0) {
-        const live = await readLiveUsage($)
         let health: SpendHealth | undefined
 
         if (live !== undefined && live.hasTokens) {
@@ -574,7 +669,12 @@ export const register: Register = on => {
 
             if (pane.isPlaced) {
               if (pane.value === 'handoff') {
-                pitStopActivityUpdate = { pitStopSilenced: true }
+                pitStopActivityUpdate = {
+                  pitStopSilenced: true,
+                  autoHandoffPhase: 'required' as const,
+                  autoHandoffGraceCalls: 0,
+                  autoHandoffTriggerPct: live?.percent ?? DEFAULT_AUTO_HANDOFF_PCT,
+                }
                 notes.push(
                   `The user chose 'Save handoff now' from the Workdesk Pit-Stop guardrail (~${Math.round(health.contextTokens / 1000)}k tokens, est. $${health.totalUsd.toFixed(2)}). Do NOT start new work from their message yet. Immediately run /workdesk:handoff for this session, include their message as the first unticked item under ## Next steps so nothing is lost, and tell them to run /clear and /workdesk:pickup.`,
                 )
@@ -693,6 +793,16 @@ export const register: Register = on => {
 
     return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${kind} ${picked.id}` })
   }).catch(($, e, next) => next(e))
+
+  for (const command of LOW_EFFORT_COMMANDS) {
+    on('command.run', { command }, async ($, e, next) => {
+      await update($, sessionActivity, current => ({ ...current, lowEffortTurn: true }), {
+        lasts: 'transcript',
+      })
+
+      return next(e)
+    }).catch(($, e, next) => next(e))
+  }
 
   for (const { command, typed, kind, verb, activityUpdate } of COMMANDS_THAT_PICK) {
     on('command.run', { command }, async ($, e, next) => {
@@ -901,7 +1011,7 @@ export const register: Register = on => {
 
     isBatonPassOpen = true
     try {
-      const live = await readLiveUsage($)
+      const [live, model] = await Promise.all([readLiveUsage($), $.session.model().catch(() => '')])
       const promptState: BatonPassPrompt = {
         ...(activity.autoHandoffSavedId !== undefined ? { handoffId: activity.autoHandoffSavedId } : {}),
         ...(activity.autoHandoffLinkedPlanId !== undefined ? { linkedPlanId: activity.autoHandoffLinkedPlanId } : {}),
@@ -909,6 +1019,7 @@ export const register: Register = on => {
         contextTokens: live?.tokens ?? 0,
         contextWindow: live?.window ?? 0,
         ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
+        ...(STRONG_MODEL_PATTERN.test(model) ? { isOpus: true } : {}),
       }
 
       await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'done' as const }), {
@@ -924,7 +1035,7 @@ export const register: Register = on => {
         focus: true,
         closeOnEscape: true,
         holdToasts: true,
-        rows: 7,
+        rows: promptState.linkedPlanId === undefined && promptState.isOpus ? 8 : 7,
         wait: true,
       })
 
@@ -1006,6 +1117,9 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Text dimColor>{summary}</Text>
+        {prompt.linkedPlanId === undefined && prompt.isOpus === true ? (
+          <Text dimColor>Tip: Switch to /model sonnet in the fresh session to cut routine handoff cost ~2–3x.</Text>
+        ) : null}
         <Text dimColor>Arrows move, Enter picks, 1-3 selects, Esc stays here.</Text>
         <Box flexDirection="column">
           <Button

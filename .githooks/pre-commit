@@ -28,4 +28,20 @@ for var in $(git rev-parse --local-env-vars); do
 done
 
 npm run test:app
-npm run test:scripts
+
+# Run all fast CLI/script tests on every commit; run the ~2-minute real-Chromium
+# browser suite only when browser, app, web, or browser test files are staged.
+set --
+for test_file in plugins/workdesk/tests/*.test.mjs; do
+  case "$test_file" in
+    plugins/workdesk/tests/browser.test.mjs) ;;
+    *) set -- "$@" "$test_file" ;;
+  esac
+done
+if [ "$#" -gt 0 ]; then
+  node --test "$@"
+fi
+
+if printf '%s\n' "$staged" | grep -Eq '^plugins/workdesk/(src/browser|app/|web/|tests/browser\.test\.mjs)'; then
+  node --test plugins/workdesk/tests/browser.test.mjs
+fi

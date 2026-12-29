@@ -54,13 +54,13 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It names the saved plan of the work, and replaces the handoff it carried on from, which is kept as an earlier version |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
 | `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions). Takes people's names out of every saved document |
-| `/workdesk:organise`  | Moves saved documents to the folder of their epic, tool or repository, once you have seen the list of moves. It can be undone |
+| `/workdesk:organise`  | Moves saved documents to the folder of their epic, tool or repository, once you have seen the list of moves. It can be undone (runs on Sonnet) |
 | `/workdesk:log`       | A work log: what was done and what is left                                |
 | `/workdesk:plan`      | A plan for a piece of work, in small steps that rest on checked facts     |
 | `/workdesk:build`     | Carries out a saved plan on Haiku, escalates blocked steps, has Sonnet verify the result from focused evidence or a full review, and puts screenshots in the plan |
 | `/workdesk:verify`    | Verifies, screenshots or interactively tests a local loopback web app with `workdesk browser` instead of third-party browser tools |
 | `/workdesk:ticket`    | A Shortcut ticket draft. Nothing is sent to Shortcut                      |
-| `/workdesk:review`    | A pull request review in Conventional Comments. Nothing is posted         |
+| `/workdesk:review`    | A pull request review in Conventional Comments, forked onto Sonnet. Nothing is posted |
 | `/workdesk:pr-guide`  | A guide that explains a pull request and the order to read it in          |
 | `/workdesk:day`       | A record of a day's work from evidence, filed under your goals            |
 | `/workdesk:goals`     | The goals that day records are filed under                                |
@@ -75,13 +75,18 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 
 Type `#` in a message to refer to a saved document: `#handoff:<id>`, `#plan:<id>` and so on for every kind. Claude reads it beside your message.
 
-In a terminal, `workdesk spend --top` lists your costliest recent sessions. Run `workdesk spend --project .` from a repository or one of its worktrees to see the project's estimated spend across its worktrees. In Claude Code, Workdesk also runs an automatic **Pit-Stop** guardrail before long sessions burn through context (default `120000` tokens or `$3.00`, configurable via `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`; set `0` to disable) and an automatic mid-turn **Auto-Handoff** at 150k tokens or half the context window, whichever comes first (`WORKDESK_AUTO_HANDOFF_TOKENS`, default `150000`; `WORKDESK_AUTO_HANDOFF_PCT`, default `50`, `0` turns it off) with a 1-click **Baton Pass** pane.
+In a terminal, `workdesk spend --top` lists your costliest recent sessions, including 1h-aware `Idle >1h cache rewrites:` diagnostics and spend tips. Run `workdesk spend --project .` from a repository or one of its worktrees to see the project's estimated spend across its worktrees. In Claude Code, Workdesk also protects both edit-heavy and read-heavy sessions with:
+
+- **Pit-Stop guardrail:** fires before long sessions or heavy exploration burn through context (default `120000` tokens or `$3.00`, configurable via `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`; set `0` to disable). Choosing **Save handoff now** flows directly into the 1-click **Baton Pass** pane.
+- **Auto-Handoff & compact fast-path:** triggers mid-turn at 150k tokens or half the context window, whichever comes first (`WORKDESK_AUTO_HANDOFF_TOKENS`, default `150000`; `WORKDESK_AUTO_HANDOFF_PCT`, default `50`; `0` turns it off) using a compact fast-path prompt and opening the 1-click **Baton Pass** pane.
+- **Prompt-cost hygiene:** live `promptCache`-aware cache cooling (respects 1h vs 5m TTL instead of firing blindly after 5m), automatic low-effort dialing for handoffs/logs/housekeeping (`WORKDESK_LOW_EFFORT_BOOKKEEPING=0` to disable; `/workdesk:pickup` stays at full effort), a zero-token Opus routine-work toast (`WORKDESK_OPUS_TOAST=0` to disable, tailored when working off a handoff), and explicit-command skills hidden from the always-on model system prompt (`disable-model-invocation: true`).
+- **Lean handoff pickup:** `/workdesk:pickup` batches git checks, skips redundant full check re-runs on clean unchanged commits, supports `--step <N>` for targeted steps, and keeps noisy check output out of context; Baton Pass adds a `/model sonnet` hint for non-plan handoffs from Opus, and non-checklist `#kind:<id>` references use a compact 1-sentence wrapper.
 
 Run `workdesk build-lessons` in a repository to see which plan steps needed a stronger model or failed Sonnet's review, why, and what future plans could do differently. `/workdesk:plan` uses your selected session model, including Opus when selected, and reads these lessons automatically when making or refining a plan.
 
 When a new plan needs broad source discovery across named checkouts, `/workdesk:plan` can use a single read-only Haiku scout before Opus plans. See [planning across several checkouts](plugins/workdesk/README.md#planning-across-several-checkouts).
 
-For routine builds, Workdesk prepares a focused review for Sonnet containing the plan, actual changes, relevant code and fresh check results. It uses a full independent review when the changes or the evidence need closer inspection. See [how builds are verified](plugins/workdesk/README.md#carrying-out-a-plan-at-a-lower-cost).
+For routine builds, Workdesk prepares a focused review for Sonnet containing the plan, actual changes, relevant code and fresh check results (including plans with `#epic:`/`#doc:` links and `### Assumptions` sections). It uses a full independent review when the changes or the evidence need closer inspection. See [how builds are verified](plugins/workdesk/README.md#carrying-out-a-plan-at-a-lower-cost).
 
 Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether or not the web app is running: the app is only where you read it.
 

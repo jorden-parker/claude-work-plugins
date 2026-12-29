@@ -2,6 +2,8 @@
 name: plan-scout
 description: Maps explicitly identified local checkouts for a broad plan, with compact source evidence and uncertainty for the parent planner.
 model: haiku
+effort: low
+maxTurns: 12
 tools: Read, Glob, Grep
 disallowedTools: Agent, Bash, Edit, Write, NotebookEdit
 ---

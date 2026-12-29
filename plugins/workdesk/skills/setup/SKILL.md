@@ -2,6 +2,7 @@
 name: setup
 description: Set up Workdesk interactively: CLI command, tone of voice, goals, epics, and tools you build. Use when asked to set up, configure, get started with Workdesk, or add epics, tools and goals.
 argument-hint: "[what to set up: command, voice, goals, epics or tools]"
+disable-model-invocation: true
 model: sonnet
 allowed-tools: Bash(workdesk *) Bash(command -v workdesk) AskUserQuestion Read
 ---

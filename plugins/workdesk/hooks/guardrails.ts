@@ -13,6 +13,7 @@ import {
   DOCUMENT_PATH_PATTERN,
   HANDOFF_SAFE_BASH_SEGMENT_PATTERN,
   HANDOFF_SKILL_PATTERN,
+  LINKED_PLAN_FALLBACK_PATTERN,
   LINKED_PLAN_HANDOFF_PATTERN,
   MAX_SCOUT_CHECKOUTS,
   SAVED_HANDOFF_LINE_PATTERN,
@@ -22,19 +23,92 @@ import {
 } from './constants'
 import { idsNamedIn, isDocumentEdited } from './picker'
 
-const isHandoffSafeBash = (command: string): boolean => {
-  const head = command.split('<<')[0] ?? ''
+const AUTO_HANDOFF_FAST_PATH_HEADER = [
+  'Auto-Handoff fast path: context limit reached — write and save the handoff with minimum tool calls.',
+  'In ONE Bash call, run: `git status --short --branch && git log --oneline -n 10 && workdesk list plan`.',
+  'Write the handoff concisely, save it via `workdesk save`, give a 2-line summary, and stop immediately.',
+].join('\n')
 
-  if (/\$\(|`/.test(head)) {
+const COMPACT_HANDOFF_STRIPPED_SUBSECTIONS = [
+  'Front-end work needs a screenshot',
+  'Screenshots',
+  'The order of the steps',
+  'Tick each item when it is done',
+]
+
+export const compactHandoffSkillPrompt = (text: string): string => {
+  let compacted = text.replace(/(?:^|\r?\n)## 8\. Change a saved handoff\b[\s\S]*$/, '')
+
+  for (const title of COMPACT_HANDOFF_STRIPPED_SUBSECTIONS) {
+    const heading = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    compacted = compacted.replace(new RegExp(`(^|\\r?\\n)### ${heading}[\\s\\S]*?(?=\\r?\\n##[#]?\\s|$)`), '$1')
+  }
+
+  compacted = compacted.replace(/(?:\r?\n){3,}/g, '\n\n').trim()
+
+  return compacted === '' ? AUTO_HANDOFF_FAST_PATH_HEADER : `${AUTO_HANDOFF_FAST_PATH_HEADER}\n\n${compacted}`
+}
+
+const isHandoffSafeSegments = (text: string): boolean => {
+  if (/\$\(|`/.test(text)) {
     return false
   }
 
-  const segments = head
-    .split(/&&|\|\||;|\|/)
+  const segments = text
+    .split(/&&|\|\||;|\||\r?\n/)
     .map(segment => segment.trim())
     .filter(Boolean)
 
   return segments.length > 0 && segments.every(segment => HANDOFF_SAFE_BASH_SEGMENT_PATTERN.test(segment))
+}
+
+const isHandoffSafeBash = (command: string): boolean => {
+  const heredocIndex = command.indexOf('<<')
+
+  if (heredocIndex !== -1) {
+    const afterHeredoc = command.slice(heredocIndex)
+    const match = /^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))/.exec(afterHeredoc)
+
+    if (match === null) {
+      return false
+    }
+
+    const head = command.slice(0, heredocIndex)
+
+    if (!isHandoffSafeSegments(head)) {
+      return false
+    }
+
+    const lines = afterHeredoc.split(/\r?\n/)
+    const restOfFirstLine = (lines[0] ?? '').slice(match[0].length)
+
+    if (/[;&|`]|\$\(/.test(restOfFirstLine)) {
+      return false
+    }
+
+    const allowTabs = match[1] === '-'
+    const delimiter = match[2] ?? match[3] ?? match[4] ?? ''
+
+    if (delimiter === '') {
+      return false
+    }
+
+    const closingIndex = lines.findIndex((line, index) => {
+      if (index === 0) {
+        return false
+      }
+
+      return allowTabs ? line.replace(/^\t+/, '') === delimiter : line === delimiter
+    })
+
+    if (closingIndex !== -1 && lines.slice(closingIndex + 1).join('\n').trim() !== '') {
+      return false
+    }
+
+    return true
+  }
+
+  return isHandoffSafeSegments(command)
 }
 
 export function isHandoffSafeTool($: EngineInterface, e: ToolCallInput): boolean {
@@ -71,16 +145,40 @@ export const extractSavedHandoffId = (e: ToolCallInput, output: string): string 
   return undefined
 }
 
-export const extractLinkedPlanId = (e: ToolCallInput): string | undefined => {
-  if (e.tool === 'Bash') {
-    return LINKED_PLAN_HANDOFF_PATTERN.exec(e.command)?.[1]
-  }
+const findFallbackLinkedPlanId = (text: string): string | undefined => {
+  const lines = text.split(/\r?\n/)
+  let inNextSteps = false
 
-  if (e.tool === 'Write') {
-    return LINKED_PLAN_HANDOFF_PATTERN.exec(e.content)?.[1]
+  for (const line of lines) {
+    if (/^##\s+/.test(line)) {
+      if (inNextSteps) {
+        break
+      }
+
+      inNextSteps = /^##\s+Next steps\s*$/i.test(line)
+      continue
+    }
+
+    if (inNextSteps && /^\s*-\s+\[\s\]/.test(line)) {
+      const id = LINKED_PLAN_FALLBACK_PATTERN.exec(line)?.[1]
+
+      if (id !== undefined) {
+        return id
+      }
+    }
   }
 
   return undefined
+}
+
+export const extractLinkedPlanId = (e: ToolCallInput): string | undefined => {
+  const text = e.tool === 'Bash' ? e.command : e.tool === 'Write' ? e.content : undefined
+
+  if (text === undefined) {
+    return undefined
+  }
+
+  return LINKED_PLAN_HANDOFF_PATTERN.exec(text)?.[1] ?? findFallbackLinkedPlanId(text)
 }
 
 export type AutoHandoffThresholds = { pctThreshold: number; tokenThreshold: number }

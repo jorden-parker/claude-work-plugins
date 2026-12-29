@@ -135,3 +135,37 @@ test('auto-handoff defaults match between claude-settings.mjs and hooks', () => 
   assert.equal(settingsTokens, hookTokens, 'WORKDESK_AUTO_HANDOFF_TOKENS drifted between claude-settings.mjs and hooks')
   assert.equal(settingsPct, hookPct, 'WORKDESK_AUTO_HANDOFF_PCT drifted between claude-settings.mjs and hooks')
 })
+
+test('model-invocable skill menu stays minimal and compact', () => {
+  const frontMatterOf = text => /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ''
+  const modelInvocable = []
+  let descriptionBytes = 0
+
+  for (const skill of skills) {
+    const fm = frontMatterOf(readSkill(skill))
+    if (/^disable-model-invocation:\s*true$/m.test(fm)) continue
+    modelInvocable.push(skill)
+    const descMatch = /^description:\s*(.*)$/m.exec(fm)
+    assert.ok(descMatch, `${skill}/SKILL.md must declare a description`)
+    descriptionBytes += Buffer.byteLength(descMatch[1], 'utf8')
+  }
+
+  assert.deepEqual(modelInvocable, ['doc', 'handoff', 'log', 'pickup', 'plan', 'review', 'verify'])
+  assert.ok(descriptionBytes <= 1400, `model-invocable description bytes ${descriptionBytes} exceeded 1400`)
+})
+
+test('skills and subagents declare explicit model, effort, and turn limits', () => {
+  const frontMatterOf = text => /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ''
+  const reviewFm = frontMatterOf(readSkill('review'))
+  const organiseFm = frontMatterOf(readSkill('organise'))
+
+  assert.match(reviewFm, /^context:\s*fork$/m)
+  assert.match(reviewFm, /^model:\s*sonnet$/m)
+  assert.match(organiseFm, /^model:\s*sonnet$/m)
+
+  for (const agent of ['plan-reader.md', 'plan-scout.md']) {
+    const agentFm = frontMatterOf(readFileSync(join(PLUGIN_DIR, 'agents', agent), 'utf8'))
+    assert.match(agentFm, /^effort:\s*low$/m, `${agent} must declare effort: low`)
+    assert.match(agentFm, /^maxTurns:\s*\d+$/m, `${agent} must declare maxTurns`)
+  }
+})

@@ -24,7 +24,7 @@ export const describeSavedAt = (documentId: string): string =>
   `${documentId.slice(0, 10)} ${documentId.slice(11, 13)}:${documentId.slice(13, 15)}`
 
 export async function listSavedDocuments($: EngineInterface, ...onlyOfKind: string[]): Promise<ListedDocument[]> {
-  const listed = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'list', ...onlyOfKind])
+  const listed = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'list', '--fast', ...onlyOfKind])
 
   return listed.exitCode === 0 ? parseListedDocuments(listed.stdout) : []
 }
@@ -63,12 +63,13 @@ export const isSaveOrCheckCommand = (e: ToolCallInput): boolean =>
   e.tool === 'Bash' && CHECKING_OR_SAVING_COMMAND_PATTERN.test(pathOrCommandOf(e))
 
 const isRecordKeepingBash = (command: string): boolean => {
-  const segments = command
-    .split(/&&|\|\||;|\|/)
+  const head = command.split('<<')[0] ?? ''
+  const segments = head
+    .split(/&&|\|\||;|\||\r?\n/)
     .map(segment => segment.trim())
     .filter(Boolean)
 
-  return segments.every(segment => RECORD_KEEPING_COMMAND_PATTERN.test(segment))
+  return segments.length > 0 && segments.every(segment => RECORD_KEEPING_COMMAND_PATTERN.test(segment))
 }
 
 export const isWork = (e: ToolCallInput, isReadOnly: boolean): boolean =>
@@ -112,6 +113,8 @@ export const askToTick = (documents: ListedDocument[]): string =>
     'Then reply briefly with what you ticked (or that nothing in the checklist was finished).',
   ].join('\n')
 
+const CHECKLIST_KINDS = new Set(['handoff', 'plan', 'log'])
+
 export async function loadAsReference($: EngineInterface, reference: string): Promise<string[]> {
   const [kind = '', idPart = ''] = reference.slice(1).split(':')
   const shown = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'show', kind, idPart])
@@ -120,11 +123,16 @@ export async function loadAsReference($: EngineInterface, reference: string): Pr
     return []
   }
 
-  return [
-    shown.exitCode === 0
-      ? `The user's message names this saved ${kind} as ${reference}. It is reference only: answer from it, and do not pick it up or continue its work unless the user asks. When the user does ask for work that is an item of its checklist, change its \`- [ ]\` to \`- [x]\` in the file as soon as the item is finished and checked, and correct the section that says where the work stands, such as \`## Current state\` in a handoff, so that it agrees with the ticks. It may be older than the repository.\n\n${shown.stdout}`
-      : `${reference} could not be loaded. Tell the user what the workdesk command said:\n${shown.stderr}`,
-  ]
+  if (shown.exitCode !== 0) {
+    return [`${reference} could not be loaded. Tell the user what the workdesk command said:\n${shown.stderr}`]
+  }
+
+  const hasChecklist = /- \[[ xX]\] /.test(shown.stdout) || CHECKLIST_KINDS.has(kind)
+  const wrapper = hasChecklist
+    ? `The user's message names this saved ${kind} as ${reference}. It is reference only: answer from it, and do not pick it up or continue its work unless the user asks. When the user does ask for work that is an item of its checklist, change its \`- [ ]\` to \`- [x]\` in the file as soon as the item is finished and checked, and correct the section that says where the work stands, such as \`## Current state\` in a handoff, so that it agrees with the ticks. It may be older than the repository.`
+    : `The user's message names this saved ${kind} as ${reference} (reference only; it may be older than the repository).`
+
+  return [`${wrapper}\n\n${shown.stdout}`]
 }
 
 const isFinished = ({ progress }: ListedDocument): boolean => progress !== undefined && !hasItemsLeft(progress)

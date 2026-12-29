@@ -5,7 +5,8 @@ import { projectNameOf, resolveProjectDir, worktreeDirsOf } from './projects.mjs
 const SESSION_FILE_PATTERN = /\.jsonl$/;
 const SUBAGENT_PATH_PATTERN = /(?:^|[/\\])([^/\\]+)[/\\]subagents[/\\][^/\\]+\.jsonl$/;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const IDLE_GAP_MS = 5 * 60 * 1000;
+const IDLE_GAP_5M_MS = 5 * 60 * 1000;
+const IDLE_GAP_1H_MS = 60 * 60 * 1000;
 const IDLE_REWRITE_MIN_USD = 0.02;
 const LONG_CONTEXT_THRESHOLD_TOKENS = 200_000;
 const DEFAULT_CURRENT_MAX_AGE_MS = 30 * 60 * 1000;
@@ -544,6 +545,8 @@ const emptyAudit = (days) => ({
     subagentUsd: 0,
     idleRewriteCount: 0,
     idleRewriteUsd: 0,
+    idleRewrite1hCount: 0,
+    idleRewrite1hUsd: 0,
     unpricedTokens: 0,
     unpricedModels: [],
     topSessions: [],
@@ -971,6 +974,8 @@ export const auditSpend = ({ days = 7, limit = 10, project } = {}) => {
         let subagentUsd = 0;
         let idleRewriteCount = 0;
         let idleRewriteUsd = 0;
+        let idleRewrite1hCount = 0;
+        let idleRewrite1hUsd = 0;
         let unpricedTokens = 0;
         const unpricedModelsSet = new Set();
         let sessions = 0;
@@ -1029,10 +1034,17 @@ export const auditSpend = ({ days = 7, limit = 10, project } = {}) => {
                     if (!event.isAdditionalIteration &&
                         event.hasValidTimestamp &&
                         hadPrevTimestamp !== null &&
-                        gapMs > IDLE_GAP_MS &&
                         cacheWriteUsd > IDLE_REWRITE_MIN_USD) {
-                        idleRewriteCount += 1;
-                        idleRewriteUsd += cacheWriteUsd;
+                        if (event.cacheWrite1h > 0 && event.cacheWrite5m === 0) {
+                            if (gapMs > IDLE_GAP_1H_MS) {
+                                idleRewrite1hCount += 1;
+                                idleRewrite1hUsd += cacheWriteUsd;
+                            }
+                        }
+                        else if (gapMs > IDLE_GAP_5M_MS) {
+                            idleRewriteCount += 1;
+                            idleRewriteUsd += cacheWriteUsd;
+                        }
                     }
                     pricedInputTokens += event.input;
                     pricedCacheReadTokens += event.cacheRead;
@@ -1104,6 +1116,8 @@ export const auditSpend = ({ days = 7, limit = 10, project } = {}) => {
             subagentUsd: round4(subagentUsd),
             idleRewriteCount,
             idleRewriteUsd: round4(idleRewriteUsd),
+            idleRewrite1hCount,
+            idleRewrite1hUsd: round4(idleRewrite1hUsd),
             unpricedTokens,
             unpricedModels: [...unpricedModelsSet].sort(),
             topSessions,

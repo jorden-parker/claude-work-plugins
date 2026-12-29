@@ -6,26 +6,10 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { searchDocuments } from './api.mjs';
-import { browserCommand } from './browser.mjs';
-import { findSavedPlan, listBuildLessons, recordBuildLesson } from './build-lessons.mjs';
-import { buildPacket } from './build-packet.mjs';
-import { recordChanges } from './changes.mjs';
-import { addClaudeSettings, removeClaudeSettings } from './claude-settings.mjs';
-import { collectDay, digestDays, isValidCalendarDay } from './collectors.mjs';
-import { allKinds, documentProgress, findProblemsInFile, findReferencedDocument, findSavedMainFolder, findWarningsInFile, finishCheckedFile, isActive, isKind, knownMultiSegmentProjectNames, listDocuments, listSavedImages, projectDocumentStep, readDocument, readLayout, readStore, refreshLayouts, renderTemplate, resolveProjectName, resolveRepoIdentity, saveDocument, setFrontMatterFields, splitByProject, tidyDocuments, verifiedCommitOf, workdeskRootDir, } from './documents.mjs';
-import { describeRawFolders, keepFilesOfSavedDocuments, keepNamedFiles, makeRawFolder, rawDirNamed, } from './kept-files.mjs';
-import { restoreLostFiles } from './lost-files.mjs';
-import { settleDocument } from './moves.mjs';
-import { createMisplacedCheck, kindNamed, listUnsorted, organise, planOrganising, rememberAsked, rememberPlaces, undoOrganising, } from './organise.mjs';
-import { describeApplied, describePlan, describeUndone } from './organise-report.mjs';
-import { NO_OWNER, belongsToValueOf, canBelong, createOwnerLookup, describeOwner, findOwner, findOwnersOfNamed, findRelatedDocuments, setOwner, } from './owners.mjs';
-import { listParked, parkThought } from './park.mjs';
-import { findName, findPossibleNames, replaceName } from './people.mjs';
-import { allocatePlanDraft, withPlanDraft } from './plan-draft.mjs';
-import { forgetRemovedFolder, leaveRemovedFolder } from './projects.mjs';
-import { APP_NAME, DEFAULT_PORT, baseUrlOf, startServer } from './server.mjs';
-import { auditSpend, readCurrentSessionHealth, summarizeSpend } from './spend.mjs';
+import { forgetRemovedFolder, leaveRemovedFolder, resolveProjectName } from './projects.mjs';
+const APP_NAME = 'workdesk';
+const DEFAULT_PORT = 4747;
+const baseUrlOf = (port) => `http://127.0.0.1:${port}`;
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..');
 const VERSION = JSON.parse(readFileSync(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'), 'utf8')).version;
@@ -253,11 +237,12 @@ function exitWith(exitCode, message) {
     process.stderr.write(message);
     process.exit(exitCode);
 }
-const readLayoutOrExit = (commandName, layoutFile) => {
+const readLayoutOrExit = async (commandName, layoutFile) => {
     try {
         if (layoutFile === undefined) {
             throw new Error('None was named');
         }
+        const { readLayout } = await import('./documents.mjs');
         return readLayout(layoutFile);
     }
     catch (failure) {
@@ -285,48 +270,44 @@ const readOptions = (commandArguments, options, usage) => {
     }
 };
 const listFilesIn = (folderDir, isWanted = () => true) => existsSync(folderDir) ? readdirSync(folderDir).filter(isWanted).map(name => join(folderDir, name)) : [];
-const readPluginLayouts = () => listFilesIn(join(PLUGIN_DIR, 'layouts'), name => name.endsWith('.json')).map(readLayout);
-const refresh = () => refreshLayouts(readPluginLayouts());
+const readPluginLayouts = async () => {
+    const { readLayout } = await import('./documents.mjs');
+    return listFilesIn(join(PLUGIN_DIR, 'layouts'), name => name.endsWith('.json')).map(readLayout);
+};
+const refresh = async () => {
+    const { refreshLayouts } = await import('./documents.mjs');
+    refreshLayouts(await readPluginLayouts());
+};
 const describeKeptFiles = ({ kept, failed }) => [
     ...kept.map(({ path, copyPath }) => `Kept in Workdesk: ${path} -> ${copyPath}\n`),
     ...failed.map(({ path, reason }) => `Not kept in Workdesk: ${path} (${reason})\n`),
 ].join('');
-const describeRawFolder = (layout, documentFile) => {
+const describeRawFolder = async (layout, documentFile) => {
+    const { makeRawFolder } = await import('./kept-files.mjs');
     const folderDir = makeRawFolder(layout, documentFile);
     return folderDir === undefined ? '' : `Raw folder: ${folderDir}\n`;
 };
-const requireBelonging = (layout) => {
+const requireBelonging = async (layout) => {
+    const { canBelong } = await import('./owners.mjs');
     if (!canBelong(layout)) {
         exitWith(2, `${capitalise(layout.label.toLowerCase())} documents belong to no epic or tool.\n`);
     }
 };
-const readOwnerOrExit = (written) => {
+const readOwnerOrExit = async (written) => {
+    const { NO_OWNER, findOwner } = await import('./owners.mjs');
     if (written.trim().toLowerCase() === NO_OWNER) {
         return undefined;
     }
     const { owner, problem } = findOwner(written);
     return owner ?? exitWith(1, `${problem}\n`);
 };
-const readOwnerValueOrExit = (written) => belongsToValueOf(readOwnerOrExit(written)) ?? NO_OWNER;
-const describeBelonging = (layout, document) => {
-    if (!canBelong(layout) || document === undefined) {
-        return '';
-    }
-    const documents = listDocuments();
-    const owner = createOwnerLookup(documents).ownerOf(document);
-    if (owner !== undefined) {
-        return `Belongs to: ${describeOwner(owner)}\n`;
-    }
-    return findOwnersOfNamed(document, documents)
-        .map(({ target, owner: likelyOwner }) => `Belongs to no epic or tool, but it names #${target.kind}:${target.id}, which belongs to ${describeOwner(likelyOwner)}. If this is the same work, run: workdesk assign ${document.kind} ${document.id} ${belongsToValueOf(likelyOwner)}\n`)
-        .join('');
-};
-const assign = (...assignArguments) => {
+const assign = async (...assignArguments) => {
     const [kind, idPart, ownerName, ...unexpectedArguments] = assignArguments;
+    const { allKinds, isKind, listDocuments, readDocument } = await import('./documents.mjs');
     if (!isKind(kind) || !idPart || !ownerName || unexpectedArguments.length > 0) {
         exitWith(2, ASSIGN_USAGE);
     }
-    requireBelonging(allKinds()[kind]);
+    await requireBelonging(allKinds()[kind]);
     const everywhere = listDocuments({ kind });
     const exact = everywhere.filter(document => document.id === idPart);
     const matching = exact.length > 0 ? exact : everywhere.filter(document => document.id.includes(idPart));
@@ -336,15 +317,17 @@ const assign = (...assignArguments) => {
             : `${idPart} matches ${matching.length} documents. Give more of the id:\n${matching.map(({ path }) => `  ${path}\n`).join('')}`);
     }
     const [document] = matching;
-    const owner = readOwnerOrExit(ownerName);
+    const owner = await readOwnerOrExit(ownerName);
+    const { describeOwner, setOwner } = await import('./owners.mjs');
+    const { settleDocument } = await import('./moves.mjs');
     setOwner(document, owner);
     settleDocument(document);
     const settled = readDocument(document.kind, document.project, document.id);
     process.stdout.write(`#${document.kind}:${document.id} ${owner === undefined ? 'belongs to no epic or tool' : `belongs to ${describeOwner(owner)}`}.\nFile: ${settled?.path ?? document.path}\n`);
 };
-const save = (...saveArguments) => {
+const save = async (...saveArguments) => {
     const { values: { replaces, 'keep-checkout': isCheckoutKept, for: ownerName, in: projectDir, 'raw-folder': rawFolderName, 'from-draft': draftPath }, positionals: [layoutFile], } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE);
-    const layout = readLayoutOrExit('save', layoutFile);
+    const layout = await readLayoutOrExit('save', layoutFile);
     if (draftPath !== undefined && (projectDir === undefined || rawFolderName !== undefined ||
         realpathSync(layoutFile ?? '') !== realpathSync(join(PLUGIN_DIR, 'layouts', 'plan.json')))) {
         exitWith(2, 'Save a private plan draft with the Workdesk plan layout, --from-draft and --in.\n');
@@ -360,32 +343,62 @@ const save = (...saveArguments) => {
         forgetRemovedFolder();
     }
     if (ownerName !== undefined) {
-        requireBelonging(layout);
+        await requireBelonging(layout);
     }
+    const [documentsMod, changesMod, keptFilesMod, movesMod, ownersMod, pluginLayouts] = await Promise.all([
+        import('./documents.mjs'),
+        import('./changes.mjs'),
+        import('./kept-files.mjs'),
+        import('./moves.mjs'),
+        import('./owners.mjs'),
+        readPluginLayouts(),
+    ]);
+    const readOwnerValue = (written) => {
+        if (written.trim().toLowerCase() === ownersMod.NO_OWNER) {
+            return ownersMod.NO_OWNER;
+        }
+        const { owner, problem } = ownersMod.findOwner(written);
+        return ownersMod.belongsToValueOf(owner ?? exitWith(1, `${problem}\n`)) ?? ownersMod.NO_OWNER;
+    };
+    const describeBelonging = (document) => {
+        if (!ownersMod.canBelong(layout) || document === undefined) {
+            return '';
+        }
+        const documents = documentsMod.listDocuments();
+        const owner = ownersMod.createOwnerLookup(documents).ownerOf(document);
+        if (owner !== undefined) {
+            return `Belongs to: ${ownersMod.describeOwner(owner)}\n`;
+        }
+        return ownersMod
+            .findOwnersOfNamed(document, documents)
+            .map(({ target, owner: likelyOwner }) => `Belongs to no epic or tool, but it names #${target.kind}:${target.id}, which belongs to ${ownersMod.describeOwner(likelyOwner)}. If this is the same work, run: workdesk assign ${document.kind} ${document.id} ${ownersMod.belongsToValueOf(likelyOwner)}\n`)
+            .join('');
+    };
     const perform = (draft) => {
         if (draft?.completed !== undefined)
             return { saved: draft.completed, details: '' };
-        refresh();
-        const belongsTo = ownerName === undefined ? undefined : readOwnerValueOrExit(ownerName);
-        const rawDir = rawFolderName === undefined ? undefined : rawDirNamed(rawFolderName);
-        const saved = saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft, { isCheckoutKept, belongsTo });
+        documentsMod.refreshLayouts(pluginLayouts);
+        const belongsTo = ownerName === undefined ? undefined : readOwnerValue(ownerName);
+        const rawDir = rawFolderName === undefined ? undefined : keptFilesMod.rawDirNamed(rawFolderName);
+        const saved = documentsMod.saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft, { isCheckoutKept, belongsTo });
         if (saved.problems.length > 0 || saved.path === undefined || saved.project === undefined || saved.id === undefined) {
             return { saved };
         }
-        const rawFolderOutput = describeRawFolder(layout, saved.path);
-        const keptFiles = keepNamedFiles(layout, saved.path, { rawDir });
-        const savedDocument = readDocument(layout.kind, saved.project, saved.id);
+        const rawFolderDir = keptFilesMod.makeRawFolder(layout, saved.path);
+        const rawFolderOutput = rawFolderDir === undefined ? '' : `Raw folder: ${rawFolderDir}\n`;
+        const keptFiles = keptFilesMod.keepNamedFiles(layout, saved.path, { rawDir });
+        const savedDocument = documentsMod.readDocument(layout.kind, saved.project, saved.id);
         if (savedDocument !== undefined) {
-            recordChanges(savedDocument);
+            changesMod.recordChanges(savedDocument);
             if (saved.replacedPath !== undefined) {
-                settleDocument(savedDocument);
+                movesMod.settleDocument(savedDocument);
                 if (savedDocument.replaces !== undefined) {
-                    saved.replacedPath = readDocument(layout.kind, saved.project, savedDocument.replaces)?.path ?? saved.replacedPath;
+                    saved.replacedPath = documentsMod.readDocument(layout.kind, saved.project, savedDocument.replaces)?.path ?? saved.replacedPath;
                 }
             }
         }
         draft?.complete(saved);
-        return { saved, details: `${describeBelonging(layout, savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` };
+        return { saved, details: `${describeBelonging(savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` };
     };
     let result = { saved: { problems: ['nothing saved'] } };
     if (draftPath === undefined) {
@@ -393,6 +406,7 @@ const save = (...saveArguments) => {
     }
     else {
         try {
+            const { withPlanDraft } = await import('./plan-draft.mjs');
             result = withPlanDraft(draftPath, projectDir, replaces, draft => perform(draft));
         }
         catch (error) {
@@ -401,59 +415,70 @@ const save = (...saveArguments) => {
     }
     const { saved, details = '' } = result;
     if (saved.problems.length > 0 || saved.path === undefined || saved.project === undefined || saved.id === undefined) {
-        exitWith(1, `${capitalise(layout.kind)} rejected, nothing was saved. Fix these and save again:\n${listProblems(saved.problems)}\n\nEvery ${layout.kind} must follow this layout:\n\n${renderTemplate(layout)}`);
+        exitWith(1, `${capitalise(layout.kind)} rejected, nothing was saved. Fix these and save again:\n${listProblems(saved.problems)}\n\nEvery ${layout.kind} must follow this layout:\n\n${documentsMod.renderTemplate(layout)}`);
     }
     const savedPath = saved.path;
     process.stdout.write(`Saved ${layout.kind}: ${savedPath}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeWarnings(saved.warnings)}${details}${describeOpening(saveArguments, savedPath)}`);
 };
-const planDraft = (...args) => {
+const planDraft = async (...args) => {
     const { values: { in: checkout }, positionals } = readOptions(args, { in: { type: 'string' } }, 'plan-draft takes --in <absolute checkout directory>.\n');
     if (checkout === undefined || positionals.length > 0)
         exitWith(2, 'plan-draft takes --in <absolute checkout directory>.\n');
     try {
+        const { allocatePlanDraft } = await import('./plan-draft.mjs');
         process.stdout.write(`Draft: ${allocatePlanDraft(checkout)}\n`);
     }
     catch (error) {
         exitWith(1, `Could not allocate a private plan draft: ${errorMessageOf(error)}\n`);
     }
 };
-const printTemplate = (layoutFile) => {
-    process.stdout.write(renderTemplate(readLayoutOrExit('template', layoutFile)));
+const printTemplate = async (layoutFile) => {
+    const { renderTemplate } = await import('./documents.mjs');
+    process.stdout.write(renderTemplate(await readLayoutOrExit('template', layoutFile)));
 };
-const findDocumentForFile = (kind, documentFile) => {
+const findDocumentForFile = async (kind, documentFile) => {
+    const { listDocuments } = await import('./documents.mjs');
     const realPath = realpathSync(documentFile);
     return listDocuments({ kind }).find(listed => realpathSync(listed.path) === realPath);
 };
-const check = (...checkArguments) => {
+const check = async (...checkArguments) => {
     const [layoutFile, documentFile] = withoutOpenFlag(checkArguments);
-    const layout = readLayoutOrExit('check', layoutFile);
+    const layout = await readLayoutOrExit('check', layoutFile);
     if (documentFile === undefined || !existsSync(documentFile)) {
         exitWith(2, `check needs a saved file to check. ${documentFile ?? 'None was named'} is not one.\n`);
     }
+    const { findProblemsInFile, findWarningsInFile, finishCheckedFile } = await import('./documents.mjs');
     const problems = findProblemsInFile(layout, documentFile);
     if (problems.length > 0) {
         exitWith(1, `${documentFile} does not follow the ${layout.kind} layout. Fix these in the file:\n${listProblems(problems)}\n`);
     }
     const warnings = findWarningsInFile(layout, documentFile);
     finishCheckedFile(layout, documentFile);
-    const rawFolderOutput = describeRawFolder(layout, documentFile);
+    const rawFolderOutput = await describeRawFolder(layout, documentFile);
+    const { keepNamedFiles } = await import('./kept-files.mjs');
     const keptFiles = keepNamedFiles(layout, documentFile);
-    const checkedDocument = findDocumentForFile(layout.kind, documentFile);
+    const checkedDocument = await findDocumentForFile(layout.kind, documentFile);
     if (checkedDocument !== undefined) {
+        const { recordChanges } = await import('./changes.mjs');
         recordChanges(checkedDocument);
     }
     process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeWarnings(warnings)}${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`);
 };
-const findLayoutsToTidy = () => {
-    const pluginLayouts = readPluginLayouts();
+const findLayoutsToTidy = async () => {
+    const { allKinds } = await import('./documents.mjs');
+    const pluginLayouts = await readPluginLayouts();
     const pluginKinds = new Set(pluginLayouts.map(layout => layout.kind));
     const otherLayouts = Object.entries(allKinds())
         .filter(([kind, layout]) => !pluginKinds.has(kind) && layout.sections !== undefined)
         .map(([, layout]) => layout);
     return [...pluginLayouts, ...otherLayouts];
 };
-const keepFilesOfSaved = () => {
-    const layouts = readPluginLayouts();
+const keepFilesOfSaved = async () => {
+    const [{ keepFilesOfSavedDocuments }, { restoreLostFiles }, layouts] = await Promise.all([
+        import('./kept-files.mjs'),
+        import('./lost-files.mjs'),
+        readPluginLayouts(),
+    ]);
     const results = [...restoreLostFiles(layouts), ...keepFilesOfSavedDocuments(layouts)];
     process.stdout.write(results
         .filter(({ kept, failed }) => kept.length + failed.length > 0)
@@ -461,13 +486,14 @@ const keepFilesOfSaved = () => {
         .join(''));
 };
 const describeMadeFrom = (documents) => documents.length === 0 ? '' : `  (${documents.map(({ kind, id }) => `#${kind}:${id}`).join(', ')})`;
-const printRawFolders = (...rawArguments) => {
+const printRawFolders = async (...rawArguments) => {
     if (rawArguments.length > 0) {
         exitWith(2, RAW_USAGE);
     }
-    refresh();
-    keepFilesOfSaved();
-    const { folders, missing } = describeRawFolders(readPluginLayouts(), resolveProjectName());
+    await refresh();
+    await keepFilesOfSaved();
+    const { describeRawFolders } = await import('./kept-files.mjs');
+    const { folders, missing } = describeRawFolders(await readPluginLayouts(), resolveProjectName());
     process.stdout.write(folders
         .map(({ folderDir, owner, files }) => {
         const name = owner === undefined ? 'Raw folder for everything else' : `Raw folder of ${owner.title}, #${owner.kind}:${owner.id}`;
@@ -488,10 +514,11 @@ const describePlaces = (heading, paths) => {
         ? ''
         : `${heading}\n${listPaths(paths.slice(0, MAX_PLACES_LISTED))}${left > 0 ? `  and ${left} more\n` : ''}`;
 };
-const readScopeOrExit = (written) => {
+const readScopeOrExit = async (written) => {
     if (written === undefined) {
         return {};
     }
+    const { kindNamed } = await import('./organise.mjs');
     const kind = kindNamed(written);
     if (kind !== undefined) {
         return { kind };
@@ -500,13 +527,14 @@ const readScopeOrExit = (written) => {
     if (statSync(folder, { throwIfNoEntry: false })?.isDirectory() !== true) {
         exitWith(2, `${written} is not a kind of document or a folder.\n${ORGANISE_USAGE}`);
     }
+    const { allKinds, workdeskRootDir } = await import('./documents.mjs');
     const ownDirs = [workdeskRootDir(), ...Object.values(allKinds()).flatMap(details => details.legacyDirs())];
     if (ownDirs.some(dir => folder === dir || folder.startsWith(`${dir}/`))) {
         exitWith(2, `${folder} is part of Workdesk already. Run workdesk organise without a folder, or with a kind.\n`);
     }
     return { folder };
 };
-const organiseCommand = (...organiseArguments) => {
+const organiseCommand = async (...organiseArguments) => {
     const { values: { full: isFull = false, revision, certain: isOnlyCertain = false, kind, raw: isRaw = false }, positionals, } = readOptions(organiseArguments, ORGANISE_OPTIONS, ORGANISE_USAGE);
     const word = ORGANISE_WORDS.includes(positionals[0]) ? positionals[0] : undefined;
     const rest = word === undefined ? positionals : positionals.slice(1);
@@ -523,7 +551,8 @@ const organiseCommand = (...organiseArguments) => {
     if (isUsedWrongly) {
         exitWith(2, ORGANISE_USAGE);
     }
-    refresh();
+    await refresh();
+    const [{ organise, planOrganising, rememberAsked, rememberPlaces, undoOrganising }, { describeApplied, describePlan, describeUndone }] = await Promise.all([import('./organise.mjs'), import('./organise-report.mjs')]);
     if (word === 'set') {
         const placeArg = rest.at(-1);
         const { problem, place, paths } = rememberPlaces(rest.slice(0, -1), placeArg, { kind, isRaw });
@@ -538,6 +567,7 @@ const organiseCommand = (...organiseArguments) => {
         if (problem !== undefined) {
             exitWith(1, `${problem}\n`);
         }
+        const { describeOwner } = await import('./owners.mjs');
         process.stdout.write(`The documents of ${rest[1]} are not asked about again for ${describeOwner(owner)}.\n`);
         return;
     }
@@ -550,7 +580,7 @@ const organiseCommand = (...organiseArguments) => {
         process.exitCode = undone.failed.length > 0 ? 1 : 0;
         return;
     }
-    const scope = readScopeOrExit(rest[0]);
+    const scope = await readScopeOrExit(rest[0]);
     if (isListing) {
         process.stdout.write(describePlan(planOrganising(scope), { isFull, scope: rest.length === 0 ? '' : ` ${quoteForShell(scope.folder ?? scope.kind ?? '')}` }));
         return;
@@ -562,13 +592,14 @@ const organiseCommand = (...organiseArguments) => {
     process.stdout.write(describeApplied(applied));
     process.exitCode = applied.failed.length > 0 ? 1 : 0;
 };
-const tidy = () => {
-    refresh();
-    keepFilesOfSaved();
+const tidy = async () => {
+    await refresh();
+    await keepFilesOfSaved();
+    const [{ knownMultiSegmentProjectNames, listDocuments, readStore, tidyDocuments }, { createMisplacedCheck, listUnsorted }] = await Promise.all([import('./documents.mjs'), import('./organise.mjs')]);
     const store = readStore();
     const allDocs = listDocuments({ store });
     const projectNames = knownMultiSegmentProjectNames(allDocs);
-    const results = findLayoutsToTidy().flatMap(layout => tidyDocuments(layout, { projectNames, documents: allDocs }));
+    const results = (await findLayoutsToTidy()).flatMap(layout => tidyDocuments(layout, { projectNames, documents: allDocs }));
     const changed = results.filter(result => result.isChanged);
     const broken = results.filter(result => result.problems.length > 0);
     if (changed.length > 0) {
@@ -591,14 +622,21 @@ const sampleOf = (line, name) => {
     const start = Math.max(0, text.indexOf(name) - MAX_SAMPLE_LENGTH / 2);
     return text.slice(start, start + MAX_SAMPLE_LENGTH);
 };
-const names = (...namesArguments) => {
+const names = async (...namesArguments) => {
     const [name, words, ...unexpectedArguments] = namesArguments.map(argument => argument.trim());
     if (unexpectedArguments.length > 0 || name === '' || words === '') {
         exitWith(2, NAMES_USAGE);
     }
-    refresh();
-    const layouts = readPluginLayouts();
+    await refresh();
+    const [layouts, { findName, findPossibleNames, replaceName }] = await Promise.all([
+        readPluginLayouts(),
+        import('./people.mjs'),
+    ]);
     if (name === undefined) {
+        const [{ listDocuments }, { recordChanges }] = await Promise.all([
+            import('./documents.mjs'),
+            import('./changes.mjs'),
+        ]);
         listDocuments().forEach(recordChanges);
         const possibleNames = findPossibleNames(layouts);
         process.stdout.write(possibleNames.length === 0
@@ -619,12 +657,14 @@ const names = (...namesArguments) => {
             : `Still in the name of a file, which links to it use:\n${namedInFileName.map(path => `${path}\n`).join('')}`,
     ].join(''));
 };
-const printKinds = () => {
+const printKinds = async () => {
+    const { allKinds } = await import('./documents.mjs');
     process.stdout.write(Object.keys(allKinds())
         .map(kind => `${kind}\n`)
         .join(''));
 };
-const pickNewestUnfinished = (documents) => {
+const pickNewestUnfinished = async (documents) => {
+    const { allKinds, documentProgress, isActive } = await import('./documents.mjs');
     const kinds = allKinds();
     const isUnfinished = (document) => {
         const progress = documentProgress(document, kinds);
@@ -633,10 +673,11 @@ const pickNewestUnfinished = (documents) => {
     const picked = documents.find(isUnfinished) ?? documents.find(isActive);
     return picked === undefined ? [] : [picked];
 };
-const show = (...showArguments) => {
+const show = async (...showArguments) => {
+    const { allKinds, documentProgress, findReferencedDocument, isKind, listDocuments, listSavedImages, projectDocumentStep, resolveRepoIdentity, splitByProject, verifiedCommitOf, } = await import('./documents.mjs');
     const showUsage = `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest, and optional --step <N>.\n`;
     const { values: { step: stepOption }, positionals: [kind, idPart = '', ...unexpectedArguments], } = readOptions(showArguments, SHOW_OPTIONS, showUsage);
-    refresh();
+    await refresh();
     if (!isKind(kind) || unexpectedArguments.length > 0) {
         exitWith(2, showUsage);
     }
@@ -656,7 +697,7 @@ const show = (...showArguments) => {
     const documents = elsewhere === undefined ? ofProject : listDocuments({ kind, project: elsewhere.project });
     const namedExactly = documents.filter(document => document.id === idPart);
     const { ofProject: ownDocuments, ofEveryProject } = splitByProject(documents, project);
-    const matching = idPart === '' ? pickNewestUnfinished([...ownDocuments, ...ofEveryProject]) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart));
+    const matching = idPart === '' ? await pickNewestUnfinished([...ownDocuments, ...ofEveryProject]) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart));
     if (documents.length === 0) {
         exitWith(1, `No ${kind} is saved for ${project}.\n`);
     }
@@ -672,6 +713,10 @@ const show = (...showArguments) => {
     const [document] = matching;
     const { path, replacedBy, isArchived, fields } = document;
     const everywhere = listDocuments();
+    const [{ createOwnerLookup, describeOwner }, { createMisplacedCheck }] = await Promise.all([
+        import('./owners.mjs'),
+        import('./organise.mjs'),
+    ]);
     const owner = createOwnerLookup(everywhere).ownerOf(document);
     const kinds = allKinds();
     const { isMisplaced, pathOf } = createMisplacedCheck(everywhere, kinds);
@@ -702,27 +747,30 @@ const show = (...showArguments) => {
     const revisionLine = kind === 'plan' ? `Revision: ${createHash('sha256').update(fileText).digest('hex').slice(0, 16)}\n` : '';
     process.stdout.write(`File: ${path}\n${misplacedLine}${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`);
 };
-const searchCommand = (...searchArguments) => {
+const searchCommand = async (...searchArguments) => {
     const { values: { kind, archived = false }, positionals, } = readOptions(searchArguments, SEARCH_OPTIONS, SEARCH_USAGE);
     const query = positionals.join(' ').trim();
     if (query === '' || (kind !== undefined && !SAFE_KIND_PATTERN.test(kind))) {
         exitWith(2, SEARCH_USAGE);
     }
-    refresh();
+    await refresh();
+    const { isKind } = await import('./documents.mjs');
     if (kind !== undefined && !isKind(kind)) {
         process.stdout.write(`No documents match "${query}".\n`);
         return;
     }
+    const { searchDocuments } = await import('./api.mjs');
     const { results } = searchDocuments(query, { includeArchived: archived, kind });
     process.stdout.write(results.length === 0
         ? `No documents match "${query}".\n`
         : results.map(result => `#${result.kind}:${result.id}  ${result.title}  — ${result.snippet}\n`).join(''));
 };
-const list = (...listArguments) => {
+const list = async (...listArguments) => {
     const { values: { all: isAll = false, for: ownerName, fast: isFast = false, history: isWithHistory = false, since }, positionals: [kind, ...unexpectedArguments], } = readOptions(listArguments, LIST_OPTIONS, LIST_USAGE);
     if (!isFast) {
-        refresh();
+        await refresh();
     }
+    const { allKinds, documentProgress, isActive, isKind, listDocuments, readStore, splitByProject } = await import('./documents.mjs');
     if (unexpectedArguments.length > 0 || (since !== undefined && !DAY_PATTERN.test(since))) {
         exitWith(2, LIST_USAGE);
     }
@@ -734,10 +782,12 @@ const list = (...listArguments) => {
     const project = isEveryProject ? undefined : resolveProjectName();
     const store = readStore(kinds);
     const everywhere = listDocuments({ store });
-    const wantedOwner = ownerName === undefined ? undefined : readOwnerOrExit(ownerName);
+    const wantedOwner = ownerName === undefined ? undefined : await readOwnerOrExit(ownerName);
+    const { createOwnerLookup, findRelatedDocuments } = await import('./owners.mjs');
     const { ownerOf } = createOwnerLookup(everywhere);
     const saved = listDocuments({ kind, project, store }).filter(document => ownerName === undefined || ownerOf(document)?.path === wantedOwner?.path);
     if (!isFast) {
+        const { recordChanges } = await import('./changes.mjs');
         saved.forEach(recordChanges);
     }
     const isWanted = (document) => (isWithHistory || isActive(document)) &&
@@ -761,6 +811,7 @@ const list = (...listArguments) => {
             ...ofEveryProject.map(describeListed),
         ].join(''));
     if (!isFast) {
+        const { createMisplacedCheck, listUnsorted } = await import('./organise.mjs');
         const { isMisplaced } = createMisplacedCheck(everywhere, kinds);
         const unsorted = ownerName === undefined && since === undefined
             ? listUnsorted(store).filter(({ folderKind }) => kind === undefined || folderKind === kind)
@@ -768,8 +819,9 @@ const list = (...listArguments) => {
         process.stdout.write(`${describePlaces(MISPLACED_HEADING, [...documents, ...related].filter(isMisplaced).map(({ path }) => path))}${describePlaces(UNSORTED_HEADING, unsorted.map(({ path }) => path))}`);
     }
 };
-const park = (...parkArguments) => {
+const park = async (...parkArguments) => {
     const { values: { list: isList = false, all: isAll = false, project: projectOption, 'no-project': noProject = false }, positionals, } = readOptions(parkArguments, PARK_OPTIONS, PARK_USAGE);
+    const { listParked, parkThought } = await import('./park.mjs');
     if (isList || positionals.length === 0) {
         const items = listParked({ includeDone: isAll });
         process.stdout.write(items.length === 0
@@ -794,18 +846,20 @@ const park = (...parkArguments) => {
         exitWith(2, `${errorMessageOf(error)}\n`);
     }
 };
-const collectDayCommand = (...collectArguments) => {
+const collectDayCommand = async (...collectArguments) => {
     if (collectArguments.length > 1) {
         exitWith(2, COLLECT_DAY_USAGE);
     }
     const [day] = collectArguments;
+    const { collectDay, isValidCalendarDay } = await import('./collectors.mjs');
     if (day !== undefined && !isValidCalendarDay(day)) {
         exitWith(2, COLLECT_DAY_USAGE);
     }
     process.stdout.write(collectDay(day));
 };
-const digestDaysCommand = (...digestArguments) => {
+const digestDaysCommand = async (...digestArguments) => {
     const { values: { since, until }, positionals, } = readOptions(digestArguments, DIGEST_DAYS_OPTIONS, DIGEST_DAYS_USAGE);
+    const { digestDays, isValidCalendarDay } = await import('./collectors.mjs');
     if (positionals.length > 0 ||
         (since !== undefined && !isValidCalendarDay(since)) ||
         (until !== undefined && !isValidCalendarDay(until))) {
@@ -841,7 +895,7 @@ const extractSpendTopLimit = (spendArguments) => {
     }
     return { normalizedArgs, topLimit };
 };
-const spendCommand = (...spendArguments) => {
+const spendCommand = async (...spendArguments) => {
     const { normalizedArgs, topLimit } = extractSpendTopLimit(spendArguments);
     const { values: { days: daysOption, project, top, audit, current, json }, positionals, } = readOptions(normalizedArgs, SPEND_OPTIONS, SPEND_USAGE);
     const isTop = Boolean(top || audit);
@@ -858,6 +912,7 @@ const spendCommand = (...spendArguments) => {
     if (!Number.isFinite(days) || days <= 0) {
         exitWith(2, SPEND_USAGE);
     }
+    const { auditSpend, readCurrentSessionHealth, summarizeSpend } = await import('./spend.mjs');
     if (current) {
         const health = readCurrentSessionHealth({ cwd: process.cwd() });
         if (json) {
@@ -892,6 +947,9 @@ const spendCommand = (...spendArguments) => {
         if (report.idleRewriteCount > 0) {
             highlights.push(`Idle >5m cache rewrites: ${report.idleRewriteCount} ($${formatUsd(report.idleRewriteUsd)})`);
         }
+        if (report.idleRewrite1hCount > 0) {
+            highlights.push(`Idle >1h cache rewrites: ${report.idleRewrite1hCount} ($${formatUsd(report.idleRewrite1hUsd)})`);
+        }
         if (report.subagentSessions > 0) {
             highlights.push(`Subagents: ${report.subagentSessions} session${report.subagentSessions === 1 ? '' : 's'} ($${formatUsd(report.subagentUsd)})`);
         }
@@ -914,6 +972,12 @@ const spendCommand = (...spendArguments) => {
         const opusUsd = report.byModel.opus?.usd ?? 0;
         if (report.totalUsd > 0 && opusUsd / report.totalUsd >= 0.7) {
             tips.push('Tip: Switching default /model to sonnet cuts routine session cost ~2-3x.');
+        }
+        if (report.totalUsd > 0 && report.byBucket.cacheWrite1h / report.totalUsd >= 0.4) {
+            tips.push(`Tip: 1h cache writes are ${Math.round((report.byBucket.cacheWrite1h / report.totalUsd) * 100)}% of spend — avoid /clear while a 1h cache is warm, keep CLAUDE.md compact, and run plans via /workdesk:build on Haiku.`);
+        }
+        if (report.totalUsd > 0 && report.over200kUsd / report.totalUsd >= 0.25) {
+            tips.push(`Tip: Over-200k context turns are ${Math.round((report.over200kUsd / report.totalUsd) * 100)}% of spend — hand off earlier via /workdesk:handoff or lower WORKDESK_AUTO_HANDOFF_TOKENS.`);
         }
         process.stdout.write([
             `Estimated spend (last ${report.days} day${report.days === 1 ? '' : 's'}${projectLabel}): $${formatUsd(report.totalUsd)} across ${report.sessions} session${report.sessions === 1 ? '' : 's'} (${cachePct}% cache)`,
@@ -946,7 +1010,7 @@ const spendCommand = (...spendArguments) => {
         ...(unpricedLine === undefined ? [] : [unpricedLine]),
     ].join('\n') + '\n');
 };
-const markVerified = (...markArguments) => {
+const markVerified = async (...markArguments) => {
     const { values: { clear = false, revision }, positionals: [filePath, commitArg, ...unexpectedArguments] } = readOptions(markArguments, MARK_VERIFIED_OPTIONS, MARK_VERIFIED_USAGE);
     if (unexpectedArguments.length > 0 ||
         filePath === undefined || (clear && commitArg !== undefined) ||
@@ -955,6 +1019,10 @@ const markVerified = (...markArguments) => {
         exitWith(2, MARK_VERIFIED_USAGE);
     }
     try {
+        const [{ findSavedPlan }, { documentProgress, isActive, resolveRepoIdentity, setFrontMatterFields }] = await Promise.all([
+            import('./build-lessons.mjs'),
+            import('./documents.mjs'),
+        ]);
         const saved = findSavedPlan(filePath);
         const { plan } = saved;
         const expectedRevision = revision ?? saved.revision;
@@ -984,8 +1052,9 @@ const markVerified = (...markArguments) => {
         exitWith(2, `${errorMessageOf(error)}\n`);
     }
 };
-const buildLessonsCommand = (...args) => {
+const buildLessonsCommand = async (...args) => {
     try {
+        const { listBuildLessons, recordBuildLesson } = await import('./build-lessons.mjs');
         if (args[0] === 'record' && args.length === 5) {
             const [, file, context, from, to] = args;
             const lesson = recordBuildLesson({ file, context, from, to, input: readFileSync(0, 'utf8') });
@@ -1002,7 +1071,7 @@ const buildLessonsCommand = (...args) => {
         exitWith(2, `${errorMessageOf(error)}\n`);
     }
 };
-const buildPacketCommand = (...args) => {
+const buildPacketCommand = async (...args) => {
     const { values: { revision, baseline, fingerprint = false }, positionals: [file, ...extra] } = readOptions(args, BUILD_PACKET_OPTIONS, BUILD_PACKET_USAGE);
     if (file === undefined ||
         extra.length > 0 ||
@@ -1012,12 +1081,14 @@ const buildPacketCommand = (...args) => {
         !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseline)) {
         exitWith(2, BUILD_PACKET_USAGE);
     }
+    const { buildPacket } = await import('./build-packet.mjs');
     const result = buildPacket({ file, revision, baseline, fingerprintOnly: fingerprint, input: fingerprint ? undefined : readFileSync(0, 'utf8') });
     process.stdout.write(result.mode === 'full'
         ? `Mode: full\nReason: ${result.reason}\n`
         : `Mode: focused\n${result.path === undefined ? '' : `Packet: ${result.path}\n`}Fingerprint: ${result.fingerprint}\n`);
 };
-const serve = () => {
+const serve = async () => {
+    const { startServer } = await import('./server.mjs');
     startServer({
         webDir: WEB_DIR,
         version: VERSION,
@@ -1062,17 +1133,18 @@ const stopServer = async (port, pid) => {
     return waitUntil(async () => (await inspectPort(port)).holder === 'nobody');
 };
 const explainUnstoppable = (port, pid) => `Port ${port} answers as Workdesk, but process ${pid} is not a Workdesk server, so nothing was stopped. Set WORKDESK_PORT to a free port and try again.\n`;
-const findPageOfFile = (documentFile) => {
+const findPageOfFile = async (documentFile) => {
+    const { listDocuments } = await import('./documents.mjs');
     const realPath = realpathSync(documentFile);
     const document = listDocuments().find(listed => realpathSync(listed.path) === realPath);
     return document === undefined ? undefined : `/doc/${document.kind}/${document.project}/${document.id}`;
 };
 const open = async (pageOrFile = HOME_PAGE) => {
     if (pageOrFile === HOME_PAGE) {
-        refresh();
+        await refresh();
     }
     const isFile = statSync(pageOrFile, { throwIfNoEntry: false })?.isFile() === true;
-    const page = isFile ? findPageOfFile(pageOrFile) : pageOrFile;
+    const page = isFile ? await findPageOfFile(pageOrFile) : pageOrFile;
     if (page === undefined) {
         exitWith(2, `${pageOrFile} is not a document Workdesk shows. The list command prints the files it does show.\n`);
     }
@@ -1132,7 +1204,7 @@ const writeInstalledFile = (path, content) => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
 };
-const install = () => {
+const install = async () => {
     const { launcher, completions } = findInstallPaths();
     if (existsSync(launcher) && !isOurLauncher(launcher)) {
         exitWith(1, `${launcher} already exists and is not this command, so nothing was installed. Move it away and install again.\n`);
@@ -1143,6 +1215,7 @@ const install = () => {
         writeInstalledFile(completionsPath, `${COMPLETIONS_BY_SHELL[shell]}\n`);
     }
     const isOnPath = (process.env.PATH ?? '').split(':').includes(dirname(launcher));
+    const { addClaudeSettings } = await import('./claude-settings.mjs');
     process.stdout.write(`Installed ${APP_NAME} ${VERSION}:\n${listPaths([launcher, ...Object.values(completions)])}${isOnPath
         ? `Open a new terminal, then run: ${APP_NAME}\n`
         : `${dirname(launcher)} is not on your PATH. Add it, open a new terminal, then run: ${APP_NAME}\n`}${addClaudeSettings()}`);
@@ -1257,6 +1330,7 @@ const update = async () => {
         runOrStopUpdating(launcher, ['install']);
     }
     else {
+        const { addClaudeSettings } = await import('./claude-settings.mjs');
         process.stdout.write(addClaudeSettings());
     }
     await restartWithNewestCopy(launcher);
@@ -1267,6 +1341,7 @@ const update = async () => {
 };
 const uninstall = async () => {
     const { launcher, completions } = findInstallPaths();
+    const { removeClaudeSettings } = await import('./claude-settings.mjs');
     const removedSettings = removeClaudeSettings();
     if (!isOurLauncher(launcher)) {
         process.stdout.write(`${removedSettings}Workdesk is not installed as a command. ${removedSettings === '' ? 'Nothing' : 'Nothing else'} was removed.\n`);
@@ -1319,7 +1394,7 @@ const COMMANDS = {
     'mark-verified': markVerified,
     'build-lessons': buildLessonsCommand,
     'build-packet': buildPacketCommand,
-    browser: browserCommand,
+    browser: async (...args) => (await import('./browser.mjs')).browserCommand(...args),
     list,
     kinds: printKinds,
     show,
@@ -1349,7 +1424,17 @@ const [commandName = 'open', ...commandArguments] = process.argv.slice(2);
 if (!Object.hasOwn(COMMANDS, commandName)) {
     exitWith(2, USAGE);
 }
-const removed = leaveRemovedFolder(findSavedMainFolder);
+let cwdExists = false;
+try {
+    process.cwd();
+    cwdExists = true;
+}
+catch (error) {
+    if (error.code !== 'ENOENT') {
+        throw error;
+    }
+}
+const removed = cwdExists ? undefined : leaveRemovedFolder((await import('./documents.mjs')).findSavedMainFolder);
 if (removed !== undefined) {
     stopWithoutProject(commandName, commandArguments, removed);
 }

@@ -2,6 +2,8 @@ import type { AgentSpawnInput, AgentSpawnResult, On, PromptAutocompleteInput, Pr
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
+import { compactHandoffSkillPrompt, extractLinkedPlanId, isHandoffSafeTool } from './guardrails'
+import { isWork } from './picker'
 import { continueAfterBatonClear, nextCommandForBatonPass } from './register'
 
 const NEWER_ID = '2026-03-05-101500-newer-work'
@@ -74,7 +76,7 @@ test('typed alone with several handoffs, pickup runs with the handoff picked', a
   await $.command.run(typedPickup(''))
 
   expect(argvRun[0]).toMatch(/\/bin\/workdesk$/)
-  expect(argvRun.slice(1)).toEqual(['list', 'handoff'])
+  expect(argvRun.slice(1)).toEqual(['list', '--fast', 'handoff'])
   expect(paneAskedFor).toMatchObject({
     id: 'workdesk-picker',
     title: 'Pick up: handoff',
@@ -107,7 +109,7 @@ test('typed with another kind, pickup lists that kind and runs with the one pick
 
   await $.command.run(typedPickup(' pr-guide '))
 
-  expect(argvRun.slice(1)).toEqual(['list', 'pr-guide'])
+  expect(argvRun.slice(1)).toEqual(['list', '--fast', 'pr-guide'])
   expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Pick up: pr-guide' })
   expect(argsTheSkillReceived).toBe(`pr-guide ${NEWER_ID}`)
 })
@@ -134,7 +136,7 @@ test('typed alone with several plans, build runs with the plan picked', async ($
 
   await $.command.run(typedBuild(''))
 
-  expect(argvRun.slice(1)).toEqual(['list', 'plan'])
+  expect(argvRun.slice(1)).toEqual(['list', '--fast', 'plan'])
   expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Build: plan' })
   expect(argsTheSkillReceived).toBe(OLDER_ID)
 })
@@ -202,7 +204,7 @@ for (const typed of ['simplify', ' Simplify ']) {
 
     await $.command.run(typedPlan(typed))
 
-    expect(argvRun.slice(1)).toEqual(['list', 'plan'])
+    expect(argvRun.slice(1)).toEqual(['list', '--fast', 'plan'])
     expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Simplify: plan' })
     expect(argsTheSkillReceived).toBe(`simplify ${OLDER_ID}`)
   })
@@ -271,7 +273,7 @@ for (const typed of ['refresh', ' Refresh ']) {
 
     await $.command.run(typedDoc(typed))
 
-    expect(argvRun.slice(1)).toEqual(['list', 'doc'])
+    expect(argvRun.slice(1)).toEqual(['list', '--fast', 'doc'])
     expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Refresh: doc' })
     expect(argsTheSkillReceived).toBe(`refresh ${OLDER_ID}`)
   })
@@ -1214,16 +1216,19 @@ test('rapid # autocomplete keystrokes reuse the cached list --fast result and in
   expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(1)
 
   await $.tool.call({ tool: 'Bash', command: "workdesk save layouts/plan.json <<'WORKDESK'\n# Gateway plan\nWORKDESK" })
+  listCalls.length = 0
   await suggestionsWhileTyping($, '#')
-  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(2)
+  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(1)
 
   await $.tool.call({ tool: 'Bash', command: `workdesk check ${PLAN_PATH}` })
+  listCalls.length = 0
   await suggestionsWhileTyping($, '#')
-  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(3)
+  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(1)
 
   await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: 'a', new_string: 'b' })
+  listCalls.length = 0
   await suggestionsWhileTyping($, '#')
-  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(4)
+  expect(listCalls.filter(args => args.includes('--fast'))).toHaveLength(1)
 })
 
 test('read-only git inspection commands do not trigger isWork', async ($, on) => {
@@ -1301,7 +1306,7 @@ test('plain-text reply during an active build with an open checklist reminds to 
 test('a cancelled build picker does not mark build active for plain-text replies', async ($, on) => {
   let promptThatEntered: EnteredPrompt | undefined
   on('process.run', (_, e) =>
-    exitedWith(0, e.argv[2] === 'plan' ? listedAs('plan', 'Plans') : planListedAt('1/3')),
+    exitedWith(0, e.argv[3] === 'plan' ? listedAs('plan', 'Plans') : planListedAt('1/3')),
   )
   on('tool.call', () => ({ result: `File: ${PLAN_PATH}\n\n# Gateway plan\n`, text: `File: ${PLAN_PATH}\n\n# Gateway plan\n` }) as never)
   on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
@@ -2643,4 +2648,475 @@ test('pit-stop does not open while auto-handoff is in progress (winding_down, re
   await $.prompt.submit(typedPrompt('Prompt during saved'))
   expect(pitStopOpens).toBe(0)
   expect(spendCalls).toBe(0)
+})
+
+const READ_CODE = { tool: 'Read', file_path: '/code/cart.js' } as const
+
+const liveUsageWithCache = (
+  percent: number,
+  tokens: number,
+  window: number,
+  promptCache: { isWarm: boolean; ttl: '5m' | '1h'; expiresAt?: number; recacheTokens?: number },
+  usd?: number,
+) => ({
+  value: {
+    startedAt: 0,
+    context: { percent, tokens, window },
+    rateLimits: [],
+    promptCache,
+    ...(usd === undefined ? {} : { cost: { usd } }),
+  },
+})
+
+test('isHandoffSafeBash rejects newline-injected commands and commands after a heredoc terminator, while allowing valid heredocs', ($) => {
+  const safe = (command: string) => isHandoffSafeTool($ as never, { tool_use_id: 't1', tool: 'Bash', command })
+
+  expect(safe('git status')).toBe(true)
+  expect(safe('git status\nnpm test')).toBe(false)
+  expect(safe('git status\r\nrm -rf /')).toBe(false)
+  expect(safe(saveHandoffCommand())).toBe(true)
+  expect(safe(`${saveHandoffCommand()}\nnpm test`)).toBe(false)
+  expect(safe(`workdesk save handoff "Title" <<-WORKDESK\nbody\n\tWORKDESK`)).toBe(true)
+  expect(safe(`workdesk save handoff "Title" <<-WORKDESK\nbody\n\tWORKDESK\nnpm test`)).toBe(false)
+  expect(safe(`workdesk save handoff "Title" <<'WORKDESK' && npm test\nbody\nWORKDESK`)).toBe(false)
+})
+
+test('isRecordKeepingBash counts multiline commands containing work like npm test\\ngit status as work', () => {
+  const bash = (command: string) => ({ tool_use_id: 't1', tool: 'Bash' as const, command })
+  expect(isWork(bash('npm test\ngit status'), false)).toBe(true)
+  expect(isWork(bash('git status\nnpm test'), false)).toBe(true)
+  expect(isWork(bash('git status\ngit log -n 5'), false)).toBe(false)
+  expect(isWork(bash("workdesk save handoff \"T\" <<'WORKDESK'\nnpm test\nWORKDESK"), false)).toBe(false)
+  expect(isWork(bash(''), false)).toBe(true)
+})
+
+test('extractLinkedPlanId falls back to first unticked #plan:<id> under ## Next steps', () => {
+  const otherPlanId = '2026-03-01-090000-other-plan'
+  const alternateHandoff = [
+    `workdesk save handoff "Continue work" <<'WORKDESK'`,
+    '## Done',
+    `- [x] Finished #plan:${otherPlanId}`,
+    '## Next steps',
+    `- [x] 1. Already done #plan:${otherPlanId}`,
+    `- [ ] 2. Finish remaining steps from #plan:${PLAN_ID} next`,
+    '## Open questions',
+    `- [ ] Check #plan:${otherPlanId}`,
+    'WORKDESK',
+  ].join('\n')
+
+  expect(extractLinkedPlanId({ tool_use_id: 't1', tool: 'Bash', command: alternateHandoff })).toBe(PLAN_ID)
+  expect(
+    extractLinkedPlanId({ tool_use_id: 't1', tool: 'Write', file_path: HANDOFF_PATH, content: alternateHandoff }),
+  ).toBe(PLAN_ID)
+  expect(
+    extractLinkedPlanId({
+      tool_use_id: 't1',
+      tool: 'Bash',
+      command: `## Done\n- [ ] Not next steps #plan:${PLAN_ID}\n## Next steps\n- [ ] Nothing linked\n`,
+    }),
+  ).toBeUndefined()
+  expect(extractLinkedPlanId({ tool_use_id: 't1', tool: 'Bash', command: saveHandoffCommand(PLAN_ID) })).toBe(PLAN_ID)
+})
+
+test('read-heavy session (12 Read calls, 0 edits) triggers Auto-Handoff with grace countdown on reads and Pit-Stop', async ($, on) => {
+  let pitStopOpens = 0
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(50, 130_000, 260_000, 4.0))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('ui.open', (_, e) => {
+    if (e.id === 'workdesk-pitstop') {
+      pitStopOpens += 1
+    }
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'silence' } }
+  })
+
+  for (let i = 0; i < 11; i += 1) {
+    const res = await $.tool.call(READ_CODE)
+    expect(res.context ?? []).toEqual([])
+  }
+
+  // 12th Read triggers winding_down
+  const twelfth = await $.tool.call(READ_CODE)
+  expect(twelfth.deny).toBeUndefined()
+  expect(twelfth.context?.[0]).toContain('Context reached 50%')
+
+  // Handoff-safe Bash does not burn grace
+  const safeCheck = await $.tool.call({ tool: 'Bash', command: 'git status' })
+  expect(safeCheck.deny).toBeUndefined()
+  expect(safeCheck.context ?? []).toEqual([])
+
+  // 3 non-handoff-safe Read calls exhaust grace window
+  expect((await $.tool.call(READ_CODE)).deny).toBeUndefined()
+  expect((await $.tool.call(READ_CODE)).deny).toBeUndefined()
+  const thirdGrace = await $.tool.call(READ_CODE)
+  expect(thirdGrace.deny).toBeUndefined()
+  expect(thirdGrace.context?.[0]).toContain('Grace window ended')
+  expect((await $.tool.call(READ_CODE)).deny).toContain('Context limit reached')
+  expect(pitStopOpens).toBe(0)
+})
+
+test('read-heavy session (12 Read calls, 0 edits) opens Pit-Stop when Auto-Handoff is below threshold', async ($, on) => {
+  let pitStopOpens = 0
+  on('tool.call', () => ({ result: 'ok', text: 'ok', isReadOnly: true }) as never)
+  on('session.usage', () => liveUsage(25, 125_000, 500_000, 3.5))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('ui.open', (_, e) => {
+    if (e.id === 'workdesk-pitstop') {
+      pitStopOpens += 1
+    }
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'silence' } }
+  })
+
+  for (let i = 0; i < 11; i += 1) {
+    await $.tool.call(READ_CODE)
+  }
+  await $.prompt.submit(typedPrompt('Under 12 reads'))
+  expect(pitStopOpens).toBe(0)
+
+  await $.tool.call(READ_CODE)
+  await $.prompt.submit(typedPrompt('At 12 reads'))
+  expect(pitStopOpens).toBe(1)
+})
+
+test('Pit-Stop handoff choice transitions autoHandoffPhase to required so saving opens 1-click Baton Pass on idle', async ($, on) => {
+  const openedPanes: string[] = []
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(35, 130_000, 370_000, 3.5))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('ui.open', (_, e) => {
+    openedPanes.push(e.id)
+
+    return {
+      value: {
+        isPlaced: true as const,
+        origin: { kind: 'plugin' as const },
+        value: e.id === 'workdesk-pitstop' ? 'handoff' : 'stay',
+      },
+    }
+  })
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Implement next part'))
+  expect(openedPanes).toEqual(['workdesk-pitstop'])
+
+  // Required gate blocks non-handoff edits immediately
+  expect((await $.tool.call(EDIT_CODE)).deny).toContain('Context limit reached')
+
+  // Saving the handoff moves phase to 'saved' and idle opens Baton Pass
+  const saved = await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  expect(saved.deny).toBeUndefined()
+  expect(saved.context?.[0]).toContain(`Saved #handoff:${NEWER_ID}`)
+
+  await $.session.state({ status: 'idle' })
+  expect(openedPanes).toEqual(['workdesk-pitstop', 'workdesk-baton'])
+})
+
+test('live promptCache suppresses cache-cooling note when warm on 1h TTL and emits cold-cache note when cold with >= 40k recacheTokens', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  let currentUsage = liveUsageWithCache(20, 80_000, 400_000, { isWarm: true, ttl: '1h' })
+  let promptThatEntered: EnteredPrompt | undefined
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('classic.Stop', () => ({}))
+  on('session.usage', () => currentUsage)
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await doWorkCalls($, 12)
+  await $.classic.Stop({ stop_hook_active: false })
+
+  // Warm cache on 1h TTL suppresses warning even after 15m idle
+  await clock.advance(15 * 60 * 1000)
+  await $.prompt.submit(typedPrompt('Back after 15m with warm 1h cache'))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  // Cold cache with recacheTokens below 40k stays quiet
+  currentUsage = liveUsageWithCache(20, 80_000, 400_000, { isWarm: false, ttl: '5m', recacheTokens: 30_000 })
+  await $.prompt.submit(typedPrompt('Cold but small'))
+  expect(promptThatEntered?.context).toBeUndefined()
+
+  // Cold cache with 80k recacheTokens emits cold-cache note mentioning size and TTL
+  currentUsage = liveUsageWithCache(20, 80_000, 400_000, { isWarm: false, ttl: '1h', recacheTokens: 80_000 })
+  await $.prompt.submit(typedPrompt('Cold and large'))
+  expect(promptThatEntered?.context).toHaveLength(1)
+  expect(promptThatEntered?.context?.[0]).toContain('80k')
+  expect(promptThatEntered?.context?.[0]).toContain('1h TTL')
+})
+
+test('turn.step lowers effort to low during required/saved and low-effort commands, respects env kill-switch, and leaves normal turns untouched', async ($, on) => {
+  const seenEfforts: (string | number | undefined)[] = []
+  let envValue: string | undefined
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(50, 100_000, 200_000))
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('env.get', (_, e) => ({
+    value: e.name === 'WORKDESK_LOW_EFFORT_BOOKKEEPING' ? envValue : undefined,
+  }))
+  on('turn.complete', () => ({ text: 'ok' }))
+  on('turn.step', async function* (_, e) {
+    seenEfforts.push(e.effort)
+    yield { kind: 'text', index: 0, text: 'ok', ref: 0 }
+
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'ok',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: null,
+    }
+  })
+
+  const runStep = async (effort: 'low' | 'medium' | 'high' | undefined, agentId?: string) => {
+    const turn = $.turn as unknown as {
+      step: (input: Record<string, unknown>) => AsyncGenerator<unknown, unknown>
+    }
+    const stream = turn.step({
+      turnId: 't1',
+      index: 0,
+      model: 'claude-sonnet-4-6',
+      ...(effort !== undefined ? { effort } : {}),
+      messageCount: 1,
+      ...(agentId !== undefined ? { agentId } : {}),
+    })
+    for await (const _chunk of stream) {
+      // drain stream
+    }
+  }
+
+  // Normal turn untouched
+  await runStep('high')
+  expect(seenEfforts.pop()).toBe('high')
+
+  // /workdesk:handoff sets lowEffortTurn -> lowers effort, then turn.complete clears it
+  await $.command.run(typedCommand('workdesk:handoff', ''))
+  await runStep('high')
+  expect(seenEfforts.pop()).toBe('low')
+  await runStep('high', 'sub-1')
+  expect(seenEfforts.pop()).toBe('high')
+  await ($.turn as unknown as { complete: (e: Record<string, unknown>) => Promise<unknown> }).complete({
+    turnId: 't1',
+    reason: 'answer',
+    answer: 'ok',
+    messageCount: 2,
+    durationMs: 10,
+  })
+  await runStep('high')
+  expect(seenEfforts.pop()).toBe('high')
+
+  // /workdesk:log sets lowEffortTurn, kill-switch disables lowering
+  await $.command.run(typedCommand('workdesk:log', ''))
+  envValue = '0'
+  await runStep('high')
+  expect(seenEfforts.pop()).toBe('high')
+  envValue = undefined
+  await runStep('medium')
+  expect(seenEfforts.pop()).toBe('low')
+  await ($.turn as unknown as { complete: (e: Record<string, unknown>) => Promise<unknown> }).complete({
+    turnId: 't2',
+    reason: 'answer',
+    answer: 'ok',
+    messageCount: 2,
+    durationMs: 10,
+  })
+
+  // Auto-handoff 'required' and 'saved' lower effort to 'low'
+  await doWorkCalls($, 7)
+  await runStep('high')
+  expect(seenEfforts.pop()).toBe('low')
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await runStep('high')
+  expect(seenEfforts.pop()).toBe('low')
+})
+
+test('skill.prompt compacts workdesk:handoff during Auto-Handoff and leaves normal invocations untouched', async ($, on) => {
+  const sampleHandoffSkill = [
+    '# Save a handoff',
+    '## 1. Collect the facts',
+    'Read git status.',
+    '### The order of the steps',
+    'Order details to strip.',
+    '### Front-end work needs a screenshot',
+    'Screenshot details to strip.',
+    '### Where the document belongs',
+    'Keep this section.',
+    '### Screenshots',
+    'More screenshot details to strip.',
+    '## 7. Save it and show it',
+    'Save with workdesk save.',
+    '### Tick each item when it is done',
+    'Tick details to strip.',
+    '## 8. Change a saved handoff',
+    'Edit guidance to strip.',
+  ].join('\n')
+
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(50, 100_000, 200_000))
+  on('skill.prompt', (_, e) => ({ text: e.text }))
+
+  const invokeSkill = (skill: string) =>
+    ($.skill as unknown as { prompt: (e: { skill: string; text: string }) => Promise<{ text: string }> }).prompt({
+      skill,
+      text: sampleHandoffSkill,
+    })
+
+  // Normal session leaves prompt untouched
+  expect((await invokeSkill('workdesk:handoff')).text).toBe(sampleHandoffSkill)
+
+  // During Auto-Handoff winding_down, compacts handoff skill and leaves other skills untouched
+  await doWorkCalls($, 4)
+  const compacted = (await invokeSkill('workdesk:handoff')).text
+  expect(compacted).toBe(compactHandoffSkillPrompt(sampleHandoffSkill))
+  expect(compacted).toContain('Auto-Handoff fast path:')
+  expect(compacted).toContain('git status --short --branch && git log --oneline -n 10 && workdesk list plan')
+  expect(compacted).toContain('Keep this section.')
+  expect(compacted).toContain('## 7. Save it and show it')
+  expect(compacted).not.toContain('Order details to strip.')
+  expect(compacted).not.toContain('Screenshot details to strip.')
+  expect(compacted).not.toContain('More screenshot details to strip.')
+  expect(compacted).not.toContain('Tick details to strip.')
+  expect(compacted).not.toContain('Edit guidance to strip.')
+  expect((await invokeSkill('workdesk:plan')).text).toBe(sampleHandoffSkill)
+})
+
+test('0-token Opus routine-work toast fires once after 6 work calls without context injection', async ($, on) => {
+  const toasts: string[] = []
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('session.model', () => ({ value: 'claude-opus-4-6' }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+
+  await doWorkCalls($, 5)
+  expect(toasts).toEqual([])
+
+  const sixth = await $.tool.call(EDIT_CODE)
+  expect(sixth.context ?? []).toEqual([])
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toContain('Routine edits on Opus')
+  expect(toasts[0]).toContain('/model sonnet')
+
+  await doWorkCalls($, 2)
+  expect(toasts).toHaveLength(1)
+})
+
+for (const scenario of [
+  {
+    name: 'WORKDESK_OPUS_TOAST=0',
+    model: 'claude-opus-4-6',
+    env: { WORKDESK_OPUS_TOAST: '0' } as Record<string, string>,
+    planFirst: false,
+  },
+  { name: 'hasPlanned', model: 'claude-opus-4-6', env: {} as Record<string, string>, planFirst: true },
+  { name: 'Sonnet', model: 'claude-sonnet-4-6', env: {} as Record<string, string>, planFirst: false },
+  { name: 'Haiku', model: 'claude-haiku-4-5', env: {} as Record<string, string>, planFirst: false },
+] as const) {
+  test(`Opus routine-work toast is suppressed for ${scenario.name}`, async ($, on) => {
+    const toasts: string[] = []
+    mock.env(on, scenario.env)
+    on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+    on('command.run', () => ({ text: 'skill ran' }))
+    on('session.model', () => ({ value: scenario.model }))
+    on('ui.toast', (_, e) => {
+      toasts.push(e.text)
+
+      return { value: undefined }
+    })
+
+    if (scenario.planFirst) {
+      await $.command.run(typedPlan('Plan feature'))
+    }
+
+    await doWorkCalls($, 7)
+    expect(toasts).toEqual([])
+  })
+}
+
+test('Opus routine-work toast tailors message when fromPickup is true', async ($, on) => {
+  const toasts: string[] = []
+  on('process.run', listedBy(ONE_HANDOFF_LISTED))
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('session.model', () => ({ value: 'claude-opus-4-6' }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+
+  await $.command.run(typedPickup(''))
+  await doWorkCalls($, 6)
+
+  expect(toasts).toEqual([
+    'Workdesk: Working off a handoff on Opus — /model sonnet cuts session cost ~2–3x (or /workdesk:plan + /workdesk:build on Haiku for multi-step work).',
+  ])
+})
+
+for (const scenario of [
+  { name: 'Opus with no linked plan', model: 'claude-opus-4-6', linkedPlanId: undefined, expectTip: true, expectRows: 8 },
+  { name: 'Opus with linked plan', model: 'claude-opus-4-6', linkedPlanId: PLAN_ID, expectTip: false, expectRows: 7 },
+  { name: 'Sonnet with no linked plan', model: 'claude-sonnet-4-6', linkedPlanId: undefined, expectTip: false, expectRows: 7 },
+] as const) {
+  test(`workdesk-baton /model sonnet tip for ${scenario.name}`, async ($, on) => {
+    let openedRows: number | undefined
+    autoHandoffToolHandler(on)
+    on('session.usage', () => liveUsage(52, 104_000, 200_000, 1.85))
+    on('session.model', () => ({ value: scenario.model }))
+    on('session.state', (_, e) => ({ status: e.status }))
+    on('ui.open', (_, e) => {
+      if (e.id === 'workdesk-baton') {
+        openedRows = e.rows
+      }
+
+      return { value: { isPlaced: true as const, origin: { kind: 'person' as const } } }
+    })
+
+    await doWorkCalls($, 4)
+    await $.tool.call({ tool: 'Bash', command: saveHandoffCommand(scenario.linkedPlanId) })
+    await $.session.state({ status: 'idle' })
+
+    expect(openedRows).toBe(scenario.expectRows)
+    const ui = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
+    const texts = await ui.findAll({ type: 'Text' })
+    const hasTip = texts.some(t =>
+      t.text?.includes('Tip: Switch to /model sonnet in the fresh session to cut routine handoff cost ~2–3x.'),
+    )
+    expect(hasTip).toBe(scenario.expectTip)
+    await ui.unmount()
+  })
+}
+
+test('loadAsReference keeps checklist ticking instructions on #handoff and stays compact on non-checklist docs', async ($, on) => {
+  let promptThatEntered: EnteredPrompt | undefined
+  on('process.run', (_, e) => {
+    if (e.argv[2] === 'handoff') {
+      return exitedWith(
+        0,
+        `File: ${HANDOFF_PATH}\n\n# Resume work\n\n## Next steps\n\n- [ ] 1. Finish auth check\n`,
+      )
+    }
+
+    return exitedWith(0, `File: /store/Codebase Docs/acme-api/${PLAN_ID}.md\n\n# Auth Flow\n\nOverview.\n`)
+  })
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await $.prompt.submit(typedPrompt('Check #handoff:newer and #doc:auth'))
+
+  expect(promptThatEntered?.context).toHaveLength(2)
+  expect(promptThatEntered?.context?.[0]).toContain('change its `- [ ]` to `- [x]` in the file')
+  expect(promptThatEntered?.context?.[0]).toContain('section that says where the work stands')
+  expect(promptThatEntered?.context?.[1]).toBe(
+    `The user's message names this saved doc as #doc:auth (reference only; it may be older than the repository).\n\nFile: /store/Codebase Docs/acme-api/${PLAN_ID}.md\n\n# Auth Flow\n\nOverview.\n`,
+  )
 })

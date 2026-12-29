@@ -750,3 +750,87 @@ test('recorded fast speed, US inference, split cache writes and web search contr
   assert.match(cli.stdout, /Window \(UTC\):/)
   assert.match(cli.stdout, /web search \$0\.04/)
 })
+
+test('1h cache idle rewrites use a 1h threshold and spend --top prints 1h cache and over-200k tips', () => {
+  const sessionsDir = join(sandbox.claudeConfigDir, 'projects', 'cache-1h-tips')
+  mkdirSync(sessionsDir, { recursive: true })
+
+  const now = Date.now()
+  const t0 = new Date(now - 90 * 60 * 1000).toISOString()
+  const t10m = new Date(now - 80 * 60 * 1000).toISOString() // +10m gap (<= 1h, NOT idle rewrite)
+  const t75m = new Date(now - 15 * 60 * 1000).toISOString() // +65m gap (> 1h, IS 1h idle rewrite)
+
+  writeFileSync(
+    join(sessionsDir, 'session-1h.jsonl'),
+    [
+      // Turn 1: initial 1h cache write (first turn, never an idle rewrite)
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: t0,
+        message: {
+          id: 'c1',
+          model: 'claude-opus-4-6',
+          usage: {
+            input_tokens: 1_000,
+            cache_creation_input_tokens: 50_000,
+            cache_creation: { ephemeral_1h_input_tokens: 50_000, ephemeral_5m_input_tokens: 0 },
+            output_tokens: 1_000,
+          },
+        },
+      }),
+      // Turn 2 (+10m gap): 1h cache write of 50k ($0.50 > $0.02) — must NOT increment 5m or 1h idle rewrite counts
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: t10m,
+        message: {
+          id: 'c2',
+          model: 'claude-opus-4-6',
+          usage: {
+            input_tokens: 1_000,
+            cache_creation_input_tokens: 50_000,
+            cache_creation: { ephemeral_1h_input_tokens: 50_000, ephemeral_5m_input_tokens: 0 },
+            output_tokens: 1_000,
+          },
+        },
+      }),
+      // Turn 3 (+65m gap): 1h cache write of 100k ($1.00 > $0.02) at 250k prompt tokens (>200k!)
+      // Opus 4.6: 50k in ($0.25) + 100k read ($0.05) + 100k 1h ($1.00) + 2k out ($0.05) = $1.35
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: t75m,
+        message: {
+          id: 'c3',
+          model: 'claude-opus-4-6',
+          usage: {
+            input_tokens: 50_000,
+            cache_read_input_tokens: 100_000,
+            cache_creation_input_tokens: 100_000,
+            cache_creation: { ephemeral_1h_input_tokens: 100_000, ephemeral_5m_input_tokens: 0 },
+            output_tokens: 2_000,
+          },
+        },
+      }),
+    ].join('\n') + '\n',
+  )
+
+  const audit = auditSpend({ days: 7 })
+  assert.equal(audit.idleRewriteCount, 0)
+  assert.equal(audit.idleRewriteUsd, 0)
+  assert.equal(audit.idleRewrite1hCount, 1)
+  assert.equal(audit.idleRewrite1hUsd, 1)
+  assert.ok(audit.byBucket.cacheWrite1h / audit.totalUsd >= 0.4)
+  assert.ok(audit.over200kUsd / audit.totalUsd >= 0.25)
+
+  const cliTop = runWorkdesk(['spend', '--top', '--days', '7'])
+  assert.equal(cliTop.status, 0, cliTop.stderr)
+  assert.match(cliTop.stdout, /Idle >1h cache rewrites: 1 \(\$1\.00\)/)
+  assert.doesNotMatch(cliTop.stdout, /Idle >5m cache rewrites:/)
+  assert.match(
+    cliTop.stdout,
+    /Tip: 1h cache writes are \d+% of spend — avoid \/clear while a 1h cache is warm, keep CLAUDE\.md compact, and run plans via \/workdesk:build on Haiku\./,
+  )
+  assert.match(
+    cliTop.stdout,
+    /Tip: Over-200k context turns are \d+% of spend — hand off earlier via \/workdesk:handoff or lower WORKDESK_AUTO_HANDOFF_TOKENS\./,
+  )
+})

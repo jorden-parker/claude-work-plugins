@@ -1,6 +1,6 @@
 ---
 name: log
-description: Write a work log of this session with evidence and remaining work. Use when asked for a work log, work summary, status update, or record of what remains.
+description: Write a work log of this session with evidence and remaining work. Use when asked for a work log, summary, or status update.
 argument-hint: "[focus]"
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 ---
@@ -102,44 +102,34 @@ Rules the command checks:
 
 ### Where the document belongs
 
-A document belongs to one epic or tool, or to none. Without `--for` it belongs to none, and stays with its repository.
+Without `--for`, a document belongs to no epic or tool and stays with its repository.
 
-- **Add `--for "#epic:<id>"` or `--for "#tool:<id>"` after `workdesk save`** when one of these is true:
-  - the user named that epic or tool for this work
-  - the work continues a document that belongs to it, such as a plan. `workdesk show` prints that as `Belongs to:`
-  - this session loaded that epic or tool, and the work serves its goal
-- **A repository is only a hint.** An epic can list this repository while the work has nothing to do with it. Never use `--for` for that reason alone.
-- With `--replaces`, the new document belongs where the earlier one did. Leave `--for` out, unless that was wrong.
-- Ask only when two epics or tools really fit. Otherwise decide, and tell the user where it went and why, in one line.
-- When `save` says that the document names one that belongs to an epic or a tool, run the command it prints if this is the same work. `workdesk assign <kind> <id> none` takes a document out again.
+- Add `--for "#epic:<id>"` or `--for "#tool:<id>"` to `workdesk save` when the user named it, work continues a doc with `Belongs to:`, or this session loaded it for its goal.
+- **A repository is only a hint** — never use `--for` for that alone.
+- `--replaces` keeps the earlier owner; omit `--for` unless wrong.
+- Ask only if two fit; else decide and explain in one line. Run `save`'s printed `workdesk assign` if the work matches; `workdesk assign <kind> <id> none` clears it.
 
 ### Names, spelling and grammar
 
-Nothing in a saved document may look untidy. The user often types fast or speaks, so what they gave can hold typing errors and misheard words.
-
-- **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
-- **Write the name of an epic in title case,** in titles and in sentences: Faster Checkout. Write the same name the same way everywhere.
-- **Keep project and repository names exactly as written, in backticks,** in titles and in sentences: `checkout-web`. Never capitalise or title-case them.
-- Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
-- Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `src/checkout`, `feat/retry`.
-- Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
-- Read the whole document once more before you save it, and correct what is left.
+- Fix spelling, grammar, punctuation, and caps in all text (keeping meaning and exact values). Ask only if a name is unclear.
+- **Write epic names in title case** (Faster Checkout).
+- **Keep project/repo names exact in backticks** (`checkout-web`); write products as styled (GitHub, iOS, npm).
+- **Leave out the name of every person,** email, and username; use roles instead (except a draft's Text and a ticket's Owners, Requester, Followers).
+- Keep paths, branches, commands, code, and quoted errors exact in backticks (`src/checkout`).
+- Keep sibling headings and list items parallel (form, caps, full stops). Proofread before saving.
 
 ### Screenshots
 
-Put a screenshot in the document when it shows the reader something they need and words would not, such as a page before and after a change, or an error on screen. Write it in the section it belongs to, on a line of its own:
+Put a needed screenshot on its own line in its section:
 
 ```markdown
 ![What the screenshot shows](/full/path/to/screenshot.png)
 ```
 
-- **It must be a file.** A picture you only saw in the conversation has no path. Take it again with a tool that writes a file.
-- `workdesk save` and `workdesk check` copy the file beside the document and change the path to the copy, so the original can be deleted.
-- **Any other document the text names,** such as a PDF in the Downloads folder, is copied into Workdesk too, and its path changed to the copy. Write its full path in backticks. A file that a repository keeps stays where it is.
-- Say between the square brackets what the screenshot shows. A session that reads the document later sees those words before it opens the picture.
-- Look at the picture before you add it. Leave it out when it shows a password, a token or someone's personal details.
-- To carry over a screenshot from an earlier document of the same kind, keep its line as it is. From another kind, give the full path of the picture.
+- Must be a file (retake chat-only images); `workdesk save`/`check` copies it beside the doc and rewrites the path.
+- **Any other document the text names,** e.g. a Downloads PDF, is copied into Workdesk too (put its full path in backticks; repo files stay put).
+- Describe what it shows in brackets. Omit secrets or personal details.
+- Carry over same-kind shots verbatim; use the full path from another kind.
 
 ## 5. Save it and show it
 
@@ -165,16 +155,10 @@ Then tell the user the file, the state, and the first item still to do, in two o
 
 ### Tick each item when it is done
 
-Whoever does the items ticks them, in this session or in a later one. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
-
-- When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
-- Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.
-- When an item has work left, leave it unticked and write what is left under it as subtasks, one line each, indented by two spaces and written `  - [ ] `.
-- **Correct what the document says about where the work stands,** each time you tick an item or write subtasks under one. That is `## Current state` in a handoff and `## Summary` in a work log. A plan has no such section.
-  - Make the whole section true as of now, such as whether the checks pass, what is uncommitted, what is in flight. Remove what no longer holds, and do not add a history of what was done.
-  - Correct it again when a commit or a later check changes it.
-- Your own task list in the session is not the document. Ticking one does not tick the other.
-- When a turn did work and ticked nothing, Workdesk sends you back once to look at the items again.
+- Change `- [ ]` to `- [x]` in the document as soon as its check passes — before you start the next one, commit, or report done. If unchecked, leave `- [ ]` and note why.
+- For partial work, leave `- [ ]` and list remaining subtasks indented two spaces with `  - [ ] `.
+- **Keep status matching the ticks** each time you tick an item or add subtasks: update `## Current state` in a handoff and `## Summary` in a work log (plans have none) to reflect current checks, uncommitted work, and in-flight state—no history. Update again after commits or later checks.
+- Your session task list is separate. Workdesk sends you back once if a turn did work without ticking.
 
 ## 6. Change a saved work log
 

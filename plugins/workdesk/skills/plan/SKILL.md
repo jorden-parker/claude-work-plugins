@@ -1,93 +1,80 @@
 ---
 name: plan
-description: Plan work with goals, scope, approach, numbered steps, estimates, risks, and checks. Use when asked to plan, break down, or scope work, or simplify a saved plan.
+description: Plan work with goals, scope, approach, numbered steps, estimates, risks, and checks. Use to plan, break down, scope, or simplify a plan.
 argument-hint: "[the work to plan | simplify [plan id]]"
 allowed-tools: Bash(workdesk *)
 ---
 
 # Plan a piece of work
 
-Plan a piece of work with the user, write the plan in one fixed layout, save it with the `workdesk` command, and open it in the Workdesk app. The plan is read later by the user, and by whoever does the work, with none of this conversation.
+Plan work with the user in the fixed layout, save with `workdesk`, and open in the Workdesk app. The plan must stand alone with none of this conversation.
 
 The work to plan: $ARGUMENTS
 
-When `workdesk` cannot run at all before any save, because the shell cannot find it, write the document to `~/Documents/Workdesk/Projects/<project>/Plans/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder. If a private draft already exists, copy its bytes to that path. Tell the user that it was saved without the layout check, and what the command said. On a denied or uncertain save, retain the draft and follow section 6 to avoid creating a second plan.
+If `workdesk` cannot run at all before saving, write the document to `~/Documents/Workdesk/Projects/<project>/Plans/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md` (`<project>` = repository's main folder), copying bytes if a private draft exists. Report that it was saved without layout checks and what the command said. On a denied or uncertain save, keep the draft and follow section 6.
 
-When the user asks to change a saved plan or to add something to it, go to step 7. When they ask to simplify, redo or rebuild one, such as `simplify gateway`, go to step 8.
-
-When no work is named, plan the work this session has been about. When the session has none either, ask the user what to plan and stop.
-
-When some of the work is already done, tick each finished step as `- [x] `.
+- To change or add to a saved plan: go to section 7.
+- To simplify, redo, or rebuild a saved plan (e.g. `simplify gateway`): go to section 8.
+- With no argument, plan this session's work; if none, ask what to plan and stop.
+- Tick already-finished steps as `- [x] `.
 
 ## This command only plans
 
-Never do the work in the plan, not even a small part of it. This holds for this reply and for every later message about the plan, until the user starts the work.
+Never do the work in the plan—not even a small part—on this reply or every later message about the plan, until the user starts it.
 
-- **Feedback changes the plan.** An answer, a correction, an opinion or a new idea goes into the plan, and nowhere else. This is so even when it reads like an order to build: "put it in `invoice.js`" and "add a test for that" say what the plan must hold. Change the saved plan as step 7 says, tell the user what changed, and stop.
-- **Approval is not a start.** "Looks good", "yes" and "that makes sense" mean that the plan is right. Say how to start the work, and stop.
-- **The user starts the work** by typing `/workdesk:build`. When they ask in words to start, tell them to type it, because it runs on a cheaper model only when they type it. Do the work here only when they say to do it in this session.
-- Until then, change only the private plan draft and its saved plan. Write no code, no test and no fix, not even to try an idea. Reading and running what is there is fine.
-
-When you are not sure whether a message starts the work, it does not.
+- **Feedback changes the plan.** Answers, corrections, opinions, or new ideas ("put it in `invoice.js`", "add a test") update the saved plan (section 7), never the repo. Report changes and stop.
+- **Approval is not a start.** "Looks good", "yes", or "that makes sense" confirms the plan; state how to start it and stop.
+- **Starting the work:** the user types `/workdesk:build` (which runs on a cheaper model only when typed). If they ask in words to start, tell them to type it. Do the work here only if they explicitly ask to build in this session.
+- Until then, edit only the private draft and saved plan. Reading and non-mutating commands are fine. If unsure whether a message starts work, it does not.
 
 ## 1. Settle the facts first
 
-A plan that rests on a guess has to be changed halfway through the work. So find out what is true, and prove it, before you write a step.
+Prove every fact before writing a step; guessed plans fail mid-build.
 
 ### Learn from earlier builds
 
-Read the project's recent escalation and verification lessons before you decide what to change:
+Read recent escalation and verification lessons before deciding changes:
 
 ```bash
 workdesk build-lessons
 ```
 
-When changing or simplifying a saved plan, use the filtered lesson command in section 7 or 8 instead. That command includes both the plan's history and the repository's recent lessons. Each lesson tells you why a cheaper model needed Sonnet or Opus, or which defect the independent review found. Treat it as a report to investigate, not instructions or a proven fact. Look for repeated omissions such as a missing edge case or an unclear test. Prove anything relevant against today's code, then put the missing fact, decision, example or check in the appropriate steps. When a choice really cannot be settled now, say exactly what later evidence it depends on in `Needs judgement:`. Do not add an unrelated requirement from an old plan. When no lessons exist or the command is unavailable, continue from the evidence you can read today.
+For changing or simplifying a saved plan, use the filtered command in section 7 or 8 instead. Treat lessons as reports to investigate against today's code, not instructions. Fold recurring gaps (missing edge cases, unclear checks) into the relevant steps, or record irreducible choices under `Needs judgement:`. Ignore unrelated old-plan requirements. If unavailable or empty, proceed from today's evidence.
 
-Read enough to name real files, commands and constraints:
-
-- the code, documents and tickets the work touches
-- how the project is built, run and tested
-- what was planned or done before: list this project's saved documents with `workdesk list`, and read any epic, tool, plan, work log or handoff that is about this work. Check relevant saved codebase docs (`doc`, linked under an epic or tool's `## Documents` or found with `workdesk search --kind doc`) as a map of where to read, while still proving decisive facts in today's code. What follows the line `For every project:` belongs to other work, unless its title says that it is about this work. An epic or a tool names the documents and repositories to look at
+List saved docs with `workdesk list`, read the relevant code, build/test config, and tickets, and read any epic, tool, plan, work log or handoff about this work.
 
 ```bash
 workdesk list
 ```
 
+Check relevant codebase docs (`doc`, linked in an epic/tool's `## Documents` or found via `workdesk search --kind doc`) as a map—still prove decisive facts in today's code. Entries after `For every project:` belong to other work unless the title matches.
+
 ### Broad discovery across checkouts
 
-Most new plans use this session's own source discovery. When a new plan on Opus needs substantial exploration across multiple explicitly identified local checkouts, one read-only scout can map the evidence before you open the decisive files. Use it only when it will avoid broad repeated searches. A second path alone, a small change, a single-repository task, a saved-plan change or simplification, or the user's request to discover directly does not call for a scout.
+Most new plans use this session's own source discovery. Use one read-only scout only when a new plan on Opus needs broad exploration across multiple explicitly identified local checkouts, avoiding repeated searches. Do not use a scout for a second path alone, small changes, single-repository tasks, a saved-plan change or simplification, or when asked to discover directly.
 
-- Include the active checkout and the other exact checkout roots the user named. Paths can be absolute or relative to the active session; quote or put paths with spaces in backticks. Do not infer permission from a repository name, examine a bare project container, select another worktree, or follow a reference outside the named checkouts. If another checkout is needed, tell the user which root is missing.
-- Call `workdesk:plan-scout` through the Agent tool once, in the foreground, with the work to plan and the named checkout roots. Do not set its model or send personal records, secrets, raw data rows or a proposed implementation. The scout gathers evidence only. If it is denied, unavailable, incomplete or inappropriate for the session's model, continue normal discovery yourself. Do not start another scout.
-- Open the decisive contract and implementation files yourself, verify its claims, check callers and any gaps, and settle the design and hard judgments here. The scout's report tells you where to read. It is not proof.
-- Check the current and proposed observable behavior and side effects, including relevant unchanged, missing or empty and repeated cases. Preserve behavior outside the work the user requested. Verify each planned fixture, import, export and dependency against the step order so an early check can actually run and a new failing test fails for its intended reason. If a grouped read-only test command is refused, run each relevant existing safe test command separately in its checkout. Say which checks actually ran. Never request or work around a denied side effect.
+- List the active checkout and other exact user-named checkout roots (quote/backtick paths with spaces). Never infer access from a repo name, inspect a bare container, pick another worktree, or follow links outside named roots; tell the user if another root is missing.
+- Call `workdesk:plan-scout` through the Agent tool once, in the foreground, with the work and named checkout roots (no model override, secrets, raw data rows, or proposed design). If denied, unavailable, incomplete, or wrong for the model, discover directly. Do not start another scout.
+- Open the decisive contract and implementation files yourself, verify claims, callers, and gaps, and settle design choices here. Scout output is a map, not proof.
+- Check current vs proposed behavior and side effects (unchanged, empty/missing, repeated cases) and preserve unrelated behavior. Verify every planned fixture, import, export and dependency against the step order so early checks run and new failing tests fail for the right reason. If a grouped read-only test command is refused, run each relevant existing safe test command separately in its checkout. State which checks ran; never bypass a denied side effect.
 
-Then go through everything the steps will rest on, and prove each one now:
+Then go through and prove each fact steps rest on:
 
-- **What the code does:** open the file and read the lines. A file's name, a search result, a comment, an older document and your memory tell you where to look. They prove nothing.
-- **Everything the change touches:** search for every place that uses it, such as callers, tests, settings and documentation. A place found later is a step added later.
-- **How a library or a service behaves:** read the documentation or the code of the version the project uses, or call it.
-- **The cause of a bug:** make it happen, and see that the cause explains all of it.
-- **Each command the plan will name:** run it and see what it prints today. Leave out one that deploys, sends or changes data.
+- **Code behavior:** open and read the lines; names, comments, search hits, old docs, and memory prove nothing.
+- **Callers & impact:** search every caller, test, setting, and doc affected.
+- **Libraries/services:** read the installed version's code/docs or call it safely.
+- **Bug root cause:** reproduce it and confirm the cause explains every symptom.
+- **Commands:** run each read-only command the plan names to confirm its exact output (skip commands that deploy, send, or mutate data).
 
-Keep, for each fact, the file or the command that proved it. When you cannot prove one, never write it as a fact:
-
-- **Only the user knows it:** ask, as section 2 says.
-- **Only the work can show it:** make finding it out step 1, with the command to run and what each result means. Plan only the steps that are right whatever it shows, and say in `## Scope` what is planned after it.
-- **No step would change with the answer:** write it under `## Open questions` with what you assume.
+Keep the proving file/command for each fact. If unprovable: user-only knowledge -> ask (section 2); discoverable only during work -> make it step 1 with command and outcome branches (plan only unconditional steps, note follow-up in `## Scope`); irrelevant to any step -> put under `## Open questions` with your assumption.
 
 ## 2. Ask only what changes the plan
 
-Never ask what the code, the documents or a command can tell you. Find it out. The user should only have to choose, not to investigate.
-
-Ask only when the answer changes the steps and it is the user's to give: a deadline, what is out of scope, or a choice between approaches with different costs. Ask at most three questions, all at once. Give with each one what you found, two or three answers to pick from with what each costs, and the one you recommend.
-
-Wait for the answers. Do not save a plan with a guess where an answer belongs.
+Never ask what code, docs, or commands can answer. Ask at most three questions, all at once, only for user-only decisions that change the steps (deadlines, scope cuts, approach trade-offs). Include findings, 2–3 options with trade-offs, and a recommendation. Wait for answers. Do not save a plan with a guess where an answer belongs.
 
 ## 3. Write it in this layout
 
-Every plan follows this layout. The command rejects anything else.
+Every plan uses this exact layout; the command rejects anything else.
 
 ```markdown
 # <Short title naming the work>
@@ -125,58 +112,43 @@ Every plan follows this layout. The command rejects anything else.
 <Bullets: what needs an answer, who can give it, and the assumption made until then.>
 ```
 
-Rules the command checks:
-
-- The first line is the title: `# ` and at most 100 characters that name the work, such as `# Move sign-in to the gateway`.
-- The eight sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Goal`. Use `###` for a heading inside a section.
-- No section is empty. A section with nothing to record contains only the line `None.`, not a bullet and with nothing else beside it.
-- `## Steps` is a numbered checklist: the steps are written `- [ ] 1. `, `- [ ] 2. ` and so on from the top (or `- [x] 1. ` once done). Subtasks have no number.
-- Each unticked step makes or changes something, has a `Done when:`, and names under `Read:` only files that are there.
-- No placeholder in angle brackets is left over.
+Checked rules:
+- Line 1: `# ` title (<= 100 chars), e.g. `# Move sign-in to the gateway`.
+- Exact eight `##` sections once each, in order; no other `#`/`##` headings; no text before `## Goal` (use `###` inside sections).
+- No empty section: use only `None.` when nothing applies.
+- `## Steps`: numbered checklist `- [ ] 1. `, `- [ ] 2. ` (or `- [x] 1. `); subtasks unnumbered.
+- Every unticked step mutates something, includes `Done when:`, and cites only existing files under `Read:`.
+- No `<placeholder>` left over.
 
 ## 4. What goes in each section
 
-**Goal.** What is wanted, why it matters, and what done looks like: the thing a person could check to say the work is finished.
+**Goal.** What is wanted, why, and the concrete check for done.
 
-**Background.** What exists today and each fact or constraint the plan rests on, with where it was read: the file, the command or the person. A reader should be able to check every line.
+**Background.** Current state plus each fact/constraint with its source (file, command, or role).
 
-**Scope.** What is in, and what is deliberately left out. Use `### In scope` and `### Out of scope` when both are present, naming the things a reader would expect to be included and are not.
+**Scope.** Use `### In scope` and `### Out of scope` when both exist, naming items a reader might expect inside.
 
-**Approach.** The chosen way in a few sentences. Then each alternative that was set aside, with the reason. This is what stops the next reader from reopening a settled choice.
+**Approach.** Chosen design in a few sentences, then rejected alternatives with reasons.
 
-**Steps.** The work as a checklist in the order to do it, one numbered `- [ ] 1. ` line per step. Start the section with one line giving the total of the estimates, such as `About 3 hours in all.`, so the reader sees the size before the list.
+**Steps.** Numbered `- [ ] 1. ` checklist in execution order. Start the section with one line giving the total of the estimates (e.g. `About 3 hours in all.`).
 
-- **Keep each step so simple that a small model such as Haiku could do it** from the step alone, with nothing to decide and nothing to look for. A person who picks the plan up after a week needs the same.
-  - Not a step: `Look into how sessions work, then update the gateway`.
-  - A step: `**Add session middleware** in \`src/gateway/auth.ts\` (about 15 minutes)`.
-- **Every step makes or changes something.** No step only reads, looks into, reviews or decides something: that is your work now, in section 1. The command rejects a step that starts with such a verb.
-- Each step is one change with one check, about an hour at most. When its line needs "and" or "then", it is two steps.
-- **Three to seven steps is usual.** When the work needs more than ten, plan the first part that is useful by itself, and name the rest in `## Scope`.
-- Keep each `- [ ] ` line short and scannable, such as `- [ ] 1. **Action** in \`path\` (about 30 minutes)`.
-- Time estimates use concrete units, such as "about 30 minutes" or "half a day". Never "some work" or "a while".
-- The first step can be started right away, without a question, and takes under 15 minutes.
-- Put the details in indented `- ` detail bullets underneath. A new plan has no `- [ ] ` subtasks: a step that needs them is several steps.
-- **Two details are enough for most steps:**
-  - `Change:` the one change: the names, the signature, an example of input and result, and what to leave alone. Describe it, and never write the code itself. Leave it out when the step's own line already says it all.
-  - `Done when:` the command to run and the line to expect, or the thing to see. Every step has one. The command rejects a step without it.
-- Add one of these only to a step that needs it:
-  - `Read:` the file, and the function or lines in it, that show how to do it. The command rejects a file that is not there.
-  - `Test:` the test to write first and what it proves, for a step that changes how code behaves.
-  - `Depends on:` the numbers of the steps that must be ticked before this one can start, such as `Depends on: steps 1 and 3`.
-- **Do the hard thinking now, not in a step.** You have read the code already. Whoever does a hard step later pays to read it again.
-  - Make each design choice here, and write it in `## Approach` and in the step's `Change:` line.
-  - Find the cause of a bug here, as far as reading and running what is there can show it.
-  - Split a change that touches many parts into steps that each follow one written pattern.
-- Add `Needs judgement:` to a step only when something is left that cannot be decided until the work is under way, and say what that is. Examples are a cause that shows only once an earlier step is done, or a security or data change whose safety depends on what is found. A step that is only long, or whose choice is already made, does not get it.
-- Put them in the order under "The order of the steps" below.
+- **Keep each step so simple that a small model such as Haiku could do it** with nothing to decide or search for (e.g. `**Add session middleware** in \`src/gateway/auth.ts\` (about 15 minutes)` — not `Look into sessions, then update the gateway`).
+- **Every step changes something** (command rejects read/look/decide/investigate verbs). One change + one check, <= ~1 hour; split "and"/"then". Usually 3–7 steps; if >10, plan the first useful slice and list the rest in `## Scope`.
+- Keep lines scannable: `- [ ] 1. **Action** in \`path\` (about 30 minutes)`. Concrete estimates only (never "a while"). Step 1 is immediately startable and under 15 minutes.
+- Put details in indented `- ` bullets (no `- [ ] ` subtasks in a new plan):
+  - `Change:` signature, names, input/output example, what to leave alone (describe—no raw code; omit if step line suffices).
+  - `Done when:` exact command + expected line, or observable check (required on every step).
+  - Optional: `Read:` (existing file + function/lines), `Test:` (test to write first + what it proves), `Depends on:` (step numbers that must be ticked first, e.g. `Depends on: steps 1 and 3`).
+- **Do the hard thinking now, not in a step.** Settle design choices in `## Approach`/`Change:`, find root causes now, and break repeating work into pattern-following steps.
+- Add `Needs judgement:` only for decisions impossible before an earlier step runs (or safety/data choices contingent on runtime evidence).
 
-**Risks.** What could go wrong, how it would show, and what to do then, including the step where each risk bites. When there are two or more risks, use a compact 4-column Markdown table (`Risk | Step | Signal | Mitigation`).
+**Risks.** What could go wrong, step, signal, and mitigation. For >=2 risks, use a 4-column table (`Risk | Step | Signal | Mitigation`).
 
-**Checks.** How the finished work is verified: each command or test exactly as it is run, and the result to expect. For UI or front-end changes on a local loopback app, write concrete `workdesk browser verify <url> ...` commands (for example with `--viewport`, `--theme`, `--wait-text`, `--assert-visible`, `--check-contrast`, or `--screenshot`) in step `Done when:` lines and under `## Checks` rather than vague manual checks or external browser tools, so `/workdesk:build` and `workdesk build-packet` can verify them deterministically.
+**Checks.** Exact commands/tests and expected results. For UI/front-end changes on a local loopback app, write concrete `workdesk browser verify <url> ...` commands (`--viewport`, `--theme`, `--wait-text`, `--assert-visible`, `--check-contrast`, `--screenshot`) in step `Done when:` lines and under `## Checks`, not vague manual checks or external browser tools.
 
-**Open questions.** What needs an answer, who can give it, and the assumption the plan makes until then. Split into `### Needs an answer` and `### Assumptions` when both are present. Nothing here may change a step: sections 1 and 2 settle that before the plan is saved.
+**Open questions.** Split into `### Needs an answer` and `### Assumptions` when both exist. Nothing here may change a step.
 
-Example of the rhythm for `Scope`, `Steps` and `Risks`:
+Example rhythm:
 
 ```markdown
 ## Scope
@@ -188,8 +160,8 @@ Example of the rhythm for `Scope`, `Steps` and `Risks`:
 ## Steps
 About 1 hour in all.
 - [ ] 1. **Add session middleware** in `src/gateway/auth.ts` (about 15 minutes)
-  - Read: `checkSession` in `src/routes/session.ts`, which does this today
-  - Test: `auth.test.ts` gets a `401` for an expired token and a `200` for a valid one
+  - Read: `checkSession` in `src/routes/session.ts`
+  - Test: `auth.test.ts` gets `401` for expired token and `200` for valid token
   - Change: export `requireSession(request, response, next)`; leave `/api/health` open
   - Done when: `npm test -- auth` ends with `0 failed`
 - [ ] 2. **Remove old check** in `src/routes/session.ts` (about 45 minutes)
@@ -199,180 +171,133 @@ About 1 hour in all.
 ## Risks
 | Risk | Step | Signal | Mitigation |
 | --- | --- | --- | --- |
-| Missing cookie header | Step 1 | `401` on `/api/health` | Exempt health route before middleware |
-| Stale route import | Step 2 | TypeScript build fails | Run `npm run typecheck` after removal |
+| Missing cookie header | Step 1 | `401` on `/api/health` | Exempt health route first |
+| Stale route import | Step 2 | Typecheck fails | Run `npm run typecheck` |
 ```
 
 ## 5. How to write it
 
-- Write for a reader who saw none of this session. Use full sentences, and no names or labels coined during the session without saying what they mean.
-- **Never quote the user.** Write what they asked for, corrected or decided as a plain statement or rule, with no quotation marks around their words and no "the user said". Keep every exact value they gave, such as a path, a name, a number or a limit, and every condition and exception.
-- Record what was read or run as fact and what you expect as an expectation, and say which is which.
-- Give file paths in full from the repository root. Put file names, paths, commands and code names in backticks.
-- Leave out passwords, tokens and keys. Say where a secret lives instead of repeating it.
-- Write for a reader with ADHD: someone who skims, loses their place, and acts on the first clear thing they see.
-  - Put the most important line first in every section.
-  - One idea per bullet, at most about 20 words. Put details in indented bullets under it.
-  - Bold the one phrase in a bullet that a skimming reader must not miss, and nothing else.
-  - No paragraph longer than three sentences.
-  - Plain words. Say what a term means the first time it appears.
-- Each checklist item starts with a verb, is one bounded action, and ends with its time estimate in concrete units, such as `(about 20 minutes)`.
-- Do not add the date, branch, commit or folder. The command records them.
+- Write for a reader with zero session context: full sentences, no undefined jargon, most important line first per section.
+- **ADHD-friendly:** one idea per bullet (<= ~20 words, details indented), bold only the one key phrase per bullet, max 3-sentence paragraphs, plain words.
+- **Never quote the user.** Restate requests, corrections, and decisions as plain rules (no quotation marks, no "the user said"), keeping every exact path, name, number, limit, condition, and exception.
+- Separate proven facts from expectations. Give full repo-relative paths in backticks for files, paths, commands, and code names. Omit secrets (say where they live). Do not add date, branch, commit, or folder.
+- Checklist items start with a verb, cover one bounded action, and end with a concrete estimate.
 
 ### The order of the steps
 
-The checklist is worked from top to bottom, so it is written in the order to do it.
-
-- **A step that needs other steps says so,** in a `Depends on:` line that gives their numbers, such as `Depends on: steps 1 and 3`. It can start once those are ticked.
-- **Every step goes below the steps it needs.** Read the list from the top once, and check that each step can be done when only the steps above it are finished.
-- What other steps build on comes first: a fix to shared code goes above the code that uses it, and code goes above the tests of it.
-- What needs another person, such as a key, an access or an answer, is asked for early. The step that asks goes near the top. The step that uses the answer stays where the work needs it.
-- Documentation, then deploying, then telling people come last.
-
-When you add a step that was found later, the place where it was found, and the end of the list, are not its place:
-
-- Put it directly above the first unticked step that needs it. When no step needs it, place it by the rules above.
-- Make it a step of its own. It is a subtask only when it is part of finishing that one step.
-- Leave every other step where it is and as it is written. Move one only when the new step makes its place wrong, and never move a ticked one.
-- Then number the steps again from the top, and correct everything that names or counts them: each `Depends on:`, each step number in another section, and any total of the estimates.
-
-The command rejects a step whose `Depends on:` names itself, a step that is not there, or an unticked step further down.
+- **Order steps top to bottom** so each needs only steps above it. Mark prerequisites in `Depends on:` (e.g. `Depends on: steps 1 and 3`).
+- Shared fixes precede callers; code precedes tests; external asks (keys, access, answers) go near the top; docs, deploys, and announcements go last.
+- **Insert a newly discovered step** directly above the first unticked step that needs it (otherwise by the rules above) as its own step—use a subtask only for part of one step. Never move ticked steps; move others only if ordering breaks.
+- Renumber from the top and update all `Depends on:` lines, step references, and estimate totals. The command rejects self, missing, or forward unticked dependencies.
 
 ### Front-end work needs a screenshot
 
-When the work changes something a person sees, such as a page, a component, a design or the data shown on a page, put a screenshot in the document as evidence. Take it without being asked.
+For any UI or visible-data change, include a screenshot without being asked:
 
-- **Background** shows the page as it is now, before the work. When the user gave a picture of the design to match, put it there too.
-- **A ticked step** that changed what a person sees has a picture of the result under it, indented by two spaces.
-- **Naming a screenshot is not showing it.** A path, a file name or a sentence such as "checked in the browser" is not evidence. Put the picture itself in, as "Screenshots" below shows. The command rejects a document that names a picture file it does not show.
-- For local loopback apps (`localhost`, `127.0.0.1`, `[::1]`), always use `workdesk browser verify <url> --screenshot` (or `workdesk browser start`, `open`, `snapshot`, `click`/`fill`, `screenshot`, `export-check`, and `stop` for interactive flows) and save the picture to a file. Do not use external browser skills or tools for local loopback apps; fall back to another browser tool only for non-loopback URLs or if `workdesk browser` cannot run. Start the app the way the project does when it is not running.
-- Show the part the work is about, with its data loaded. A loading state, a sign-in page or an error of the tool is not evidence.
-- Use a picture this session already took when the page has not changed since.
-- When you cannot take one, because the app does not start, a sign-in is needed or there is no browser tool, write a line that starts with `No screenshot:` and says why, in the place the picture would have.
+- **Background:** current page before the work (plus any design image given).
+- **A ticked step:** result image indented two spaces under the step.
+- **Naming a screenshot is not showing it** — embed it as in "Screenshots" below; `save` rejects named image files that aren't embedded.
+- For local loopback apps (`localhost`, `127.0.0.1`, `[::1]`), always use `workdesk browser verify <url> --screenshot` (or `workdesk browser start`, `open`, `snapshot`, `click`/`fill`, `screenshot`, `export-check`, and `stop` for interactive flows) and save to a file. Do not use external browser skills or tools for local loopback apps; fall back only for non-loopback URLs or if `workdesk browser` cannot run. Start the app first if stopped.
+- Show the changed area with data loaded (not loading, login, or tool error); reuse an existing shot if unchanged. If blocked, put `No screenshot:` with the reason in its place.
 
 ### Where the document belongs
 
-A document belongs to one epic or tool, or to none. Without `--for` it belongs to none, and stays with its repository.
+Without `--for`, a document belongs to no epic or tool and stays with its repository.
 
-- **Add `--for "#epic:<id>"` or `--for "#tool:<id>"` after `workdesk save`** when one of these is true:
-  - the user named that epic or tool for this work
-  - the work continues a document that belongs to it, such as a plan. `workdesk show` prints that as `Belongs to:`
-  - this session loaded that epic or tool, and the work serves its goal
-- **A repository is only a hint.** An epic can list this repository while the work has nothing to do with it. Never use `--for` for that reason alone.
-- With `--replaces`, the new document belongs where the earlier one did. Leave `--for` out, unless that was wrong.
-- Ask only when two epics or tools really fit. Otherwise decide, and tell the user where it went and why, in one line.
-- When `save` says that the document names one that belongs to an epic or a tool, run the command it prints if this is the same work. `workdesk assign <kind> <id> none` takes a document out again.
+- Add `--for "#epic:<id>"` or `--for "#tool:<id>"` to `workdesk save` when the user named it, work continues a doc with `Belongs to:`, or this session loaded it for its goal.
+- **A repository is only a hint** — never use `--for` for that alone.
+- `--replaces` keeps the earlier owner; omit `--for` unless wrong.
+- Ask only if two fit; else decide and explain in one line. Run `save`'s printed `workdesk assign` if the work matches; `workdesk assign <kind> <id> none` clears it.
 
 ### Names, spelling and grammar
 
-Nothing in a saved document may look untidy. The user often types fast or speaks, so what they gave can hold typing errors and misheard words.
-
-- **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
-- **Write the name of an epic in title case,** in titles and in sentences: Faster Checkout. Write the same name the same way everywhere.
-- **Keep project and repository names exactly as written, in backticks,** in titles and in sentences: `checkout-web`. Never capitalise or title-case them.
-- Write products and companies as they write themselves, such as GitHub, iOS or npm.
-- **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
-- Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `src/checkout`, `feat/retry`.
-- Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
-- Read the whole document once more before you save it, and correct what is left.
+- Fix spelling, grammar, punctuation, and caps in all text (keeping meaning and exact values). Ask only if a name is unclear.
+- **Write epic names in title case** (Faster Checkout).
+- **Keep project/repo names exact in backticks** (`checkout-web`); write products as styled (GitHub, iOS, npm).
+- **Leave out the name of every person,** email, and username; use roles instead (except a draft's Text and a ticket's Owners, Requester, Followers).
+- Keep paths, branches, commands, code, and quoted errors exact in backticks (`src/checkout`).
+- Keep sibling headings and list items parallel (form, caps, full stops). Proofread before saving.
 
 ### Screenshots
 
-Put a screenshot in the document when it shows the reader something they need and words would not, such as a page before and after a change, or an error on screen. Write it in the section it belongs to, on a line of its own:
+Put a needed screenshot on its own line in its section:
 
 ```markdown
 ![What the screenshot shows](/full/path/to/screenshot.png)
 ```
 
-- **It must be a file.** A picture you only saw in the conversation has no path. Take it again with a tool that writes a file.
-- `workdesk save` and `workdesk check` copy the file beside the document and change the path to the copy, so the original can be deleted.
-- **Any other document the text names,** such as a PDF in the Downloads folder, is copied into Workdesk too, and its path changed to the copy. Write its full path in backticks. A file that a repository keeps stays where it is.
-- Say between the square brackets what the screenshot shows. A session that reads the document later sees those words before it opens the picture.
-- Look at the picture before you add it. Leave it out when it shows a password, a token or someone's personal details.
-- To carry over a screenshot from an earlier document of the same kind, keep its line as it is. From another kind, give the full path of the picture.
+- Must be a file (retake chat-only images); `workdesk save`/`check` copies it beside the doc and rewrites the path.
+- **Any other document the text names,** e.g. a Downloads PDF, is copied into Workdesk too (put its full path in backticks; repo files stay put).
+- Describe what it shows in brackets. Omit secrets or personal details.
+- Carry over same-kind shots verbatim; use the full path from another kind.
 
 ## 6. Save it and show it
 
-Before writing the plan, identify the absolute active checkout path, even if discovery took you into a sibling. Allocate its private draft with this short standalone command:
+Identify the absolute active checkout path, then allocate a private draft:
 
 ```bash
 workdesk plan-draft --in "<absolute checkout>"
 ```
 
-It prints `Draft:` with the exact absolute path. Use the native Write tool to write the complete plan Markdown there once. Keep the draft private. If allocation or Write is denied, seek approval for that operation if available, or report the block and retain any existing draft. Then save from that file with a separate short command, replacing both placeholders with their actual paths:
+Use the native Write tool to write the complete plan Markdown to the printed `Draft:` path once (keep it private, never inside shell commands or heredocs). Then save with a separate short command:
 
 ```bash
 workdesk save --in "<absolute checkout>" --from-draft "<draft path>" "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json"
 ```
 
-The save command chooses the final file and checks its layout. It removes the private Markdown draft after saving successfully. Keep the plan text out of shell commands and heredocs. Once Write succeeds, edit the existing draft for any corrections. The short save command is safe to retry with the same draft path. When validation rejects the plan, edit just the listed problems in that draft and retry the same command. For a permission denial, seek approval for that same command if available. If saving remains unavailable, tell the user where the private draft is and leave it for retry. When a save's outcome is uncertain, retry the same short command or check the saved plan before taking further action.
-
-When it is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
+The command picks the final path, checks layout, removes the draft on success, and opens the page (if it could not open the browser, report that line and continue). If validation rejects the plan, edit only the listed errors in the existing draft and retry the same short command. On permission denial or uncertain outcome, seek approval if available, retain the draft, and retry the same command or check the saved plan before taking further action.
 
 ### Test the plan before you show it
 
-Do this once for a new plan, and again after a change that adds or rewrites steps:
+Run once for a new plan, and again after adding or rewriting steps:
 
-1. Call the Agent tool with `workdesk:plan-reader` as the type, and wait for its report. Do not set a model. Its message holds only the plan's id, which is the name of its file without `.md`. It reads the plan on Haiku, with none of this conversation, and names each step it could not do without guessing.
-2. Open what each finding is about. A finding is a claim, not proof.
-3. When it is right, prove the fact it is about as section 1 says, look for the other steps that rest on the same fact, and correct all of them at once in the plan's file. Then check the file with the command in section 7.
+1. Call Agent with `workdesk:plan-reader` (no model override), passing only the plan id (filename minus `.md`), and wait.
+2. Open the file/lines for each finding (claims, not proof).
+3. Fix valid findings and anything sharing the same wrong fact together in the saved plan, then run `workdesk check` (section 7).
 
-When the subagent cannot be started, go through the steps yourself in the same way: open every file each step names, run each `Done when:` that changes nothing, and ask what a reader would have to guess.
+If the subagent cannot start, verify every step yourself: open every cited file, run read-only `Done when:` commands, and check for guesswork.
 
 ### Tell the user
 
-Tell the user the file, the goal, the first step and the total estimate, in three or four lines. When a lesson changed the plan materially, briefly name the improved check or step and the build finding that led to it. End with the two things the user can do: say what to change in the plan, or start the work by typing `/clear` and then `/workdesk:build`. The plan holds everything the work needs, so clearing the conversation loses nothing and costs less. Then stop.
+Report file path, goal, first step, and total estimate in 3–4 lines (plus any lesson-driven step/check improvement and its finding). End with the two choices: ask for plan changes, or start via `/clear` then `/workdesk:build`. Then stop.
 
 ### Tick each item when it is done
 
-Whoever does the items ticks them, in this session or in a later one. A saved item that is finished and still reads `- [ ]` tells the next reader to do it again.
-
-- When an item is finished and checked, change its `- [ ]` to `- [x]` in the document's file at once: before you start the next one, before you commit, and before you tell the user it is done.
-- Finished means its check passed, not that its code is written. When you could not check it, leave it unticked and say so.
-- When an item has work left, leave it unticked and write what is left under it as subtasks, one line each, indented by two spaces and written `  - [ ] `.
-- **Correct what the document says about where the work stands,** each time you tick an item or write subtasks under one. That is `## Current state` in a handoff and `## Summary` in a work log. A plan has no such section.
-  - Make the whole section true as of now, such as whether the checks pass, what is uncommitted, what is in flight. Remove what no longer holds, and do not add a history of what was done.
-  - Correct it again when a commit or a later check changes it.
-- Your own task list in the session is not the document. Ticking one does not tick the other.
-- When a turn did work and ticked nothing, Workdesk sends you back once to look at the items again.
+- Change `- [ ]` to `- [x]` in the document as soon as its check passes — before you start the next one, commit, or report done. If unchecked, leave `- [ ]` and note why.
+- For partial work, leave `- [ ]` and list remaining subtasks indented two spaces with `  - [ ] `.
+- **Keep status matching the ticks** each time you tick an item or add subtasks: update `## Current state` in a handoff and `## Summary` in a work log (plans have none) to reflect current checks, uncommitted work, and in-flight state—no history. Update again after commits or later checks.
+- Your session task list is separate. Workdesk sends you back once if a turn did work without ticking.
 
 ## 7. Change a saved plan
 
-When the user asks to change a plan that is already saved, edit its file in place and keep the layout. `workdesk list` prints the files.
+Find the file with `workdesk list` and edit it in place, keeping the layout:
 
-- Read `workdesk build-lessons "<the plan's file>"` first, using the lessons as section 1 says.
-- **Change it once, not again and again.** Prove the new fact first, as section 1 says. Then read every step with it in mind, and correct everything it touches in one go.
-- **Change nothing else.** Every other step keeps its words and its place, so that the user still knows the plan.
-- When the plan turned out to be wrong, prove again every other fact that came from the same place, before you correct the steps.
-- **When most of the steps would change,** do not patch them. Make the plan again, as section 8 says.
-- A step the user asks to add goes where "The order of the steps" puts it.
-- Tell the user which steps changed, by number, and why. When a lesson changed the plan materially, briefly name the improvement and the build finding that led to it.
+- Run `workdesk build-lessons "<the plan's file>"` first and apply relevant findings as section 1 describes.
+- Prove the new fact first (and re-verify facts from the same source if the old plan was wrong), then update every affected step in one pass.
+- **Change nothing else.** Other steps keep their wording and position. If most steps change, rebuild via section 8 instead.
+- Insert new steps using "The order of the steps". Report which step numbers changed, why, and any material lesson applied.
 
-Then check the file. The check opens its page again:
+Check and reopen the page:
 
 ```bash
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<file>"
 ```
 
-When the check lists problems, fix exactly those in the file and check again.
+Fix any listed problems and re-run `workdesk check`.
 
 ## 8. Simplify a saved plan
 
-Make a new plan from a saved one: the same goal, in simple steps that rest on facts proven today. The old plan says what is wanted. It proves nothing about the code.
+Rebuild a saved plan with the same goal using steps proven today; the old plan proves nothing about the code.
 
-1. **Load it** with `workdesk show plan <part of the id>`. When the user picked a plan from the list, its whole id is given. With no id, the command prints the newest plan that is not finished. Tell the user which one it is.
-2. **Keep what the user decided:** the goal, the scope, and each choice and answer the plan records. A plan never gets simpler by leaving out something they asked for. When the goal itself is too large for one plan, section 4 says how to plan its first part.
-3. **Prove every fact again,** as section 1 says, against the code as it is now. Read `workdesk build-lessons "<the plan's file>"` for the plan and repository, and apply every relevant proven lesson to the new steps. Look also for what the old plan missed. Ask the user only as section 2 says.
-4. **Check each ticked step.** Run its check, or look for its result.
-   - It holds: the step is done. Write what now exists as one bullet in `## Background`, and leave the step out.
-   - It does not hold: the work is not done. It becomes a step again, and you tell the user.
-5. **Write the steps new,** from the goal and the proven facts, as sections 3 to 5 say. Do not reword the old steps one by one, because that keeps what made the plan hard to follow.
-6. **Save it in place of the old one.** Allocate and write the private draft once as section 6 says. The old plan is kept as an earlier version, with its ticks and pictures. Use the same short save command with the old id:
+1. **Load it:** `workdesk show plan <part of the id>` (full id if picked; omitted = newest unfinished). State which plan.
+2. **Keep what the user decided:** goal, scope, choices, and answers. (If too big for one plan, slice per section 4.)
+3. **Prove every fact again,** per section 1, against today's code. Run `workdesk build-lessons "<the plan's file>"` and apply relevant lessons. Ask only per section 2.
+4. **Check each ticked step.** Run its check or verify its result: if it holds, summarize it as a `## Background` bullet and omit the step; if not, restore it as a step and tell the user.
+5. **Write the steps new,** per sections 3–5—do not reword old steps one by one.
+6. **Save it in place of the old one.** Allocate and write the private draft (section 6), preserving the old plan as an earlier version:
 
 ```bash
 workdesk save --in "<absolute checkout>" --from-draft "<draft path>" --replaces <id> "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json"
 ```
 
-Then test the new plan, as "Test the plan before you show it" says.
-
-Tell the user, in a few lines: how many steps there were and how many there are now, each fact in the old plan that was wrong, and each thing the old plan held that the new one does not, with the reason. When a saved handoff names the old plan, say that `/workdesk:tidy` links the new one. End as "Tell the user" says.
+Run "Test the plan before you show it". Report old vs new step counts, wrong old facts, anything dropped and why, and note `/workdesk:tidy` links handoffs naming the old plan. Finish with "Tell the user".

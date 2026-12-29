@@ -287,3 +287,62 @@ test('focused review validates workdesk browser verify summaries and rejects fai
 
   assert.match(packet(file, [log('Browser verification: PASS\n', cmd, 0)]).output, /^Mode: full[\s\S]*browser verification/)
 })
+
+test('focused packets allow linked document IDs, assumptions-only open questions, and benign filenames', t => {
+  const { root, git, put, save, packet } = fixture(t)
+
+  // Linked document IDs stay focused
+  const linkedFile = save({
+    background: '`src/helper.mjs` supports #epic:2026-12-20-100000-sample and #doc:2026-12-20-100001-sample.',
+  })
+  put('src/source.mjs', 'export const result = 2\n')
+  put(TEST, 'test("result", () => true)\n')
+  assert.match(packet(linkedFile).output, /^Mode: focused/m)
+
+  // Assumptions-only Open questions stay focused, while real questions fall back to full
+  const assumptionsFile = save({
+    questions: '### Assumptions\n\n- Existing callers keep default options.',
+  })
+  assert.match(packet(assumptionsFile).output, /^Mode: focused/m)
+
+  const needsAnswerFile = save({
+    questions: '### Needs an answer\n\n- Which region?',
+  })
+  assert.match(packet(needsAnswerFile).output, /^Mode: full[\s\S]*open questions/m)
+
+  const mixedQuestionsFile = save({
+    questions: '### Assumptions\n\n- Existing callers keep default options.\n\n### Needs an answer\n\n- Which region?',
+  })
+  assert.match(packet(mixedQuestionsFile).output, /^Mode: full[\s\S]*open questions/m)
+
+  const bareQuestionFile = save({
+    questions: '- Which region?',
+  })
+  assert.match(packet(bareQuestionFile).output, /^Mode: full[\s\S]*open questions/m)
+
+  // Reset earlier edits so filename checks isolate only the named file
+  git(root, 'checkout', '--', 'src/source.mjs')
+  rmSync(join(root, TEST))
+
+  // Benign filenames (package.json, src/token-budget.mjs) stay focused
+  for (const path of ['package.json', 'src/token-budget.mjs']) {
+    const file = save({
+      steps: `- [ ] 1. Update \`${path}\` (about 5 minutes)\n  - Done when: \`${COMMAND}\` passes.`,
+    })
+    put(path, path.endsWith('.json') ? '{"name":"sample"}\n' : 'export const budget = 100\n')
+    const made = packet(file)
+    assert.match(made.output, /^Mode: focused/m, `${path}: ${made.output}`)
+    rmSync(join(root, path))
+  }
+
+  // Risky filenames (package-lock.json, src/auth-token.mjs) still fall back to full
+  for (const path of ['package-lock.json', 'src/auth-token.mjs']) {
+    const file = save({
+      steps: `- [ ] 1. Update \`${path}\` (about 5 minutes)\n  - Done when: \`${COMMAND}\` passes.`,
+    })
+    put(path, path.endsWith('.json') ? '{"lockfileVersion":3}\n' : 'export const token = "x"\n')
+    const made = packet(file)
+    assert.match(made.output, /^Mode: full[\s\S]*sensitive, high-risk or unsupported/m, `${path}: ${made.output}`)
+    rmSync(join(root, path))
+  }
+})

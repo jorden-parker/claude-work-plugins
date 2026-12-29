@@ -17,82 +17,13 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, type ParseArgsConfig } from 'node:util'
 
-import { searchDocuments } from './api.mjs'
-import { browserCommand } from './browser.mjs'
-import { findSavedPlan, listBuildLessons, recordBuildLesson } from './build-lessons.mjs'
-import { buildPacket } from './build-packet.mjs'
-import { recordChanges } from './changes.mjs'
-import { addClaudeSettings, removeClaudeSettings } from './claude-settings.mjs'
-import { collectDay, digestDays, isValidCalendarDay } from './collectors.mjs'
-import {
-  allKinds,
-  documentProgress,
-  findProblemsInFile,
-  findReferencedDocument,
-  findSavedMainFolder,
-  findWarningsInFile,
-  finishCheckedFile,
-  isActive,
-  isKind,
-  knownMultiSegmentProjectNames,
-  listDocuments,
-  listSavedImages,
-  projectDocumentStep,
-  readDocument,
-  readLayout,
-  readStore,
-  refreshLayouts,
-  renderTemplate,
-  resolveProjectName,
-  resolveRepoIdentity,
-  saveDocument,
-  setFrontMatterFields,
-  splitByProject,
-  tidyDocuments,
-  verifiedCommitOf,
-  workdeskRootDir,
-  type ListedDocument,
-  type PlanDraftLike,
-  type SaveResult,
-} from './documents.mjs'
-import {
-  describeRawFolders,
-  keepFilesOfSavedDocuments,
-  keepNamedFiles,
-  makeRawFolder,
-  rawDirNamed,
-} from './kept-files.mjs'
-import { restoreLostFiles } from './lost-files.mjs'
-import { settleDocument } from './moves.mjs'
-import {
-  createMisplacedCheck,
-  kindNamed,
-  listUnsorted,
-  organise,
-  planOrganising,
-  rememberAsked,
-  rememberPlaces,
-  undoOrganising,
-} from './organise.mjs'
-import { describeApplied, describePlan, describeUndone } from './organise-report.mjs'
-import {
-  NO_OWNER,
-  belongsToValueOf,
-  canBelong,
-  createOwnerLookup,
-  describeOwner,
-  findOwner,
-  findOwnersOfNamed,
-  findRelatedDocuments,
-  setOwner,
-} from './owners.mjs'
-import { listParked, parkThought } from './park.mjs'
-import { findName, findPossibleNames, replaceName } from './people.mjs'
-import { allocatePlanDraft, withPlanDraft } from './plan-draft.mjs'
-import { forgetRemovedFolder, leaveRemovedFolder, type LeftRemovedFolder } from './projects.mjs'
-import { APP_NAME, DEFAULT_PORT, baseUrlOf, startServer } from './server.mjs'
-import { auditSpend, readCurrentSessionHealth, summarizeSpend } from './spend.mjs'
+import type { ListedDocument, PlanDraftLike, SaveResult, StoredDocument } from './documents.mjs'
+import { forgetRemovedFolder, leaveRemovedFolder, resolveProjectName, type LeftRemovedFolder } from './projects.mjs'
 import type { Layout } from './types.mjs'
+
+const APP_NAME = 'workdesk'
+const DEFAULT_PORT = 4747
+const baseUrlOf = (port: number): string => `http://127.0.0.1:${port}`
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const PLUGIN_DIR = join(dirname(SCRIPT_PATH), '..')
@@ -354,11 +285,12 @@ function exitWith(exitCode: number, message: string): never {
   process.exit(exitCode)
 }
 
-const readLayoutOrExit = (commandName: string, layoutFile: string | undefined): Layout => {
+const readLayoutOrExit = async (commandName: string, layoutFile: string | undefined): Promise<Layout> => {
   try {
     if (layoutFile === undefined) {
       throw new Error('None was named')
     }
+    const { readLayout } = await import('./documents.mjs')
     return readLayout(layoutFile)
   } catch (failure) {
     return exitWith(
@@ -403,10 +335,15 @@ const readOptions = <T extends NonNullable<ParseArgsConfig['options']>>(
 const listFilesIn = (folderDir: string, isWanted: (name: string) => boolean = () => true): string[] =>
   existsSync(folderDir) ? readdirSync(folderDir).filter(isWanted).map(name => join(folderDir, name)) : []
 
-const readPluginLayouts = (): Layout[] =>
-  listFilesIn(join(PLUGIN_DIR, 'layouts'), name => name.endsWith('.json')).map(readLayout)
+const readPluginLayouts = async (): Promise<Layout[]> => {
+  const { readLayout } = await import('./documents.mjs')
+  return listFilesIn(join(PLUGIN_DIR, 'layouts'), name => name.endsWith('.json')).map(readLayout)
+}
 
-const refresh = (): void => refreshLayouts(readPluginLayouts())
+const refresh = async (): Promise<void> => {
+  const { refreshLayouts } = await import('./documents.mjs')
+  refreshLayouts(await readPluginLayouts())
+}
 
 const describeKeptFiles = ({ kept, failed }: { kept: Array<{ path: string; copyPath: string }>; failed: Array<{ path: string; reason: string }> }): string =>
   [
@@ -414,19 +351,22 @@ const describeKeptFiles = ({ kept, failed }: { kept: Array<{ path: string; copyP
     ...failed.map(({ path, reason }) => `Not kept in Workdesk: ${path} (${reason})\n`),
   ].join('')
 
-const describeRawFolder = (layout: Layout, documentFile: string): string => {
+const describeRawFolder = async (layout: Layout, documentFile: string): Promise<string> => {
+  const { makeRawFolder } = await import('./kept-files.mjs')
   const folderDir = makeRawFolder(layout, documentFile)
 
   return folderDir === undefined ? '' : `Raw folder: ${folderDir}\n`
 }
 
-const requireBelonging = (layout: Layout): void => {
+const requireBelonging = async (layout: Layout): Promise<void> => {
+  const { canBelong } = await import('./owners.mjs')
   if (!canBelong(layout)) {
     exitWith(2, `${capitalise(layout.label.toLowerCase())} documents belong to no epic or tool.\n`)
   }
 }
 
-const readOwnerOrExit = (written: string) => {
+const readOwnerOrExit = async (written: string) => {
+  const { NO_OWNER, findOwner } = await import('./owners.mjs')
   if (written.trim().toLowerCase() === NO_OWNER) {
     return undefined
   }
@@ -435,34 +375,14 @@ const readOwnerOrExit = (written: string) => {
   return owner ?? exitWith(1, `${problem}\n`)
 }
 
-const readOwnerValueOrExit = (written: string): string => belongsToValueOf(readOwnerOrExit(written)) ?? NO_OWNER
-
-const describeBelonging = (layout: Layout, document: ListedDocument | ReturnType<typeof readDocument>): string => {
-  if (!canBelong(layout) || document === undefined) {
-    return ''
-  }
-  const documents = listDocuments()
-  const owner = createOwnerLookup(documents).ownerOf(document)
-
-  if (owner !== undefined) {
-    return `Belongs to: ${describeOwner(owner)}\n`
-  }
-
-  return findOwnersOfNamed(document, documents)
-    .map(
-      ({ target, owner: likelyOwner }) =>
-        `Belongs to no epic or tool, but it names #${target.kind}:${target.id}, which belongs to ${describeOwner(likelyOwner)}. If this is the same work, run: workdesk assign ${document.kind} ${document.id} ${belongsToValueOf(likelyOwner)}\n`,
-    )
-    .join('')
-}
-
-const assign = (...assignArguments: string[]): void => {
+const assign = async (...assignArguments: string[]): Promise<void> => {
   const [kind, idPart, ownerName, ...unexpectedArguments] = assignArguments
+  const { allKinds, isKind, listDocuments, readDocument } = await import('./documents.mjs')
 
   if (!isKind(kind) || !idPart || !ownerName || unexpectedArguments.length > 0) {
     exitWith(2, ASSIGN_USAGE)
   }
-  requireBelonging(allKinds()[kind])
+  await requireBelonging(allKinds()[kind])
 
   const everywhere = listDocuments({ kind })
   const exact = everywhere.filter(document => document.id === idPart)
@@ -478,7 +398,9 @@ const assign = (...assignArguments: string[]): void => {
   }
 
   const [document] = matching
-  const owner = readOwnerOrExit(ownerName)
+  const owner = await readOwnerOrExit(ownerName)
+  const { describeOwner, setOwner } = await import('./owners.mjs')
+  const { settleDocument } = await import('./moves.mjs')
 
   setOwner(document, owner)
   settleDocument(document)
@@ -494,12 +416,12 @@ interface DraftHandle extends PlanDraftLike {
   complete: (saved: SaveResult) => void
 }
 
-const save = (...saveArguments: string[]): void => {
+const save = async (...saveArguments: string[]): Promise<void> => {
   const {
     values: { replaces, 'keep-checkout': isCheckoutKept, for: ownerName, in: projectDir, 'raw-folder': rawFolderName, 'from-draft': draftPath },
     positionals: [layoutFile],
   } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE)
-  const layout = readLayoutOrExit('save', layoutFile)
+  const layout = await readLayoutOrExit('save', layoutFile)
 
   if (draftPath !== undefined && (projectDir === undefined || rawFolderName !== undefined ||
     realpathSync(layoutFile ?? '') !== realpathSync(join(PLUGIN_DIR, 'layouts', 'plan.json')))) {
@@ -518,37 +440,73 @@ const save = (...saveArguments: string[]): void => {
     forgetRemovedFolder()
   }
   if (ownerName !== undefined) {
-    requireBelonging(layout)
+    await requireBelonging(layout)
+  }
+  const [documentsMod, changesMod, keptFilesMod, movesMod, ownersMod, pluginLayouts] = await Promise.all([
+    import('./documents.mjs'),
+    import('./changes.mjs'),
+    import('./kept-files.mjs'),
+    import('./moves.mjs'),
+    import('./owners.mjs'),
+    readPluginLayouts(),
+  ])
+  const readOwnerValue = (written: string): string => {
+    if (written.trim().toLowerCase() === ownersMod.NO_OWNER) {
+      return ownersMod.NO_OWNER
+    }
+    const { owner, problem } = ownersMod.findOwner(written)
+    return ownersMod.belongsToValueOf(owner ?? exitWith(1, `${problem}\n`)) ?? ownersMod.NO_OWNER
+  }
+  const describeBelonging = (document: ListedDocument | StoredDocument | undefined): string => {
+    if (!ownersMod.canBelong(layout) || document === undefined) {
+      return ''
+    }
+    const documents = documentsMod.listDocuments()
+    const owner = ownersMod.createOwnerLookup(documents).ownerOf(document)
+
+    if (owner !== undefined) {
+      return `Belongs to: ${ownersMod.describeOwner(owner)}\n`
+    }
+
+    return ownersMod
+      .findOwnersOfNamed(document, documents)
+      .map(
+        ({ target, owner: likelyOwner }) =>
+          `Belongs to no epic or tool, but it names #${target.kind}:${target.id}, which belongs to ${ownersMod.describeOwner(likelyOwner)}. If this is the same work, run: workdesk assign ${document.kind} ${document.id} ${ownersMod.belongsToValueOf(likelyOwner)}\n`,
+      )
+      .join('')
   }
   const perform = (draft?: DraftHandle): { saved: SaveResult; details?: string } => {
     if (draft?.completed !== undefined) return { saved: draft.completed, details: '' }
-    refresh()
-    const belongsTo = ownerName === undefined ? undefined : readOwnerValueOrExit(ownerName)
-    const rawDir = rawFolderName === undefined ? undefined : rawDirNamed(rawFolderName)
-    const saved = saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft, { isCheckoutKept, belongsTo })
+    documentsMod.refreshLayouts(pluginLayouts)
+    const belongsTo = ownerName === undefined ? undefined : readOwnerValue(ownerName)
+    const rawDir = rawFolderName === undefined ? undefined : keptFilesMod.rawDirNamed(rawFolderName)
+    const saved = documentsMod.saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft, { isCheckoutKept, belongsTo })
     if (saved.problems.length > 0 || saved.path === undefined || saved.project === undefined || saved.id === undefined) {
       return { saved }
     }
-    const rawFolderOutput = describeRawFolder(layout, saved.path)
-    const keptFiles = keepNamedFiles(layout, saved.path, { rawDir })
-    const savedDocument = readDocument(layout.kind, saved.project, saved.id)
+    const rawFolderDir = keptFilesMod.makeRawFolder(layout, saved.path)
+    const rawFolderOutput = rawFolderDir === undefined ? '' : `Raw folder: ${rawFolderDir}\n`
+    const keptFiles = keptFilesMod.keepNamedFiles(layout, saved.path, { rawDir })
+    const savedDocument = documentsMod.readDocument(layout.kind, saved.project, saved.id)
     if (savedDocument !== undefined) {
-      recordChanges(savedDocument)
+      changesMod.recordChanges(savedDocument)
       if (saved.replacedPath !== undefined) {
-        settleDocument(savedDocument)
+        movesMod.settleDocument(savedDocument)
         if (savedDocument.replaces !== undefined) {
-          saved.replacedPath = readDocument(layout.kind, saved.project, savedDocument.replaces)?.path ?? saved.replacedPath
+          saved.replacedPath = documentsMod.readDocument(layout.kind, saved.project, savedDocument.replaces)?.path ?? saved.replacedPath
         }
       }
     }
     draft?.complete(saved)
-    return { saved, details: `${describeBelonging(layout, savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` }
+    return { saved, details: `${describeBelonging(savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` }
   }
   let result: { saved: SaveResult; details?: string } = { saved: { problems: ['nothing saved'] } }
   if (draftPath === undefined) {
     result = perform()
   } else {
     try {
+      const { withPlanDraft } = await import('./plan-draft.mjs')
       result = withPlanDraft(draftPath, projectDir as string, replaces, draft => perform(draft as DraftHandle))
     } catch (error) {
       exitWith(1, `Could not save the plan draft: ${errorMessageOf(error)}\n`)
@@ -561,7 +519,7 @@ const save = (...saveArguments: string[]): void => {
       1,
       `${capitalise(layout.kind)} rejected, nothing was saved. Fix these and save again:\n${listProblems(
         saved.problems,
-      )}\n\nEvery ${layout.kind} must follow this layout:\n\n${renderTemplate(layout)}`,
+      )}\n\nEvery ${layout.kind} must follow this layout:\n\n${documentsMod.renderTemplate(layout)}`,
     )
   }
 
@@ -571,34 +529,38 @@ const save = (...saveArguments: string[]): void => {
   )
 }
 
-const planDraft = (...args: string[]): void => {
+const planDraft = async (...args: string[]): Promise<void> => {
   const { values: { in: checkout }, positionals } = readOptions(args, { in: { type: 'string' } }, 'plan-draft takes --in <absolute checkout directory>.\n')
   if (checkout === undefined || positionals.length > 0) exitWith(2, 'plan-draft takes --in <absolute checkout directory>.\n')
   try {
+    const { allocatePlanDraft } = await import('./plan-draft.mjs')
     process.stdout.write(`Draft: ${allocatePlanDraft(checkout)}\n`)
   } catch (error) {
     exitWith(1, `Could not allocate a private plan draft: ${errorMessageOf(error)}\n`)
   }
 }
 
-const printTemplate = (layoutFile: string | undefined): void => {
-  process.stdout.write(renderTemplate(readLayoutOrExit('template', layoutFile)))
+const printTemplate = async (layoutFile: string | undefined): Promise<void> => {
+  const { renderTemplate } = await import('./documents.mjs')
+  process.stdout.write(renderTemplate(await readLayoutOrExit('template', layoutFile)))
 }
 
-const findDocumentForFile = (kind: string, documentFile: string) => {
+const findDocumentForFile = async (kind: string, documentFile: string) => {
+  const { listDocuments } = await import('./documents.mjs')
   const realPath = realpathSync(documentFile)
 
   return listDocuments({ kind }).find(listed => realpathSync(listed.path) === realPath)
 }
 
-const check = (...checkArguments: string[]): void => {
+const check = async (...checkArguments: string[]): Promise<void> => {
   const [layoutFile, documentFile] = withoutOpenFlag(checkArguments)
-  const layout = readLayoutOrExit('check', layoutFile)
+  const layout = await readLayoutOrExit('check', layoutFile)
 
   if (documentFile === undefined || !existsSync(documentFile)) {
     exitWith(2, `check needs a saved file to check. ${documentFile ?? 'None was named'} is not one.\n`)
   }
 
+  const { findProblemsInFile, findWarningsInFile, finishCheckedFile } = await import('./documents.mjs')
   const problems = findProblemsInFile(layout, documentFile)
 
   if (problems.length > 0) {
@@ -610,19 +572,22 @@ const check = (...checkArguments: string[]): void => {
   const warnings = findWarningsInFile(layout, documentFile)
 
   finishCheckedFile(layout, documentFile)
-  const rawFolderOutput = describeRawFolder(layout, documentFile)
+  const rawFolderOutput = await describeRawFolder(layout, documentFile)
+  const { keepNamedFiles } = await import('./kept-files.mjs')
   const keptFiles = keepNamedFiles(layout, documentFile)
-  const checkedDocument = findDocumentForFile(layout.kind, documentFile)
+  const checkedDocument = await findDocumentForFile(layout.kind, documentFile)
 
   if (checkedDocument !== undefined) {
+    const { recordChanges } = await import('./changes.mjs')
     recordChanges(checkedDocument)
   }
 
   process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeWarnings(warnings)}${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`)
 }
 
-const findLayoutsToTidy = (): Layout[] => {
-  const pluginLayouts = readPluginLayouts()
+const findLayoutsToTidy = async (): Promise<Layout[]> => {
+  const { allKinds } = await import('./documents.mjs')
+  const pluginLayouts = await readPluginLayouts()
   const pluginKinds = new Set(pluginLayouts.map(layout => layout.kind))
   const otherLayouts = Object.entries(allKinds())
     .filter(([kind, layout]) => !pluginKinds.has(kind) && layout.sections !== undefined)
@@ -631,8 +596,12 @@ const findLayoutsToTidy = (): Layout[] => {
   return [...pluginLayouts, ...otherLayouts]
 }
 
-const keepFilesOfSaved = (): void => {
-  const layouts = readPluginLayouts()
+const keepFilesOfSaved = async (): Promise<void> => {
+  const [{ keepFilesOfSavedDocuments }, { restoreLostFiles }, layouts] = await Promise.all([
+    import('./kept-files.mjs'),
+    import('./lost-files.mjs'),
+    readPluginLayouts(),
+  ])
   const results = [...restoreLostFiles(layouts), ...keepFilesOfSavedDocuments(layouts)]
 
   process.stdout.write(
@@ -646,14 +615,15 @@ const keepFilesOfSaved = (): void => {
 const describeMadeFrom = (documents: Array<{ kind: string; id: string }>): string =>
   documents.length === 0 ? '' : `  (${documents.map(({ kind, id }) => `#${kind}:${id}`).join(', ')})`
 
-const printRawFolders = (...rawArguments: string[]): void => {
+const printRawFolders = async (...rawArguments: string[]): Promise<void> => {
   if (rawArguments.length > 0) {
     exitWith(2, RAW_USAGE)
   }
-  refresh()
-  keepFilesOfSaved()
+  await refresh()
+  await keepFilesOfSaved()
 
-  const { folders, missing } = describeRawFolders(readPluginLayouts(), resolveProjectName())
+  const { describeRawFolders } = await import('./kept-files.mjs')
+  const { folders, missing } = describeRawFolders(await readPluginLayouts(), resolveProjectName())
 
   process.stdout.write(
     folders
@@ -684,10 +654,11 @@ const describePlaces = (heading: string, paths: string[]): string => {
     : `${heading}\n${listPaths(paths.slice(0, MAX_PLACES_LISTED))}${left > 0 ? `  and ${left} more\n` : ''}`
 }
 
-const readScopeOrExit = (written: string | undefined): { kind?: string; folder?: string } => {
+const readScopeOrExit = async (written: string | undefined): Promise<{ kind?: string; folder?: string }> => {
   if (written === undefined) {
     return {}
   }
+  const { kindNamed } = await import('./organise.mjs')
   const kind = kindNamed(written)
 
   if (kind !== undefined) {
@@ -698,6 +669,7 @@ const readScopeOrExit = (written: string | undefined): { kind?: string; folder?:
   if (statSync(folder, { throwIfNoEntry: false })?.isDirectory() !== true) {
     exitWith(2, `${written} is not a kind of document or a folder.\n${ORGANISE_USAGE}`)
   }
+  const { allKinds, workdeskRootDir } = await import('./documents.mjs')
   const ownDirs = [workdeskRootDir(), ...Object.values(allKinds()).flatMap(details => details.legacyDirs())]
 
   if (ownDirs.some(dir => folder === dir || folder.startsWith(`${dir}/`))) {
@@ -707,7 +679,7 @@ const readScopeOrExit = (written: string | undefined): { kind?: string; folder?:
   return { folder }
 }
 
-const organiseCommand = (...organiseArguments: string[]): void => {
+const organiseCommand = async (...organiseArguments: string[]): Promise<void> => {
   const {
     values: { full: isFull = false, revision, certain: isOnlyCertain = false, kind, raw: isRaw = false },
     positionals,
@@ -729,7 +701,10 @@ const organiseCommand = (...organiseArguments: string[]): void => {
   if (isUsedWrongly) {
     exitWith(2, ORGANISE_USAGE)
   }
-  refresh()
+  await refresh()
+
+  const [{ organise, planOrganising, rememberAsked, rememberPlaces, undoOrganising }, { describeApplied, describePlan, describeUndone }] =
+    await Promise.all([import('./organise.mjs'), import('./organise-report.mjs')])
 
   if (word === 'set') {
     const placeArg = rest.at(-1) as string
@@ -747,6 +722,7 @@ const organiseCommand = (...organiseArguments: string[]): void => {
     if (problem !== undefined) {
       exitWith(1, `${problem}\n`)
     }
+    const { describeOwner } = await import('./owners.mjs')
     process.stdout.write(`The documents of ${rest[1]} are not asked about again for ${describeOwner(owner)}.\n`)
     return
   }
@@ -761,7 +737,7 @@ const organiseCommand = (...organiseArguments: string[]): void => {
     return
   }
 
-  const scope = readScopeOrExit(rest[0])
+  const scope = await readScopeOrExit(rest[0])
 
   if (isListing) {
     process.stdout.write(
@@ -778,14 +754,16 @@ const organiseCommand = (...organiseArguments: string[]): void => {
   process.exitCode = applied.failed.length > 0 ? 1 : 0
 }
 
-const tidy = (): void => {
-  refresh()
-  keepFilesOfSaved()
+const tidy = async (): Promise<void> => {
+  await refresh()
+  await keepFilesOfSaved()
 
+  const [{ knownMultiSegmentProjectNames, listDocuments, readStore, tidyDocuments }, { createMisplacedCheck, listUnsorted }] =
+    await Promise.all([import('./documents.mjs'), import('./organise.mjs')])
   const store = readStore()
   const allDocs = listDocuments({ store })
   const projectNames = knownMultiSegmentProjectNames(allDocs)
-  const results = findLayoutsToTidy().flatMap(layout => tidyDocuments(layout, { projectNames, documents: allDocs }))
+  const results = (await findLayoutsToTidy()).flatMap(layout => tidyDocuments(layout, { projectNames, documents: allDocs }))
   const changed = results.filter(result => result.isChanged)
   const broken = results.filter(result => result.problems.length > 0)
 
@@ -823,17 +801,24 @@ const sampleOf = (line: string, name: string): string => {
   return text.slice(start, start + MAX_SAMPLE_LENGTH)
 }
 
-const names = (...namesArguments: string[]): void => {
+const names = async (...namesArguments: string[]): Promise<void> => {
   const [name, words, ...unexpectedArguments] = namesArguments.map(argument => argument.trim())
 
   if (unexpectedArguments.length > 0 || name === '' || words === '') {
     exitWith(2, NAMES_USAGE)
   }
-  refresh()
+  await refresh()
 
-  const layouts = readPluginLayouts()
+  const [layouts, { findName, findPossibleNames, replaceName }] = await Promise.all([
+    readPluginLayouts(),
+    import('./people.mjs'),
+  ])
 
   if (name === undefined) {
+    const [{ listDocuments }, { recordChanges }] = await Promise.all([
+      import('./documents.mjs'),
+      import('./changes.mjs'),
+    ])
     listDocuments().forEach(recordChanges)
 
     const possibleNames = findPossibleNames(layouts)
@@ -863,7 +848,8 @@ const names = (...namesArguments: string[]): void => {
   )
 }
 
-const printKinds = (): void => {
+const printKinds = async (): Promise<void> => {
+  const { allKinds } = await import('./documents.mjs')
   process.stdout.write(
     Object.keys(allKinds())
       .map(kind => `${kind}\n`)
@@ -871,7 +857,8 @@ const printKinds = (): void => {
   )
 }
 
-const pickNewestUnfinished = (documents: ListedDocument[]): ListedDocument[] => {
+const pickNewestUnfinished = async (documents: ListedDocument[]): Promise<ListedDocument[]> => {
+  const { allKinds, documentProgress, isActive } = await import('./documents.mjs')
   const kinds = allKinds()
   const isUnfinished = (document: ListedDocument): boolean => {
     const progress = documentProgress(document, kinds)
@@ -883,14 +870,26 @@ const pickNewestUnfinished = (documents: ListedDocument[]): ListedDocument[] => 
   return picked === undefined ? [] : [picked]
 }
 
-const show = (...showArguments: string[]): void => {
+const show = async (...showArguments: string[]): Promise<void> => {
+  const {
+    allKinds,
+    documentProgress,
+    findReferencedDocument,
+    isKind,
+    listDocuments,
+    listSavedImages,
+    projectDocumentStep,
+    resolveRepoIdentity,
+    splitByProject,
+    verifiedCommitOf,
+  } = await import('./documents.mjs')
   const showUsage = `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest, and optional --step <N>.\n`
   const {
     values: { step: stepOption },
     positionals: [kind, idPart = '', ...unexpectedArguments],
   } = readOptions(showArguments, SHOW_OPTIONS, showUsage)
 
-  refresh()
+  await refresh()
 
   if (!isKind(kind) || unexpectedArguments.length > 0) {
     exitWith(2, showUsage)
@@ -914,7 +913,7 @@ const show = (...showArguments: string[]): void => {
   const documents = elsewhere === undefined ? ofProject : listDocuments({ kind, project: elsewhere.project })
   const namedExactly = documents.filter(document => document.id === idPart)
   const { ofProject: ownDocuments, ofEveryProject } = splitByProject(documents, project)
-  const matching = idPart === '' ? pickNewestUnfinished([...ownDocuments, ...ofEveryProject]) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart))
+  const matching = idPart === '' ? await pickNewestUnfinished([...ownDocuments, ...ofEveryProject]) : namedExactly.length === 1 ? namedExactly : documents.filter(document => document.id.includes(idPart))
 
   if (documents.length === 0) {
     exitWith(1, `No ${kind} is saved for ${project}.\n`)
@@ -935,6 +934,10 @@ const show = (...showArguments: string[]): void => {
   const [document] = matching
   const { path, replacedBy, isArchived, fields } = document
   const everywhere = listDocuments()
+  const [{ createOwnerLookup, describeOwner }, { createMisplacedCheck }] = await Promise.all([
+    import('./owners.mjs'),
+    import('./organise.mjs'),
+  ])
   const owner = createOwnerLookup(everywhere).ownerOf(document)
   const kinds = allKinds()
   const { isMisplaced, pathOf } = createMisplacedCheck(everywhere, kinds)
@@ -976,7 +979,7 @@ const show = (...showArguments: string[]): void => {
   )
 }
 
-const searchCommand = (...searchArguments: string[]): void => {
+const searchCommand = async (...searchArguments: string[]): Promise<void> => {
   const {
     values: { kind, archived = false },
     positionals,
@@ -987,13 +990,16 @@ const searchCommand = (...searchArguments: string[]): void => {
     exitWith(2, SEARCH_USAGE)
   }
 
-  refresh()
+  await refresh()
+
+  const { isKind } = await import('./documents.mjs')
 
   if (kind !== undefined && !isKind(kind)) {
     process.stdout.write(`No documents match "${query}".\n`)
     return
   }
 
+  const { searchDocuments } = await import('./api.mjs')
   const { results } = searchDocuments(query, { includeArchived: archived, kind })
 
   process.stdout.write(
@@ -1003,15 +1009,17 @@ const searchCommand = (...searchArguments: string[]): void => {
   )
 }
 
-const list = (...listArguments: string[]): void => {
+const list = async (...listArguments: string[]): Promise<void> => {
   const {
     values: { all: isAll = false, for: ownerName, fast: isFast = false, history: isWithHistory = false, since },
     positionals: [kind, ...unexpectedArguments],
   } = readOptions(listArguments, LIST_OPTIONS, LIST_USAGE)
 
   if (!isFast) {
-    refresh()
+    await refresh()
   }
+
+  const { allKinds, documentProgress, isActive, isKind, listDocuments, readStore, splitByProject } = await import('./documents.mjs')
 
   if (unexpectedArguments.length > 0 || (since !== undefined && !DAY_PATTERN.test(since))) {
     exitWith(2, LIST_USAGE)
@@ -1025,12 +1033,14 @@ const list = (...listArguments: string[]): void => {
   const project = isEveryProject ? undefined : resolveProjectName()
   const store = readStore(kinds)
   const everywhere = listDocuments({ store })
-  const wantedOwner = ownerName === undefined ? undefined : readOwnerOrExit(ownerName)
+  const wantedOwner = ownerName === undefined ? undefined : await readOwnerOrExit(ownerName)
+  const { createOwnerLookup, findRelatedDocuments } = await import('./owners.mjs')
   const { ownerOf } = createOwnerLookup(everywhere)
   const saved = listDocuments({ kind, project, store }).filter(
     document => ownerName === undefined || ownerOf(document)?.path === wantedOwner?.path,
   )
   if (!isFast) {
+    const { recordChanges } = await import('./changes.mjs')
     saved.forEach(recordChanges)
   }
   const isWanted = (document: { id: string; replacedBy?: string; isArchived?: boolean }): boolean =>
@@ -1064,6 +1074,7 @@ const list = (...listArguments: string[]): void => {
         ].join(''),
   )
   if (!isFast) {
+    const { createMisplacedCheck, listUnsorted } = await import('./organise.mjs')
     const { isMisplaced } = createMisplacedCheck(everywhere, kinds)
     const unsorted =
       ownerName === undefined && since === undefined
@@ -1079,11 +1090,12 @@ const list = (...listArguments: string[]): void => {
   }
 }
 
-const park = (...parkArguments: string[]): void => {
+const park = async (...parkArguments: string[]): Promise<void> => {
   const {
     values: { list: isList = false, all: isAll = false, project: projectOption, 'no-project': noProject = false },
     positionals,
   } = readOptions(parkArguments, PARK_OPTIONS, PARK_USAGE)
+  const { listParked, parkThought } = await import('./park.mjs')
 
   if (isList || positionals.length === 0) {
     const items = listParked({ includeDone: isAll })
@@ -1117,12 +1129,13 @@ const park = (...parkArguments: string[]): void => {
   }
 }
 
-const collectDayCommand = (...collectArguments: string[]): void => {
+const collectDayCommand = async (...collectArguments: string[]): Promise<void> => {
   if (collectArguments.length > 1) {
     exitWith(2, COLLECT_DAY_USAGE)
   }
 
   const [day] = collectArguments
+  const { collectDay, isValidCalendarDay } = await import('./collectors.mjs')
 
   if (day !== undefined && !isValidCalendarDay(day)) {
     exitWith(2, COLLECT_DAY_USAGE)
@@ -1131,11 +1144,12 @@ const collectDayCommand = (...collectArguments: string[]): void => {
   process.stdout.write(collectDay(day))
 }
 
-const digestDaysCommand = (...digestArguments: string[]): void => {
+const digestDaysCommand = async (...digestArguments: string[]): Promise<void> => {
   const {
     values: { since, until },
     positionals,
   } = readOptions(digestArguments, DIGEST_DAYS_OPTIONS, DIGEST_DAYS_USAGE)
+  const { digestDays, isValidCalendarDay } = await import('./collectors.mjs')
 
   if (
     positionals.length > 0 ||
@@ -1185,7 +1199,7 @@ const extractSpendTopLimit = (spendArguments: string[]): { normalizedArgs: strin
   return { normalizedArgs, topLimit }
 }
 
-const spendCommand = (...spendArguments: string[]): void => {
+const spendCommand = async (...spendArguments: string[]): Promise<void> => {
   const { normalizedArgs, topLimit } = extractSpendTopLimit(spendArguments)
   const {
     values: { days: daysOption, project, top, audit, current, json },
@@ -1211,6 +1225,8 @@ const spendCommand = (...spendArguments: string[]): void => {
   if (!Number.isFinite(days) || days <= 0) {
     exitWith(2, SPEND_USAGE)
   }
+
+  const { auditSpend, readCurrentSessionHealth, summarizeSpend } = await import('./spend.mjs')
 
   if (current) {
     const health = readCurrentSessionHealth({ cwd: process.cwd() })
@@ -1254,6 +1270,9 @@ const spendCommand = (...spendArguments: string[]): void => {
     if (report.idleRewriteCount > 0) {
       highlights.push(`Idle >5m cache rewrites: ${report.idleRewriteCount} ($${formatUsd(report.idleRewriteUsd)})`)
     }
+    if (report.idleRewrite1hCount > 0) {
+      highlights.push(`Idle >1h cache rewrites: ${report.idleRewrite1hCount} ($${formatUsd(report.idleRewrite1hUsd)})`)
+    }
     if (report.subagentSessions > 0) {
       highlights.push(
         `Subagents: ${report.subagentSessions} session${report.subagentSessions === 1 ? '' : 's'} ($${formatUsd(report.subagentUsd)})`,
@@ -1283,6 +1302,16 @@ const spendCommand = (...spendArguments: string[]): void => {
 
     if (report.totalUsd > 0 && opusUsd / report.totalUsd >= 0.7) {
       tips.push('Tip: Switching default /model to sonnet cuts routine session cost ~2-3x.')
+    }
+    if (report.totalUsd > 0 && report.byBucket.cacheWrite1h / report.totalUsd >= 0.4) {
+      tips.push(
+        `Tip: 1h cache writes are ${Math.round((report.byBucket.cacheWrite1h / report.totalUsd) * 100)}% of spend — avoid /clear while a 1h cache is warm, keep CLAUDE.md compact, and run plans via /workdesk:build on Haiku.`,
+      )
+    }
+    if (report.totalUsd > 0 && report.over200kUsd / report.totalUsd >= 0.25) {
+      tips.push(
+        `Tip: Over-200k context turns are ${Math.round((report.over200kUsd / report.totalUsd) * 100)}% of spend — hand off earlier via /workdesk:handoff or lower WORKDESK_AUTO_HANDOFF_TOKENS.`,
+      )
     }
     process.stdout.write(
       [
@@ -1324,7 +1353,7 @@ const spendCommand = (...spendArguments: string[]): void => {
   )
 }
 
-const markVerified = (...markArguments: string[]): void => {
+const markVerified = async (...markArguments: string[]): Promise<void> => {
   const { values: { clear = false, revision }, positionals: [filePath, commitArg, ...unexpectedArguments] } = readOptions(markArguments, MARK_VERIFIED_OPTIONS, MARK_VERIFIED_USAGE)
 
   if (
@@ -1337,6 +1366,10 @@ const markVerified = (...markArguments: string[]): void => {
   }
 
   try {
+    const [{ findSavedPlan }, { documentProgress, isActive, resolveRepoIdentity, setFrontMatterFields }] = await Promise.all([
+      import('./build-lessons.mjs'),
+      import('./documents.mjs'),
+    ])
     const saved = findSavedPlan(filePath)
     const { plan } = saved
     const expectedRevision = revision ?? saved.revision
@@ -1365,8 +1398,9 @@ const markVerified = (...markArguments: string[]): void => {
   }
 }
 
-const buildLessonsCommand = (...args: string[]): void => {
+const buildLessonsCommand = async (...args: string[]): Promise<void> => {
   try {
+    const { listBuildLessons, recordBuildLesson } = await import('./build-lessons.mjs')
     if (args[0] === 'record' && args.length === 5) {
       const [, file, context, from, to] = args
       const lesson = recordBuildLesson({ file, context, from, to, input: readFileSync(0, 'utf8') })
@@ -1381,7 +1415,7 @@ const buildLessonsCommand = (...args: string[]): void => {
   }
 }
 
-const buildPacketCommand = (...args: string[]): void => {
+const buildPacketCommand = async (...args: string[]): Promise<void> => {
   const { values: { revision, baseline, fingerprint = false }, positionals: [file, ...extra] } = readOptions(args, BUILD_PACKET_OPTIONS, BUILD_PACKET_USAGE)
   if (
     file === undefined ||
@@ -1393,13 +1427,15 @@ const buildPacketCommand = (...args: string[]): void => {
   ) {
     exitWith(2, BUILD_PACKET_USAGE)
   }
+  const { buildPacket } = await import('./build-packet.mjs')
   const result = buildPacket({ file, revision, baseline, fingerprintOnly: fingerprint, input: fingerprint ? undefined : readFileSync(0, 'utf8') })
   process.stdout.write(result.mode === 'full'
     ? `Mode: full\nReason: ${result.reason}\n`
     : `Mode: focused\n${result.path === undefined ? '' : `Packet: ${result.path}\n`}Fingerprint: ${result.fingerprint}\n`)
 }
 
-const serve = (): void => {
+const serve = async (): Promise<void> => {
+  const { startServer } = await import('./server.mjs')
   startServer({
     webDir: WEB_DIR,
     version: VERSION,
@@ -1459,7 +1495,8 @@ const stopServer = async (port: number, pid: number | undefined): Promise<boolea
 const explainUnstoppable = (port: number, pid: number | undefined): string =>
   `Port ${port} answers as Workdesk, but process ${pid} is not a Workdesk server, so nothing was stopped. Set WORKDESK_PORT to a free port and try again.\n`
 
-const findPageOfFile = (documentFile: string): string | undefined => {
+const findPageOfFile = async (documentFile: string): Promise<string | undefined> => {
+  const { listDocuments } = await import('./documents.mjs')
   const realPath = realpathSync(documentFile)
   const document = listDocuments().find(listed => realpathSync(listed.path) === realPath)
 
@@ -1468,11 +1505,11 @@ const findPageOfFile = (documentFile: string): string | undefined => {
 
 const open = async (pageOrFile = HOME_PAGE): Promise<void> => {
   if (pageOrFile === HOME_PAGE) {
-    refresh()
+    await refresh()
   }
 
   const isFile = statSync(pageOrFile, { throwIfNoEntry: false })?.isFile() === true
-  const page = isFile ? findPageOfFile(pageOrFile) : pageOrFile
+  const page = isFile ? await findPageOfFile(pageOrFile) : pageOrFile
 
   if (page === undefined) {
     exitWith(2, `${pageOrFile} is not a document Workdesk shows. The list command prints the files it does show.\n`)
@@ -1546,7 +1583,7 @@ const writeInstalledFile = (path: string, content: string): void => {
   writeFileSync(path, content)
 }
 
-const install = (): void => {
+const install = async (): Promise<void> => {
   const { launcher, completions } = findInstallPaths()
 
   if (existsSync(launcher) && !isOurLauncher(launcher)) {
@@ -1560,6 +1597,7 @@ const install = (): void => {
   }
 
   const isOnPath = (process.env.PATH ?? '').split(':').includes(dirname(launcher))
+  const { addClaudeSettings } = await import('./claude-settings.mjs')
 
   process.stdout.write(
     `Installed ${APP_NAME} ${VERSION}:\n${listPaths([launcher, ...Object.values(completions)])}${
@@ -1716,6 +1754,7 @@ const update = async (): Promise<void> => {
   if (isOurLauncher(launcher)) {
     runOrStopUpdating(launcher, ['install'])
   } else {
+    const { addClaudeSettings } = await import('./claude-settings.mjs')
     process.stdout.write(addClaudeSettings())
   }
   await restartWithNewestCopy(launcher)
@@ -1727,6 +1766,7 @@ const update = async (): Promise<void> => {
 
 const uninstall = async (): Promise<void> => {
   const { launcher, completions } = findInstallPaths()
+  const { removeClaudeSettings } = await import('./claude-settings.mjs')
   const removedSettings = removeClaudeSettings()
 
   if (!isOurLauncher(launcher)) {
@@ -1795,7 +1835,7 @@ const COMMANDS: Record<string, (...args: string[]) => void | Promise<void>> = {
   'mark-verified': markVerified,
   'build-lessons': buildLessonsCommand,
   'build-packet': buildPacketCommand,
-  browser: browserCommand,
+  browser: async (...args: string[]) => (await import('./browser.mjs')).browserCommand(...args),
   list,
   kinds: printKinds,
   show,
@@ -1827,7 +1867,17 @@ if (!Object.hasOwn(COMMANDS, commandName)) {
   exitWith(2, USAGE)
 }
 
-const removed = leaveRemovedFolder(findSavedMainFolder)
+let cwdExists = false
+try {
+  process.cwd()
+  cwdExists = true
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+    throw error
+  }
+}
+
+const removed = cwdExists ? undefined : leaveRemovedFolder((await import('./documents.mjs')).findSavedMainFolder)
 
 if (removed !== undefined) {
   stopWithoutProject(commandName, commandArguments, removed)
