@@ -4874,6 +4874,30 @@ test('tidy backticks bare or capitalised hyphenated project names in active non-
   assert.equal(secondRun.stdout, 'Every document already follows its layout.\n')
 })
 
+test('tidy backticks a repository without documents anywhere in a title when it is beside a known one', () => {
+  const checkoutDir = join(sandbox.dir, 'checkout-web')
+  createRepository(checkoutDir)
+  runGit(checkoutDir, 'worktree', 'add', '-q', '-b', 'sign-in', join(sandbox.dir, 'sign-in'))
+  mkdirSync(join(sandbox.dir, 'follow-up'))
+  mkdirSync(join(sandbox.dir, 'mobile-app', '.bare'), { recursive: true })
+  const file = savedFileOf(
+    save(
+      'plan',
+      VALID_PLAN.replace(
+        '# Move sign-in to the gateway',
+        '# Acme-api: share sign-in with Checkout-web, a follow-up to mobile-app and acme-api',
+      ),
+    ),
+  )
+
+  const tidied = runWorkdesk(['tidy'], { cwd: tmpdir() })
+  assert.equal(tidied.status, 0, tidied.stderr)
+
+  const title = '`acme-api`: share sign-in with `checkout-web`, a follow-up to `mobile-app` and `acme-api`'
+  assert.ok(readFileSync(file, 'utf8').includes(`\ntitle: "${title}"\n`))
+  assert.ok(readFileSync(file, 'utf8').includes(`\n# ${title}\n`))
+})
+
 test('workdesk search matches backticked project names in titles when queried without backticks', () => {
   save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Migrate `acme-api` to v2'))
 

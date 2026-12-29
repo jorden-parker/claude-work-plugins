@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, join, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { projectNameOf, resolveProjectDir, resolveProjectName } from './projects.mjs'
 
@@ -1129,14 +1129,32 @@ const stripBacktickedReferences = (line, project) =>
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+// A linked worktree has a .git file, and its folder is named after a branch, so only a folder counts.
+const isRepositoryDir = folderDir =>
+  ['.git', '.bare'].some(name => statSync(join(folderDir, name), { throwIfNoEntry: false })?.isDirectory() === true)
+
+// A title often names a repository that has no document yet. It is usually beside one that has.
+const repositoriesBesideThoseOf = documents => {
+  const savedFromDirs = new Set([process.cwd(), ...documents.flatMap(({ fields }) => fields.cwd ?? [])])
+  const repositoryDirs = [...savedFromDirs]
+    .filter(folderDir => isAbsolute(folderDir))
+    .map(folderDir => resolveProjectDir(folderDir))
+    .filter(isRepositoryDir)
+
+  return [...new Set(repositoryDirs.map(repositoryDir => dirname(repositoryDir)))].flatMap(parentDir =>
+    listFolderNames(parentDir).filter(name => isRepositoryDir(join(parentDir, name))),
+  )
+}
+
 export const knownMultiSegmentProjectNames = (documents = listDocuments()) =>
   [
-    ...new Set(
-      documents.flatMap(document => [
+    ...new Set([
+      ...documents.flatMap(document => [
         ...(document.project !== undefined && document.project !== 'Workdesk' ? [document.project] : []),
         ...document.repositories,
       ]),
-    ),
+      ...repositoriesBesideThoseOf(documents),
+    ]),
   ]
     .filter(name => /[-_]/.test(name))
     .sort((a, b) => b.length - a.length)

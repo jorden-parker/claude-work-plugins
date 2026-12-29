@@ -27,7 +27,7 @@ This runs a mechanical pass across non-handoff documents:
 - Numbers the steps of a plan and the items of a work log from the top: `- [ ] 1. `, `- [ ] 2. `.
 - Normalises `*` and `+` bullets to `-` and removes extra blank lines outside code fences.
 - Removes accidental backticks around existing `#<kind>:<id>` links.
-- Wraps bare or capitalised hyphenated/underscored project names in active document titles in backticks (and updates front matter `title:` to match).
+- Wraps bare or capitalised hyphenated/underscored project names anywhere in active document titles in backticks (and updates front matter `title:` to match). It knows the projects with saved documents, the repositories that documents list, and the git repositories in the same folder as one a document was saved from.
 
 In the active documents of every kind, handoffs too, it also copies into Workdesk each document they name in another place, such as the Downloads folder, and changes the path to the copy. It prints a `Kept in Workdesk:` line for each. The first time, it also puts back the raw files of epics, tools and context documents whose links were taken out before. When it did, tell the user that `/workdesk:epic` takes in those of epics, and `/workdesk:tool` those of tools.
 
