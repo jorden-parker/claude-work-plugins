@@ -2,6 +2,8 @@
 name: hard-step
 description: Does one hard step of a saved Workdesk plan on the stronger model. Used by /workdesk:build when it runs on a smaller model, which names the step.
 model: opus
+effort: medium
+maxTurns: 30
 disallowedTools: Agent
 ---
 
@@ -14,7 +16,7 @@ Read the plan first, with `workdesk show plan <id> --step <step-number>` (fallin
 3. Inspect the existing diff and preserve the parts of the step already implemented correctly. When the step names a test and the implementation is still missing, write it first, run it, and see it fail for the expected reason.
 4. Make the change and nothing else, in the way the code around it is written. Run the step's check until it passes. Never weaken, skip or delete a test to make a check pass. For UI checks against a local loopback app, use `workdesk browser verify` (or `workdesk browser start`/`stop`) rather than external browser tools.
 
-When you cannot finish, leave your changes in place and say what state they are in.
+When you cannot finish (including if you approach the turn limit before the check passes), leave your changes in place, report `Result: stuck`, and say what state they are in. Never report `done` on partial or unchecked work.
 
 Never change the plan or any other saved document. Never change branches, create a new worktree, commit, push, deploy, post or send anything.
 

@@ -19,6 +19,7 @@ import {
   AUTO_HANDOFF_HARD_HEADROOM_PCT,
   AUTO_HANDOFF_MIN_WORK_CALLS,
   BATON_PANE,
+  BEDROCK_ARN_PATTERN,
   BUILD_AGENTS,
   BUILD_COMMAND,
   BUILD_COMMAND_TEXT_PATTERN,
@@ -34,7 +35,10 @@ import {
   DIRTY_SESSION_WORK_CALLS,
   DO_THE_HARD_STEP_HERE,
   DO_THE_RECOVERY_HERE,
-  HAIKU_SCOUT_MODEL_PATTERN,
+  EXPLORE_AGENT,
+  FILE_CHANGING_TOOLS,
+  HAIKU_4_5_WINDOW_GUARD_PCT,
+  HAIKU_4_5_WINDOW_GUARD_TOKENS,
   HANDOFF_COMMAND,
   HANDOFF_SKILL_PATTERN,
   HARD_STEP_AGENT,
@@ -43,12 +47,10 @@ import {
   LOCAL_MODEL_PATTERN,
   LOW_EFFORT_COMMANDS,
   NEW_HANDOFF_ARG_PATTERN,
-  NON_LOCAL_CLAUDE_MODEL_PATTERN,
   NOTHING_PICKED_TEXT,
   NO_PAID_BUILD_AGENT,
   NO_PLAN_SCOUT,
   OPENED_LINE_PATTERN,
-  OPUS_SCOUT_MODEL_PATTERN,
   OPUS_TOAST_MIN_WORK_CALLS,
   PARK_COMMAND,
   PARK_LIST_FLAGS_PATTERN,
@@ -62,13 +64,14 @@ import {
   PITSTOP_PANE,
   PITSTOP_SNOOZE_TOKENS,
   PITSTOP_SNOOZE_USD,
+  PLAN_DRAFT_PATH_PATTERN,
   PLAN_SCOUT_AGENT,
   READ_HEAVY_MIN_CALLS,
   REFERENCE_PATTERN,
   REFERENCE_TYPED_SO_FAR_PATTERN,
   SAVED_PLAN_LINE_PATTERN,
+  SONNET_CODE_EDIT_DENY,
   STEP_RECOVERY_AGENT,
-  STRONG_MODEL_PATTERN,
 } from './constants'
 import {
   autoHandoffDenyMessage,
@@ -85,15 +88,20 @@ import {
   extractReferencedHandoffId,
   extractReplacedHandoffId,
   extractSavedHandoffId,
+  isCacheSafeEffortModel,
+  isEngineVersionAtLeast,
   isGraceExpired,
+  isHaiku45OrOlder,
   isHandoffSaveComplete,
   isHandoffSafeTool,
   manualHandoffUpdateHeader,
+  modelFamily,
   nextCommandForBatonPass,
   pitStopHandoffNote,
   pitStopPlanNote,
   planCommandForBatonPass,
   readAutoHandoffThresholds,
+  readModelEnv,
   resolveActiveHandoffId,
   rewriteHandoffSaveWithReplaces,
   scopedScoutCall,
@@ -209,6 +217,8 @@ export { continueAfterBatonClear, nextCommandForBatonPass }
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
   let isBatonPassOpen = false
+  const lastLoopModel = new Map<string, string>()
+  const turnPinnedModel = new Map<string, string | null>()
 
   on('tool.call', async ($, e, next) => {
     const activity = e.agentId === undefined ? undefined : await read($, sessionActivity)
@@ -279,6 +289,26 @@ export const register: Register = on => {
         }
       }
     }
+    if (
+      FILE_CHANGING_TOOLS.includes(call.tool) &&
+      !isDocumentEdited(call) &&
+      !((call.tool === 'Write' || call.tool === 'Edit') && PLAN_DRAFT_PATH_PATTERN.test(call.file_path))
+    ) {
+      const allowSonnet = await $.env.get('WORKDESK_ALLOW_SONNET_EDITS').catch(() => undefined)
+      if (allowSonnet !== '1') {
+        const loopKey = e.agentId ?? 'main'
+        let loopModel = lastLoopModel.get(loopKey)
+        if (loopModel === undefined) {
+          loopModel =
+            e.agentId === undefined
+              ? await $.session.model().catch(() => '')
+              : (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)?.model
+        }
+        if (modelFamily(loopModel, await readModelEnv($)) === 'sonnet') {
+          return { deny: SONNET_CODE_EDIT_DENY }
+        }
+      }
+    }
     const answer = await next(call)
     if (
       e.agentId === undefined &&
@@ -346,9 +376,10 @@ export const register: Register = on => {
           const opusToastEnv = await $.env.get('WORKDESK_OPUS_TOAST').catch(() => undefined)
 
           if (opusToastEnv !== '0') {
-            const model = await $.session.model().catch(() => '')
+            const [model, modelEnv] = await Promise.all([$.session.model().catch(() => ''), readModelEnv($)])
+            const effectiveModel = lastLoopModel.get('main') ?? model
 
-            if (STRONG_MODEL_PATTERN.test(model)) {
+            if (modelFamily(effectiveModel, modelEnv) === 'opus') {
               await update($, sessionActivity, current => ({ ...current, hasNudgedOpusModel: true }), {
                 lasts: 'transcript',
               })
@@ -477,25 +508,112 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('turn.step', async function* ($, e, next) {
-    let shouldLowerEffort = false
+    let effectiveModel = e.model
+    let effectiveEffort = e.effort
 
-    if (e.agentId === undefined && e.effort !== undefined && e.effort !== 'low') {
+    if (e.agentId === undefined) {
       try {
-        const [activity, rawEnv] = await Promise.all([
-          read($, sessionActivity),
-          $.env.get('WORKDESK_LOW_EFFORT_BOOKKEEPING').catch(() => undefined),
-        ])
-        shouldLowerEffort =
-          rawEnv !== '0' &&
-          (activity.autoHandoffPhase === 'required' ||
-            activity.autoHandoffPhase === 'saved' ||
-            activity.lowEffortTurn === true)
+        const [activity, modelEnv] = await Promise.all([read($, sessionActivity), readModelEnv($)])
+
+        if (e.index === 0) {
+          if (activity.awaitingBuildPin === true) {
+            if (modelFamily(e.model, modelEnv) === 'haiku') {
+              await update(
+                $,
+                sessionActivity,
+                current => ({ ...current, awaitingBuildPin: false, buildPinnedModel: e.model }),
+                { lasts: 'transcript' },
+              )
+              turnPinnedModel.set(e.turnId, e.model)
+            } else {
+              await update(
+                $,
+                sessionActivity,
+                current => ({ ...current, awaitingBuildPin: false, buildPinnedModel: undefined }),
+                { lasts: 'transcript' },
+              )
+              turnPinnedModel.set(e.turnId, null)
+              $.ui.toast(
+                `Workdesk: /workdesk:build is running on ${e.model} instead of Haiku — check permission mode or model allowlist.`,
+              )
+            }
+          } else if (
+            activity.isBuildActive &&
+            activity.buildPinnedModel !== undefined &&
+            modelFamily(e.model, modelEnv) !== 'haiku'
+          ) {
+            let canPin = true
+            if (isHaiku45OrOlder(activity.buildPinnedModel, modelEnv)) {
+              const live = await readLiveUsage($)
+              if (
+                live !== undefined &&
+                ((live.hasTokens && live.tokens >= HAIKU_4_5_WINDOW_GUARD_TOKENS) ||
+                  live.percent >= HAIKU_4_5_WINDOW_GUARD_PCT)
+              ) {
+                canPin = false
+              }
+            }
+            if (canPin) {
+              effectiveModel = activity.buildPinnedModel
+              turnPinnedModel.set(e.turnId, effectiveModel)
+            } else {
+              turnPinnedModel.set(e.turnId, null)
+            }
+          } else {
+            turnPinnedModel.set(e.turnId, null)
+          }
+        } else {
+          const pinned = turnPinnedModel.get(e.turnId)
+          if (typeof pinned === 'string' && pinned !== '') {
+            effectiveModel = pinned
+          }
+        }
+
+        if (
+          e.index === 0 &&
+          e.effort !== undefined &&
+          e.effort !== 'low' &&
+          activity.lowEffortTurn === true
+        ) {
+          const [rawEnv, disableBetas] = await Promise.all([
+            $.env.get('WORKDESK_LOW_EFFORT_BOOKKEEPING').catch(() => undefined),
+            $.env.get('CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS').catch(() => undefined),
+          ])
+          const betasDisabled = disableBetas === '1' || disableBetas?.toLowerCase() === 'true'
+          const fam = modelFamily(effectiveModel, modelEnv)
+          if (
+            rawEnv !== '0' &&
+            !betasDisabled &&
+            fam !== 'unknown' &&
+            !(fam === 'haiku' && isHaiku45OrOlder(effectiveModel, modelEnv))
+          ) {
+            if (e.messageCount <= 2) {
+              effectiveEffort = 'low'
+            } else if (isCacheSafeEffortModel(effectiveModel)) {
+              const versionInfo = await $.session.version().catch(() => undefined)
+              if (isEngineVersionAtLeast(versionInfo?.base ?? versionInfo?.version, 2, 1, 347)) {
+                effectiveEffort = 'low'
+              }
+            }
+          }
+        }
       } catch {
-        shouldLowerEffort = false
+        effectiveModel = e.model
+        effectiveEffort = e.effort
       }
     }
 
-    return yield* shouldLowerEffort ? next({ ...e, effort: 'low' }) : next(e)
+    lastLoopModel.set(e.agentId ?? 'main', effectiveModel)
+
+    if (effectiveModel !== e.model || effectiveEffort !== e.effort) {
+      return yield* next({
+        ...e,
+        model: effectiveModel,
+        ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
+      })
+    }
+
+    return yield* next(e)
   })
 
   on('skill.prompt', async ($, e, next) => {
@@ -525,6 +643,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const activity = await read($, sessionActivity)
     if (e.agentId === undefined) {
+      turnPinnedModel.delete(e.turnId)
       const cache1h = e.usage?.ephemeral_1h_input_tokens ?? 0
       const cache5m = e.usage?.ephemeral_5m_input_tokens ?? 0
       const turnCacheTtl: '5m' | '1h' | undefined =
@@ -627,7 +746,9 @@ export const register: Register = on => {
         ...(current.planScoutPending || current.planScoutActive || current.planScoutRoots?.length
           ? { planScoutPending: false, planScoutActive: false, planScoutRoots: [] }
           : {}),
-        ...(resetBuildActive ? { isBuildActive: false } : {}),
+        ...(resetBuildActive
+          ? { isBuildActive: false, awaitingBuildPin: false, buildPinnedModel: undefined }
+          : {}),
       }),
       { lasts: 'transcript' },
     )
@@ -653,10 +774,11 @@ export const register: Register = on => {
       readLiveUsage($),
     ])
     const effectiveActivity: SessionActivity =
-      activity.activeHandoffId === undefined && referencedHandoffId !== undefined
-        ? { ...activity, activeHandoffId: referencedHandoffId }
-        : activity
+      referencedHandoffId !== undefined ? { ...activity, referencedHandoffId } : activity
     const trimmedText = e.text.trim()
+    const clearsBuildPin =
+      /^\/model(?:\s|$)/i.test(trimmedText) ||
+      (e.command !== undefined && e.command.name !== BUILD_COMMAND)
     const notes: string[] = []
 
     if (
@@ -669,7 +791,12 @@ export const register: Register = on => {
       )
     }
 
-    if (activity.isBuildActive && !trimmedText.startsWith('/') && checklists.length > 0) {
+    if (
+      activity.isBuildActive &&
+      activity.buildPinnedModel === undefined &&
+      !trimmedText.startsWith('/') &&
+      checklists.length > 0
+    ) {
       notes.push(
         "Note: This plain reply runs on the session's default model (which may differ from Haiku); remind the user to prefix `/workdesk:build <answer>` if steps remain.",
       )
@@ -768,11 +895,13 @@ export const register: Register = on => {
             health.contextTokens >= Math.min(tokenThreshold, PITSTOP_COLD_CACHE_TOKENS)
 
           if (hitTokens || hitUsd || hitColdCache) {
+            const isOpusPitStop = modelFamily(health.model, await readModelEnv($)) === 'opus'
             const promptState: PitStopPrompt = {
               contextTokens: health.contextTokens,
               totalUsd: health.totalUsd,
               turns: health.turns,
               model: health.model,
+              ...(isOpusPitStop ? { isOpus: true } : {}),
               tokenThreshold,
               usdThreshold,
               ...(effectiveCacheTtl !== undefined ? { cacheTtl: effectiveCacheTtl } : {}),
@@ -780,7 +909,6 @@ export const register: Register = on => {
             }
             await update($, pitStopPrompt, () => promptState)
 
-            const isOpusPitStop = STRONG_MODEL_PATTERN.test(health.model)
             const pane = await $.ui.open({
               id: PITSTOP_PANE,
               title: 'Pit stop — save tokens?',
@@ -815,7 +943,8 @@ export const register: Register = on => {
                 }
                 notes.push(pitStopHandoffNote(health.contextTokens, health.totalUsd, existingHandoffId))
               } else if (pane.value === 'plan') {
-                const existingHandoffId = await resolveActiveHandoffId($, effectiveActivity)
+                const existingHandoffId =
+                  (await resolveActiveHandoffId($, effectiveActivity)) ?? effectiveActivity.referencedHandoffId
                 pitStopActivityUpdate = {
                   pitStopSilenced: true,
                   hasPlanned: true,
@@ -854,10 +983,9 @@ export const register: Register = on => {
         ...(effectiveCacheTtl !== undefined && effectiveCacheTtl !== activity.detectedCacheTtl
           ? { detectedCacheTtl: effectiveCacheTtl }
           : {}),
-        ...(activity.activeHandoffId === undefined &&
-        referencedHandoffId !== undefined &&
-        !('activeHandoffId' in pitStopActivityUpdate)
-          ? { activeHandoffId: referencedHandoffId }
+        ...(referencedHandoffId !== undefined ? { referencedHandoffId } : {}),
+        ...(clearsBuildPin
+          ? { isBuildActive: false, awaitingBuildPin: false, buildPinnedModel: undefined }
           : {}),
         ...resetAutoHandoffFromDone,
         ...pitStopActivityUpdate,
@@ -947,7 +1075,14 @@ export const register: Register = on => {
     await update(
       $,
       sessionActivity,
-      current => ({ ...current, fromPickup: true, isBuildActive: false, ...pickupHandoffUpdate }),
+      current => ({
+        ...current,
+        fromPickup: true,
+        isBuildActive: false,
+        awaitingBuildPin: false,
+        buildPinnedModel: undefined,
+        ...pickupHandoffUpdate,
+      }),
       {
         lasts: 'transcript',
       },
@@ -997,6 +1132,12 @@ export const register: Register = on => {
         !/^simplify(?:\s|$)/i.test(e.args.trim())
       const roots = newTypedPlan ? await scoutRootsFor($, e.args).catch(() => []) : []
       const buildPlanUpdate = command === BUILD_COMMAND ? extractBuildPlanUpdate(e.args, picked) : undefined
+      const buildPinUpdate: Partial<SessionActivity> =
+        command === BUILD_COMMAND
+          ? { awaitingBuildPin: true }
+          : command === 'workdesk:plan'
+            ? { awaitingBuildPin: false, buildPinnedModel: undefined }
+            : {}
       await update(
         $,
         sessionActivity,
@@ -1004,6 +1145,7 @@ export const register: Register = on => {
           ...current,
           ...activityUpdate,
           ...buildPlanUpdate,
+          ...buildPinUpdate,
           ...(roots.length > 1 || current.planScoutPending || current.planScoutActive || current.planScoutRoots?.length
             ? { planScoutPending: roots.length > 1, planScoutActive: false, planScoutRoots: roots }
             : {}),
@@ -1016,8 +1158,16 @@ export const register: Register = on => {
   }
 
   on('agent.spawn', async ($, e, next) => {
+    const modelEnv = await readModelEnv($)
+    const activityForParent = e.parentAgentId === undefined ? await read($, sessionActivity) : undefined
+    const effectiveParentModel =
+      e.parentAgentId === undefined
+        ? (lastLoopModel.get('main') ?? activityForParent?.buildPinnedModel ?? e.parentModel)
+        : e.parentModel
+    const parentFamily = modelFamily(effectiveParentModel, modelEnv)
+
     if (e.subagentType === PLAN_SCOUT_AGENT) {
-      const activity = await read($, sessionActivity)
+      const activity = activityForParent ?? (await read($, sessionActivity))
       if (!activity.planScoutPending || (activity.planScoutRoots?.length ?? 0) < 2) {
         return {
           deny: `A new typed plan must identify the active checkout and at least one other accessible checkout root. ${NO_PLAN_SCOUT}`,
@@ -1035,11 +1185,11 @@ export const register: Register = on => {
         e.isTeammate ||
         e.workflow ||
         e.resume ||
-        !OPUS_SCOUT_MODEL_PATTERN.test(e.parentModel) ||
-        LOCAL_MODEL_PATTERN.test(e.parentModel) ||
+        parentFamily !== 'opus' ||
+        LOCAL_MODEL_PATTERN.test(effectiveParentModel) ||
         loco !== undefined ||
         (forcedModel !== undefined && !/^(?:0|false)?$/i.test(forcedModel)) ||
-        (subagentModel !== undefined && !HAIKU_SCOUT_MODEL_PATTERN.test(subagentModel))
+        (subagentModel !== undefined && modelFamily(subagentModel, modelEnv) !== 'haiku')
       ) {
         return {
           deny: `A scout requires a recognized Opus planning session without a forced subagent model. ${NO_PLAN_SCOUT}`,
@@ -1059,7 +1209,7 @@ export const register: Register = on => {
         current => ({
           ...current,
           ...(started.agentId !== undefined ? { planScoutAgentId: started.agentId } : {}),
-          ...(started.deny !== undefined || !HAIKU_SCOUT_MODEL_PATTERN.test(started.model)
+          ...(started.deny !== undefined || modelFamily(started.model, modelEnv) !== 'haiku'
             ? { planScoutActive: false, planScoutRoots: [] }
             : {}),
         }),
@@ -1067,27 +1217,56 @@ export const register: Register = on => {
       )
       return started
     }
+
+    const isLocal =
+      LOCAL_MODEL_PATTERN.test(effectiveParentModel) ||
+      (parentFamily === 'unknown' &&
+        !BEDROCK_ARN_PATTERN.test(effectiveParentModel) &&
+        (await $.env.get('LOCO_HOME').catch(() => undefined)) !== undefined)
+
+    if (
+      e.subagentType === EXPLORE_AGENT &&
+      !e.fork &&
+      !e.resume &&
+      !e.isTeammate &&
+      e.workflow === undefined &&
+      (e.model === undefined || e.model === 'inherit') &&
+      !isLocal &&
+      parentFamily === 'opus'
+    ) {
+      const haikuExplore = await $.env.get('WORKDESK_HAIKU_EXPLORE').catch(() => undefined)
+      if (haikuExplore !== '0') {
+        return next({ ...e, model: 'haiku' })
+      }
+    }
+
     if (!BUILD_AGENTS.includes(e.subagentType ?? '')) {
       return next(e)
     }
-
-    const isLocal =
-      LOCAL_MODEL_PATTERN.test(e.parentModel) ||
-      (!NON_LOCAL_CLAUDE_MODEL_PATTERN.test(e.parentModel) &&
-        (await $.env.get('LOCO_HOME').catch(() => undefined)) !== undefined)
 
     if (isLocal) {
       return { deny: NO_PAID_BUILD_AGENT }
     }
 
-    if (e.subagentType === HARD_STEP_AGENT && STRONG_MODEL_PATTERN.test(e.parentModel)) {
+    if (e.subagentType === HARD_STEP_AGENT && parentFamily === 'opus') {
       return { deny: DO_THE_HARD_STEP_HERE }
     }
     if (e.subagentType === STEP_RECOVERY_AGENT) {
       return { deny: DO_THE_RECOVERY_HERE }
     }
 
-    return next({ ...e, background: false })
+    const started = await next({ ...e, background: false })
+    if (
+      e.subagentType === HARD_STEP_AGENT &&
+      started.deny === undefined &&
+      started.model !== undefined &&
+      modelFamily(started.model, modelEnv) !== 'opus'
+    ) {
+      $.ui.toast(
+        `Workdesk: hard-step resolved to ${started.model} instead of Opus — check ANTHROPIC_DEFAULT_OPUS_MODEL.`,
+      )
+    }
+    return started
   }).catch(($, e, next) => (e.subagentType === PLAN_SCOUT_AGENT ? { deny: NO_PLAN_SCOUT } : next(e)))
 
   on('ui.render', { component: 'Pane', requestId: PICKER_PANE }, async ($, e) => {
@@ -1129,7 +1308,7 @@ export const register: Register = on => {
       )
     }
 
-    const isOpus = STRONG_MODEL_PATTERN.test(prompt.model)
+    const isOpus = prompt.isOpus === true || modelFamily(prompt.model) === 'opus'
     const cacheNote =
       prompt.cacheTtl === undefined
         ? ''
@@ -1183,6 +1362,8 @@ export const register: Register = on => {
 
   on('session.load', async ($, e, next) => {
     isBatonPassOpen = false
+    lastLoopModel.clear()
+    turnPinnedModel.clear()
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -1215,7 +1396,11 @@ export const register: Register = on => {
 
       isBatonPassOpen = true
       try {
-        const [live, model] = await Promise.all([readLiveUsage($), $.session.model().catch(() => '')])
+        const [live, model, modelEnv] = await Promise.all([
+          readLiveUsage($),
+          $.session.model().catch(() => ''),
+          readModelEnv($),
+        ])
         const promptState: BatonPassPrompt = {
           mode: 'handoff',
           ...(activity.autoHandoffSavedId !== undefined ? { handoffId: activity.autoHandoffSavedId } : {}),
@@ -1225,7 +1410,7 @@ export const register: Register = on => {
           contextTokens: live?.tokens ?? 0,
           contextWindow: live?.window ?? 0,
           ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
-          ...(STRONG_MODEL_PATTERN.test(model) ? { isOpus: true } : {}),
+          ...(modelFamily(lastLoopModel.get('main') ?? model, modelEnv) === 'opus' ? { isOpus: true } : {}),
         }
 
         await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'done' as const }), {
@@ -1323,7 +1508,11 @@ export const register: Register = on => {
         await update($, sessionActivity, current => ({ ...current, pendingPlanBuildId: undefined }), {
           lasts: 'transcript',
         })
-        const [live, model] = await Promise.all([readLiveUsage($), $.session.model().catch(() => '')])
+        const [live, model, modelEnv] = await Promise.all([
+          readLiveUsage($),
+          $.session.model().catch(() => ''),
+          readModelEnv($),
+        ])
         const promptState: BatonPassPrompt = {
           mode: 'plan',
           linkedPlanId: planId,
@@ -1331,7 +1520,7 @@ export const register: Register = on => {
           contextTokens: live?.tokens ?? 0,
           contextWindow: live?.window ?? 0,
           ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
-          ...(STRONG_MODEL_PATTERN.test(model) ? { isOpus: true } : {}),
+          ...(modelFamily(lastLoopModel.get('main') ?? model, modelEnv) === 'opus' ? { isOpus: true } : {}),
         }
         await update($, batonPassPrompt, () => promptState)
 

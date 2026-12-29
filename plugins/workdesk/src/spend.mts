@@ -341,22 +341,42 @@ const listSessionFiles = (dir: string, seenDirs: Set<string>, isProjectRoot = tr
   }
 }
 
-const normalizeModelId = (modelName: unknown): string => {
+export const normalizeModelId = (modelName: unknown): string => {
   if (typeof modelName !== 'string') {
     return ''
   }
 
   let normalized = modelName.trim().toLowerCase()
 
+  normalized = normalized.replace(/\[1m\]$/i, '')
+
   if (normalized.includes('/')) {
     normalized = normalized.slice(normalized.lastIndexOf('/') + 1)
   }
 
-  normalized = normalized.replace(/^(?:(?:[a-z]{2,3}|global)\.)?anthropic\./, '')
-  normalized = normalized.replace(/(?:-v\d+)?:\d+$/, '')
+  normalized = normalized.replace(/^(?:[a-z]{2,6}(?:-[a-z]+)?\.)?anthropic\./, '')
+  normalized = normalized.replace(/(?:-v\d+(?::\d+)?(?::\d+k)?|:\d+)$/, '')
   normalized = normalized.replace(/[-@]\d{8}$/, '').replace(/(\d)[_.](?=\d)/g, '$1-')
 
   return normalized
+}
+
+const resolveModelFamilyFromEnv = (modelName: string | null | undefined): ModelFamily | null => {
+  if (typeof modelName !== 'string' || modelName.trim() === '') {
+    return null
+  }
+  const needle = modelName.trim().toLowerCase()
+  const pairs: Array<[string | undefined, ModelFamily]> = [
+    [process.env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'opus'],
+    [process.env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'sonnet'],
+    [process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'haiku'],
+  ]
+  for (const [envValue, family] of pairs) {
+    if (typeof envValue === 'string' && envValue.trim().toLowerCase() === needle) {
+      return family
+    }
+  }
+  return null
 }
 
 const resolveModelPricing = (modelName: unknown): ModelPricing | null => {
@@ -884,7 +904,7 @@ const computeEventCost = (event: TranscriptEvent): EventCost => {
       ? pricing.highPromptMultiplier
       : 1
   const fastMultiplier = event.speed === 'fast' ? (pricing.fastMultiplier ?? 1) : 1
-  const geoMultiplier = event.inferenceGeo === 'us' ? 1.1 : 1
+  const geoMultiplier = event.inferenceGeo === 'us' || process.env.WORKDESK_BEDROCK_REGIONAL === '1' ? 1.1 : 1
   const inputMultiplier = (usesLegacyPremium ? 2 : highPromptMultiplier) * fastMultiplier * geoMultiplier
   const outputMultiplier = (usesLegacyPremium ? 1.5 : highPromptMultiplier) * fastMultiplier * geoMultiplier
 
@@ -1684,7 +1704,7 @@ export const readCurrentSessionHealth = ({
         totalUsd: round4(totalUsd),
         turns: parsed.events.length,
         model: modelEvent?.model ?? null,
-        family: modelEvent?.pricing?.family ?? null,
+        family: modelEvent?.pricing?.family ?? resolveModelFamilyFromEnv(modelEvent?.model),
         ...(cacheTtl === undefined ? {} : { cacheTtl }),
         isEstimate: true,
       }

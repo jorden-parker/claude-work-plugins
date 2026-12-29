@@ -910,3 +910,76 @@ test('detects cacheTtl across readCurrentSessionHealth, auditSpend, and spend --
     /Tip: 5m cache writes are \d+% of spend — hand off and \/clear before 5m\+ breaks on large sessions, keep CLAUDE\.md compact, and run plans via \/workdesk:build on Haiku\./,
   )
 })
+
+test('prices Bedrock -v1 (no :0), [1m], apac/us-gov/jp, inference-profile ARNs, regional multiplier, and Bedrock setup tips', () => {
+  const projDir = join(sandbox.claudeConfigDir, 'projects', encodeFolder(sandbox.repoDir))
+  mkdirSync(projDir, { recursive: true })
+  const nowIso = new Date().toISOString()
+
+  writeFileSync(
+    join(projDir, 'bedrock-variants.jsonl'),
+    [
+      // us.anthropic.claude-opus-4-6-v1 (no :0): 100k in ($0.50) + 10k out ($0.25) = $0.75
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: nowIso,
+        message: { id: 'b1', model: 'us.anthropic.claude-opus-4-6-v1', usage: { input_tokens: 100_000, output_tokens: 10_000 } },
+      }),
+      // apac.anthropic.claude-opus-4-5-20251101-v1:0: 100k in ($0.50) + 10k out ($0.25) = $0.75
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: nowIso,
+        message: { id: 'b2', model: 'apac.anthropic.claude-opus-4-5-20251101-v1:0', usage: { input_tokens: 100_000, output_tokens: 10_000 } },
+      }),
+      // us-gov.anthropic.claude-sonnet-4-6-v1: 100k in ($0.30) + 10k out ($0.15) = $0.45
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: nowIso,
+        message: { id: 'b3', model: 'us-gov.anthropic.claude-sonnet-4-6-v1', usage: { input_tokens: 100_000, output_tokens: 10_000 } },
+      }),
+      // jp.anthropic.claude-opus-4-6-v1:0:200k + [1m]: 100k in ($0.50) + 10k out ($0.25) = $0.75
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: nowIso,
+        message: { id: 'b4', model: 'jp.anthropic.claude-opus-4-6-v1:0:200k[1m]', usage: { input_tokens: 100_000, output_tokens: 10_000 } },
+      }),
+      // inference-profile ARN for Haiku 5.5: 100k in ($0.01) + 100k out ($0.05) = $0.06
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: nowIso,
+        message: {
+          id: 'b5',
+          model: 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.anthropic.claude-haiku-5-5-v1',
+          usage: { input_tokens: 100_000, output_tokens: 100_000 },
+        },
+      }),
+    ].join('\n') + '\n',
+  )
+
+  const summary = summarizeSpend({ days: 7 })
+  assert.equal(summary.unpricedTokens, 0)
+  assert.deepEqual(summary.unpricedModels, [])
+  // opus: 0.75 * 3 = 2.25; sonnet: 0.45; haiku: 0.06 -> total 2.76
+  assert.equal(summary.totalUsd, 2.76)
+
+  // WORKDESK_BEDROCK_REGIONAL=1 applies 1.1x multiplier (2.76 * 1.1 = 3.036)
+  process.env.WORKDESK_BEDROCK_REGIONAL = '1'
+  try {
+    assert.equal(summarizeSpend({ days: 7 }).totalUsd, 3.036)
+  } finally {
+    delete process.env.WORKDESK_BEDROCK_REGIONAL
+  }
+
+  // CLI spend --top under CLAUDE_CODE_USE_BEDROCK=1 without model pins emits Bedrock tip
+  const bedrockCli = runWorkdesk(['spend', '--top'], {
+    env: {
+      ...sandbox.env,
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: '',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: '',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: '',
+    },
+  })
+  assert.equal(bedrockCli.status, 0, bedrockCli.stderr)
+  assert.match(bedrockCli.stdout, /Tip \(Bedrock\): pin ANTHROPIC_DEFAULT_HAIKU_MODEL/)
+})

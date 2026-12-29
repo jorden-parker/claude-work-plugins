@@ -5,6 +5,7 @@ export type PitStopPrompt = {
   totalUsd: number
   turns: number
   model: string
+  isOpus?: boolean
   tokenThreshold: number
   usdThreshold: number
   cacheTtl?: '5m' | '1h'
@@ -47,7 +48,10 @@ export type SessionActivity = {
   autoHandoffNextPct?: number
   autoHandoffNextTokens?: number
   activeHandoffId?: string
+  referencedHandoffId?: string
   activePlanId?: string
+  buildPinnedModel?: string
+  awaitingBuildPin?: boolean
   pendingPlanBuildId?: string
   pendingPickupHandoff?: boolean
   newHandoffRequested?: boolean

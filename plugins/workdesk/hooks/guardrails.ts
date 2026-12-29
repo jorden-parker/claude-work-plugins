@@ -26,6 +26,7 @@ import {
   LINKED_PLAN_FALLBACK_PATTERN,
   LINKED_PLAN_HANDOFF_PATTERN,
   LIST_FOREIGN_SECTION_PATTERN,
+  LOCAL_MODEL_PATTERN,
   MAX_SCOUT_CHECKOUTS,
   NO_DOCUMENTS_SAVED_PATTERN,
   OTHER_LAYOUT_ARG_PATTERN,
@@ -51,6 +52,106 @@ import {
   WORKDESK_SHOW_COMMAND_PATTERN,
 } from './constants'
 import { hasItemsLeft, idsNamedIn, isDocumentEdited, isSaveCommand, type Picked } from './picker'
+
+export type ModelFamily = 'opus' | 'sonnet' | 'haiku' | 'unknown'
+export type ModelEnv = { opus?: string; sonnet?: string; haiku?: string }
+
+export const normalizeModelId = (modelId: string): string => {
+  let normalized = modelId.trim().toLowerCase()
+
+  normalized = normalized.replace(/\[1m\]$/i, '')
+
+  if (normalized.includes('/')) {
+    normalized = normalized.slice(normalized.lastIndexOf('/') + 1)
+  }
+
+  normalized = normalized.replace(/^(?:[a-z]{2,6}(?:-[a-z]+)?\.)?anthropic\./, '')
+  normalized = normalized.replace(/(?:-v\d+(?::\d+)?(?::\d+k)?|:\d+)$/, '')
+  normalized = normalized.replace(/[-@]\d{8}$/, '').replace(/(\d)[_.](?=\d)/g, '$1-')
+
+  return normalized
+}
+
+export const modelFamily = (modelId: string | undefined, env?: ModelEnv): ModelFamily => {
+  if (typeof modelId !== 'string') {
+    return 'unknown'
+  }
+  const trimmed = modelId.trim()
+  if (trimmed === '') {
+    return 'unknown'
+  }
+  const lower = trimmed.toLowerCase()
+  if (env?.opus !== undefined && env.opus.trim() !== '' && env.opus.trim().toLowerCase() === lower) {
+    return 'opus'
+  }
+  if (env?.sonnet !== undefined && env.sonnet.trim() !== '' && env.sonnet.trim().toLowerCase() === lower) {
+    return 'sonnet'
+  }
+  if (env?.haiku !== undefined && env.haiku.trim() !== '' && env.haiku.trim().toLowerCase() === lower) {
+    return 'haiku'
+  }
+  if (LOCAL_MODEL_PATTERN.test(trimmed)) {
+    return 'unknown'
+  }
+  const normalized = normalizeModelId(trimmed)
+  if (/^(?:opus|fable)$|^claude-(?:opus|fable)(?:-|$)|^claude-\d+(?:-\d+)*-opus(?:-|$)/.test(normalized)) {
+    return 'opus'
+  }
+  if (/^sonnet$|^claude-sonnet(?:-|$)|^claude-\d+(?:-\d+)*-sonnet(?:-|$)/.test(normalized)) {
+    return 'sonnet'
+  }
+  if (/^haiku$|^claude-haiku(?:-|$)|^claude-\d+(?:-\d+)*-haiku(?:-|$)/.test(normalized)) {
+    return 'haiku'
+  }
+  return 'unknown'
+}
+
+export const isCacheSafeEffortModel = (modelId: string | undefined): boolean => {
+  if (typeof modelId !== 'string' || modelId.trim() === '') {
+    return false
+  }
+  const normalized = normalizeModelId(modelId)
+  return /^claude-(?:opus|sonnet|haiku)-(?:5-[5-9]|[6-9](?:-\d+)*)$/.test(normalized)
+}
+
+export const isHaiku45OrOlder = (modelId: string | undefined, env?: ModelEnv): boolean => {
+  if (modelFamily(modelId, env) !== 'haiku') {
+    return false
+  }
+  return !isCacheSafeEffortModel(modelId)
+}
+
+export const isEngineVersionAtLeast = (
+  version: string | undefined,
+  major: number,
+  minor: number,
+  patch: number,
+): boolean => {
+  if (typeof version !== 'string') {
+    return false
+  }
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version.trim())
+  if (match === null) {
+    return false
+  }
+  const [curMajor, curMinor, curPatch] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  if (curMajor !== major) return curMajor > major
+  if (curMinor !== minor) return curMinor > minor
+  return curPatch >= patch
+}
+
+export async function readModelEnv($: EngineInterface): Promise<ModelEnv> {
+  const [opus, sonnet, haiku] = await Promise.all([
+    $.env.get('ANTHROPIC_DEFAULT_OPUS_MODEL').catch(() => undefined),
+    $.env.get('ANTHROPIC_DEFAULT_SONNET_MODEL').catch(() => undefined),
+    $.env.get('ANTHROPIC_DEFAULT_HAIKU_MODEL').catch(() => undefined),
+  ])
+  return {
+    ...(opus !== undefined ? { opus } : {}),
+    ...(sonnet !== undefined ? { sonnet } : {}),
+    ...(haiku !== undefined ? { haiku } : {}),
+  }
+}
 
 const AUTO_HANDOFF_FAST_PATH_HEADER = [
   'Auto-Handoff fast path: context limit reached — write and save the handoff with minimum tool calls.',
@@ -220,7 +321,7 @@ const splitHandoffHeredoc = (command: string): ParsedHeredoc | undefined => {
 }
 
 const isHandoffSafeSegments = (text: string): boolean => {
-  if (/\$\(|`/.test(text)) {
+  if (/\$\(|`|(?<!&)&(?!&)|>/.test(text)) {
     return false
   }
 
@@ -492,20 +593,23 @@ export const extractHandoffTrackingUpdate = (
     if (WORKDESK_SHOW_COMMAND_PATTERN.test(head)) {
       const shown = extractShownHandoff(output, e.command)
       if (shown !== undefined) {
-        if (shown.isEligible && (current.pendingPickupHandoff || current.activeHandoffId === undefined)) {
-          return { activeHandoffId: shown.id, pendingPickupHandoff: false }
-        }
-        if (!shown.isEligible && current.pendingPickupHandoff) {
+        if (current.pendingPickupHandoff) {
+          if (shown.isEligible) {
+            return { activeHandoffId: shown.id, pendingPickupHandoff: false }
+          }
           return {
             activeHandoffId: current.activeHandoffId === shown.id ? undefined : current.activeHandoffId,
             pendingPickupHandoff: false,
           }
         }
+        if (shown.isEligible && current.referencedHandoffId !== shown.id) {
+          return { referencedHandoffId: shown.id }
+        }
       }
-    } else if (current.activeHandoffId === undefined && !isSaveCommand(e)) {
+    } else if (!isSaveCommand(e)) {
       const directId = BASH_HANDOFF_PATH_PATTERN.exec(head)?.[1]
-      if (directId !== undefined) {
-        return { activeHandoffId: directId }
+      if (directId !== undefined && current.referencedHandoffId !== directId) {
+        return { referencedHandoffId: directId }
       }
     }
   }
@@ -514,10 +618,10 @@ export const extractHandoffTrackingUpdate = (
     const strippedOutput = output.replace(/^\s*\d+→/gm, '')
     if (
       id !== undefined &&
-      current.activeHandoffId === undefined &&
+      current.referencedHandoffId !== id &&
       !ARCHIVED_FRONT_MATTER_PATTERN.test(frontMatterOf(strippedOutput))
     ) {
-      return { activeHandoffId: id }
+      return { referencedHandoffId: id }
     }
   }
   return undefined

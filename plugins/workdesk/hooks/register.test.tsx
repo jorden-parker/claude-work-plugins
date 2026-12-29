@@ -6,8 +6,12 @@ import {
   compactHandoffSkillPrompt,
   extractLinkedPlanId,
   extractShownHandoff,
+  isCacheSafeEffortModel,
+  isEngineVersionAtLeast,
   isHandoffSafeTool,
   isHandoffSaveComplete,
+  modelFamily,
+  normalizeModelId,
   rewriteHandoffSaveWithReplaces,
 } from './guardrails'
 import { isWork } from './picker'
@@ -2642,7 +2646,7 @@ test('pit-stop uses live session.usage without shelling out to spend --current -
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
   on('session.usage', () => liveUsage(20, 125_000, 625_000, 3.45))
   on('session.turns', () => ({ value: 14 }))
-  on('session.model', () => ({ value: 'claude-sonnet-4-6' }))
+  on('session.model', () => ({ value: 'claude-haiku-4-5' }))
   on('process.run', (_, e) => {
     if (e.argv.slice(1).join(' ') === 'spend --current --json') {
       spendCalls += 1
@@ -2666,7 +2670,7 @@ test('pit-stop uses live session.usage without shelling out to spend --current -
 
   const ui = await $.ui.mount({ ...pitStopPane(), surface: 'terminal' })
   const texts = await ui.findAll({ type: 'Text' })
-  expect(texts.some(t => t.text?.includes('~125k tokens · est. $3.45 · 14 turns · claude-sonnet-4-6'))).toBe(true)
+  expect(texts.some(t => t.text?.includes('~125k tokens · est. $3.45 · 14 turns · claude-haiku-4-5'))).toBe(true)
   await ui.unmount()
 })
 
@@ -2914,14 +2918,22 @@ test('live promptCache suppresses cache-cooling note when warm on 1h TTL and emi
   expect(promptThatEntered?.context?.[0]).toContain('1h TTL')
 })
 
-test('turn.step lowers effort to low during required/saved and low-effort commands, respects env kill-switch, and leaves normal turns untouched', async ($, on) => {
+test('turn.step lowers effort only when cache-safe for bookkeeping commands and never during auto-handoff', async ($, on) => {
   const seenEfforts: (string | number | undefined)[] = []
   let envValue: string | undefined
+  let disableBetas: string | undefined
+  let engineVersion = '2.1.350'
   autoHandoffToolHandler(on)
   on('session.usage', () => liveUsage(50, 100_000, 200_000))
+  on('session.version', () => ({ value: { version: engineVersion, base: engineVersion } }))
   on('command.run', () => ({ text: 'skill ran' }))
   on('env.get', (_, e) => ({
-    value: e.name === 'WORKDESK_LOW_EFFORT_BOOKKEEPING' ? envValue : undefined,
+    value:
+      e.name === 'WORKDESK_LOW_EFFORT_BOOKKEEPING'
+        ? envValue
+        : e.name === 'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'
+          ? disableBetas
+          : undefined,
   }))
   on('turn.complete', () => ({ text: 'ok' }))
   on('turn.step', async function* (_, e) {
@@ -2938,16 +2950,28 @@ test('turn.step lowers effort to low during required/saved and low-effort comman
     }
   })
 
-  const runStep = async (effort: 'low' | 'medium' | 'high' | undefined, agentId?: string) => {
+  const runStep = async ({
+    effort,
+    model = 'claude-opus-5-6',
+    messageCount = 12,
+    index = 0,
+    agentId,
+  }: {
+    effort?: 'low' | 'medium' | 'high'
+    model?: string
+    messageCount?: number
+    index?: number
+    agentId?: string
+  }) => {
     const turn = $.turn as unknown as {
       step: (input: Record<string, unknown>) => AsyncGenerator<unknown, unknown>
     }
     const stream = turn.step({
       turnId: 't1',
-      index: 0,
-      model: 'claude-sonnet-4-6',
+      index,
+      model,
       ...(effort !== undefined ? { effort } : {}),
-      messageCount: 1,
+      messageCount,
       ...(agentId !== undefined ? { agentId } : {}),
     })
     for await (const _chunk of stream) {
@@ -2956,15 +2980,39 @@ test('turn.step lowers effort to low during required/saved and low-effort comman
   }
 
   // Normal turn untouched
-  await runStep('high')
+  await runStep({ effort: 'high' })
   expect(seenEfforts.pop()).toBe('high')
 
-  // /workdesk:handoff sets lowEffortTurn -> lowers effort, then turn.complete clears it
+  // Warm Opus 4.6 session must NOT change effort (avoids cache bust on Bedrock/older models)
   await $.command.run(typedCommand('workdesk:handoff', ''))
-  await runStep('high')
-  expect(seenEfforts.pop()).toBe('low')
-  await runStep('high', 'sub-1')
+  await runStep({ effort: 'high', model: 'us.anthropic.claude-opus-4-6-v1', messageCount: 20 })
   expect(seenEfforts.pop()).toBe('high')
+
+  // Warm Opus 5.6 session on CC >= 2.1.347 lowers effort on index 0, never on index > 0 or subagents
+  await runStep({ effort: 'high', model: 'global.anthropic.claude-opus-5-6', messageCount: 20 })
+  expect(seenEfforts.pop()).toBe('low')
+  await runStep({ effort: 'high', model: 'global.anthropic.claude-opus-5-6', messageCount: 20, index: 1 })
+  expect(seenEfforts.pop()).toBe('high')
+  await runStep({ effort: 'high', model: 'global.anthropic.claude-opus-5-6', messageCount: 20, agentId: 'sub-1' })
+  expect(seenEfforts.pop()).toBe('high')
+
+  // Older CC version (< 2.1.347) skips effort change on warm cache
+  engineVersion = '2.1.300'
+  await runStep({ effort: 'high', model: 'global.anthropic.claude-opus-5-6', messageCount: 20 })
+  expect(seenEfforts.pop()).toBe('high')
+  // Fresh session (messageCount <= 2) has no warm cache to bust, so low effort applies
+  await runStep({ effort: 'high', model: 'us.anthropic.claude-opus-4-6-v1', messageCount: 1 })
+  expect(seenEfforts.pop()).toBe('low')
+  engineVersion = '2.1.350'
+
+  // Haiku 4.5 (no effort levels) and CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 skip lowering
+  await runStep({ effort: 'high', model: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', messageCount: 1 })
+  expect(seenEfforts.pop()).toBe('high')
+  disableBetas = '1'
+  await runStep({ effort: 'high', model: 'global.anthropic.claude-opus-5-6', messageCount: 20 })
+  expect(seenEfforts.pop()).toBe('high')
+  disableBetas = undefined
+
   await ($.turn as unknown as { complete: (e: Record<string, unknown>) => Promise<unknown> }).complete({
     turnId: 't1',
     reason: 'answer',
@@ -2972,16 +3020,16 @@ test('turn.step lowers effort to low during required/saved and low-effort comman
     messageCount: 2,
     durationMs: 10,
   })
-  await runStep('high')
+  await runStep({ effort: 'high' })
   expect(seenEfforts.pop()).toBe('high')
 
   // /workdesk:log sets lowEffortTurn, kill-switch disables lowering
   await $.command.run(typedCommand('workdesk:log', ''))
   envValue = '0'
-  await runStep('high')
+  await runStep({ effort: 'high' })
   expect(seenEfforts.pop()).toBe('high')
   envValue = undefined
-  await runStep('medium')
+  await runStep({ effort: 'medium' })
   expect(seenEfforts.pop()).toBe('low')
   await ($.turn as unknown as { complete: (e: Record<string, unknown>) => Promise<unknown> }).complete({
     turnId: 't2',
@@ -2991,13 +3039,13 @@ test('turn.step lowers effort to low during required/saved and low-effort comman
     durationMs: 10,
   })
 
-  // Auto-handoff 'required' and 'saved' lower effort to 'low'
+  // Auto-handoff 'required' and 'saved' must NOT rewrite effort mid-session
   await doWorkCalls($, 7)
-  await runStep('high')
-  expect(seenEfforts.pop()).toBe('low')
+  await runStep({ effort: 'high', model: 'us.anthropic.claude-opus-4-6-v1', messageCount: 20 })
+  expect(seenEfforts.pop()).toBe('high')
   await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
-  await runStep('high')
-  expect(seenEfforts.pop()).toBe('low')
+  await runStep({ effort: 'high', model: 'us.anthropic.claude-opus-4-6-v1', messageCount: 20 })
+  expect(seenEfforts.pop()).toBe('high')
 })
 
 test('skill.prompt compacts workdesk:handoff during Auto-Handoff and leaves normal invocations untouched', async ($, on) => {
@@ -3161,7 +3209,9 @@ for (const scenario of [
       return { value: { isPlaced: true as const, origin: { kind: 'person' as const } } }
     })
 
-    await doWorkCalls($, 4)
+    for (let i = 0; i < 4; i += 1) {
+      await $.tool.call({ tool: 'Bash', command: `npm test -- case-${i}` })
+    }
     await $.tool.call({ tool: 'Bash', command: saveHandoffCommand(scenario.linkedPlanId) })
     await $.session.state({ status: 'idle' })
 
@@ -3498,6 +3548,12 @@ test('auto-handoff lifecycle after pickup updates picked handoff via --replaces 
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
           result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${OLDER_HANDOFF_PATH}\n`,
@@ -3557,8 +3613,8 @@ test('auto-handoff lifecycle after pickup updates picked handoff via --replaces 
   await ui.unmount()
 })
 
-for (const source of ['single-pickup', 'reference', 'read', 'edit', 'idle-save'] as const) {
-  test(`auto-handoff tracks existing handoff from ${source} and enforces --replaces on subsequent saves`, async ($, on) => {
+for (const source of ['single-pickup', 'edit', 'idle-save'] as const) {
+  test(`auto-handoff tracks owned handoff from ${source} and enforces --replaces on subsequent saves`, async ($, on) => {
     const seenCommands: string[] = []
     let listed = ONE_HANDOFF_LISTED
     on('process.run', (_, e) => {
@@ -3597,10 +3653,6 @@ for (const source of ['single-pickup', 'reference', 'read', 'edit', 'idle-save']
     if (source === 'single-pickup') {
       await $.command.run(typedPickup('handoff'))
       await $.tool.call({ tool: 'Bash', command: 'workdesk show handoff' })
-    } else if (source === 'reference') {
-      await $.prompt.submit(typedPrompt(`Continue #handoff:${NEWER_ID}`))
-    } else if (source === 'read') {
-      await $.tool.call({ tool: 'Read', file_path: HANDOFF_PATH })
     } else if (source === 'edit') {
       await $.tool.call({ tool: 'Edit', file_path: HANDOFF_PATH, old_string: '- [ ]', new_string: '- [x]' })
     } else if (source === 'idle-save') {
@@ -3624,6 +3676,53 @@ for (const source of ['single-pickup', 'reference', 'read', 'edit', 'idle-save']
     const saved = await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
     expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${NEWER_ID} `)
     expect(saved.context?.[0]).toContain(`Saved #handoff:${UPDATED_HANDOFF_ID} (updated #handoff:${NEWER_ID}).`)
+  })
+}
+
+for (const source of ['reference', 'read', 'show-without-pickup'] as const) {
+  test(`read-only handoff ${source} does not silently inject --replaces on unrelated saves`, async ($, on) => {
+    const seenCommands: string[] = []
+    on('process.run', (_, e) => {
+      if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+        return exitedWith(0, ONE_HANDOFF_LISTED)
+      }
+      if (e.argv[1] === 'show' && e.argv[2] === 'handoff') {
+        return exitedWith(0, `File: ${HANDOFF_PATH}\n\n# Newer work\n\n## Next steps\n\n- [ ] 1. Resume\n`)
+      }
+      return exitedWith(0, '')
+    })
+    on('session.usage', () => liveUsage(50, 100_000, 200_000))
+    on('prompt.submit', (_, e) => ({ text: e.text }))
+    on('tool.call', (_, e) => {
+      if (e.tool === 'Bash') {
+        seenCommands.push(e.command)
+        if (e.command.includes('workdesk show handoff')) {
+          return {
+            result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+            text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          } as never
+        }
+        if (e.command.includes('workdesk save')) {
+          return {
+            result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
+            text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
+          } as never
+        }
+      }
+      return { result: 'ok', text: '# Newer work\n' } as never
+    })
+
+    if (source === 'reference') {
+      await $.prompt.submit(typedPrompt(`What did #handoff:${NEWER_ID} decide?`))
+    } else if (source === 'read') {
+      await $.tool.call({ tool: 'Read', file_path: HANDOFF_PATH })
+    } else {
+      await $.tool.call({ tool: 'Bash', command: `workdesk show handoff ${NEWER_ID}` })
+    }
+
+    await doWorkCalls($, 4)
+    await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+    expect(seenCommands.at(-1)).not.toContain('--replaces')
   })
 }
 
@@ -3651,6 +3750,12 @@ test('multi-cycle auto-handoff after Stay here updates the newest saved handoff 
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         saveCount += 1
         if (saveCount === 1) {
@@ -3709,6 +3814,12 @@ test('Pit-Stop Save handoff now with existing session handoff instructs update a
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
           result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${HANDOFF_PATH}\n`,
@@ -3719,8 +3830,11 @@ test('Pit-Stop Save handoff now with existing session handoff instructs update a
     return { result: 'ok', text: 'ok' } as never
   })
 
+  on('command.run', () => ({ text: 'skill ran' }))
+  await $.command.run(typedPickup('handoff'))
+  await $.tool.call({ tool: 'Bash', command: 'workdesk show handoff' })
   await doWorkCalls($, 4)
-  await $.prompt.submit(typedPrompt(`Continue #handoff:${NEWER_ID}`))
+  await $.prompt.submit(typedPrompt('Keep going'))
 
   expect(promptThatEntered?.context?.some(note => note.includes(`update #handoff:${NEWER_ID}`))).toBe(true)
   expect(promptThatEntered?.context?.some(note => note.includes(`workdesk save --replaces ${NEWER_ID}`))).toBe(true)
@@ -3742,6 +3856,12 @@ test('auto-handoff creates a new handoff with no --replaces when session has no 
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
           result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
@@ -3860,6 +3980,12 @@ test('secondary #handoff: reference does not hijack an already picked-up handoff
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
           result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${OLDER_HANDOFF_PATH}\n`,
@@ -3893,6 +4019,12 @@ test('explicit --replaces written during auto-handoff is preserved without dupli
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
           result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${OLDER_HANDOFF_PATH}\n`,
@@ -3928,6 +4060,12 @@ test('manual /workdesk:handoff injects update header and enforces --replaces whe
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
           result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${OLDER_HANDOFF_PATH}\n`,
@@ -3973,6 +4111,12 @@ test('/workdesk:handoff --new strips --new, skips update header and --replaces, 
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
           result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
@@ -4032,6 +4176,12 @@ test('/workdesk:build resolves linked local handoff via workdesk search and enfo
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
           result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${HANDOFF_PATH}\n`,
@@ -4110,7 +4260,7 @@ test('Read with line-number prefixes ignores archived handoffs', async ($, on) =
   expect(seenCommands.at(-1)).not.toContain('--replaces')
 })
 
-test('direct Bash handoff path access and Skill(workdesk:pickup) track active handoff', async ($, on) => {
+test('direct Bash read of handoff path stays reference-only until edited or picked up', async ($, on) => {
   const seenCommands: string[] = []
   on('process.run', (_, e) => {
     if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
@@ -4121,10 +4271,16 @@ test('direct Bash handoff path access and Skill(workdesk:pickup) track active ha
   on('tool.call', (_, e) => {
     if (e.tool === 'Bash') {
       seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        return {
+          result: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+          text: `File: ${HANDOFF_PATH}\n\n# Newer work\n`,
+        } as never
+      }
       if (e.command.includes('workdesk save')) {
         return {
-          result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${HANDOFF_PATH}\n`,
-          text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${HANDOFF_PATH}\n`,
+          result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
+          text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
         } as never
       }
     }
@@ -4133,7 +4289,7 @@ test('direct Bash handoff path access and Skill(workdesk:pickup) track active ha
 
   await $.tool.call({ tool: 'Bash', command: `cat ${HANDOFF_PATH}` })
   await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
-  expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${NEWER_ID} `)
+  expect(seenCommands.at(-1)).not.toContain('--replaces')
 })
 
 test('Skill tool invocation of workdesk:pickup sets pendingPickupHandoff for next workdesk show', async ($, on) => {
@@ -4364,4 +4520,204 @@ test('plan saved pane falls back to toast and log when surface cannot place pane
   const expected = `Saved #plan:${PLAN_ID}. Run /clear then /workdesk:build ${PLAN_ID} to build on Haiku (~5x cheaper).`
   expect(toasts).toContain(expected)
   expect(logs).toContain(expected)
+})
+
+test('Bedrock model IDs, ARNs, opaque env pins, and cache-safe effort checks classify consistently', () => {
+  const opaqueOpusArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opus-prod'
+  const opaqueSonnetArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/sonnet-prod'
+  const opaqueHaikuArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/haiku-prod'
+  const env = { opus: opaqueOpusArn, sonnet: opaqueSonnetArn, haiku: opaqueHaikuArn }
+
+  for (const [id, expectedNorm, expectedFamily] of [
+    ['us.anthropic.claude-opus-4-6-v1', 'claude-opus-4-6', 'opus'],
+    ['global.anthropic.claude-opus-5-6', 'claude-opus-5-6', 'opus'],
+    ['apac.anthropic.claude-opus-4-5-20251101-v1:0', 'claude-opus-4-5', 'opus'],
+    ['us-gov.anthropic.claude-sonnet-4-6-v1', 'claude-sonnet-4-6', 'sonnet'],
+    ['jp.anthropic.claude-opus-4-6-v1:0:200k', 'claude-opus-4-6', 'opus'],
+    ['us.anthropic.claude-opus-4-6-v1[1m]', 'claude-opus-4-6', 'opus'],
+    ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-haiku-5-5-v1', 'claude-haiku-5-5', 'haiku'],
+    ['anthropic.claude-3-5-haiku-20241022-v1:0', 'claude-3-5-haiku', 'haiku'],
+    ['custom-opus-gateway', 'custom-opus-gateway', 'unknown'],
+    ['qwen3-coder', 'qwen3-coder', 'unknown'],
+  ] as const) {
+    expect(normalizeModelId(id)).toBe(expectedNorm)
+    expect(modelFamily(id)).toBe(expectedFamily)
+  }
+
+  expect(modelFamily(opaqueOpusArn, env)).toBe('opus')
+  expect(modelFamily(opaqueSonnetArn, env)).toBe('sonnet')
+  expect(modelFamily(opaqueHaikuArn, env)).toBe('haiku')
+  expect(modelFamily(opaqueOpusArn)).toBe('unknown')
+
+  expect(isCacheSafeEffortModel('global.anthropic.claude-opus-5-6')).toBe(true)
+  expect(isCacheSafeEffortModel('us.anthropic.claude-haiku-5-5-v1')).toBe(true)
+  expect(isCacheSafeEffortModel('us.anthropic.claude-opus-4-6-v1')).toBe(false)
+  expect(isCacheSafeEffortModel('us.anthropic.claude-haiku-4-5-20251001-v1:0')).toBe(false)
+  expect(isEngineVersionAtLeast('2.1.347', 2, 1, 347)).toBe(true)
+  expect(isEngineVersionAtLeast('2.1.357-dev', 2, 1, 347)).toBe(true)
+  expect(isEngineVersionAtLeast('2.1.346', 2, 1, 347)).toBe(false)
+  expect(isEngineVersionAtLeast(undefined, 2, 1, 347)).toBe(false)
+})
+
+test('workdesk:build pins Haiku across follow-up turns, feeds effective parent to agent.spawn, and warns when not Haiku', async ($, on) => {
+  const seenModels: string[] = []
+  const toasts: string[] = []
+  const spawnParents: Array<{ type: string; deny?: string }> = []
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', () => ({ text: 'ok' }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('agent.spawn', (_, e) => {
+    spawnParents.push({ type: e.subagentType })
+    return { model: 'global.anthropic.claude-opus-5-6', agentId: 'hard-1' }
+  })
+  on('turn.step', async function* (_, e) {
+    seenModels.push(e.model)
+    yield { kind: 'text', index: 0, text: 'ok', ref: 0 }
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+
+  const runStep = async (turnId: string, index: number, model: string) => {
+    const turn = $.turn as unknown as { step: (input: Record<string, unknown>) => AsyncGenerator<unknown, unknown> }
+    for await (const _chunk of turn.step({ turnId, index, model, messageCount: 4 })) {
+      // drain
+    }
+  }
+
+  // Start /workdesk:build on Haiku 5.5 -> records pin
+  await $.command.run(typedBuild(PLAN_ID))
+  await runStep('t1', 0, 'global.anthropic.claude-haiku-5-5')
+  expect(seenModels.pop()).toBe('global.anthropic.claude-haiku-5-5')
+
+  // Plain follow-up turn arrives as Opus -> pinned back to exact Haiku ID for every step of the turn
+  await $.prompt.submit(typedPrompt('continue with step 2'))
+  await runStep('t2', 0, 'global.anthropic.claude-opus-5-6')
+  expect(seenModels.pop()).toBe('global.anthropic.claude-haiku-5-5')
+  await runStep('t2', 1, 'global.anthropic.claude-opus-5-6')
+  expect(seenModels.pop()).toBe('global.anthropic.claude-haiku-5-5')
+
+  // Hard-step spawn while main is pinned to Haiku must NOT be wrongly denied even if raw parentModel says Opus
+  const spawned = await $.agent.spawn({
+    tool_use_id: 'tu-1',
+    prompt: 'Do hard step 2',
+    description: 'Hard step',
+    subagentType: 'workdesk:hard-step',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-opus-5-6',
+    background: false,
+    fork: false,
+  })
+  expect(spawned.deny).toBeUndefined()
+  expect(spawnParents).toHaveLength(1)
+
+  // /model clears the build pin
+  await $.prompt.submit(typedPrompt('/model opus'))
+  await runStep('t3', 0, 'global.anthropic.claude-opus-5-6')
+  expect(seenModels.pop()).toBe('global.anthropic.claude-opus-5-6')
+
+  // Starting /workdesk:build when skill model was ignored (runs on Opus) warns via toast and does not pin
+  await $.command.run(typedBuild(PLAN_ID))
+  await runStep('t4', 0, 'global.anthropic.claude-opus-5-6')
+  expect(toasts.some(text => text.includes('/workdesk:build is running on global.anthropic.claude-opus-5-6 instead of Haiku'))).toBe(true)
+})
+
+test('tool.call blocks repository code edits on Sonnet, allows Workdesk docs and opt-in override', async ($, on) => {
+  let allowOverride: string | undefined
+  let currentModel = 'us.anthropic.claude-sonnet-4-6-v1'
+  const opaqueSonnetArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/sonnet-prod'
+  on('env.get', (_, e) => ({
+    value:
+      e.name === 'WORKDESK_ALLOW_SONNET_EDITS'
+        ? allowOverride
+        : e.name === 'ANTHROPIC_DEFAULT_SONNET_MODEL'
+          ? opaqueSonnetArn
+          : undefined,
+  }))
+  on('session.model', () => ({ value: currentModel }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  // Repository Edit/Write denied on Sonnet
+  const deniedEdit = await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
+  expect(deniedEdit.deny).toContain('blocks repository code edits on Sonnet')
+
+  const deniedWrite = await $.tool.call({ tool: 'Write', file_path: '/repo/src/new.ts', content: 'export const x = 1\n' })
+  expect(deniedWrite.deny).toContain('blocks repository code edits on Sonnet')
+
+  // Workdesk document edits and plan drafts are still allowed on Sonnet
+  const allowedDoc = await $.tool.call({ tool: 'Edit', file_path: HANDOFF_PATH, old_string: '- [ ]', new_string: '- [x]' })
+  expect(allowedDoc.deny).toBeUndefined()
+
+  const allowedDraft = await $.tool.call({
+    tool: 'Write',
+    file_path: '/tmp/workdesk-plan-draft-Ab12Cd/plan.md',
+    content: '# Plan\n',
+  })
+  expect(allowedDraft.deny).toBeUndefined()
+
+  // Opaque Bedrock Sonnet ARN is also blocked
+  currentModel = opaqueSonnetArn
+  const deniedArn = await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
+  expect(deniedArn.deny).toContain('blocks repository code edits on Sonnet')
+
+  // Explicit opt-in override allows it
+  allowOverride = '1'
+  const allowedOverride = await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
+  expect(allowedOverride.deny).toBeUndefined()
+})
+
+test('agent.spawn routes built-in Explore from Opus to Haiku and respects overrides', async ($, on) => {
+  const seenSpawns: Array<{ model?: string }> = []
+  let exploreEnv: string | undefined
+  on('env.get', (_, e) => ({ value: e.name === 'WORKDESK_HAIKU_EXPLORE' ? exploreEnv : undefined }))
+  on('agent.spawn', (_, e) => {
+    seenSpawns.push({ model: e.model })
+    return { model: e.model ?? e.parentModel, agentId: 'exp-1' }
+  })
+
+  const spawnExplore = (overrides: Partial<AgentSpawnInput> = {}) =>
+    $.agent.spawn({
+      tool_use_id: 'tu-exp',
+      prompt: 'Find auth handlers',
+      description: 'Explore auth',
+      subagentType: 'Explore',
+      provider: { plugin: 'engine', tier: 'core' },
+      parentModel: 'us.anthropic.claude-opus-4-6-v1',
+      background: false,
+      fork: false,
+      ...overrides,
+    })
+
+  // Unspecified model on Opus -> rewritten to haiku
+  await spawnExplore()
+  expect(seenSpawns.pop()?.model).toBe('haiku')
+
+  // Explicit inherit on Opus -> rewritten to haiku
+  await spawnExplore({ model: 'inherit' })
+  expect(seenSpawns.pop()?.model).toBe('haiku')
+
+  // Explicit model preserved
+  await spawnExplore({ model: 'opus' })
+  expect(seenSpawns.pop()?.model).toBe('opus')
+
+  // Fork preserved
+  await spawnExplore({ fork: true })
+  expect(seenSpawns.pop()?.model).toBeUndefined()
+
+  // Kill-switch disables rewrite
+  exploreEnv = '0'
+  await spawnExplore()
+  expect(seenSpawns.pop()?.model).toBeUndefined()
+})
+
+test('isHandoffSafeTool allows workdesk park/assign/search and rejects backgrounding & or output redirects >', $ => {
+  const call = (command: string) => ({ tool: 'Bash' as const, tool_use_id: 't1', command })
+  expect(isHandoffSafeTool($ as never, call('workdesk park "follow up later"'))).toBe(true)
+  expect(isHandoffSafeTool($ as never, call('workdesk assign handoff 2026-03-05-101500-newer-work #epic:2026-01-01-000000-e'))).toBe(true)
+  expect(isHandoffSafeTool($ as never, call('workdesk search --kind handoff #plan:2026-03-05-101500-newer-work'))).toBe(true)
+  expect(isHandoffSafeTool($ as never, call('git status & npm run build'))).toBe(false)
+  expect(isHandoffSafeTool($ as never, call('git diff > src/a.ts'))).toBe(false)
+  expect(isHandoffSafeTool($ as never, call('git status >> /tmp/out.txt'))).toBe(false)
 })

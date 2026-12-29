@@ -69,7 +69,7 @@ Run steps one at a time from the top. A step with `Depends on:` starts only afte
 3. Make only the described change matching surrounding style.
 4. Run `Done when:`, keeping long output trimmed to the tail. Retry once if cause and fix are clear.
 
-**Blocked or hard step (Opus):** if Haiku stalls or fails twice on a step, OR for `Needs judgement:`, multi-file interactions, subtle logic/state bugs, unclear root causes, or any unavoidable in-scope design/safety choice, call `workdesk:hard-step` (Opus) directly with plan id, step number, existing edits, attempts, evidence, and remaining choices (never delegate code edits to Sonnet). On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns.
+**Blocked or hard step (Opus):** escalate immediately to `workdesk:hard-step` (Opus) only for `Needs judgement:`, security or data-loss risk, or an unavoidable in-scope design choice. For all other steps (including concrete multi-file edits), attempt the step on Haiku first and escalate to `workdesk:hard-step` after two failed checks (never delegate code edits to Sonnet). Pass plan id, step number, existing edits, attempts, evidence, and remaining choices. On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns; treat any turn-capped or partial result as `stuck`.
 
 For each escalation: call Agent with the named type (foreground, no model override, no extra worktree). Keep successful edits. At most once per tier per step (unless new evidence/user input arrives). Never spawn a separate subagent for each routine step. Never send the whole build to Opus.
 
@@ -149,7 +149,7 @@ Use `workdesk:build-verifier` when focused review is ineligible, insufficient, o
 
 ### Accept or repair the result
 
-- Pass requires explicit Sonnet verifier pass + every required check's expected output (whole-plan = all `## Checks`; scoped = selected `Done when:` + runnable checks, noting deferred ones). If the tool reports a different or unavailable model or the verdict is invalid, verification stays pending.
+- Pass requires explicit Sonnet verifier pass + every required check's expected output (whole-plan = all `## Checks`; scoped = selected `Done when:` + runnable checks, noting deferred ones). If the tool reports a different or unavailable model or the verdict is invalid, verification stays pending. A turn-capped or partial review stays pending too.
 - On defects, log `workdesk build-lessons record` (step number or `review`, build model -> `sonnet`, stating what the plan/check missed).
 - On rejection: untick any step it found unfinished, repair within the plan using the same escalation rules, re-run affected checks and screenshots, re-check layout + revision, and re-review once more, using a fresh packet and final check evidence if still eligible. If still failing/unavailable, stop with verification pending. Do not claim Sonnet verified the work or mark the plan verified without an explicit pass.
 - Whole-plan pass only: if anything affecting the review changes afterward (even via commit hook), re-review first.

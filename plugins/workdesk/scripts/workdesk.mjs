@@ -985,6 +985,25 @@ const spendCommand = async (...spendArguments) => {
         if (report.totalUsd > 0 && report.over200kUsd / report.totalUsd >= 0.25) {
             tips.push(`Tip: Over-200k context turns are ${Math.round((report.over200kUsd / report.totalUsd) * 100)}% of spend — hand off earlier via /workdesk:handoff or lower WORKDESK_AUTO_HANDOFF_TOKENS.`);
         }
+        if (process.env.CLAUDE_CODE_USE_BEDROCK === '1') {
+            const missingPins = [
+                ['ANTHROPIC_DEFAULT_HAIKU_MODEL', process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL],
+                ['ANTHROPIC_DEFAULT_OPUS_MODEL', process.env.ANTHROPIC_DEFAULT_OPUS_MODEL],
+                ['ANTHROPIC_DEFAULT_SONNET_MODEL', process.env.ANTHROPIC_DEFAULT_SONNET_MODEL],
+            ]
+                .filter(([, value]) => !value || value.trim() === '')
+                .map(([name]) => name);
+            if (missingPins.length > 0 || report.detectedCacheTtl === '5m') {
+                const parts = [];
+                if (missingPins.length > 0) {
+                    parts.push(`pin ${missingPins.join(', ')} (e.g. global.anthropic.claude-haiku-5-5 for Haiku)`);
+                }
+                if (report.detectedCacheTtl === '5m') {
+                    parts.push('set "promptCacheTtl": "1h" in Claude settings to avoid 5m cache rewrites');
+                }
+                tips.push(`Tip (Bedrock): ${parts.join('; ')}.`);
+            }
+        }
         const ttlLabel = report.detectedCacheTtl === null ? '' : `, ${report.detectedCacheTtl} TTL`;
         process.stdout.write([
             `Estimated spend (last ${report.days} day${report.days === 1 ? '' : 's'}${projectLabel}): $${formatUsd(report.totalUsd)} across ${report.sessions} session${report.sessions === 1 ? '' : 's'} (${cachePct}% cache${ttlLabel})`,

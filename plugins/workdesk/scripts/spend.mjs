@@ -122,18 +122,36 @@ const listSessionFiles = (dir, seenDirs, isProjectRoot = true) => {
         return [];
     }
 };
-const normalizeModelId = (modelName) => {
+export const normalizeModelId = (modelName) => {
     if (typeof modelName !== 'string') {
         return '';
     }
     let normalized = modelName.trim().toLowerCase();
+    normalized = normalized.replace(/\[1m\]$/i, '');
     if (normalized.includes('/')) {
         normalized = normalized.slice(normalized.lastIndexOf('/') + 1);
     }
-    normalized = normalized.replace(/^(?:(?:[a-z]{2,3}|global)\.)?anthropic\./, '');
-    normalized = normalized.replace(/(?:-v\d+)?:\d+$/, '');
+    normalized = normalized.replace(/^(?:[a-z]{2,6}(?:-[a-z]+)?\.)?anthropic\./, '');
+    normalized = normalized.replace(/(?:-v\d+(?::\d+)?(?::\d+k)?|:\d+)$/, '');
     normalized = normalized.replace(/[-@]\d{8}$/, '').replace(/(\d)[_.](?=\d)/g, '$1-');
     return normalized;
+};
+const resolveModelFamilyFromEnv = (modelName) => {
+    if (typeof modelName !== 'string' || modelName.trim() === '') {
+        return null;
+    }
+    const needle = modelName.trim().toLowerCase();
+    const pairs = [
+        [process.env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'opus'],
+        [process.env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'sonnet'],
+        [process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'haiku'],
+    ];
+    for (const [envValue, family] of pairs) {
+        if (typeof envValue === 'string' && envValue.trim().toLowerCase() === needle) {
+            return family;
+        }
+    }
+    return null;
 };
 const resolveModelPricing = (modelName) => {
     switch (normalizeModelId(modelName)) {
@@ -576,7 +594,7 @@ const computeEventCost = (event) => {
         ? pricing.highPromptMultiplier
         : 1;
     const fastMultiplier = event.speed === 'fast' ? (pricing.fastMultiplier ?? 1) : 1;
-    const geoMultiplier = event.inferenceGeo === 'us' ? 1.1 : 1;
+    const geoMultiplier = event.inferenceGeo === 'us' || process.env.WORKDESK_BEDROCK_REGIONAL === '1' ? 1.1 : 1;
     const inputMultiplier = (usesLegacyPremium ? 2 : highPromptMultiplier) * fastMultiplier * geoMultiplier;
     const outputMultiplier = (usesLegacyPremium ? 1.5 : highPromptMultiplier) * fastMultiplier * geoMultiplier;
     const inputUsd = (event.input * pricing.input * inputMultiplier) / TOKENS_PER_MILLION;
@@ -1240,7 +1258,7 @@ export const readCurrentSessionHealth = ({ cwd = process.cwd(), maxAgeMs = DEFAU
                 totalUsd: round4(totalUsd),
                 turns: parsed.events.length,
                 model: modelEvent?.model ?? null,
-                family: modelEvent?.pricing?.family ?? null,
+                family: modelEvent?.pricing?.family ?? resolveModelFamilyFromEnv(modelEvent?.model),
                 ...(cacheTtl === undefined ? {} : { cacheTtl }),
                 isEstimate: true,
             };

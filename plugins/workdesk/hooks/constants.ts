@@ -86,15 +86,19 @@ export const PLAN_SCOUT_AGENT = 'workdesk:plan-scout'
 export const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
 export const BUILD_VERIFIER_AGENT = 'workdesk:build-verifier'
 export const FOCUSED_VERIFIER_AGENT = 'workdesk:focused-verifier'
+export const EXPLORE_AGENT = 'Explore'
 export const BUILD_AGENTS = [HARD_STEP_AGENT, STEP_RECOVERY_AGENT, BUILD_VERIFIER_AGENT, FOCUSED_VERIFIER_AGENT]
 
 export const STRONG_MODEL_PATTERN = /opus|fable/i
 export const LOCAL_MODEL_PATTERN = /local|qwen|llama|deepseek|mistral|ollama|gemma/i
 export const NON_LOCAL_CLAUDE_MODEL_PATTERN = /opus|fable|sonnet|haiku/i
+export const BEDROCK_ARN_PATTERN = /^arn:aws(?:-us-gov|-cn)?:bedrock:/i
 export const OPUS_SCOUT_MODEL_PATTERN =
-  /^(?:opus|(?:((?:us|eu|apac|global)\.)?anthropic\.)?claude-opus-\d+(?:-\d+)*(?:-v\d+:\d+)?)(?:\[1m\])?$/i
+  /^(?:opus|(?:(?:arn:aws(?:-us-gov|-cn)?:bedrock:[^/]+\/)?(?:[a-z]{2,6}(?:-[a-z]+)?\.)?anthropic\.)?claude-opus-\d+(?:-\d+)*(?:-v\d+(?::\d+)?(?::\d+k)?|:\d+)?)(?:\[1m\])?$/i
 export const HAIKU_SCOUT_MODEL_PATTERN =
-  /^(?:haiku|(?:(?:(?:us|eu|apac|global)\.)?anthropic\.)?claude-haiku-\d+(?:-\d+)*(?:-v\d+:\d+)?)(?:\[1m\])?$/i
+  /^(?:haiku|(?:(?:arn:aws(?:-us-gov|-cn)?:bedrock:[^/]+\/)?(?:[a-z]{2,6}(?:-[a-z]+)?\.)?anthropic\.)?claude-haiku-\d+(?:-\d+)*(?:-v\d+(?::\d+)?(?::\d+k)?|:\d+)?)(?:\[1m\])?$/i
+export const HAIKU_4_5_WINDOW_GUARD_TOKENS = 170_000
+export const HAIKU_4_5_WINDOW_GUARD_PCT = 85
 export const NO_PLAN_SCOUT = 'Continue discovery in this planning session without a scout. Do not try another scout.'
 export const SCOUT_PATH_PATTERN =
   /`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|(?:^|\s)((?:\.{1,2}[\\/]|\/|[A-Za-z]:[\\/])[^\s`"',;()<>]+)/g
@@ -110,6 +114,8 @@ export const DO_THE_RECOVERY_HERE =
   'Do not delegate code edits to Sonnet (workdesk:step-recovery). Escalate blocked build steps straight to workdesk:hard-step (Opus), or do the step here if already on Opus.'
 export const NO_PAID_BUILD_AGENT =
   'This is a local-model session. Do not start a paid subagent. Keep the changes, stop at any blocked step, and report independent verification as pending.'
+export const SONNET_CODE_EDIT_DENY =
+  'Workdesk blocks repository code edits on Sonnet to avoid regressions. Switch to Opus for direct edits, or use /workdesk:plan + /workdesk:build (Haiku with Opus hard-step escalation). Set WORKDESK_ALLOW_SONNET_EDITS=1 to override.'
 
 export const PICKER_PANE = 'workdesk-picker'
 export const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
@@ -179,7 +185,7 @@ export const NEW_HANDOFF_ARG_PATTERN = /^--new(?:\s|$)/i
 const SHELL_ENV_PREFIX = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\\s;&|]+)\\s+)*`
 const WORKDESK_CMD_PREFIX = `(?:node\\s+)?["']?(?:\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\\/)?(?:[^;\\s"'|&]+\\/)?(?:workdesk|workdesk\\.mjs)["']?`
 export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
-  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:save|check|list|show|template|browser)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
+  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:save|check|list|show|template|browser|park|assign|search)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
 )
 export const AUTO_HANDOFF_DENY_MESSAGE =
   'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'
