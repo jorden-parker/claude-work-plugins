@@ -22,6 +22,7 @@ import {
   BATON_PANE,
   BUILD_AGENTS,
   BUILD_COMMAND_TEXT_PATTERN,
+  CACHE_COOLING_IDLE_1H_MS,
   CACHE_COOLING_IDLE_MS,
   CACHE_COOLING_MIN_RECACHE_TOKENS,
   CACHE_COOLING_WORK_CALLS,
@@ -52,6 +53,7 @@ import {
   PICKER_HINT,
   PICKER_PANE,
   PICKUP_COMMAND,
+  PITSTOP_COLD_CACHE_TOKENS,
   PITSTOP_EXEMPT_COMMAND_PATTERN,
   PITSTOP_MIN_WORK_CALLS,
   PITSTOP_PANE,
@@ -425,13 +427,25 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
+    const activity = await read($, sessionActivity)
     if (e.agentId === undefined) {
-      if ((await read($, sessionActivity)).lowEffortTurn) {
-        await update($, sessionActivity, current => ({ ...current, lowEffortTurn: false }), {
-          lasts: 'transcript',
-        })
+      const cache1h = e.usage?.ephemeral_1h_input_tokens ?? 0
+      const cache5m = e.usage?.ephemeral_5m_input_tokens ?? 0
+      const turnCacheTtl: '5m' | '1h' | undefined =
+        cache1h > 0 && cache5m === 0 ? '1h' : cache5m > 0 ? '5m' : undefined
+      if (activity.lowEffortTurn || (turnCacheTtl !== undefined && turnCacheTtl !== activity.detectedCacheTtl)) {
+        await update(
+          $,
+          sessionActivity,
+          current => ({
+            ...current,
+            ...(current.lowEffortTurn ? { lowEffortTurn: false } : {}),
+            ...(turnCacheTtl !== undefined ? { detectedCacheTtl: turnCacheTtl } : {}),
+          }),
+          { lasts: 'transcript' },
+        )
       }
-    } else if ((await read($, sessionActivity)).planScoutAgentId === e.agentId) {
+    } else if (activity.planScoutAgentId === e.agentId) {
       await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
         lasts: 'transcript',
       })
@@ -564,23 +578,27 @@ export const register: Register = on => {
       )
     }
 
+    const detectedCacheTtl = live?.promptCache?.ttl ?? activity.detectedCacheTtl
+    let effectiveCacheTtl = detectedCacheTtl
+    let pendingColdCacheNote: string | undefined
+
     if (!trimmedText.startsWith('/') && hasEnoughActivity(activity, CACHE_COOLING_WORK_CALLS)) {
       if (live?.promptCache !== undefined) {
         const coldTokens = live.promptCache.recacheTokens ?? live.tokens
 
         if (live.promptCache.isWarm === false && coldTokens >= CACHE_COOLING_MIN_RECACHE_TOKENS) {
+          pendingColdCacheNote = `Note: Prompt cache expired (${live.promptCache.ttl} TTL, ~${Math.round(coldTokens / 1000)}k tokens to recache); mention that /workdesk:handoff + /clear can save tokens if continuing.`
+        }
+      } else if (activity.workCalls >= CACHE_COOLING_WORK_CALLS && activity.lastTurnAt !== undefined) {
+        const idleThreshold = detectedCacheTtl === '1h' ? CACHE_COOLING_IDLE_1H_MS : CACHE_COOLING_IDLE_MS
+
+        if (now - activity.lastTurnAt >= idleThreshold) {
           notes.push(
-            `Note: Prompt cache expired (${live.promptCache.ttl} TTL, ~${Math.round(coldTokens / 1000)}k tokens to recache); mention that /workdesk:handoff + /clear can save tokens if continuing.`,
+            detectedCacheTtl === '1h'
+              ? 'Note: Prompt cache likely expired after 1+ hour idle on a large session; mention that /workdesk:handoff + /clear can save tokens if continuing.'
+              : 'Note: Prompt cache likely expired after 5+ min idle on a large session; mention that /workdesk:handoff + /clear can save tokens if continuing.',
           )
         }
-      } else if (
-        activity.workCalls >= CACHE_COOLING_WORK_CALLS &&
-        activity.lastTurnAt !== undefined &&
-        now - activity.lastTurnAt >= CACHE_COOLING_IDLE_MS
-      ) {
-        notes.push(
-          'Note: Prompt cache likely expired after 5+ min idle on a large session; mention that /workdesk:handoff + /clear can save tokens if continuing.',
-        )
       }
     }
 
@@ -600,6 +618,7 @@ export const register: Register = on => {
     }
 
     let pitStopActivityUpdate: Partial<SessionActivity> = {}
+    let pitStopHandledColdCache = false
     const autoHandoffActive =
       activity.autoHandoffPhase === 'winding_down' ||
       activity.autoHandoffPhase === 'required' ||
@@ -634,10 +653,15 @@ export const register: Register = on => {
         }
 
         if (health !== undefined) {
+          effectiveCacheTtl = detectedCacheTtl ?? health.cacheTtl
           const hitTokens = tokenThreshold > 0 && health.contextTokens >= tokenThreshold
           const hitUsd = usdThreshold > 0 && health.totalUsd >= usdThreshold
+          const hitColdCache =
+            tokenThreshold > 0 &&
+            live?.promptCache?.isWarm === false &&
+            health.contextTokens >= Math.min(tokenThreshold, PITSTOP_COLD_CACHE_TOKENS)
 
-          if (hitTokens || hitUsd) {
+          if (hitTokens || hitUsd || hitColdCache) {
             const promptState: PitStopPrompt = {
               contextTokens: health.contextTokens,
               totalUsd: health.totalUsd,
@@ -645,6 +669,8 @@ export const register: Register = on => {
               model: health.model,
               tokenThreshold,
               usdThreshold,
+              ...(effectiveCacheTtl !== undefined ? { cacheTtl: effectiveCacheTtl } : {}),
+              ...(live?.promptCache?.isWarm !== undefined ? { cacheWarm: live.promptCache.isWarm } : {}),
             }
             await update($, pitStopPrompt, () => promptState)
 
@@ -668,6 +694,7 @@ export const register: Register = on => {
             })
 
             if (pane.isPlaced) {
+              pitStopHandledColdCache = true
               if (pane.value === 'handoff') {
                 pitStopActivityUpdate = {
                   pitStopSilenced: true,
@@ -694,6 +721,10 @@ export const register: Register = on => {
       }
     }
 
+    if (pendingColdCacheNote !== undefined && !pitStopHandledColdCache) {
+      notes.push(pendingColdCacheNote)
+    }
+
     await update(
       $,
       sessionActivity,
@@ -704,6 +735,9 @@ export const register: Register = on => {
           ? { planScoutPending: false, planScoutRoots: [] }
           : {}),
         ...(shouldNudgeCheckpoint ? { hasNudgedCheckpoint: true } : {}),
+        ...(effectiveCacheTtl !== undefined && effectiveCacheTtl !== activity.detectedCacheTtl
+          ? { detectedCacheTtl: effectiveCacheTtl }
+          : {}),
         ...resetAutoHandoffFromDone,
         ...pitStopActivityUpdate,
       }),
@@ -954,7 +988,11 @@ export const register: Register = on => {
       )
     }
 
-    const summary = `~${Math.round(prompt.contextTokens / 1000)}k tokens · est. $${prompt.totalUsd.toFixed(2)} · ${prompt.turns} turns${prompt.model ? ` · ${prompt.model}` : ''}`
+    const cacheNote =
+      prompt.cacheTtl === undefined
+        ? ''
+        : ` · ${prompt.cacheTtl} cache${prompt.cacheWarm === undefined ? '' : prompt.cacheWarm ? ' (warm)' : ' (cold)'}`
+    const summary = `~${Math.round(prompt.contextTokens / 1000)}k tokens · est. $${prompt.totalUsd.toFixed(2)} · ${prompt.turns} turns${prompt.model ? ` · ${prompt.model}` : ''}${cacheNote}`
 
     return (
       <Box flexDirection="column">

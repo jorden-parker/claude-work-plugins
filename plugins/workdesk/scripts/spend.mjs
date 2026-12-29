@@ -547,6 +547,7 @@ const emptyAudit = (days) => ({
     idleRewriteUsd: 0,
     idleRewrite1hCount: 0,
     idleRewrite1hUsd: 0,
+    detectedCacheTtl: null,
     unpricedTokens: 0,
     unpricedModels: [],
     topSessions: [],
@@ -1093,6 +1094,14 @@ export const auditSpend = ({ days = 7, limit = 10, project } = {}) => {
         const totalPricedInput = pricedInputTokens + pricedCacheReadTokens + pricedCacheWriteTokens;
         const cacheHitRate = totalPricedInput === 0 ? 0 : round4(pricedCacheReadTokens / totalPricedInput);
         const topSessions = sessionSummaries.sort((a, b) => b.usd - a.usd).slice(0, safeLimit);
+        const totalCacheWriteUsd = byBucketRaw.cacheWrite5m + byBucketRaw.cacheWrite1h;
+        const detectedCacheTtl = totalCacheWriteUsd === 0
+            ? null
+            : byBucketRaw.cacheWrite1h === 0 || byBucketRaw.cacheWrite5m / totalCacheWriteUsd >= 0.9
+                ? '5m'
+                : byBucketRaw.cacheWrite5m === 0 || byBucketRaw.cacheWrite1h / totalCacheWriteUsd >= 0.9
+                    ? '1h'
+                    : 'mixed';
         return {
             days: safeDays,
             from: new Date(sinceMs).toISOString(),
@@ -1118,6 +1127,7 @@ export const auditSpend = ({ days = 7, limit = 10, project } = {}) => {
             idleRewriteUsd: round4(idleRewriteUsd),
             idleRewrite1hCount,
             idleRewrite1hUsd: round4(idleRewrite1hUsd),
+            detectedCacheTtl,
             unpricedTokens,
             unpricedModels: [...unpricedModelsSet].sort(),
             topSessions,
@@ -1216,6 +1226,14 @@ export const readCurrentSessionHealth = ({ cwd = process.cwd(), maxAgeMs = DEFAU
                     }
                 }
             }
+            let cacheTtl;
+            for (let index = orderedEvents.length - 1; index >= 0; index -= 1) {
+                const candidateEvent = orderedEvents[index];
+                if (candidateEvent.cacheWrite1h > 0 || candidateEvent.cacheWrite5m > 0) {
+                    cacheTtl = candidateEvent.cacheWrite1h > 0 && candidateEvent.cacheWrite5m === 0 ? '1h' : '5m';
+                    break;
+                }
+            }
             return {
                 sessionId: parsed.sessionId ?? parsed.fileStem,
                 contextTokens,
@@ -1223,6 +1241,7 @@ export const readCurrentSessionHealth = ({ cwd = process.cwd(), maxAgeMs = DEFAU
                 turns: parsed.events.length,
                 model: modelEvent?.model ?? null,
                 family: modelEvent?.pricing?.family ?? null,
+                ...(cacheTtl === undefined ? {} : { cacheTtl }),
                 isEstimate: true,
             };
         }

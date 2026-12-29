@@ -1243,8 +1243,9 @@ const spendCommand = async (...spendArguments: string[]): Promise<void> => {
 
     const ctxK = Math.round(health.contextTokens / 1000)
     const modelLabel = health.model ?? 'unknown'
+    const cacheLabel = health.cacheTtl === undefined ? '' : `, ${health.cacheTtl} cache`
     process.stdout.write(
-      `Current session ${health.sessionId}: ${ctxK}k ctx (${health.contextTokens} tokens), $${formatUsd(health.totalUsd)}, ${health.turns} turn${health.turns === 1 ? '' : 's'}, ${modelLabel}\n`,
+      `Current session ${health.sessionId}: ${ctxK}k ctx (${health.contextTokens} tokens), $${formatUsd(health.totalUsd)}, ${health.turns} turn${health.turns === 1 ? '' : 's'}, ${modelLabel}${cacheLabel}\n`,
     )
     return
   }
@@ -1308,14 +1309,24 @@ const spendCommand = async (...spendArguments: string[]): Promise<void> => {
         `Tip: 1h cache writes are ${Math.round((report.byBucket.cacheWrite1h / report.totalUsd) * 100)}% of spend — avoid /clear while a 1h cache is warm, keep CLAUDE.md compact, and run plans via /workdesk:build on Haiku.`,
       )
     }
+    if (
+      report.totalUsd > 0 &&
+      (report.byBucket.cacheWrite5m / report.totalUsd >= 0.4 ||
+        (report.detectedCacheTtl === '5m' && report.idleRewriteUsd / report.totalUsd >= 0.15))
+    ) {
+      tips.push(
+        `Tip: 5m cache writes are ${Math.round((report.byBucket.cacheWrite5m / report.totalUsd) * 100)}% of spend — hand off and /clear before 5m+ breaks on large sessions, keep CLAUDE.md compact, and run plans via /workdesk:build on Haiku.`,
+      )
+    }
     if (report.totalUsd > 0 && report.over200kUsd / report.totalUsd >= 0.25) {
       tips.push(
         `Tip: Over-200k context turns are ${Math.round((report.over200kUsd / report.totalUsd) * 100)}% of spend — hand off earlier via /workdesk:handoff or lower WORKDESK_AUTO_HANDOFF_TOKENS.`,
       )
     }
+    const ttlLabel = report.detectedCacheTtl === null ? '' : `, ${report.detectedCacheTtl} TTL`
     process.stdout.write(
       [
-        `Estimated spend (last ${report.days} day${report.days === 1 ? '' : 's'}${projectLabel}): $${formatUsd(report.totalUsd)} across ${report.sessions} session${report.sessions === 1 ? '' : 's'} (${cachePct}% cache)`,
+        `Estimated spend (last ${report.days} day${report.days === 1 ? '' : 's'}${projectLabel}): $${formatUsd(report.totalUsd)} across ${report.sessions} session${report.sessions === 1 ? '' : 's'} (${cachePct}% cache${ttlLabel})`,
         ...(report.from === undefined ? [] : [`Window (UTC): ${report.from} – ${report.to}`]),
         ...(models === '' ? [] : [`By model: ${models}`]),
         bucketsLine,

@@ -530,6 +530,7 @@ test('readCurrentSessionHealth and workdesk spend --current --json resolve activ
     turns: 2,
     model: 'us.anthropic.claude-opus-4-6-v1:0',
     family: 'opus',
+    cacheTtl: '5m',
     isEstimate: true,
   })
 
@@ -832,5 +833,77 @@ test('1h cache idle rewrites use a 1h threshold and spend --top prints 1h cache 
   assert.match(
     cliTop.stdout,
     /Tip: Over-200k context turns are \d+% of spend — hand off earlier via \/workdesk:handoff or lower WORKDESK_AUTO_HANDOFF_TOKENS\./,
+  )
+  assert.match(cliTop.stdout, /\(\d+\.\d+% cache, 1h TTL\)/)
+})
+
+test('detects cacheTtl across readCurrentSessionHealth, auditSpend, and spend --top tips', () => {
+  const projDir = join(sandbox.claudeConfigDir, 'projects', encodeFolder(sandbox.repoDir))
+  mkdirSync(projDir, { recursive: true })
+  const now = Date.now()
+  const write = (name, events, ageMs = 0) => {
+    const file = join(projDir, name)
+    writeFileSync(file, events.map(e => JSON.stringify(e)).join('\n') + '\n')
+    const stamp = new Date(now - ageMs)
+    utimesSync(file, stamp, stamp)
+  }
+
+  // No cache writes -> cacheTtl omitted, detectedCacheTtl null
+  write('none.jsonl', [
+    { type: 'assistant', timestamp: new Date(now - 2000).toISOString(), message: { id: 'z1', model: 'claude-opus-4-6', usage: { input_tokens: 10_000, output_tokens: 1_000 } } },
+  ], 2000)
+  assert.equal(Object.hasOwn(readCurrentSessionHealth({ cwd: sandbox.repoDir }), 'cacheTtl'), false)
+  assert.equal(auditSpend({ days: 7 }).detectedCacheTtl, null)
+
+  // 1h cache write -> cacheTtl: '1h', detectedCacheTtl: '1h'
+  write('one-hour.jsonl', [
+    {
+      type: 'assistant',
+      timestamp: new Date(now - 1000).toISOString(),
+      message: {
+        id: 'h1',
+        model: 'claude-opus-4-6',
+        usage: {
+          input_tokens: 1_000,
+          cache_creation_input_tokens: 100_000,
+          cache_creation: { ephemeral_1h_input_tokens: 100_000, ephemeral_5m_input_tokens: 0 },
+          output_tokens: 1_000,
+        },
+      },
+    },
+  ], 1000)
+  assert.equal(readCurrentSessionHealth({ cwd: sandbox.repoDir })?.cacheTtl, '1h')
+  assert.equal(auditSpend({ days: 7 }).detectedCacheTtl, '1h')
+  assert.match(runWorkdesk(['spend', '--current']).stdout, /, 1h cache\n$/)
+
+  // Add equal-sized 5m cache write (160k * $6.25 = $1.00 vs 100k * $10 = $1.00) -> detectedCacheTtl: 'mixed'
+  write('five-min.jsonl', [
+    {
+      type: 'assistant',
+      timestamp: new Date(now).toISOString(),
+      message: {
+        id: 'm1',
+        model: 'claude-opus-4-6',
+        usage: {
+          input_tokens: 1_000,
+          cache_creation_input_tokens: 160_000,
+          cache_creation: { ephemeral_5m_input_tokens: 160_000, ephemeral_1h_input_tokens: 0 },
+          output_tokens: 1_000,
+        },
+      },
+    },
+  ])
+  assert.equal(readCurrentSessionHealth({ cwd: sandbox.repoDir })?.cacheTtl, '5m')
+  assert.equal(auditSpend({ days: 7 }).detectedCacheTtl, 'mixed')
+
+  // Remove 1h session -> pure 5m session prints 5m TTL and 5m tip
+  rmSync(join(projDir, 'one-hour.jsonl'))
+  assert.equal(auditSpend({ days: 7 }).detectedCacheTtl, '5m')
+  const cli5m = runWorkdesk(['spend', '--top', '--days', '7'])
+  assert.equal(cli5m.status, 0, cli5m.stderr)
+  assert.match(cli5m.stdout, /\(\d+\.\d+% cache, 5m TTL\)/)
+  assert.match(
+    cli5m.stdout,
+    /Tip: 5m cache writes are \d+% of spend — hand off and \/clear before 5m\+ breaks on large sessions, keep CLAUDE\.md compact, and run plans via \/workdesk:build on Haiku\./,
   )
 })

@@ -48,6 +48,7 @@ export type SpendHealth = {
   totalUsd: number
   turns: number
   model: string
+  cacheTtl?: '5m' | '1h'
 }
 
 export const parseSpendHealth = (stdout: string): SpendHealth | undefined => {
@@ -74,6 +75,7 @@ export const parseSpendHealth = (stdout: string): SpendHealth | undefined => {
       totalUsd: record.totalUsd,
       turns: typeof record.turns === 'number' && Number.isFinite(record.turns) ? record.turns : 0,
       model: typeof record.model === 'string' ? record.model : '',
+      ...(record.cacheTtl === '5m' || record.cacheTtl === '1h' ? { cacheTtl: record.cacheTtl } : {}),
     }
   } catch {
     return undefined

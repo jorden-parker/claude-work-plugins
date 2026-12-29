@@ -2818,6 +2818,7 @@ test('live promptCache suppresses cache-cooling note when warm on 1h TTL and emi
   const clock = mock.clock(on, { now: 1_000_000 })
   let currentUsage = liveUsageWithCache(20, 80_000, 400_000, { isWarm: true, ttl: '1h' })
   let promptThatEntered: EnteredPrompt | undefined
+  mock.env(on, { WORKDESK_PITSTOP_TOKENS: '0', WORKDESK_PITSTOP_USD: '0' })
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
   on('classic.Stop', () => ({}))
   on('session.usage', () => currentUsage)
@@ -3119,4 +3120,144 @@ test('loadAsReference keeps checklist ticking instructions on #handoff and stays
   expect(promptThatEntered?.context?.[1]).toBe(
     `The user's message names this saved doc as #doc:auth (reference only; it may be older than the repository).\n\nFile: /store/Codebase Docs/acme-api/${PLAN_ID}.md\n\n# Auth Flow\n\nOverview.\n`,
   )
+})
+
+test('turn.complete detects 1h vs 5m cache TTL for fallback cache-cooling threshold', async ($, on) => {
+  let now = 1_000_000
+  let promptThatEntered: EnteredPrompt | undefined
+  on('clock.now', () => ({ value: now }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('classic.Stop', () => ({}))
+  on('turn.complete', (_, e) => ({ text: 'done', usage: e.usage }))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await doWorkCalls($, 12)
+  await $.turn.complete({
+    answer: 'done',
+    reason: 'answer',
+    durationMs: 100,
+    isAborted: false,
+    turnId: 't1',
+    usage: {
+      input_tokens: 10,
+      output_tokens: 20,
+      cache_creation_input_tokens: 5000,
+      cache_read_input_tokens: 1000,
+      ephemeral_1h_input_tokens: 5000,
+      ephemeral_5m_input_tokens: 0,
+      model: 'claude-opus-4-6',
+    },
+  })
+  await $.classic.Stop({ stop_hook_active: false })
+
+  // 10 min idle on detected 1h cache -> stays quiet
+  now += 10 * 60 * 1000
+  await $.prompt.submit(typedPrompt('Still warm on 1h'))
+  expect(promptThatEntered?.context ?? []).toEqual([])
+
+  // 65 min idle on detected 1h cache -> emits 1+ hour note
+  now += 65 * 60 * 1000
+  await $.prompt.submit(typedPrompt('Expired on 1h'))
+  expect(promptThatEntered?.context?.some(note => note.includes('1+ hour idle'))).toBe(true)
+
+  // Switch detected TTL to 5m -> 6 min idle triggers 5+ min note
+  await $.turn.complete({
+    answer: 'done',
+    reason: 'answer',
+    durationMs: 100,
+    isAborted: false,
+    turnId: 't2',
+    usage: {
+      input_tokens: 10,
+      output_tokens: 20,
+      cache_creation_input_tokens: 5000,
+      cache_read_input_tokens: 1000,
+      ephemeral_1h_input_tokens: 0,
+      ephemeral_5m_input_tokens: 5000,
+      model: 'claude-opus-4-6',
+    },
+  })
+  await $.classic.Stop({ stop_hook_active: false })
+  now += 6 * 60 * 1000
+  await $.prompt.submit(typedPrompt('Expired on 5m'))
+  expect(promptThatEntered?.context?.some(note => note.includes('5+ min idle'))).toBe(true)
+})
+
+test('Pit-Stop displays detected cacheTtl from spend --current --json and proactively triggers on cold 85k cache', async ($, on) => {
+  const openedPanes: unknown[] = []
+  let promptThatEntered: EnteredPrompt | undefined
+  let cacheState: { isWarm: boolean; ttl: '5m' | '1h'; recacheTokens: number } | undefined
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('session.usage', () =>
+    cacheState === undefined
+      ? { value: { startedAt: 0, context: { percent: 0, tokens: 0, window: 200_000 }, rateLimits: [] } }
+      : {
+          value: {
+            startedAt: 0,
+            context: { percent: 42, tokens: 85_000, window: 200_000 },
+            rateLimits: [],
+            cost: { usd: 1.0 },
+            promptCache: cacheState,
+          },
+        },
+  )
+  on('session.turns', () => ({ value: 10 }))
+  on('session.model', () => ({ value: 'claude-opus-4-6' }))
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json'
+      ? exitedWith(
+          0,
+          JSON.stringify({
+            sessionId: 'abc',
+            contextTokens: 165_000,
+            totalUsd: 1.5,
+            turns: 12,
+            model: 'claude-opus-4-6',
+            family: 'opus',
+            cacheTtl: '5m',
+            isEstimate: true,
+          }),
+        )
+      : exitedWith(0, ''),
+  )
+  on('ui.open', (_, e) => {
+    openedPanes.push(e)
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }
+  })
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+
+    return { text: e.text }
+  })
+
+  await doWorkCalls($, 4)
+
+  // Warm 85k cache stays quiet
+  cacheState = { isWarm: true, ttl: '1h', recacheTokens: 85_000 }
+  await $.prompt.submit(typedPrompt('Warm 85k'))
+  expect(openedPanes).toHaveLength(0)
+
+  // Cold 85k cache triggers Pit-Stop proactively and shows (cold) without duplicate cold-cache note
+  cacheState = { isWarm: false, ttl: '5m', recacheTokens: 85_000 }
+  await $.prompt.submit(typedPrompt('Cold 85k'))
+  expect(openedPanes).toHaveLength(1)
+  expect(promptThatEntered?.context).toBeUndefined()
+  const coldUi = await $.ui.mount({ ...pitStopPane(), surface: 'terminal' })
+  const coldTexts = await coldUi.findAll({ type: 'Text' })
+  expect(coldTexts.some(t => t.text?.includes('5m cache (cold)'))).toBe(true)
+  await coldUi.unmount()
+
+  // Spend fallback returns cacheTtl: '5m' (no warm/cold suffix)
+  cacheState = undefined
+  await $.prompt.submit(typedPrompt('Fallback spend check'))
+  expect(openedPanes).toHaveLength(2)
+  const fallbackUi = await $.ui.mount({ ...pitStopPane(), surface: 'terminal' })
+  const fallbackTexts = await fallbackUi.findAll({ type: 'Text' })
+  expect(fallbackTexts.some(t => t.text?.includes('· 5m cache') && !t.text?.includes('(cold)') && !t.text?.includes('(warm)'))).toBe(true)
+  await fallbackUi.unmount()
 })

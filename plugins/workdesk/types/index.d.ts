@@ -7,6 +7,8 @@ export type PitStopPrompt = {
   model: string
   tokenThreshold: number
   usdThreshold: number
+  cacheTtl?: '5m' | '1h'
+  cacheWarm?: boolean
 }
 export type AutoHandoffPhase = 'idle' | 'winding_down' | 'required' | 'saved' | 'done'
 export type BatonPassPrompt = {
@@ -27,6 +29,7 @@ export type SessionActivity = {
   hasNudgedCheckpoint: boolean
   hasNudgedOpusModel?: boolean
   lowEffortTurn?: boolean
+  detectedCacheTtl?: '5m' | '1h'
   fromPickup?: boolean
   planScoutPending?: boolean
   planScoutActive?: boolean

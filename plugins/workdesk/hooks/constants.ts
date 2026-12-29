@@ -136,6 +136,7 @@ export const DIRTY_SESSION_WORK_CALLS = 8
 export const CHECKPOINT_NUDGE_WORK_CALLS = 25
 export const CACHE_COOLING_WORK_CALLS = 12
 export const CACHE_COOLING_IDLE_MS = 5 * 60 * 1000
+export const CACHE_COOLING_IDLE_1H_MS = 60 * 60 * 1000
 export const CACHE_COOLING_MIN_RECACHE_TOKENS = 40_000
 export const READ_HEAVY_MIN_CALLS = 12
 export const OPUS_TOAST_MIN_WORK_CALLS = 6
@@ -152,6 +153,7 @@ export const DEFAULT_PITSTOP_TOKENS = 120_000
 export const DEFAULT_PITSTOP_USD = 3.0
 export const PITSTOP_SNOOZE_TOKENS = 40_000
 export const PITSTOP_SNOOZE_USD = 2.0
+export const PITSTOP_COLD_CACHE_TOKENS = 80_000
 export const PITSTOP_MIN_WORK_CALLS = 4
 export const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|park)|clear|compact)(?:\s|$)/i
 
