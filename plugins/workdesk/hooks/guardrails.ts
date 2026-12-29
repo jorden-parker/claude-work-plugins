@@ -17,6 +17,7 @@ import {
   DEFAULT_AUTO_HANDOFF_TOKENS,
   DOCUMENT_FILE_ID_PATTERN,
   DOCUMENT_PATH_PATTERN,
+  HAIKU_READY_LINE_PATTERN,
   HANDOFF_DIR_PATTERN,
   HANDOFF_FRONT_MATTER_KIND_PATTERN,
   HANDOFF_LAYOUT_ARG_PATTERN,
@@ -274,7 +275,7 @@ export const pitStopPlanNote = (
   existingHandoffId?: string,
 ): string => {
   const target = existingHandoffId === undefined ? '' : ` #handoff:${existingHandoffId}`
-  return `The user chose 'Turn into /workdesk:plan for Haiku build (lower cost)' from the Workdesk Pit-Stop guardrail (~${Math.round(contextTokens / 1000)}k tokens, est. $${totalUsd.toFixed(2)}). Do NOT edit repository files. Immediately run /workdesk:plan${target} to turn the remaining work into a verified plan (including the user's message so nothing is lost), so /workdesk:build can run it on Haiku.`
+  return `The user chose 'Turn into /workdesk:plan for Haiku build' from the Workdesk Pit-Stop guardrail (~${Math.round(contextTokens / 1000)}k tokens, est. $${totalUsd.toFixed(2)}). Do NOT edit repository files. Immediately run /workdesk:plan${target} to turn the remaining work into a verified plan (including the user's message so nothing is lost), so /workdesk:build can run it on Haiku.`
 }
 
 export const planCommandForBatonPass = (handoffId?: string): string =>
@@ -700,6 +701,85 @@ export const isBashRepoMutating = (command: string, depth = 0): boolean => {
     }
   }
   return false
+}
+
+const STEP_WORKER_ALLOWED_WORKDESK_SUBCOMMANDS = new Set(['show', 'list', 'browser'])
+const STEP_WORKER_DISALLOWED_GIT_SUBCOMMANDS = new Set([
+  'commit',
+  'push',
+  'reset',
+  'checkout',
+  'switch',
+  'restore',
+  'stash',
+  'clean',
+  'rebase',
+  'worktree',
+])
+const WORKDESK_DOC_BASH_PATH_PATTERN =
+  /(?:[/\\]Documents[/\\]Workdesk[/\\]|[/\\](?:Handoffs|Plans|Work Logs|Tickets|Reviews|PR Guides|Day Records|Goals|Progress Reports|Codebase Docs|Context Documents|Voice Profiles|Drafts)[/\\])/i
+
+export const extractHandoffReadyCounts = (output: string): { ready: number; open: number } | undefined => {
+  const match = HAIKU_READY_LINE_PATTERN.exec(output)
+  if (match === null) return undefined
+  const ready = Number.parseInt(match[1] ?? '', 10)
+  const open = Number.parseInt(match[2] ?? '', 10)
+  if (!Number.isFinite(ready) || !Number.isFinite(open)) return undefined
+  return { ready, open }
+}
+
+export const isStepWorkerDisallowedBash = (
+  command: string,
+  depth = 0,
+): { reason: 'doc' | 'cli' | 'git' } | undefined => {
+  const heredoc = splitHandoffHeredoc(command)
+  const head = heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
+  const scanned = scanShellCommand(head)
+
+  if (scanned.unsafeRedirects.some(target => WORKDESK_DOC_BASH_PATH_PATTERN.test(target))) {
+    return { reason: 'doc' }
+  }
+
+  for (const { text } of scanned.segments) {
+    const unwrapped = text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+    const tokens = tokenizeSegmentArgs(unwrapped)
+    let idx = 0
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx] ?? '')) {
+      idx += 1
+    }
+    let cmd = (tokens[idx] ?? '').split('/').at(-1) ?? ''
+    let args = tokens.slice(idx + 1)
+    if (cmd === 'node' && (args[0] ?? '').split('/').at(-1) === 'workdesk.mjs') {
+      cmd = 'workdesk.mjs'
+      args = args.slice(1)
+    }
+    if ((cmd === 'sh' || cmd === 'bash' || cmd === 'zsh') && depth < 3) {
+      const cIdx = args.findIndex(arg => /^-[a-zA-Z]*c$/.test(arg))
+      const innerScript = cIdx !== -1 ? args[cIdx + 1] : undefined
+      if (innerScript !== undefined) {
+        const inner = isStepWorkerDisallowedBash(innerScript, depth + 1)
+        if (inner !== undefined) return inner
+      }
+    }
+    if (cmd === 'workdesk' || cmd === 'workdesk.mjs') {
+      const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+      if (!STEP_WORKER_ALLOWED_WORKDESK_SUBCOMMANDS.has(subcmd)) {
+        return { reason: 'cli' }
+      }
+      continue
+    }
+    if (cmd === 'git') {
+      const { subcommand } = gitSubcommandOf(args)
+      if (STEP_WORKER_DISALLOWED_GIT_SUBCOMMANDS.has(subcommand)) {
+        return { reason: 'git' }
+      }
+      continue
+    }
+    if (WORKDESK_DOC_BASH_PATH_PATTERN.test(unwrapped) && isBashRepoMutating(command, depth)) {
+      return { reason: 'doc' }
+    }
+  }
+  return undefined
 }
 
 export const isPathInsideRoot = (filePath: string, root: string): boolean => {

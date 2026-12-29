@@ -532,7 +532,7 @@ test('save --replaces records the earlier document in the new one, and leaves th
   assert.equal(saved.status, 0, saved.stderr)
   assert.equal(
     saved.stdout,
-    `Saved handoff: ${handoffFileOf(newId)}\nReplaces: ${handoffFileOf(EARLIER_HANDOFF_ID)}\nPage: http://127.0.0.1:4999/doc/handoff/acme-api/${newId}\n`,
+    `Saved handoff: ${handoffFileOf(newId)}\nReplaces: ${handoffFileOf(EARLIER_HANDOFF_ID)}\nPage: http://127.0.0.1:4999/doc/handoff/acme-api/${newId}\nHaiku-ready: 0/2\n`,
   )
   assert.match(readFileSync(handoffFileOf(newId), 'utf8'), new RegExp(`^replaces: ${EARLIER_HANDOFF_ID}$`, 'm'))
   assert.equal(readFileSync(handoffFileOf(EARLIER_HANDOFF_ID), 'utf8'), earlierBefore)

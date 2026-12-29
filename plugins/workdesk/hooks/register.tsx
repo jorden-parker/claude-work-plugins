@@ -19,6 +19,7 @@ import {
   AUTO_HANDOFF_HARD_HEADROOM_PCT,
   AUTO_HANDOFF_MIN_WORK_CALLS,
   BATON_PANE,
+  BATON_PLAN_DEFAULT_MIN_OPEN_ITEMS,
   BEDROCK_ARN_PATTERN,
   BUILD_AGENTS,
   BUILD_COMMAND,
@@ -79,6 +80,15 @@ import {
   SILENCED_AUTO_HANDOFF_CEILING_PCT,
   SONNET_CODE_EDIT_DENY,
   STEP_RECOVERY_AGENT,
+  STEP_WORKER_AGENT,
+  STEP_WORKER_CLI_DENY,
+  STEP_WORKER_CONCURRENT_DENY,
+  STEP_WORKER_DISABLED_DENY,
+  STEP_WORKER_DOC_DENY,
+  STEP_WORKER_GIT_DENY,
+  STEP_WORKER_HAIKU_5_5_DENY,
+  STEP_WORKER_ISOLATION_DENY,
+  STEP_WORKER_REQUIRES_OPUS,
 } from './constants'
 import {
   autoHandoffDenyMessage,
@@ -90,6 +100,7 @@ import {
   compactHandoffSkillPrompt,
   continueAfterBatonClear,
   extractBuildPlanUpdate,
+  extractHandoffReadyCounts,
   extractHandoffTrackingUpdate,
   extractLinkedPlanId,
   extractPickupHandoffUpdate,
@@ -102,9 +113,11 @@ import {
   isEngineVersionAtLeast,
   isGraceExpired,
   isHaiku45OrOlder,
+  isHaiku55OrNewer,
   isHandoffSaveComplete,
   isHandoffSafeTool,
   isPathInsideRoot,
+  isStepWorkerDisallowedBash,
   manualHandoffUpdateHeader,
   modelFamily,
   nextCommandForBatonPass,
@@ -230,6 +243,7 @@ export const register: Register = on => {
   let isBatonPassOpen = false
   const lastLoopModel = new Map<string, string>()
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
+  const stepWorkerAgentIds = new Set<string>()
 
   on('session.start', async ($, e, next) => {
     const nonInteractive = e.isInteractive === false
@@ -264,6 +278,39 @@ export const register: Register = on => {
     if (e.tool === 'Agent' && e.subagent_type === PLAN_SCOUT_AGENT && e.isolation !== undefined) {
       await update($, sessionActivity, current => ({ ...current, planScoutPending: false }), { lasts: 'transcript' })
       return { deny: `The planning scout must use the existing named checkouts. ${NO_PLAN_SCOUT}` }
+    }
+    if (e.tool === 'Agent' && e.subagent_type === STEP_WORKER_AGENT && e.isolation !== undefined) {
+      return { deny: STEP_WORKER_ISOLATION_DENY }
+    }
+    let isStepWorkerCall = false
+    if (e.agentId !== undefined) {
+      if (stepWorkerAgentIds.has(e.agentId)) {
+        isStepWorkerCall = true
+      } else {
+        const listedAgent = (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)
+        if (listedAgent?.type === STEP_WORKER_AGENT) {
+          stepWorkerAgentIds.add(e.agentId)
+          isStepWorkerCall = true
+        }
+      }
+      if (isStepWorkerCall) {
+        if (isDocumentEdited(call)) {
+          return { deny: STEP_WORKER_DOC_DENY }
+        }
+        if (call.tool === 'Bash') {
+          const disallowed = isStepWorkerDisallowedBash(call.command)
+          if (disallowed !== undefined) {
+            return {
+              deny:
+                disallowed.reason === 'doc'
+                  ? STEP_WORKER_DOC_DENY
+                  : disallowed.reason === 'cli'
+                    ? STEP_WORKER_CLI_DENY
+                    : STEP_WORKER_GIT_DENY,
+            }
+          }
+        }
+      }
     }
     if (e.agentId === undefined) {
       const mainActivity = await read($, sessionActivity)
@@ -378,7 +425,7 @@ export const register: Register = on => {
           current => ({ ...current, callsSinceCheckpoint: 0, hasNudgedCheckpoint: false }),
           { lasts: 'transcript' },
         )
-      } else if (workCall && !(await isReadOnlyPlanAgent($, e.agentId))) {
+      } else if (workCall && !isStepWorkerCall && !(await isReadOnlyPlanAgent($, e.agentId))) {
         didWork = true
         await rememberWork($)
         await update(
@@ -437,6 +484,7 @@ export const register: Register = on => {
           const linkedPlanId = extractLinkedPlanId(call)
           const replacedHandoffId = extractReplacedHandoffId(call, answer.text ?? '')
           const isComplete = isHandoffSaveComplete(call)
+          const readyCounts = extractHandoffReadyCounts(answer.text ?? '')
           await update(
             $,
             sessionActivity,
@@ -450,6 +498,8 @@ export const register: Register = on => {
               autoHandoffReplacedId: replacedHandoffId,
               autoHandoffLinkedPlanId: linkedPlanId,
               autoHandoffComplete: isComplete,
+              autoHandoffOpenItems: readyCounts?.open,
+              autoHandoffReadyItems: readyCounts?.ready,
               autoHandoffGraceCalls: 0,
             }),
             { lasts: 'transcript' },
@@ -1350,6 +1400,77 @@ export const register: Register = on => {
         !BEDROCK_ARN_PATTERN.test(effectiveParentModel) &&
         (await $.env.get('LOCO_HOME').catch(() => undefined)) !== undefined)
 
+    if (e.subagentType === STEP_WORKER_AGENT) {
+      const activity = activityForParent ?? (await read($, sessionActivity))
+      const [workerEnv, forcedModel, subagentModel, useBedrock, runningAgents] = await Promise.all([
+        $.env.get('WORKDESK_HAIKU_WORKER').catch(() => undefined),
+        $.env.get('CLAUDE_CODE_SUBAGENT_MODEL_FORCE').catch(() => undefined),
+        $.env.get('CLAUDE_CODE_SUBAGENT_MODEL').catch(() => undefined),
+        $.env.get('CLAUDE_CODE_USE_BEDROCK').catch(() => undefined),
+        $.agent.list().catch(() => []),
+      ])
+      if (workerEnv === '0' || activity.stepWorkerDisabled === true) {
+        return { deny: STEP_WORKER_DISABLED_DENY }
+      }
+      if (
+        e.parentAgentId !== undefined ||
+        e.fork ||
+        e.isTeammate ||
+        e.workflow !== undefined ||
+        e.resume ||
+        isLocal ||
+        parentFamily !== 'opus'
+      ) {
+        return { deny: STEP_WORKER_REQUIRES_OPUS }
+      }
+      if (runningAgents.some(agent => agent.type === STEP_WORKER_AGENT && agent.status === 'running')) {
+        return { deny: STEP_WORKER_CONCURRENT_DENY }
+      }
+      const forcedActive = forcedModel !== undefined && !/^(?:0|false)?$/i.test(forcedModel.trim())
+      const subagentActive = subagentModel !== undefined && subagentModel.trim() !== ''
+      if (
+        (forcedActive && modelFamily(forcedModel, modelEnv) !== 'haiku') ||
+        (subagentActive && modelFamily(subagentModel, modelEnv) !== 'haiku')
+      ) {
+        return { deny: STEP_WORKER_HAIKU_5_5_DENY }
+      }
+      const effectiveHaikuPin =
+        (forcedActive ? forcedModel : undefined) ?? (subagentActive ? subagentModel : undefined) ?? modelEnv.haiku
+      const isBedrockActive =
+        useBedrock === '1' ||
+        BEDROCK_ARN_PATTERN.test(effectiveParentModel) ||
+        /^(?:global|us|eu|apac|jp|us-gov)\.anthropic\./i.test(effectiveParentModel)
+      if (workerEnv !== '1') {
+        if (effectiveHaikuPin !== undefined && effectiveHaikuPin.trim() !== '') {
+          if (!isHaiku55OrNewer(effectiveHaikuPin)) {
+            return { deny: STEP_WORKER_HAIKU_5_5_DENY }
+          }
+        } else if (isBedrockActive) {
+          return { deny: STEP_WORKER_HAIKU_5_5_DENY }
+        }
+      }
+
+      const started = await next({ ...e, model: 'haiku', background: false })
+      if (started.deny === undefined) {
+        if (started.agentId !== undefined) {
+          stepWorkerAgentIds.add(started.agentId)
+        }
+        if (
+          started.model !== undefined &&
+          (modelFamily(started.model, modelEnv) !== 'haiku' ||
+            (workerEnv !== '1' && isHaiku45OrOlder(started.model, modelEnv)))
+        ) {
+          await update($, sessionActivity, current => ({ ...current, stepWorkerDisabled: true }), {
+            lasts: 'transcript',
+          })
+          $.ui.toast(
+            `Workdesk: step-worker resolved to ${started.model} instead of Haiku 5.5 — disabling further worker spawns this session. Pin ANTHROPIC_DEFAULT_HAIKU_MODEL to Haiku 5.5.`,
+          )
+        }
+      }
+      return started
+    }
+
     if (
       e.subagentType === EXPLORE_AGENT &&
       !e.fork &&
@@ -1508,7 +1629,7 @@ export const register: Register = on => {
               hotkey={takeHotkey()}
               onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'plan' })}
             >
-              {'Turn into /workdesk:plan for Haiku build (lower cost)'}
+              {'Turn into /workdesk:plan for Haiku build'}
             </Button>
           ) : null}
           <Button
@@ -1536,6 +1657,7 @@ export const register: Register = on => {
     isBatonPassOpen = false
     lastLoopModel.clear()
     turnPinnedModel.clear()
+    stepWorkerAgentIds.clear()
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -1584,6 +1706,8 @@ export const register: Register = on => {
           ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
           ...(modelFamily(lastLoopModel.get('main') ?? model, modelEnv) === 'opus' ? { isOpus: true } : {}),
           ...(live?.promptCache?.isWarm !== undefined ? { cacheWarm: live.promptCache.isWarm } : {}),
+          ...(activity.autoHandoffOpenItems !== undefined ? { openItems: activity.autoHandoffOpenItems } : {}),
+          ...(activity.autoHandoffReadyItems !== undefined ? { haikuReadyItems: activity.autoHandoffReadyItems } : {}),
         }
 
         await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'done' as const }), {
@@ -1849,39 +1973,52 @@ export const register: Register = on => {
       : ''
     const summary = `Context ${Math.round(prompt.contextPercent)}%${tokenNote}${usdNote}${handoffNote}`
     const offerPlan = prompt.linkedPlanId === undefined && prompt.isOpus === true
+    const recommendPlan = offerPlan && (prompt.openItems ?? 0) >= BATON_PLAN_DEFAULT_MIN_OPEN_ITEMS
+    const readySuffix =
+      prompt.haikuReadyItems !== undefined && prompt.haikuReadyItems > 0 && prompt.openItems !== undefined
+        ? ` (${prompt.haikuReadyItems}/${prompt.openItems} Haiku-ready)`
+        : ''
     const totalOptions = offerPlan ? 5 : 4
+    const planButton = offerPlan ? (
+      <Button
+        key="plan"
+        plain
+        {...(recommendPlan ? { autoFocus: true as const } : {})}
+        hotkey={recommendPlan ? '1' : '2'}
+        onPress={() => $.ui.close({ id: BATON_PANE, value: 'plan' })}
+      >
+        {prompt.cacheWarm === true
+          ? recommendPlan
+            ? 'Plan in warm session for Haiku build (recommended)'
+            : 'Plan in warm session for Haiku build'
+          : recommendPlan
+            ? 'Clear & plan for Haiku build (recommended)'
+            : 'Clear & plan for Haiku build'}
+      </Button>
+    ) : null
+    const pickupButton = (
+      <Button
+        key="pickup"
+        plain
+        {...(recommendPlan ? {} : { autoFocus: true as const })}
+        hotkey={recommendPlan ? '2' : '1'}
+        onPress={() => $.ui.close({ id: BATON_PANE, value: 'pickup' })}
+      >
+        {prompt.linkedPlanId !== undefined
+          ? 'Clear & prefill /workdesk:build (Haiku, lower cost) (recommended)'
+          : recommendPlan
+            ? `Clear & pick up directly on current model${readySuffix}`
+            : `Clear & pick up in fresh session${readySuffix} (recommended)`}
+      </Button>
+    )
 
     return (
       <Box flexDirection="column">
         <Text dimColor>{summary}</Text>
         <Text dimColor>{`Arrows move, Enter picks, 1-${totalOptions} selects, Esc stays here.`}</Text>
         <Box flexDirection="column">
-          {offerPlan ? (
-            <Button
-              key="plan"
-              plain
-              autoFocus
-              hotkey="1"
-              onPress={() => $.ui.close({ id: BATON_PANE, value: 'plan' })}
-            >
-              {prompt.cacheWarm === true
-                ? 'Plan in warm session for Haiku build (lower cost) (recommended)'
-                : 'Clear & plan for Haiku build (lower cost) (recommended)'}
-            </Button>
-          ) : null}
-          <Button
-            key="pickup"
-            plain
-            {...(offerPlan ? {} : { autoFocus: true as const })}
-            hotkey={offerPlan ? '2' : '1'}
-            onPress={() => $.ui.close({ id: BATON_PANE, value: 'pickup' })}
-          >
-            {offerPlan
-              ? 'Clear & pick up directly on current model'
-              : prompt.linkedPlanId !== undefined
-                ? 'Clear & prefill /workdesk:build (Haiku, lower cost) (recommended)'
-                : 'Clear & pick up in fresh session (recommended)'}
-          </Button>
+          {recommendPlan ? planButton : pickupButton}
+          {recommendPlan ? pickupButton : planButton}
           <Button
             key="clear"
             plain

@@ -2,7 +2,7 @@
 name: pickup
 description: Load a saved Workdesk document (handoff, plan, log, ticket, review, PR guide, day, goals, progress, epic, tool, doc, context, voice, or draft) to resume or list.
 argument-hint: "[kind] [id | list]"
-allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *) Bash(git merge-base *)
+allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *) Bash(git merge-base *) Bash(git diff *) Bash(git stash create)
 ---
 
 # Pick up a saved document
@@ -34,6 +34,7 @@ For `#<kind>:<id>` references in a handoff:
 Header lines under `File:`:
 - `Replaced by:`: earlier version kept as history; note in step 3 and ask which to use before changing anything.
 - `Continued by:`: remaining work is planned under `#plan:<id>`; point the user to `/workdesk:build <id>` in step 3/4 unless they asked for a non-plan handoff item.
+- `Haiku-ready:`: count of open items (`ready/open`) carrying a file path and ``Check: `command` `` without `Needs Opus:`, eligible for `workdesk:step-worker` delegation in step 4.
 - `Misplaced:`: wrong folder; note in step 3 that `/workdesk:organise` moves it, then continue without moving it.
 - line `Archived:`: put away in the web app; note in step 3 and ask whether to work from it before changing anything.
 - `Image:`: full paths of screenshots; open needed ones with Read (brackets in the doc describe each).
@@ -65,7 +66,7 @@ Before editing anything, summarize in a few lines:
 - for `epic`/`tool`: audience/install (tool), repos, and named docs (load only when needed)
 - for `doc`: epic/tool, repos, verified commits, and coverage
 - open questions listed
-- for a non-plan handoff with 3+ remaining coding steps (and no `Continued by:` line), add one line: `Tip: /workdesk:plan #handoff:<id> turns these steps into a verified plan so /workdesk:build can run them on Haiku at lower cost.`
+- for a non-plan handoff with 10+ remaining coding steps or multi-session work (and no `Continued by:` line), add one line: `Tip: /workdesk:plan #handoff:<id> turns these steps into a verified plan so /workdesk:build can run them on Haiku.`
 
 ## 4. Continue
 
@@ -75,6 +76,9 @@ Before editing anything, summarize in a few lines:
    - Same for `/workdesk:pickup plan` unless the user asks to execute it in this session.
 3. If extra instructions name specific items (e.g. `only step 3`), do only those, then stop and report what is ticked and next.
 4. Otherwise, start the first unticked item whose `Depends on:` items are all ticked. When running tests or builds for a handoff step, keep long output out of context (show only the last lines / failures), as in `/workdesk:build`.
+   - **Who does an item (Opus orchestration):** Honour `Needs Opus:` items yourself. Also keep diagnosis, design choices, security, data-loss, or irreversible work, and anything you can finish in 3 requests or fewer. Otherwise, delegate up to 3 consecutive Haiku-ready items (items with a backticked file path and ``Check: `command` ``, no `Needs Opus:`) to `workdesk:step-worker` in one foreground call (no model override, no worktree isolation). Pass only the handoff id, item numbers, and any fact the handoff lacks.
+   - **Accept on evidence:** If the tree started dirty before delegating, capture a baseline first with `git stash create` (touches nothing). After `workdesk:step-worker` returns, verify in **one Bash call**: `git status --short`, `git diff -- <named files>` (or against the baseline), and your own rerun of the literal check command with its exit code. Read any newly created untracked files directly (they do not appear in `git diff`). The worker's report is never evidence by itself. Tick `- [x]` and update `## Current state` only after your own verification passes, in the same reply as the next spawn if more items remain. If a worker is stuck or wrong, fix it yourself from the existing edits—never send the same item to a second worker, and stop delegating after two worker failures in a session.
+   - **Discovery:** Send codebase searches over more than 3 files or ~500 log lines to `Explore` with no model override. Ask for `file:line` citations and short quotes, then open only the deciding lines yourself.
 5. Once an item passes its check, change `- [ ]` to `- [x]` in the file immediately—before you start the next item, commit, or tell the user it is done (including when done from plain user wording). Your session task list is separate. Update status and add any UI screenshot (step 5).
 6. For any other kind, follow extra instructions; if none, report it loaded and stop.
 7. Follow `## User instructions and constraints` as active user rules. Do not reopen `## Decisions and dead ends` / `## Decisions` without new evidence (say so if you do).

@@ -325,6 +325,44 @@ const assign = async (...assignArguments) => {
     const settled = readDocument(document.kind, document.project, document.id);
     process.stdout.write(`#${document.kind}:${document.id} ${owner === undefined ? 'belongs to no epic or tool' : `belongs to ${describeOwner(owner)}`}.\nFile: ${settled?.path ?? document.path}\n`);
 };
+const HANDOFF_CHECK_COMMAND_PATTERN = /\bCheck:\s*`[^`\n]+`/i;
+const HANDOFF_BACKTICK_PATH_PATTERN = /`(?:[^`\n]*[/\\][^`\n]+|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8})`/;
+const HANDOFF_NEEDS_OPUS_PATTERN = /\bNeeds Opus:/i;
+const HANDOFF_LINKED_PLAN_PATTERN = /#plan:\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+/;
+const countHandoffHaikuReady = (body) => {
+    const start = body.search(/^## Next steps\s*$/m);
+    if (start === -1)
+        return { ready: 0, open: 0 };
+    const after = body.slice(start).replace(/^## Next steps[^\n]*\r?\n?/, '');
+    const nextHeading = after.search(/^## /m);
+    const section = nextHeading === -1 ? after : after.slice(0, nextHeading);
+    if (section.trim() === '')
+        return { ready: 0, open: 0 };
+    const items = [];
+    for (const line of section.split(/\r?\n/)) {
+        const topMatch = /^- \[([ xX])\]\s+(.*)$/.exec(line);
+        if (topMatch !== null) {
+            items.push({ checked: topMatch[1] !== ' ', text: topMatch[2] ?? '' });
+        }
+        else if (items.length > 0 && (/^\s+/.test(line) || line.trim() === '')) {
+            items[items.length - 1].text += `\n${line}`;
+        }
+    }
+    let open = 0;
+    let ready = 0;
+    for (const item of items) {
+        if (item.checked)
+            continue;
+        open += 1;
+        if (!HANDOFF_NEEDS_OPUS_PATTERN.test(item.text) &&
+            !HANDOFF_LINKED_PLAN_PATTERN.test(item.text) &&
+            HANDOFF_BACKTICK_PATH_PATTERN.test(item.text) &&
+            HANDOFF_CHECK_COMMAND_PATTERN.test(item.text)) {
+            ready += 1;
+        }
+    }
+    return { ready, open };
+};
 const save = async (...saveArguments) => {
     const { values: { replaces, 'keep-checkout': isCheckoutKept, for: ownerName, in: projectDir, 'raw-folder': rawFolderName, 'from-draft': draftPath }, positionals: [layoutFile], } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE);
     const layout = await readLayoutOrExit('save', layoutFile);
@@ -426,7 +464,13 @@ const save = async (...saveArguments) => {
             }
         }
         draft?.complete(saved);
-        return { saved, details: `${describeBelonging(savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` };
+        const haikuReadyLine = layout.kind === 'handoff' && savedDocument !== undefined
+            ? (() => {
+                const counts = countHandoffHaikuReady(savedDocument.body);
+                return counts.open > 0 ? `Haiku-ready: ${counts.ready}/${counts.open}\n` : '';
+            })()
+            : '';
+        return { saved, details: `${haikuReadyLine}${describeBelonging(savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` };
     };
     let result = { saved: { problems: ['nothing saved'] } };
     if (draftPath === undefined) {
@@ -792,7 +836,13 @@ const show = async (...showArguments) => {
             continuedByLine = `Continued by: ${resolvedPlans.map(id => `#plan:${id}`).join(', ')} (run /workdesk:build ${resolvedPlans[0]})\n`;
         }
     }
-    process.stdout.write(`File: ${path}\n${misplacedLine}${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${continuedByLine}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`);
+    const haikuReadyLine = kind === 'handoff'
+        ? (() => {
+            const counts = countHandoffHaikuReady(document.body);
+            return counts.open > 0 ? `Haiku-ready: ${counts.ready}/${counts.open}\n` : '';
+        })()
+        : '';
+    process.stdout.write(`File: ${path}\n${misplacedLine}${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${continuedByLine}${haikuReadyLine}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`);
 };
 const searchCommand = async (...searchArguments) => {
     const { values: { kind, archived = false }, positionals, } = readOptions(searchArguments, SEARCH_OPTIONS, SEARCH_USAGE);

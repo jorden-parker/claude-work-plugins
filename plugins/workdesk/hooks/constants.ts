@@ -81,6 +81,7 @@ export const COMMANDS_WITH_WORDS = [
 ] as const
 
 export const HARD_STEP_AGENT = 'workdesk:hard-step'
+export const STEP_WORKER_AGENT = 'workdesk:step-worker'
 export const PLAN_READER_AGENT = 'workdesk:plan-reader'
 export const PLAN_SCOUT_AGENT = 'workdesk:plan-scout'
 export const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
@@ -118,6 +119,24 @@ export const SONNET_CODE_EDIT_DENY =
   'Workdesk blocks repository code edits on Sonnet to avoid regressions. Switch to Opus for direct edits, or use /workdesk:plan + /workdesk:build (Haiku with Opus hard-step escalation). Set WORKDESK_ALLOW_SONNET_EDITS=1 to override.'
 export const HARD_STEP_SONNET_DENY =
   'Workdesk refused spawning workdesk:hard-step because it would resolve to Sonnet (which cannot edit repository code). Check ANTHROPIC_DEFAULT_OPUS_MODEL and CLAUDE_CODE_SUBAGENT_MODEL_FORCE, or set WORKDESK_ALLOW_SONNET_EDITS=1 to override.'
+export const STEP_WORKER_REQUIRES_OPUS =
+  'workdesk:step-worker may only be spawned from a foreground Opus parent session (not local, Haiku, Sonnet, fork, teammate, workflow, or resume). Do the item in this session instead.'
+export const STEP_WORKER_HAIKU_5_5_DENY =
+  'Workdesk refused spawning workdesk:step-worker because Haiku 5.5 is not confirmed (Haiku 4.5 or unpinned Bedrock default risks costly retry loops). Pin ANTHROPIC_DEFAULT_HAIKU_MODEL to Claude Haiku 5.5, or set WORKDESK_HAIKU_WORKER=1 if using an opaque Bedrock inference-profile ARN for Haiku 5.5.'
+export const STEP_WORKER_DISABLED_DENY =
+  'workdesk:step-worker is disabled for this session (WORKDESK_HAIKU_WORKER=0 or an earlier spawn resolved to a non-Haiku-5.5 model). Do the remaining items here instead.'
+export const STEP_WORKER_CONCURRENT_DENY =
+  'Another workdesk:step-worker is already running. Run at most one step-worker at a time in the foreground.'
+export const STEP_WORKER_ISOLATION_DENY =
+  'workdesk:step-worker must edit in the active checkout (never with worktree isolation). Retry without isolation or do the item here.'
+export const STEP_WORKER_DOC_DENY =
+  'workdesk:step-worker must never edit Workdesk documents. Return your report so the parent Opus session can verify evidence and tick the item.'
+export const STEP_WORKER_CLI_DENY =
+  'workdesk:step-worker may only run `workdesk show`, `workdesk list`, or `workdesk browser` from the workdesk CLI.'
+export const STEP_WORKER_GIT_DENY =
+  'workdesk:step-worker must not run stateful git commands (commit, push, reset, checkout, switch, restore, stash, clean, rebase, worktree). Leave edits in the working tree for the parent session.'
+export const BATON_PLAN_DEFAULT_MIN_OPEN_ITEMS = 10
+export const HAIKU_READY_LINE_PATTERN = /^Haiku-ready:\s*(\d+)\/(\d+)\s*$/m
 
 export const PICKER_PANE = 'workdesk-picker'
 export const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'

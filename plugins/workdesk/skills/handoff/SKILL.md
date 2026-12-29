@@ -130,7 +130,7 @@ Checked rules:
 
 **Done.** Keep a concise milestone ledger of completed outcomes shipped so far (including carried-over milestones from the replaced handoff), plus any finished visible UI change (with screenshot under it). One line each: what exists + proof check or commit (or `not verified`). Put commands once under `## Files, commands and checks`.
 
-**Next steps.** Numbered `- [ ] 1. ` checklist ordered per "The order of the steps", strictly scoped to `## Goal` (typically 1–5 concrete items). When `## Goal` is complete, write `None.` — never invent follow-up chores or polish steps (park optional ideas via `workdesk park "..."`). Item 1 is startable without a question (or links the saved plan per step 3). When no plan is linked, make item 1 concrete—exact file, symbol or change, do-not-touch boundary, and targeted check—and tag multi-file debugging, architecture, hooks/state logic, or ambiguous fixes with `Needs Opus:` so they are not delegated to a weaker model. Later items are one line each (plus only conversation-only facts or "if X, then Y" risk guidance).
+**Next steps.** Numbered `- [ ] 1. ` checklist ordered per "The order of the steps", strictly scoped to `## Goal` (typically 1–5 concrete items). When `## Goal` is complete, write `None.` — never invent follow-up chores or polish steps (park optional ideas via `workdesk park "..."`). Item 1 is startable without a question (or links the saved plan per step 3). When no plan is linked, give every concrete coding item its backticked file path, exact change, and ``Check: `command` `` (so `/workdesk:pickup` can delegate ready items to Haiku via `workdesk:step-worker` without planning overhead), and tag investigations, multi-file debugging, architecture, hooks/state logic, security/data-loss, or ambiguous fixes with `Needs Opus:`. Keep items tight—no estimates or plan structure (include only conversation-only facts or "if X, then Y" risk guidance).
 
 **User instructions and constraints.** Active corrections, preferences, and standing rules as plain rules (no completed one-offs, no instruction-file rules, no inferences).
 
@@ -149,9 +149,9 @@ Example rhythm:
 - **In flight:** Session check moved to `src/auth.ts`; callback not updated yet
 
 ## Next steps
-- [ ] 1. **Update the callback handler** in `src/routes/callback.ts`, then run `npm test` (expect 14 passing)
+- [ ] 1. **Update the callback handler** in `src/routes/callback.ts` to validate session state before redirect. Check: `npm test` (expect 14 passing)
   - If `SESSION_SECRET` is missing in `.env`, copy it from `.env.example`
-- [ ] 2. **Remove the legacy redirect guard** in `src/middleware.ts`
+- [ ] 2. **Remove the legacy redirect guard** in `src/middleware.ts`. Check: `npm test`
 
 ## Files, commands and checks
 ### Files

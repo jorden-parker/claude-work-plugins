@@ -776,3 +776,33 @@ test('saving a plan citing #handoff:<id> records continued_by pointer and show f
     new RegExp(`^Continued by: #plan:${newerPlanId} \\(run /workdesk:build ${newerPlanId}\\)$`, 'm'),
   )
 })
+
+test('workdesk save and show compute Haiku-ready counts on handoffs and safely report 0/N for legacy items', () => {
+  // Legacy handoff without Check: `cmd` reports 0/open (VALID_HANDOFF has 2 open items)
+  const legacySaved = save('handoff', VALID_HANDOFF)
+  assert.equal(legacySaved.status, 0, legacySaved.stderr)
+  assert.match(legacySaved.stdout, /^Haiku-ready: 0\/2$/m)
+  const legacyId = basename(savedFileOf(legacySaved), '.md')
+  const legacyShown = runWorkdesk(['show', 'handoff', legacyId])
+  assert.equal(legacyShown.status, 0, legacyShown.stderr)
+  assert.match(legacyShown.stdout, /^Haiku-ready: 0\/2$/m)
+
+  // Mixed handoff counts only open items with backticked path + Check: `cmd` and without Needs Opus:
+  const mixedBody = VALID_HANDOFF.replace(
+    '- [ ] Tell the team.',
+    [
+      '- [x] Already finished item in `src/old.ts`. Check: `npm test`',
+      '- [ ] Update `src/auth.ts` to validate token expiry. Check: `npm test -- auth`',
+      '- [ ] Needs Opus: Investigate race condition in `src/queue.ts`. Check: `npm test -- queue`',
+      '- [ ] Add retry helper in `src/retry.ts`.\n  - Check: `npm test -- retry`',
+      '- [ ] Clarify billing policy with product.',
+    ].join('\n'),
+  )
+  const mixedSaved = save('handoff', mixedBody)
+  assert.equal(mixedSaved.status, 0, mixedSaved.stderr)
+  assert.match(mixedSaved.stdout, /^Haiku-ready: 2\/5$/m)
+  const mixedId = basename(savedFileOf(mixedSaved), '.md')
+  const mixedShown = runWorkdesk(['show', 'handoff', mixedId])
+  assert.equal(mixedShown.status, 0, mixedShown.stderr)
+  assert.match(mixedShown.stdout, /^Haiku-ready: 2\/5$/m)
+})

@@ -24,6 +24,8 @@ export type BatonPassPrompt = {
   totalUsd?: number
   isOpus?: boolean
   cacheWarm?: boolean
+  openItems?: number
+  haikuReadyItems?: number
 }
 export type SessionActivity = {
   workCalls: number
@@ -66,6 +68,9 @@ export type SessionActivity = {
   autoHandoffLinkedPlanId?: string
   autoHandoffComplete?: boolean
   autoHandoffSilenced?: boolean
+  autoHandoffOpenItems?: number
+  autoHandoffReadyItems?: number
+  stepWorkerDisabled?: boolean
 }
 
 declare module 'claude-code' {

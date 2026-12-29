@@ -3191,11 +3191,11 @@ test('Opus routine-work toast is suppressed when fromPickup is true', async ($, 
 
 for (const scenario of [
   {
-    name: 'Opus with no linked plan',
+    name: 'Opus with no linked plan (<10 open items defaults to pickup)',
     model: 'claude-opus-4-6',
     linkedPlanId: undefined,
     expectRows: 9,
-    expectButtons: ['plan', 'pickup', 'clear', 'stay', 'silence'],
+    expectButtons: ['pickup', 'plan', 'clear', 'stay', 'silence'],
   },
   {
     name: 'Opus with linked plan',
@@ -5150,4 +5150,197 @@ test('session.start toggles isNonInteractive cleanly on resume', async ($, on) =
   })
   const deniedAfterResume = await $.tool.call(EDIT_CODE)
   expect(deniedAfterResume.deny).toContain('Workdesk Auto-Handoff')
+})
+
+test('agent.spawn enforces Haiku 5.5, Opus parent, concurrency, and opaque ARN rules for workdesk:step-worker', async ($, on) => {
+  const seenSpawns: Array<{ model?: string; background?: boolean }> = []
+  const toasts: string[] = []
+  let envMap: Record<string, string | undefined> = {}
+  let runningAgents: Array<{ id: string; type: string; status: string; description: string }> = []
+  let resolvedModel = 'global.anthropic.claude-haiku-5-5'
+
+  on('env.get', (_, e) => ({ value: envMap[e.name] }))
+  on('agent.list', () => ({ value: runningAgents as never }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('agent.spawn', (_, e) => {
+    seenSpawns.push({ model: e.model, background: e.background })
+    return { model: resolvedModel, agentId: `sw-${seenSpawns.length}` }
+  })
+
+  const spawnWorker = (overrides: Record<string, unknown> = {}) =>
+    $.agent.spawn({
+      tool_use_id: 'tu-sw',
+      prompt: 'Run handoff step 1',
+      description: 'Step worker',
+      subagentType: 'workdesk:step-worker',
+      provider: { plugin: 'workdesk', tier: 'user' },
+      parentModel: 'global.anthropic.claude-opus-5-5',
+      background: true,
+      fork: false,
+      ...overrides,
+    })
+
+  // Unpinned Bedrock denies (default haiku is 4.5)
+  envMap = { CLAUDE_CODE_USE_BEDROCK: '1' }
+  expect((await spawnWorker()).deny).toContain('ANTHROPIC_DEFAULT_HAIKU_MODEL')
+
+  // Haiku 4.5 pin denies
+  envMap = { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-4-5' }
+  expect((await spawnWorker()).deny).toContain('Haiku 5.5 is not confirmed')
+
+  // Opaque Bedrock ARN denies unless WORKDESK_HAIKU_WORKER=1
+  const opaqueArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/my-haiku'
+  envMap = { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_DEFAULT_HAIKU_MODEL: opaqueArn }
+  expect((await spawnWorker()).deny).toContain('WORKDESK_HAIKU_WORKER=1')
+  envMap = { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_DEFAULT_HAIKU_MODEL: opaqueArn, WORKDESK_HAIKU_WORKER: '1' }
+  const arnAllowed = await spawnWorker()
+  expect(arnAllowed.deny).toBeUndefined()
+  expect(seenSpawns.at(-1)).toEqual({ model: 'haiku', background: false })
+
+  // Confirmed Haiku 5.5 pin succeeds, forces haiku + foreground
+  envMap = { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5' }
+  expect((await spawnWorker()).deny).toBeUndefined()
+
+  // Non-Opus parent, local parent, fork, teammate, workflow, resume all denied
+  expect((await spawnWorker({ parentModel: 'global.anthropic.claude-sonnet-5-5' })).deny).toContain('foreground Opus')
+  expect((await spawnWorker({ parentModel: 'global.anthropic.claude-haiku-5-5' })).deny).toContain('foreground Opus')
+  expect((await spawnWorker({ parentModel: 'qwen3-coder' })).deny).toContain('foreground Opus')
+  expect((await spawnWorker({ fork: true })).deny).toContain('foreground Opus')
+  expect((await spawnWorker({ isTeammate: true })).deny).toContain('foreground Opus')
+  expect((await spawnWorker({ resume: 'prev' })).deny).toContain('foreground Opus')
+
+  // Non-Haiku CLAUDE_CODE_SUBAGENT_MODEL denied
+  envMap = {
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5',
+    CLAUDE_CODE_SUBAGENT_MODEL: 'sonnet',
+  }
+  expect((await spawnWorker()).deny).toContain('Haiku 5.5')
+
+  // Concurrent running step-worker denied
+  envMap = { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5' }
+  runningAgents = [{ id: 'sw-live', type: 'workdesk:step-worker', status: 'running', description: 'busy' }]
+  expect((await spawnWorker()).deny).toContain('already running')
+  runningAgents = []
+
+  // WORKDESK_HAIKU_WORKER=0 disables worker
+  envMap = { WORKDESK_HAIKU_WORKER: '0', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5' }
+  expect((await spawnWorker()).deny).toContain('disabled')
+
+  // If resolved model unexpectedly comes back as Haiku 4.5, toast and disable later spawns in session
+  envMap = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5' }
+  resolvedModel = 'global.anthropic.claude-haiku-4-5'
+  const firstFallback = await spawnWorker()
+  expect(firstFallback.deny).toBeUndefined()
+  expect(toasts.some(t => t.includes('resolved to global.anthropic.claude-haiku-4-5'))).toBe(true)
+  expect((await spawnWorker()).deny).toContain('disabled')
+})
+
+test('tool.call enforces step-worker boundaries (isolation, docs, CLI, git) and excludes worker calls from 25-call handoff nudge', async ($, on) => {
+  let enteredPrompt: EnteredPrompt | undefined
+  on('agent.list', () => ({
+    value: [{ id: 'sw-1', type: 'workdesk:step-worker', status: 'running', description: 'step 1' }] as never,
+  }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('prompt.submit', (_, e) => {
+    enteredPrompt = e
+    return { text: e.text }
+  })
+
+  // Worktree isolation denied on Agent call
+  const isoDeny = await $.tool.call({
+    tool: 'Agent',
+    description: 'Step 1',
+    prompt: 'Do step 1',
+    subagent_type: 'workdesk:step-worker',
+    isolation: 'worktree',
+  })
+  expect(isoDeny.deny).toContain('worktree isolation')
+
+  // Document edits (Edit and Bash), disallowed workdesk CLI, and stateful git commands denied for step-worker
+  const docEditDeny = await $.tool.call({
+    agentId: 'sw-1',
+    tool: 'Edit',
+    file_path: HANDOFF_PATH,
+    old_string: '- [ ]',
+    new_string: '- [x]',
+  })
+  expect(docEditDeny.deny).toContain('never edit Workdesk documents')
+
+  for (const cmd of [
+    `sed -i "" "s/- \\[ \\]/- [x]/" ${HANDOFF_PATH}`,
+    `echo x >> ${HANDOFF_PATH}`,
+    'workdesk save handoff "x"',
+    'workdesk check layouts/handoff.json file.md',
+    'workdesk park "idea"',
+    'git commit -m "wip"',
+    'git -C . push origin main',
+    'git reset --hard HEAD',
+    'git checkout -- src/app.ts',
+    'git stash',
+  ]) {
+    const res = await $.tool.call({ agentId: 'sw-1', tool: 'Bash', command: cmd })
+    expect(res.deny).toBeDefined()
+  }
+
+  // Allowed commands inside step-worker: repo edits, tests, workdesk show/list/browser, read-only git
+  for (const cmd of ['npm test', 'workdesk show handoff 2026 --step 1', 'workdesk list handoff', 'workdesk browser verify http://127.0.0.1:3000', 'git status --short', 'git diff']) {
+    const res = await $.tool.call({ agentId: 'sw-1', tool: 'Bash', command: cmd })
+    expect(res.deny).toBeUndefined()
+  }
+
+  // 30 worker repo edits must NOT trip the parent's 25-call checkpoint nudge
+  for (let i = 0; i < 30; i += 1) {
+    const res = await $.tool.call({ agentId: 'sw-1', tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
+    expect(res.deny).toBeUndefined()
+  }
+  await $.prompt.submit(typedPrompt('continue'))
+  expect((enteredPrompt?.context ?? []).some(note => note.includes('work tool calls since the last Workdesk save'))).toBe(false)
+})
+
+test('workdesk-baton recommends pickup with Haiku-ready count for <10 open items and plan for >=10 open items', async ($, on) => {
+  let saveOutput = `Saved handoff: ${HANDOFF_PATH}\nHaiku-ready: 2/4\n`
+  let pct = 52
+  on('process.run', () => exitedWith(0, ONE_HANDOFF_LISTED))
+  on('ui.toast', () => ({ value: undefined }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('tool.call', (_, e) => {
+    const command = e.tool === 'Bash' ? e.command : ''
+    const text = command.startsWith('workdesk save ') ? saveOutput : 'ok'
+    return { result: text, text } as never
+  })
+  on('session.usage', () => liveUsage(pct, Math.round(pct * 2000), 200_000, 1.85))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+
+  const uiSmall = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
+  const smallButtons = await uiSmall.findAll({ type: 'Button' })
+  expect(smallButtons.map(b => b.key)).toEqual(['pickup', 'plan', 'clear', 'stay', 'silence'])
+  expect(smallButtons[0]?.text).toContain('2/4 Haiku-ready')
+  expect(smallButtons[1]?.text).not.toContain('(lower cost)')
+  await uiSmall.unmount()
+
+  // 10+ open items flips recommendation to plan first
+  saveOutput = `Saved handoff: ${HANDOFF_PATH}\nHaiku-ready: 6/10\n`
+  pct = 72
+  await $.prompt.submit(typedPrompt('continue'))
+  for (let i = 0; i < 4; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+
+  const uiLarge = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
+  const largeButtons = await uiLarge.findAll({ type: 'Button' })
+  expect(largeButtons.map(b => b.key)).toEqual(['plan', 'pickup', 'clear', 'stay', 'silence'])
+  expect(largeButtons[0]?.text).toContain('(recommended)')
+  await uiLarge.unmount()
 })
