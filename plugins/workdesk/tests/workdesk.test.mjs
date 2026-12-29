@@ -529,7 +529,7 @@ test('save files a valid plan under the project with front matter from the repos
     `Saved plan: ${planPath}\nPage: http://127.0.0.1:4999/doc/plan/acme-api/${planId}\n`,
   )
   const planFile = readFileSync(planPath, 'utf8')
-  assert.match(planFile, /^---\ntitle: "Move sign-in to the gateway"\nproject: acme-api\nbranch: main\ncommit: [0-9a-f]{7,}\ncreated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}\ncwd: .*\/acme-api\nrepo: local:.*\/acme-api\n---\n\n# Move sign-in/)
+  assert.match(planFile, /^---\ntitle: "Move sign-in to the gateway"\nproject: acme-api\nbranch: main\ncommit: [0-9a-f]{7,}\ncreated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}\ncwd: .*\/acme-api\nrepo: local:.*\/acme-api\nmain_folder: .*\/acme-api\n---\n\n# Move sign-in/)
   assert.ok(planFile.endsWith(VALID_PLAN.replace('- [ ] Add', '- [ ] 1. Add').replace('- [ ] Remove', '- [ ] 2. Remove')))
 })
 

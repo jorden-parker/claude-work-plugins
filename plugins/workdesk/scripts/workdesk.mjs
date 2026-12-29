@@ -26,6 +26,8 @@ import {
   findProblemsInFile,
   findReferencedDocument,
   findSavedImage,
+  findSavedMainFolder,
+  findWarningsInFile,
   isActive,
   isKind,
   knownMultiSegmentProjectNames,
@@ -65,6 +67,7 @@ import {
 import { restoreLostFiles } from './lost-files.mjs'
 import { listParked, parkThought } from './park.mjs'
 import { findName, findPossibleNames, replaceName } from './people.mjs'
+import { forgetRemovedFolder, leaveRemovedFolder } from './projects.mjs'
 import { auditSpend, readCurrentSessionHealth, summarizeSpend } from './spend.mjs'
 import { allocatePlanDraft, withPlanDraft } from './plan-draft.mjs'
 
@@ -116,7 +119,7 @@ const COMMAND_GUIDE = [
   { name: 'search', takes: '<query>', purpose: 'search saved documents by text, title, branch or repository (--kind <kind>, --archived)' },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'plan-draft', takes: '--in <folder>', purpose: 'allocate a private temporary plan file path for writing a plan once before saving' },
-  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
+  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --keep-checkout: with the branch, commit and folder of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
   { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
   { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
@@ -142,11 +145,12 @@ const NO_OPEN_FLAG = '--no-open'
 const SAVE_OPTIONS = {
   'no-open': { type: 'boolean' },
   replaces: { type: 'string' },
+  'keep-checkout': { type: 'boolean' },
   in: { type: 'string' },
   'raw-folder': { type: 'string' },
   'from-draft': { type: 'string' },
 }
-const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, --from-draft <path> for an allocated private plan draft (requires --in), and --no-open.\n'
+const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --keep-checkout with it to keep the branch, commit and folder of that document, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, --from-draft <path> for an allocated private plan draft (requires --in), and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
   fast: { type: 'boolean', purpose: 'list without refiling or updating change logs' },
@@ -333,6 +337,8 @@ const readLayoutOrExit = (commandName, layoutFile) => {
 
 const listProblems = problems => problems.map(problem => `- ${problem}`).join('\n')
 
+const describeWarnings = (warnings = []) => warnings.map(warning => `Not checked: ${warning}\n`).join('')
+
 const withoutOpenFlag = commandArguments => commandArguments.filter(argument => argument !== NO_OPEN_FLAG)
 
 const describeOpening = (commandArguments, documentFile) => {
@@ -378,7 +384,7 @@ const describeRawFolder = (layout, documentFile) => {
 
 const save = (...saveArguments) => {
   const {
-    values: { replaces, in: projectDir, 'raw-folder': rawFolderName, 'from-draft': draftPath },
+    values: { replaces, 'keep-checkout': isCheckoutKept, in: projectDir, 'raw-folder': rawFolderName, 'from-draft': draftPath },
     positionals: [layoutFile],
   } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE)
   const layout = readLayoutOrExit('save', layoutFile)
@@ -388,17 +394,22 @@ const save = (...saveArguments) => {
     exitWith(2, 'Save a private plan draft with the Workdesk plan layout, --from-draft and --in.\n')
   }
 
+  if (isCheckoutKept && (replaces === undefined || draftPath !== undefined)) {
+    exitWith(2, '--keep-checkout needs --replaces <id>, and cannot be used with --from-draft.\n')
+  }
+
   if (projectDir !== undefined) {
     if (statSync(projectDir, { throwIfNoEntry: false })?.isDirectory() !== true) {
       exitWith(2, `--in needs the folder of a repository on this computer. ${projectDir} is not one.\n`)
     }
     process.chdir(projectDir)
+    forgetRemovedFolder()
   }
   const perform = draft => {
     if (draft?.completed !== undefined) return { saved: draft.completed, details: '' }
     refile()
     const rawFolderOwner = rawFolderName === undefined ? undefined : findRawFolderOwner(rawFolderName)
-    const saved = saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft)
+    const saved = saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft, { isCheckoutKept })
     if (saved.problems.length > 0) return { saved }
     const rawFolderOutput = describeRawFolder(layout, saved.path)
     const keptFiles = keepNamedFiles(layout, saved.path, {
@@ -430,7 +441,7 @@ const save = (...saveArguments) => {
   }
 
   process.stdout.write(
-    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${details}${describeOpening(saveArguments, saved.path)}`,
+    `Saved ${layout.kind}: ${saved.path}\n${saved.replacedPath === undefined ? '' : `Replaces: ${saved.replacedPath}\n`}Page: ${baseUrlOf(configuredPort())}/doc/${layout.kind}/${saved.project}/${saved.id}\n${describeWarnings(saved.warnings)}${details}${describeOpening(saveArguments, saved.path)}`,
   )
 }
 
@@ -475,6 +486,8 @@ const check = (...checkArguments) => {
       `${documentFile} does not follow the ${layout.kind} layout. Fix these in the file:\n${listProblems(problems)}\n`,
     )
   }
+  const warnings = findWarningsInFile(layout, documentFile)
+
   finishCheckedFile(layout, documentFile)
   const rawFolderOutput = describeRawFolder(layout, documentFile)
   const keptFiles = keepNamedFiles(layout, documentFile)
@@ -484,7 +497,7 @@ const check = (...checkArguments) => {
     recordChanges(checkedDocument)
   }
 
-  process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`)
+  process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeWarnings(warnings)}${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`)
 }
 
 const listFilesIn = (folderDir, isWanted = () => true) =>
@@ -1799,6 +1812,32 @@ const printCompletions = shell => {
 const printVersion = () => process.stdout.write(`${VERSION}\n`)
 const printUsage = () => process.stdout.write(USAGE)
 
+// Each of these works on the project of the current folder, unless an option names another.
+const OPTIONS_THAT_NAME_A_PROJECT = {
+  save: ['--in'],
+  'plan-draft': ['--in'],
+  list: ['--all'],
+  park: ['--project', '--no-project', '--all'],
+  show: [],
+  'build-lessons': [],
+  'collect-day': [],
+}
+
+const stopWithoutProject = (commandName, commandArguments, { folder, mainFolder }) => {
+  if (commandName === 'build-packet') {
+    exitWith(1, `${folder} was removed, so it has no changes to review. Run this in a checkout that is there.\n`)
+  }
+
+  const options = OPTIONS_THAT_NAME_A_PROJECT[commandName]
+  const isProjectNamed = options?.some(option =>
+    commandArguments.some(argument => argument === option || argument.startsWith(`${option}=`)),
+  )
+
+  if (mainFolder === undefined && options !== undefined && !isProjectNamed) {
+    exitWith(1, `${folder} was removed, and no saved document says which repository it belonged to. Go to the repository's folder and run this again.\n`)
+  }
+}
+
 const COMMANDS = {
   save,
   'plan-draft': planDraft,
@@ -1836,5 +1875,11 @@ const [commandName = 'open', ...commandArguments] = process.argv.slice(2)
 
 if (!Object.hasOwn(COMMANDS, commandName)) {
   exitWith(2, USAGE)
+}
+
+const removed = leaveRemovedFolder(findSavedMainFolder)
+
+if (removed !== undefined) {
+  stopWithoutProject(commandName, commandArguments, removed)
 }
 await COMMANDS[commandName](...commandArguments)

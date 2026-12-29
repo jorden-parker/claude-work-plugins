@@ -16,7 +16,14 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { projectNameOf, resolveProjectDir, resolveProjectName } from './projects.mjs'
+import {
+  gitCommonDirOf,
+  projectNameOf,
+  removedFolderOfSession,
+  resolveProjectDir,
+  resolveProjectName,
+  runGitInProject,
+} from './projects.mjs'
 
 export { resolveProjectName }
 
@@ -717,18 +724,62 @@ export const resolveRepoIdentity = () => {
 }
 
 // A document that belongs to no project says nothing about the folder it was saved from.
-const describeCheckout = ({ filedUnder }) =>
-  filedUnder === undefined
-    ? {
-        branch: runGit('rev-parse', '--git-dir') === '' ? 'none' : runGit('branch', '--show-current') || 'detached',
-        commit: runGit('rev-parse', '--short', 'HEAD') || 'none',
-        cwd: realpathSync(process.cwd()),
-        repo: resolveRepoIdentity(),
-      }
-    : { branch: 'none', commit: 'none' }
+const describeCheckout = ({ filedUnder }) => {
+  if (filedUnder !== undefined) {
+    return { branch: 'none', commit: 'none' }
+  }
+
+  const projectDir = resolveProjectDir()
+  const removedFolder = removedFolderOfSession()
+
+  return {
+    // The branch of the main folder is not the one that the removed folder had.
+    ...(removedFolder === undefined
+      ? {
+          branch: runGit('rev-parse', '--git-dir') === '' ? 'none' : runGit('branch', '--show-current') || 'detached',
+          commit: runGit('rev-parse', '--short', 'HEAD') || 'none',
+          cwd: realpathSync(process.cwd()),
+        }
+      : { branch: 'unknown', commit: 'unknown', cwd: removedFolder }),
+    repo: resolveRepoIdentity(),
+    // A worktree can be removed. Its repository is then found again by this folder.
+    main_folder: gitCommonDirOf(projectDir) === undefined ? undefined : projectDir,
+  }
+}
+
+/** The main folder of the repository that a removed folder belonged to, as a saved document recorded it. */
+export const findSavedMainFolder = removedFolder =>
+  listDocuments().find(
+    ({ fields }) =>
+      isAbsolute(fields.cwd ?? '') &&
+      (removedFolder === fields.cwd || removedFolder.startsWith(`${fields.cwd}/`)) &&
+      fields.main_folder !== undefined &&
+      gitCommonDirOf(fields.main_folder) !== undefined,
+  )?.fields.main_folder
+
+const NO_BRANCH_NAMES = ['none', 'unknown', 'detached']
+
+// The branch as it is now, or the commit once the branch is deleted.
+const findRecordedVersion = ({ main_folder: mainFolder, branch, commit }) => {
+  const projectDir = mainFolder !== undefined && existsSync(mainFolder) ? mainFolder : resolveProjectDir()
+  const names = [
+    ...(NO_BRANCH_NAMES.includes(branch) ? [] : [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]),
+    ...(/^[a-f0-9]{4,64}$/.test(commit ?? '') ? [commit] : []),
+  ]
+  const version = names.find(
+    name => runGitInProject(projectDir, 'rev-parse', '--verify', '--quiet', `${name}^{commit}`) !== '',
+  )
+
+  return version === undefined ? undefined : { projectDir, version }
+}
+
+// Reads the files of a branch or commit without checking it out.
+const isInVersion = ({ projectDir, version }, path) =>
+  runGitInProject(projectDir, 'cat-file', '-t', `${version}:${path.replace(/^\.\//, '')}`) !== ''
 
 // A step may read a file of a repository beside this one, or one that an earlier step makes.
-const findMissingFileProblems = (layout, sections) => {
+// A document saved before gives its front matter: its files may be on a branch that is not checked out.
+const findMissingFiles = (layout, sections, savedFields) => {
   const readyNames = layout.sections.filter(section => section.isReadyToBuild).map(section => section.name)
   const readySections = sections.filter(section => readyNames.includes(section.name))
 
@@ -737,7 +788,10 @@ const findMissingFileProblems = (layout, sections) => {
   }
 
   const folders = [process.cwd(), runGit('rev-parse', '--show-toplevel') || process.cwd(), dirname(resolveProjectDir())]
-  const isThere = path => folders.some(folder => existsSync(join(folder, path)))
+  const isFromGit = savedFields?.branch !== undefined && savedFields.branch !== 'none'
+  const recorded = isFromGit ? findRecordedVersion(savedFields) : undefined
+  const isThere = path =>
+    folders.some(folder => existsSync(join(folder, path))) || (recorded !== undefined && isInVersion(recorded, path))
 
   return readySections.flatMap(section => {
     const steps = stepsOf(section)
@@ -753,13 +807,26 @@ const findMissingFileProblems = (layout, sections) => {
 
         return [...new Set(filesToRead)]
           .filter(path => !isMadeBefore(path) && !isThere(path))
-          .map(
-            path =>
-              `step ${number} in ## ${section.name} reads \`${path}\`, which is not there: find the right file, and give its path from the repository root`,
-          )
+          .map(path => ({ number, sectionName: section.name, path, canBeChecked: !isFromGit || recorded !== undefined }))
       })
   })
 }
+
+const describeMissingFileProblems = missingFiles =>
+  missingFiles
+    .filter(({ canBeChecked }) => canBeChecked)
+    .map(
+      ({ number, sectionName, path }) =>
+        `step ${number} in ## ${sectionName} reads \`${path}\`, which is not there: find the right file, and give its path from the repository root`,
+    )
+
+const describeUncheckedFiles = missingFiles =>
+  missingFiles
+    .filter(({ canBeChecked }) => !canBeChecked)
+    .map(
+      ({ number, sectionName, path }) =>
+        `step ${number} in ## ${sectionName} reads \`${path}\`, which is not in this checkout, and the branch and commit the document was saved from are gone`,
+    )
 
 export const slugify = (title, fallback) =>
   title
@@ -1029,7 +1096,7 @@ export const listSavedImages = (document, markdown) => {
   return [...images.values()]
 }
 
-export const saveDocument = (layout, markdown, replacedIdOrFile, draft) => {
+export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isCheckoutKept = false } = {}) => {
   const body = numberSteps(layout, normalizeMarkdown(markdown))
   const parsed = parseDocument(body)
   const project = layout.filedUnder ?? resolveProjectName()
@@ -1038,12 +1105,14 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft) => {
   const images = collectImages(body, [projectDir, process.cwd()])
   const replacedId = replacedIdOrFile === undefined ? undefined : basename(replacedIdOrFile, '.md')
   const replaced = replacedId === undefined ? undefined : readDocument(layout.kind, project, replacedId)
+  const keptFields = isCheckoutKept ? replaced?.fields : undefined
+  const missingFiles = findMissingFiles(layout, parsed.sections, keptFields)
   const problems = [
     ...findLayoutProblems(layout, parsed),
     ...findBacktickedReferenceProblems(parsed.sections, project),
     ...images.problems,
     ...findCitedImageProblems(layout, parsed.sections, images.shownPictures),
-    ...findMissingFileProblems(layout, parsed.sections),
+    ...describeMissingFileProblems(missingFiles),
     ...(replacedId !== undefined && replaced === undefined
       ? [`--replaces names no ${layout.kind} saved for ${project}: ${replacedId}. Give the whole id, which is the name of its file without .md`]
       : []),
@@ -1054,7 +1123,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft) => {
   }
 
   const { createdAt, fileTimestamp } = describeMoment(new Date())
-  const { branch, commit, cwd, repo } = describeCheckout(layout)
+  const { branch = 'none', commit = 'none', cwd, repo, main_folder: mainFolder } = keptFields ?? describeCheckout(layout)
   const frontMatter = [
     '---',
     `title: ${JSON.stringify(parsed.title)}`,
@@ -1064,6 +1133,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft) => {
     `created: ${createdAt}`,
     ...(cwd === undefined ? [] : [`cwd: ${cwd}`]),
     ...(repo === undefined ? [] : [`repo: ${repo}`]),
+    ...(mainFolder === undefined ? [] : [`main_folder: ${mainFolder}`]),
     ...(replaced === undefined ? [] : [`replaces: ${replaced.id}`]),
     ...(draft === undefined ? [] : [`plan_draft: ${draft.token}`]),
     '---',
@@ -1083,7 +1153,14 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft) => {
   }
   writeImages(imagesDirOf(path), images.newImages)
 
-  return { problems, path, project, id: basename(path, '.md'), replacedPath: replaced?.path }
+  return {
+    problems,
+    warnings: describeUncheckedFiles(missingFiles),
+    path,
+    project,
+    id: basename(path, '.md'),
+    replacedPath: replaced?.path,
+  }
 }
 
 const unquoteFrontMatterValue = value => {
@@ -1490,6 +1567,9 @@ export const finishCheckedFile = (layout, filePath) => {
   }
 }
 
+const findMissingFilesInFile = (layout, { sections }, fields, project) =>
+  project === resolveProjectName() ? findMissingFiles(layout, sections, fields) : []
+
 export const findProblemsInFile = (layout, filePath) => {
   const { fields, body, images } = readForChecking(layout, filePath)
   const parsed = parseDocument(body)
@@ -1500,8 +1580,16 @@ export const findProblemsInFile = (layout, filePath) => {
     ...findBacktickedReferenceProblems(parsed.sections, project),
     ...images.problems,
     ...findCitedImageProblems(layout, parsed.sections, images.shownPictures),
-    ...(project === resolveProjectName() ? findMissingFileProblems(layout, parsed.sections) : []),
+    ...describeMissingFileProblems(findMissingFilesInFile(layout, parsed, fields, project)),
   ]
+}
+
+/** What could not be checked in a file, because the branch and the commit it was saved from are gone. */
+export const findWarningsInFile = (layout, filePath) => {
+  const { fields, body } = readForChecking(layout, filePath)
+  const project = fields.project ?? basename(dirname(filePath))
+
+  return describeUncheckedFiles(findMissingFilesInFile(layout, parseDocument(body), fields, project))
 }
 
 const listFolderNames = (folderDir, namePattern = SAFE_NAME_PATTERN) =>

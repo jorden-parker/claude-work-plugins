@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
-import { findSavedPlan } from './build-lessons.mjs'
+import { findSavedPlan, isFromRemovedCheckoutOf } from './build-lessons.mjs'
 import { isActive, revisionOf, splitFrontMatter, stepsOf, resolveRepoIdentity } from './documents.mjs'
 
 const MAX_PACKET_BYTES = 56 * 1024
@@ -317,7 +317,7 @@ const createSnapshot = ({ file, revision, baseline }) => {
   const root = realpathSync(gitText(process.cwd(), 'rev-parse', '--show-toplevel').trim())
   disableGitFilters(root)
   const commonDir = realpathSync(gitText(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim())
-  requireFocused(isAbsolute(plan.fields.cwd ?? '') &&
+  requireFocused(isFromRemovedCheckoutOf(plan.fields, commonDir) || isAbsolute(plan.fields.cwd ?? '') &&
     realpathSync(gitText(plan.fields.cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim()) === commonDir,
     'The saved plan has no matching repository worktree.')
   requireFocused(COMMIT.test(baseline) && /^[a-f0-9]{4,64}$/.test(plan.fields.commit ?? '') &&

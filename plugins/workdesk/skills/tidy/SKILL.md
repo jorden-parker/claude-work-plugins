@@ -84,10 +84,12 @@ If the plan already follows these rules, leave it untouched.
 Otherwise, rewrite it **without losing any fact, file path, command, decision, assumption, screenshot or `- [x]` tick**, and save it as a replacement so the original is kept untouched as history:
 
 ```bash
-workdesk save --no-open --replaces <plan-id> "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'
+workdesk save --no-open --replaces <plan-id> --keep-checkout "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'
 ...
 WORKDESK
 ```
+
+`--keep-checkout` keeps the branch, commit and folder of the original, because tidying is not new work. It also accepts a file that a step reads when only that branch or commit has it. A `Not checked:` line means that both are gone: name the file in the report, and carry on.
 
 Note the new `<new-plan-id>` so any handoff linking `#plan:<plan-id>` is updated to `#plan:<new-plan-id>` in step 4. If you tidied a plan alone (`plan` / `plan <id>`) and an active handoff links the old `#plan:<plan-id>`, also re-link (and tidy if needed) that handoff in step 4, or note it clearly in the report.
 
@@ -118,7 +120,7 @@ If the handoff already has any needed plan link and follows all of these rules, 
 Otherwise, rewrite it **preserving every fact, exact path, command, error message, screenshot, `- [x]` tick, and the full meaning of every line of `## User instructions and constraints`**, and save it as a replacement so the earlier handoff is kept untouched under Earlier versions:
 
 ```bash
-workdesk save --no-open --replaces <handoff-id> "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'
+workdesk save --no-open --replaces <handoff-id> --keep-checkout "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'
 ...
 WORKDESK
 ```

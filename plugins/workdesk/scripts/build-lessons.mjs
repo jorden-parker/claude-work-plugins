@@ -4,9 +4,9 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import {
-  allKinds, isActive, listDocuments, revisionOf, splitFrontMatter, stepsOf, workdeskRootDir,
+  allKinds, isActive, listDocuments, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf, workdeskRootDir,
 } from './documents.mjs'
-import { projectNameOf, resolveProjectDir } from './projects.mjs'
+import { gitCommonDirOf, projectNameOf, resolveProjectDir } from './projects.mjs'
 
 const MODELS = ['haiku', 'sonnet', 'opus']
 const MAX_RECENT = 10
@@ -57,6 +57,16 @@ export const findSavedPlan = file => {
   return { plan, plans, revision }
 }
 
+/**
+ * Whether a plan whose checkout was removed belongs to the repository. Two clones can share a remote address,
+ * so the main folder the plan recorded decides, and the address only when that folder is gone or was not recorded.
+ */
+export const isFromRemovedCheckoutOf = ({ cwd, main_folder: mainFolder, repo }, commonDir) => {
+  if (!isAbsolute(cwd ?? '') || existsSync(cwd)) return false
+  if (mainFolder !== undefined && existsSync(mainFolder)) return gitCommonDirOf(mainFolder) === commonDir
+  return repo !== undefined && repo === resolveRepoIdentity()
+}
+
 const planInRepository = (file, repository) => {
   const result = findSavedPlan(file)
   const { fields } = result.plan
@@ -66,7 +76,8 @@ const planInRepository = (file, repository) => {
   const savedCommonDir = savedDirectory === undefined ? undefined : gitCommonDir(savedDirectory)
   const removedBareWorktree = savedDirectory !== undefined && !existsSync(savedDirectory) &&
     basename(repository.commonDir) === '.bare' && resolveProjectDir(savedDirectory) === repository.projectDir
-  if (savedCommonDir !== repository.commonDir && !removedBareWorktree) {
+  if (savedCommonDir !== repository.commonDir && !removedBareWorktree &&
+      !isFromRemovedCheckoutOf(fields, repository.commonDir)) {
     throw new Error('The plan belongs to a different repository or has no saved repository location.')
   }
   return result

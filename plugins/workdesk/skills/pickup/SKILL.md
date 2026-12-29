@@ -2,7 +2,7 @@
 name: pickup
 description: Load a saved Workdesk document (handoff, plan, log, ticket, review, PR guide, day, goals, progress, epic, tool, doc, context, voice, or draft) to continue or list saved docs.
 argument-hint: "[kind] [id | list]"
-allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
+allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *) Bash(git merge-base *)
 ---
 
 # Pick up a saved document
@@ -65,6 +65,14 @@ What the document says about the state of the work, and what it says was done, i
    git status --short --branch
    git log --oneline -n 10
    ```
+
+   **A branch or a worktree that is gone is normal,** because they are removed once the work is merged. Do not stop for it and do not make it again. Work in the current checkout, and see whether it holds the saved commit:
+
+   ```bash
+   git merge-base --is-ancestor <commit> HEAD && echo included
+   ```
+
+   Say in step 3 whether it does. When it does not, or the commit is unknown, check in the files whether the work is there: a squashed merge has another commit.
 
 2. Confirm that the files it names still exist.
 3. For a handoff, rerun the checks listed under `## Files, commands and checks` and compare each result with the one the handoff expects.
