@@ -726,6 +726,14 @@ for (const typedBefore of ['/workdesk:setup voice ', '/workdesk:plan ', 'run /wo
   })
 }
 
+for (const typedBefore of ['/workdesk:organise ', '/organise ']) {
+  test(`the words of organise complete after "${typedBefore}"`, async ($, on) => {
+    on('prompt.autocomplete', () => ({ suggestions: [] }))
+
+    expect((await suggestionsWhileTyping($, 'u', typedBefore)).map(suggestion => suggestion.text)).toEqual(['undo'])
+  })
+}
+
 test('the parts of setup come before rows another plugin adds', async ($, on) => {
   on('prompt.autocomplete', () => ({ suggestions: [{ text: 'events' }] }))
 

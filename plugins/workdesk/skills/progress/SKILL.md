@@ -13,7 +13,7 @@ Sum up the user's saved day records for a period, goal by goal, save the report 
 
 The report repeats what the day records say. It does not rate the user, and it claims no result the records do not state.
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Progress Reports/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Personal/Progress Reports/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 The period the user gave: $ARGUMENTS
 

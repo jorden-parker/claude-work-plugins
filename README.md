@@ -54,6 +54,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It names the saved plan of the work, and replaces the handoff it carried on from, which is kept as an earlier version |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
 | `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions). Takes people's names out of every saved document |
+| `/workdesk:organise`  | Moves saved documents to the folder of their epic, tool or repository, once you have seen the list of moves. It can be undone |
 | `/workdesk:log`       | A work log: what was done and what is left                                |
 | `/workdesk:plan`      | A plan for a piece of work, in small steps that rest on checked facts     |
 | `/workdesk:build`     | Carries out a saved plan on Haiku, escalates blocked steps, has Sonnet verify the result from focused evidence or a full review, and puts screenshots in the plan |
@@ -91,7 +92,7 @@ Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether
 install.sh                         sets up a machine in one line
 plugins/workdesk/
   .claude-plugin/plugin.json
-  skills/<kind>/SKILL.md           one command for each kind of document, setup, pickup and tidy
+  skills/<kind>/SKILL.md           one command for each kind of document, setup, pickup, tidy and organise
   layouts/<kind>.json              the layout of each kind of document
   hooks/                           the picker, the # references, completed words and the check for ticks, and their tests
   scripts/                         the workdesk command and the web app's server

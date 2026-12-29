@@ -11,7 +11,7 @@ allowed-tools: Bash(workdesk *)
 
 Save the user's goals for a review period with the `workdesk` command, and open them in the Workdesk app. `/workdesk:day` files each day's work under these goals, and `/workdesk:progress` sums the work up by goal, so the name of each goal must stay the same for the whole period.
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Goals/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Personal/Goals/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 What the user gave: $ARGUMENTS
 

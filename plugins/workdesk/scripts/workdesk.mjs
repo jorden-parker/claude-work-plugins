@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
@@ -36,7 +36,8 @@ import {
   projectDocumentStep,
   readDocument,
   readLayout,
-  refileDocuments,
+  readStore,
+  refreshLayouts,
   renderTemplate,
   resolveProjectName,
   resolveRepoIdentity,
@@ -45,6 +46,7 @@ import {
   setArchived,
   setFrontMatterFields,
   setTaskDone,
+  workdeskRootDir,
   splitByProject,
   tidyDocuments,
   verifiedCommitOf,
@@ -53,16 +55,15 @@ import { describeDocument, describeIndex, pageAddressOf, searchDocuments } from 
 import { findSavedPlan, listBuildLessons, recordBuildLesson } from './build-lessons.mjs'
 import { buildPacket } from './build-packet.mjs'
 import { browserCommand } from './browser.mjs'
-import { moveChanges, recordChanges } from './changes.mjs'
+import { recordChanges } from './changes.mjs'
 import { addClaudeSettings, removeClaudeSettings } from './claude-settings.mjs'
 import { collectDay, digestDays, isValidCalendarDay } from './collectors.mjs'
 import {
   describeRawFolders,
-  findRawFolderOwner,
   keepFilesOfSavedDocuments,
   keepNamedFiles,
   makeRawFolder,
-  rawFolderNameOf,
+  rawDirNamed,
 } from './kept-files.mjs'
 import { restoreLostFiles } from './lost-files.mjs'
 import { listParked, parkThought } from './park.mjs'
@@ -77,6 +78,18 @@ import {
   findRelatedDocuments,
   setOwner,
 } from './owners.mjs'
+import { settleDocument } from './moves.mjs'
+import {
+  createMisplacedCheck,
+  kindNamed,
+  listUnsorted,
+  organise,
+  planOrganising,
+  rememberAsked,
+  rememberPlaces,
+  undoOrganising,
+} from './organise.mjs'
+import { describeApplied, describePlan, describeUndone } from './organise-report.mjs'
 import { findName, findPossibleNames, replaceName } from './people.mjs'
 import { forgetRemovedFolder, leaveRemovedFolder } from './projects.mjs'
 import { auditSpend, readCurrentSessionHealth, summarizeSpend } from './spend.mjs'
@@ -124,7 +137,7 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics and tools (--all: every project, --for <epic or tool>: what belongs to it, --since <day>, --history: replaced and archived ones too, --fast: skip refiling and change logs)" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics and tools (--all: every project, --for <epic or tool>: what belongs to it, --since <day>, --history: replaced and archived ones too, --fast: skip change logs and misplaced files)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies)" },
   { name: 'search', takes: '<query>', purpose: 'search saved documents by text, title, branch or repository (--kind <kind>, --archived)' },
@@ -143,6 +156,7 @@ const COMMAND_GUIDE = [
   { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --project <name or path such as . or ./feature>, --top [n], --current [--json], or for one document id)' },
   { name: 'raw', takes: '', purpose: 'list the raw documents dropped in the raw folder of each epic and tool, and what was made from each' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind, and copy in the documents it names elsewhere' },
+  { name: 'organise', takes: '[kind|folder]', purpose: 'list the documents that are in the wrong place or in the folders of an earlier version, and where each belongs, without moving anything (--full: every file; apply --revision <revision>: move them after a backup; undo: put them back; set <file...> <place>: say where files belong; asked <epic or tool> <repository>: do not ask about these again)' },
   { name: 'names', takes: '[name] [words]', purpose: 'list the words in every saved document that may be the name of a person, print where one is, or write other words in its place' },
   { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder, and the automatic handoff settings in Claude Code' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
@@ -153,6 +167,7 @@ const COMMAND_GUIDE = [
 ]
 const COMMANDS_TAKING_FILES = ['save', 'template', 'check']
 const COMMANDS_TAKING_A_KIND = ['list', 'show']
+const ORGANISE_WORDS = ['apply', 'undo', 'set', 'asked']
 const NO_OPEN_FLAG = '--no-open'
 const SAVE_OPTIONS = {
   'no-open': { type: 'boolean' },
@@ -166,7 +181,7 @@ const SAVE_OPTIONS = {
 const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --keep-checkout with it to keep the branch, commit and folder of that document, --for <epic or tool> for the one it belongs to or --for none, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, --from-draft <path> for an allocated private plan draft (requires --in), and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
-  fast: { type: 'boolean', purpose: 'list without refiling or updating change logs' },
+  fast: { type: 'boolean', purpose: 'list without updating change logs or looking for misplaced files' },
   for: { type: 'string', purpose: 'only the documents of this epic or tool, from every project' },
   history: { type: 'boolean', purpose: 'also list the documents that are archived or that a newer one replaces' },
   since: { type: 'string', purpose: 'only documents saved on or after this day, YYYY-MM-DD' },
@@ -219,8 +234,26 @@ const RELATED_HEADING = 'From other repositories of an epic or tool that lists t
 const ASSIGN_USAGE = 'assign takes a kind, the id of a saved document, and the epic or tool it belongs to, such as #epic:<id>, or none.\n'
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
-  'list takes a kind, --all for every project, --for <epic or tool> for the documents that belong to it, --fast to list without refiling or updating change logs, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
+  'list takes a kind, --all for every project, --for <epic or tool> for the documents that belong to it, --fast to list without updating change logs or looking for misplaced files, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
 const NAMES_USAGE = 'names takes nothing, a name to look for, or a name and the words to write in its place. Put quotes around each.\n'
+const ORGANISE_OPTIONS = {
+  full: { type: 'boolean' },
+  revision: { type: 'string' },
+  certain: { type: 'boolean' },
+  kind: { type: 'string' },
+  raw: { type: 'boolean' },
+}
+const ORGANISE_USAGE = `organise takes one of these:
+  organise [kind or folder] [--full]
+  organise apply [kind or folder] --revision <revision> [--certain]
+  organise undo
+  organise set <file...> <place> [--kind <kind>] [--raw]
+  organise asked <epic or tool> <repository>
+A place is project:<repository>, epic:<id>, tool:<id>, personal, raw, leave to keep a file where it is, or ignore for one that is no Workdesk document.
+`
+const MISPLACED_HEADING = 'In the wrong place, which /workdesk:organise corrects:'
+const UNSORTED_HEADING = 'Unsorted, because they do not say what they are. /workdesk:organise sorts them:'
+const MAX_PLACES_LISTED = 10
 const MAX_SAMPLE_LENGTH = 90
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const DATED_ID_PATTERN = /^\d{4}-\d{2}-\d{2}-/
@@ -263,6 +296,7 @@ const COMPLETIONS_BY_SHELL = {
           type === 'string' ? ` -x -a '(${APP_NAME} kinds 2>/dev/null)'` : ''
         } -d ${quoteForShell(purpose)}`,
     ),
+    `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['organise'])} -F -a '${ORGANISE_WORDS.join(' ')} (${APP_NAME} kinds 2>/dev/null)'`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['completions'])} -a ${quoteForShell(SHELLS.join(' '))}`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, COMMANDS_TAKING_FILES)} -F`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(3, ['check'])} -F`,
@@ -285,6 +319,7 @@ elif (( CURRENT == 3 )); then
     ${COMMANDS_TAKING_A_KIND.join('|')}) compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"} ;;
     completions) compadd ${SHELLS.join(' ')} ;;
     ${COMMANDS_TAKING_FILES.join('|')}) _files ;;
+    organise) compadd ${ORGANISE_WORDS.join(' ')} \${(f)"$(${APP_NAME} kinds 2>/dev/null)"}; _files -/ ;;
   esac
 elif (( CURRENT == 4 )) && [[ $words[2] == check ]]; then
   _files
@@ -311,6 +346,7 @@ fi`,
           -*) COMPREPLY=($(compgen -W ${quoteForShell(SEARCH_FLAGS.join(' '))} -- "$current")) ;;
         esac
       fi ;;
+    organise) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -d -W "${ORGANISE_WORDS.join(' ')} $(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
     completions) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W ${quoteForShell(SHELLS.join(' '))} -- "$current")) ;;
   esac
 }
@@ -379,12 +415,7 @@ const readOptions = (commandArguments, options, usage) => {
 const readPluginLayouts = () =>
   listFilesIn(join(PLUGIN_DIR, 'layouts'), name => name.endsWith('.json')).map(readLayout)
 
-const refile = () => {
-  for (const moved of readPluginLayouts().flatMap(refileDocuments)) {
-    moveChanges(moved)
-    process.stderr.write(`Moved ${moved.kind} from ${moved.oldProject} to ${moved.project}: ${moved.path}\n`)
-  }
-}
+const refresh = () => refreshLayouts(readPluginLayouts())
 
 const describeKeptFiles = ({ kept, failed }) =>
   [
@@ -460,8 +491,9 @@ const assign = (...assignArguments) => {
   const owner = readOwnerOrExit(ownerName)
 
   setOwner(document, owner)
+  settleDocument(document)
   process.stdout.write(
-    `#${document.kind}:${document.id} ${owner === undefined ? 'belongs to no epic or tool' : `belongs to ${describeOwner(owner)}`}.\n`,
+    `#${document.kind}:${document.id} ${owner === undefined ? 'belongs to no epic or tool' : `belongs to ${describeOwner(owner)}`}.\nFile: ${readDocument(document.kind, document.project, document.id).path}\n`,
   )
 }
 
@@ -493,17 +525,19 @@ const save = (...saveArguments) => {
   }
   const perform = draft => {
     if (draft?.completed !== undefined) return { saved: draft.completed, details: '' }
-    refile()
+    refresh()
     const belongsTo = ownerName === undefined ? undefined : readOwnerValueOrExit(ownerName)
-    const rawFolderOwner = rawFolderName === undefined ? undefined : findRawFolderOwner(rawFolderName)
+    const rawDir = rawFolderName === undefined ? undefined : rawDirNamed(rawFolderName)
     const saved = saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft, { isCheckoutKept, belongsTo })
     if (saved.problems.length > 0) return { saved }
     const rawFolderOutput = describeRawFolder(layout, saved.path)
-    const keptFiles = keepNamedFiles(layout, saved.path, {
-      rawFolderName: rawFolderOwner === undefined ? rawFolderName : rawFolderNameOf(rawFolderOwner.path),
-    })
+    const keptFiles = keepNamedFiles(layout, saved.path, { rawDir })
     const savedDocument = readDocument(layout.kind, saved.project, saved.id)
     recordChanges(savedDocument)
+    if (saved.replacedPath !== undefined) {
+      settleDocument(savedDocument)
+      saved.replacedPath = readDocument(layout.kind, saved.project, savedDocument.replaces)?.path ?? saved.replacedPath
+    }
     draft?.complete(saved)
     return { saved, details: `${describeBelonging(layout, savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` }
   }
@@ -549,11 +583,6 @@ const printTemplate = layoutFile => {
 
 const findDocumentForFile = (kind, documentFile) => {
   const realPath = realpathSync(documentFile)
-  const direct = readDocument(kind, basename(dirname(realPath)), basename(realPath, '.md'))
-
-  if (direct !== undefined && realpathSync(direct.path) === realPath) {
-    return direct
-  }
 
   return listDocuments({ kind }).find(listed => realpathSync(listed.path) === realPath)
 }
@@ -621,7 +650,7 @@ const printRawFolders = (...rawArguments) => {
   if (rawArguments.length > 0) {
     exitWith(2, RAW_USAGE)
   }
-  refile()
+  refresh()
   keepFilesOfSaved()
 
   const { folders, missing } = describeRawFolders(readPluginLayouts(), resolveProjectName())
@@ -645,20 +674,130 @@ const printRawFolders = (...rawArguments) => {
   }
 }
 
+// Indented, because the picker takes every line that starts with a kind for a document to open.
+const describePlaces = (heading, paths) => {
+  const left = paths.length - MAX_PLACES_LISTED
+
+  return paths.length === 0
+    ? ''
+    : `${heading}\n${listPaths(paths.slice(0, MAX_PLACES_LISTED))}${left > 0 ? `  and ${left} more\n` : ''}`
+}
+
+const organiseCommand = (...organiseArguments) => {
+  const {
+    values: { full: isFull = false, revision, certain: isOnlyCertain = false, kind, raw: isRaw = false },
+    positionals,
+  } = readOptions(organiseArguments, ORGANISE_OPTIONS, ORGANISE_USAGE)
+  const word = ORGANISE_WORDS.includes(positionals[0]) ? positionals[0] : undefined
+  const rest = word === undefined ? positionals : positionals.slice(1)
+  const isApplying = word === 'apply'
+  const isListing = word === undefined
+  const isUsedWrongly =
+    isApplying !== (revision !== undefined) ||
+    (isOnlyCertain && !isApplying) ||
+    (isFull && !isListing) ||
+    ((kind !== undefined || isRaw) && word !== 'set') ||
+    (word === 'undo' && rest.length > 0) ||
+    (word === 'set' && rest.length < 2) ||
+    (word === 'asked' && rest.length !== 2) ||
+    ((isListing || isApplying) && rest.length > 1)
+
+  if (isUsedWrongly) {
+    exitWith(2, ORGANISE_USAGE)
+  }
+  refresh()
+
+  if (word === 'set') {
+    const { problem, place, paths } = rememberPlaces(rest.slice(0, -1), rest.at(-1), { kind, isRaw })
+
+    if (problem !== undefined) {
+      exitWith(1, `${problem}\n`)
+    }
+    process.stdout.write(`Remembered ${place} for:\n${listPaths(paths)}Nothing was moved. workdesk organise lists what moves now.\n`)
+    return
+  }
+  if (word === 'asked') {
+    const { problem, owner } = rememberAsked(...rest)
+
+    if (problem !== undefined) {
+      exitWith(1, `${problem}\n`)
+    }
+    process.stdout.write(`The documents of ${rest[1]} are not asked about again for ${describeOwner(owner)}.\n`)
+    return
+  }
+  if (word === 'undo') {
+    const undone = undoOrganising()
+
+    if (undone.problem !== undefined) {
+      exitWith(1, `${undone.problem}\n`)
+    }
+    process.stdout.write(describeUndone(undone))
+    process.exitCode = undone.failed.length > 0 ? 1 : 0
+    return
+  }
+
+  const scope = readScopeOrExit(rest[0])
+
+  if (isListing) {
+    process.stdout.write(
+      describePlan(planOrganising(scope), { isFull, scope: rest.length === 0 ? '' : ` ${quoteForShell(scope.folder ?? scope.kind)}` }),
+    )
+    return
+  }
+  const applied = organise({ ...scope, revision, isOnlyCertain })
+
+  if (applied.problem !== undefined) {
+    exitWith(1, `${applied.problem}\n`)
+  }
+  process.stdout.write(describeApplied(applied))
+  process.exitCode = applied.failed.length > 0 ? 1 : 0
+}
+
+const readScopeOrExit = written => {
+  if (written === undefined) {
+    return {}
+  }
+  const kind = kindNamed(written)
+
+  if (kind !== undefined) {
+    return { kind }
+  }
+  const folder = resolve(written.replace(/^~(?=\/|$)/, homedir()))
+
+  if (statSync(folder, { throwIfNoEntry: false })?.isDirectory() !== true) {
+    exitWith(2, `${written} is not a kind of document or a folder.\n${ORGANISE_USAGE}`)
+  }
+  const ownDirs = [workdeskRootDir(), ...Object.values(allKinds()).flatMap(details => details.legacyDirs())]
+
+  if (ownDirs.some(dir => folder === dir || folder.startsWith(`${dir}/`))) {
+    exitWith(2, `${folder} is part of Workdesk already. Run workdesk organise without a folder, or with a kind.\n`)
+  }
+
+  return { folder }
+}
+
 const tidy = () => {
-  refile()
+  refresh()
   keepFilesOfSaved()
 
-  const allDocs = listDocuments()
+  const store = readStore()
+  const allDocs = listDocuments({ store })
   const projectNames = knownMultiSegmentProjectNames(allDocs)
-  const activePaths = new Set(allDocs.filter(isActive).map(document => document.path))
-  const results = findLayoutsToTidy().flatMap(layout => tidyDocuments(layout, { projectNames, activePaths }))
+  const results = findLayoutsToTidy().flatMap(layout => tidyDocuments(layout, { projectNames, documents: allDocs }))
   const changed = results.filter(result => result.isChanged)
   const broken = results.filter(result => result.problems.length > 0)
 
   if (changed.length > 0) {
     process.stdout.write(`Tidied ${changed.length} document${changed.length === 1 ? '' : 's'}:\n${listPaths(changed.map(result => result.path))}`)
   }
+  const { isMisplaced } = createMisplacedCheck(allDocs)
+
+  process.stdout.write(
+    `${describePlaces(MISPLACED_HEADING, allDocs.filter(isMisplaced).map(({ path }) => path))}${describePlaces(
+      UNSORTED_HEADING,
+      listUnsorted(store).map(({ path }) => path),
+    )}`,
+  )
   if (broken.length > 0) {
     exitWith(
       1,
@@ -687,7 +826,7 @@ const names = (...namesArguments) => {
   if (unexpectedArguments.length > 0 || name === '' || words === '') {
     exitWith(2, NAMES_USAGE)
   }
-  refile()
+  refresh()
 
   const layouts = readPluginLayouts()
 
@@ -747,7 +886,7 @@ const show = (...showArguments) => {
     positionals: [kind, idPart = '', ...unexpectedArguments],
   } = readOptions(showArguments, SHOW_OPTIONS, showUsage)
 
-  refile()
+  refresh()
 
   if (!isKind(kind) || unexpectedArguments.length > 0) {
     exitWith(2, showUsage)
@@ -791,8 +930,13 @@ const show = (...showArguments) => {
 
   const [document] = matching
   const { path, replacedBy, isArchived, fields } = document
-  const owner = createOwnerLookup().ownerOf(document)
+  const everywhere = listDocuments()
+  const owner = createOwnerLookup(everywhere).ownerOf(document)
   const kinds = allKinds()
+  const { isMisplaced, pathOf } = createMisplacedCheck(everywhere, kinds)
+  const misplacedLine = isMisplaced(document)
+    ? `Misplaced: this belongs at ${pathOf(document)}. Type /workdesk:organise to move it.\n`
+    : ''
   const fileText = readFileSync(path, 'utf8')
   let bodyToPrint = fileText
 
@@ -824,7 +968,7 @@ const show = (...showArguments) => {
   const revisionLine = kind === 'plan' ? `Revision: ${createHash('sha256').update(fileText).digest('hex').slice(0, 16)}\n` : ''
 
   process.stdout.write(
-    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
+    `File: ${path}\n${misplacedLine}${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
   )
 }
 
@@ -839,7 +983,7 @@ const searchCommand = (...searchArguments) => {
     exitWith(2, SEARCH_USAGE)
   }
 
-  refile()
+  refresh()
 
   if (kind !== undefined && !isKind(kind)) {
     process.stdout.write(`No documents match "${query}".\n`)
@@ -862,7 +1006,7 @@ const list = (...listArguments) => {
   } = readOptions(listArguments, LIST_OPTIONS, LIST_USAGE)
 
   if (!isFast) {
-    refile()
+    refresh()
   }
 
   if (unexpectedArguments.length > 0 || (since !== undefined && !DAY_PATTERN.test(since))) {
@@ -875,10 +1019,11 @@ const list = (...listArguments) => {
   const kinds = allKinds()
   const isEveryProject = isAll || ownerName !== undefined
   const project = isEveryProject ? undefined : resolveProjectName()
-  const everywhere = listDocuments()
+  const store = readStore(kinds)
+  const everywhere = listDocuments({ store })
   const wantedOwner = ownerName === undefined ? undefined : readOwnerOrExit(ownerName)
   const { ownerOf } = createOwnerLookup(everywhere)
-  const saved = listDocuments({ kind, project }).filter(
+  const saved = listDocuments({ kind, project, store }).filter(
     document => ownerName === undefined || ownerOf(document)?.path === wantedOwner?.path,
   )
   if (!isFast) {
@@ -914,6 +1059,21 @@ const list = (...listArguments) => {
           ...ofEveryProject.map(describeListed),
         ].join(''),
   )
+  // The typeahead asks for the list while the user types, and has no use for these.
+  if (!isFast) {
+    const { isMisplaced } = createMisplacedCheck(everywhere, kinds)
+    const unsorted =
+      ownerName === undefined && since === undefined
+        ? listUnsorted(store).filter(({ folderKind }) => kind === undefined || folderKind === kind)
+        : []
+
+    process.stdout.write(
+      `${describePlaces(MISPLACED_HEADING, [...documents, ...related].filter(isMisplaced).map(({ path }) => path))}${describePlaces(
+        UNSORTED_HEADING,
+        unsorted.map(({ path }) => path),
+      )}`,
+    )
+  }
 }
 
 const park = (...parkArguments) => {
@@ -1624,7 +1784,7 @@ const findPageOfFile = documentFile => {
 const open = async (pageOrFile = HOME_PAGE) => {
   // Moving a document here would break the address or the file that was asked for.
   if (pageOrFile === HOME_PAGE) {
-    refile()
+    refresh()
   }
 
   const isFile = statSync(pageOrFile, { throwIfNoEntry: false })?.isFile() === true
@@ -1958,6 +2118,7 @@ const COMMANDS = {
   spend: spendCommand,
   raw: printRawFolders,
   tidy,
+  organise: organiseCommand,
   names,
   serve,
   open,

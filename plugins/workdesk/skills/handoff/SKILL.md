@@ -309,7 +309,7 @@ When the command rejects the handoff, it lists each problem. Fix exactly those a
 
 When it is saved, the command prints the file and opens its page in the Workdesk app in the browser. When it says the page was not opened, the document is still saved: tell the user that line and carry on.
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Handoffs/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Projects/<project>/Handoffs/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
 
 Then tell the user the file, and that `/workdesk:pickup` in a new session loads it. When the handoff replaces an earlier one, say which, and that the earlier one is kept. When the handoff links a plan, say that `/workdesk:build` carries the plan on. Then give them the handoff's current state and first next step in two or three lines, so they can see it is right without opening the file.
 

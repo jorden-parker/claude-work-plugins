@@ -11,7 +11,7 @@ Plan a piece of work with the user, write the plan in one fixed layout, save it 
 
 The work to plan: $ARGUMENTS
 
-When `workdesk` cannot run at all before any save, because the shell cannot find it, write the document to `~/Documents/Workdesk/Plans/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder. If a private draft already exists, copy its bytes to that path. Tell the user that it was saved without the layout check, and what the command said. On a denied or uncertain save, retain the draft and follow section 6 to avoid creating a second plan.
+When `workdesk` cannot run at all before any save, because the shell cannot find it, write the document to `~/Documents/Workdesk/Projects/<project>/Plans/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder. If a private draft already exists, copy its bytes to that path. Tell the user that it was saved without the layout check, and what the command said. On a denied or uncertain save, retain the draft and follow section 6 to avoid creating a second plan.
 
 When the user asks to change a saved plan or to add something to it, go to step 7. When they ask to simplify, redo or rebuild one, such as `simplify gateway`, go to step 8.
 

@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { describeMoment, tasksOf, withoutTaskMarks, withoutTaskNumber, workdeskRootDir } from './documents.mjs'
+import { describeMoment, readDocument, tasksOf, withoutTaskMarks, withoutTaskNumber, workdeskRootDir } from './documents.mjs'
 
 const LOG_FOLDER_NAME = '.changes'
 const EMPHASIS_MARKS_PATTERN = /\*\*|`/g
+
+export const changesFolderDir = () => join(workdeskRootDir(), LOG_FOLDER_NAME)
 
 const logFileOf = ({ kind, project, id }) => join(workdeskRootDir(), LOG_FOLDER_NAME, kind, project, `${id}.json`)
 
@@ -79,12 +81,31 @@ export const moveChanges = ({ kind, id, oldProject, project }) => {
   const oldLogFile = logFileOf({ kind, id, project: oldProject })
   const logFile = logFileOf({ kind, id, project })
 
+  if (!existsSync(oldLogFile) || existsSync(logFile)) {
+    return
+  }
   try {
     mkdirSync(dirname(logFile), { recursive: true })
     renameSync(oldLogFile, logFile)
     rmdirSync(dirname(oldLogFile))
   } catch {
     return
+  }
+}
+
+const seenOf = ({ title, isArchived, sections }) => ({
+  title,
+  isArchived,
+  sections: sections.map(({ name, body }) => ({ name, body })),
+})
+
+/** Takes a document as it is now for what was last seen, when a change is only a path to a file that moved. */
+export const adoptChanges = ({ kind, project, id }) => {
+  const document = readDocument(kind, project, id)
+  const log = document === undefined ? undefined : readLog(logFileOf(document))
+
+  if (log !== undefined) {
+    writeLog(logFileOf(document), { seen: seenOf(document), entries: log.entries })
   }
 }
 
@@ -179,10 +200,15 @@ export const recordChanges = document => {
       return []
     }
 
-    const { path, title, isArchived, sections, fields } = document
+    const { kind, project, id, path, location, fields } = document
     const logFile = logFileOf(document)
+
+    // The log of a document in the folder of another project was kept under that project.
+    if (!existsSync(logFile) && location?.folderProject !== undefined && location.folderProject !== project) {
+      moveChanges({ kind, id, oldProject: location.folderProject, project })
+    }
     const log = readLog(logFile)
-    const seen = { title, isArchived, sections: sections.map(({ name, body }) => ({ name, body })) }
+    const seen = seenOf(document)
     const changes = log === undefined ? ['Saved'] : describeChanges(log.seen, seen)
 
     if (changes.length === 0) {

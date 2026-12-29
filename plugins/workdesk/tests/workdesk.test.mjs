@@ -303,10 +303,11 @@ test('a simplified plan draft keeps the old version and its replacement on retry
   const replace = ['--replaces', basename(olderFile, '.md')]
   const saved = saveDraft(draft, replace)
   assert.equal(saved.status, 0, saved.stderr)
-  assert.ok(saved.stdout.includes(`Replaces: ${olderFile}`))
+  const historyFile = historyFileOf(olderFile)
+  assert.ok(saved.stdout.includes(`Replaces: ${historyFile}`), saved.stdout)
   assert.equal(saveDraft(draft, replace).stdout, saved.stdout)
-  assert.equal(readFileSync(olderFile, 'utf8'), original)
-  assert.equal(readdirSync(dirname(olderFile)).filter(name => name.endsWith('.md')).length, 2)
+  assert.equal(readFileSync(historyFile, 'utf8'), original)
+  assert.equal(savedIdsOf('plan').length, 2)
 })
 
 test('a plan draft refuses paths, links and contexts that were not allocated for it', () => {
@@ -399,13 +400,54 @@ const PROJECT_OF_KIND = {
   progress: 'Workdesk',
 }
 
-const savedIdsOf = (kind, project = PROJECT_OF_KIND[kind] ?? 'acme-api') => {
-  const projectDir = join(sandbox.storeDir, FOLDER_OF_KIND[kind] ?? kind, project)
+const OWNER_KINDS = ['epic', 'tool']
 
-  return existsSync(projectDir)
-    ? readdirSync(projectDir).map(fileName => fileName.replace(/\.md$/, ''))
-    : []
+// Where a document goes when a newer one replaces it.
+const historyFileOf = path =>
+  OWNER_KINDS.some(kind => path.startsWith(join(sandbox.storeDir, FOLDER_OF_KIND[kind])) && basename(dirname(dirname(path))) === FOLDER_OF_KIND[kind])
+    ? join(dirname(path), 'History', basename(dirname(dirname(path))), basename(path))
+    : join(dirname(dirname(path)), 'History', basename(dirname(path)), basename(path))
+
+// A document as an earlier version saved it, in the folder of its kind and then of its project.
+const saveInOldFolder = (kind, document, project, id = `2026-01-04-090000-old-${kind}`, extraFields = '') => {
+  const path = join(sandbox.storeDir, FOLDER_OF_KIND[kind], project, `${id}.md`)
+  const title = /^# (.*)$/m.exec(document)[1]
+  mkdirSync(dirname(path), { recursive: true })
+  cpSync(LAYOUT_FILES[kind], join(sandbox.storeDir, FOLDER_OF_KIND[kind], 'layout.json'))
+  writeFileSync(
+    path,
+    `---\ntitle: ${JSON.stringify(title)}\nproject: ${project}\nbranch: main\ncommit: abc1234\ncreated: 2026-01-04T09:00:00+0000\ncwd: ${sandbox.repositoryDir}\n${extraFields}---\n\n${document}`,
+  )
+
+  return { path, id }
 }
+
+const listFolders = folderDir =>
+  existsSync(folderDir)
+    ? readdirSync(folderDir, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(folderDir, entry.name))
+    : []
+
+// The files of a kind: an epic or a tool has a folder of its own, and any other document one under its home.
+const savedFilesOf = (kind, project = PROJECT_OF_KIND[kind] ?? 'acme-api') => {
+  const folderName = FOLDER_OF_KIND[kind] ?? kind
+  const homes = [
+    ...['Epics', 'Tools'].flatMap(name => listFolders(join(sandbox.storeDir, name))),
+    join(sandbox.storeDir, 'Personal'),
+    ...listFolders(join(sandbox.storeDir, 'Projects')),
+  ]
+  const folders = [
+    ...homes.flatMap(homeDir => [join(homeDir, folderName), join(homeDir, 'History', folderName)]),
+    ...(OWNER_KINDS.includes(kind) ? listFolders(join(sandbox.storeDir, folderName)) : []),
+  ]
+
+  return folders
+    .filter(folderDir => existsSync(folderDir))
+    .flatMap(folderDir => readdirSync(folderDir).filter(name => name.endsWith('.md')).map(name => join(folderDir, name)))
+    .filter(path => readFileSync(path, 'utf8').includes(`\nproject: ${project}\n`))
+    .sort((one, other) => basename(one).localeCompare(basename(other)))
+}
+
+const savedIdsOf = (kind, project) => savedFilesOf(kind, project).map(path => basename(path, '.md'))
 
 const saveHandoff = (project, id, title, replacedId) => {
   mkdirSync(join(sandbox.handoffsDir, project), { recursive: true })
@@ -523,7 +565,7 @@ test('save files a valid plan under the project with front matter from the repos
   const [planId] = savedIdsOf('plan')
   assert.match(planId, DOCUMENT_ID_PATTERN)
   assert.match(planId, /-move-sign-in-to-the-gateway$/)
-  const planPath = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planPath = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   assert.equal(
     saved.stdout,
     `Saved plan: ${planPath}\nPage: http://127.0.0.1:4999/doc/plan/acme-api/${planId}\n`,
@@ -546,18 +588,20 @@ test('save names each folder after the kind in words', () => {
   save('ticket', VALID_TICKET)
   save('plan', VALID_PLAN)
 
-  assert.deepEqual(readdirSync(sandbox.storeDir).filter(name => !name.startsWith('.')).sort(), ['Plans', 'Tickets', 'Work Logs'])
+  assert.deepEqual(readdirSync(sandbox.storeDir).filter(name => !name.startsWith('.')).sort(), ['Projects'])
+  assert.deepEqual(readdirSync(join(sandbox.storeDir, 'Projects', 'acme-api')).sort(), ['Plans', 'Tickets', 'Work Logs'])
 })
 
-test('save keeps using a folder an earlier version made for the kind', () => {
-  mkdirSync(join(sandbox.storeDir, 'plan', 'acme-api'), { recursive: true })
-  cpSync(LAYOUT_FILES.plan, join(sandbox.storeDir, 'plan', 'layout.json'))
+test('a folder that an earlier version made for a kind is still read, and a new document goes to its home', () => {
+  const { path } = saveInOldFolder('plan', VALID_PLAN, 'acme-api')
+  renameSync(join(sandbox.storeDir, 'Plans'), join(sandbox.storeDir, 'plan'))
+  const oldPath = path.replace('/Plans/', '/plan/')
 
   const saved = save('plan', VALID_PLAN)
 
-  assert.match(saved.stdout, /^Saved plan: \S+\/store\/plan\/acme-api\//)
-  assert.ok(!existsSync(join(sandbox.storeDir, 'Plans')))
+  assert.equal(dirname(savedFileOf(saved)), join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans'))
   assert.equal(runWorkdesk(['kinds']).stdout, 'handoff\nplan\n')
+  assert.ok(runWorkdesk(['list', 'plan']).stdout.includes(`plan  ${oldPath}  `))
 })
 
 test('with no folder chosen, documents and handoffs live in Documents/Workdesk', () => {
@@ -573,7 +617,7 @@ test('with no folder chosen, documents and handoffs live in Documents/Workdesk',
 
   const saved = save('plan', VALID_PLAN, { env })
 
-  assert.match(saved.stdout, new RegExp(`^Saved plan: ${deskDir}/Plans/acme-api/`))
+  assert.match(saved.stdout, new RegExp(`^Saved plan: ${deskDir}/Projects/acme-api/Plans/`))
   assert.equal(runWorkdesk(['kinds'], { env }).stdout, 'handoff\nplan\n')
   assert.match(runWorkdesk(['list'], { env }).stdout, /^handoff {2}\S+\/Workdesk\/Handoffs\/acme-api\//m)
 })
@@ -947,7 +991,12 @@ test('an epic and a context document saved in the home folder belong to Workdesk
     const [id] = savedIdsOf(kind)
     const text = readFileSync(savedFileOf(saved), 'utf8')
 
-    assert.equal(savedFileOf(saved), join(sandbox.storeDir, FOLDER_OF_KIND[kind], 'Workdesk', `${id}.md`))
+    assert.equal(
+      savedFileOf(saved),
+      kind === 'epic'
+        ? join(sandbox.storeDir, 'Epics', 'faster-checkout', `${id}.md`)
+        : join(sandbox.storeDir, 'Personal', 'Context Documents', `${id}.md`),
+    )
     assert.match(text, /^project: Workdesk\nbranch: none\ncommit: none$/m)
     assert.ok(!text.includes(homeDir()), 'the folder it was saved from is not recorded')
     for (const cwd of [homeDir(), sandbox.repositoryDir, elsewhereDir]) {
@@ -986,30 +1035,18 @@ test('the epics that list this repository come first, and of the others the one 
   assert.ok(runWorkdesk(['raw'], { cwd: billingDir }).stdout.startsWith('Raw folder of Faster Checkout'))
 })
 
-const saveAsBefore = (kind, document, cwd) => {
-  const { filedUnder: _filedUnder, ...olderLayout } = JSON.parse(readFileSync(LAYOUT_FILES[kind], 'utf8'))
+test('an epic and its context documents that were filed under a project stay there, are found everywhere, and stay linked', () => {
+  const elsewhereDir = createBilling('elsewhere')
+  const context = saveInOldFolder('context', VALID_CONTEXT, 'home')
+  const epic = saveInOldFolder('epic', epicNaming(`- #context:${context.id}: the brief.`), 'home')
+  const textBefore = readFileSync(epic.path, 'utf8')
 
-  return runWorkdesk(['save', '--no-open', writeLayoutFile(`older-${kind}.json`, JSON.stringify(olderLayout))], { input: document, cwd })
-}
+  const listed = runWorkdesk(['list'], { cwd: elsewhereDir })
 
-test('an epic and its context documents that were filed under the home folder move to Workdesk, and stay linked', () => {
-  const context = saveAsBefore('context', VALID_CONTEXT, homeDir())
-  const epic = saveAsBefore('epic', epicNaming(`- #context:${idOf(context)}: the brief.`), homeDir())
-  assert.ok(savedFileOf(epic).endsWith(`/Epics/home/${idOf(epic)}.md`))
-  assert.ok(readFileSync(savedFileOf(epic), 'utf8').includes(`\ncwd: ${homeDir()}\n`))
-  changedOn(epic, '2026-01-01')
-  const bodyBefore = readFileSync(savedFileOf(epic), 'utf8').split('\n---\n')[1]
-  const movedEpic = join(sandbox.storeDir, 'Epics', 'Workdesk', `${idOf(epic)}.md`)
-
-  const listed = runWorkdesk(['list'])
-
-  assert.ok(listed.stderr.includes(`Moved epic from home to Workdesk: ${movedEpic}\n`), listed.stderr)
-  assert.ok(epic.stderr.includes('Moved context from home to Workdesk: '), 'each command that saves, lists or shows moves what it finds')
-  assert.ok(!readFileSync(movedEpic, 'utf8').includes(homeDir()), 'its folder is no longer recorded')
-  assert.equal(readFileSync(movedEpic, 'utf8').split('\n---\n')[1], bodyBefore)
-  assert.equal(statSync(movedEpic).mtime.toISOString().slice(0, 10), '2026-01-01', 'a move is no change')
-  assert.ok(!existsSync(join(sandbox.storeDir, 'Epics', 'home')))
-  assert.match(runWorkdesk(['show', 'context', idOf(context)]).stdout, /^File: \S+\/Context Documents\/Workdesk\//)
+  assert.ok(listed.stdout.includes(`epic  ${epic.path}  Faster Checkout\n`), listed.stdout)
+  assert.equal(listed.stderr, '', 'nothing moves before the user has seen the list of moves')
+  assert.equal(readFileSync(epic.path, 'utf8'), textBefore)
+  assert.ok(runWorkdesk(['show', 'context', context.id], { cwd: elsewhereDir }).stdout.startsWith(`File: ${context.path}\n`))
 })
 
 test('an epic that a newer one replaced is not listed first for a repository only the older one names', () => {
@@ -1046,7 +1083,7 @@ test('a whole id loads and links a document of another project, and part of one 
   save('epic', VALID_EPIC.replace('## Documents\n\nNone.', `## Documents\n\n- #plan:${planId}: the billing side.`))
   const [epicId] = savedIdsOf('epic')
 
-  assert.match(runWorkdesk(['show', 'plan', planId]).stdout, /^File: \S+\/Plans\/billing\//)
+  assert.match(runWorkdesk(['show', 'plan', planId]).stdout, /^File: \S+\/Projects\/billing\/Plans\//)
   assert.equal(runWorkdesk(['show', 'plan', 'gateway']).status, 1)
 
   const baseUrl = await startServer(t)
@@ -1086,6 +1123,7 @@ const dropFile = (folderDir, name, text = `The text of ${name}`) => {
 
 const downloadsDir = () => join(sandbox.dir, 'home', 'Downloads')
 const rawDirOf = (...names) => join(sandbox.storeDir, 'Raw', ...names)
+const ownerRawDirOf = (name, ...names) => join(sandbox.storeDir, 'Epics', name, 'Raw', ...names)
 const contextFrom = source => VALID_CONTEXT.replace('`/Users/sam/Downloads/checkout-brief.docx`', source)
 const epicNaming = documents => VALID_EPIC.replace('## Documents\n\nNone.', `## Documents\n\n${documents}`)
 const idOf = saved => basename(savedFileOf(saved), '.md')
@@ -1157,7 +1195,7 @@ test('an epic has a raw folder, and a document it names elsewhere is copied ther
     'epic',
     epicNaming([`[prices](${prices})`, `${notes}, and (${prices})`, ...leftAlone].map(text => `- ${text}: read it.`).join('\n')),
   )
-  const folderDir = rawDirOf('faster-checkout')
+  const folderDir = ownerRawDirOf('faster-checkout')
   const text = readFileSync(savedFileOf(saved), 'utf8')
 
   assert.equal(saved.status, 0, saved.stderr)
@@ -1202,7 +1240,7 @@ test('any other document keeps the files it names beside it, when it is saved an
 
 test('raw says which dropped documents wait, which are taken in and which changed since', () => {
   const epic = save('epic', VALID_EPIC)
-  const folderDir = rawDirOf('faster-checkout')
+  const folderDir = ownerRawDirOf('faster-checkout')
   const brief = dropFile(folderDir, 'brief.docx')
   const deeper = dropFile(join(folderDir, 'from sam'), 'limits.txt')
   const loose = dropFile(rawDirOf(), 'loose.eml')
@@ -1230,7 +1268,7 @@ test('raw says which dropped documents wait, which are taken in and which change
 test('raw shows the folder of an epic from everywhere, until the epic is archived', () => {
   const elsewhereDir = createBilling('elsewhere')
   const epic = save('epic', VALID_EPIC)
-  const brief = dropFile(rawDirOf('faster-checkout'), 'brief.docx')
+  const brief = dropFile(ownerRawDirOf('faster-checkout'), 'brief.docx')
 
   for (const cwd of [sandbox.repositoryDir, elsewhereDir, homeDir()]) {
     assert.ok(runWorkdesk(['raw'], { cwd }).stdout.includes(`  waiting  ${brief}\n`))
@@ -1265,17 +1303,18 @@ test('raw and tidy take in what documents saved before name in another place', (
     runWorkdesk(['save', '--no-open', '--replaces', idOf(older), LAYOUT_FILES.plan], { input: VALID_PLAN })
     utimesSync(brief, new Date('2020-01-01'), new Date('2020-01-01'))
     utimesSync(edited, new Date('2090-01-01'), new Date('2090-01-01'))
-    const olderText = readFileSync(savedFileOf(older), 'utf8')
+    const olderFile = historyFileOf(savedFileOf(older))
+    const olderText = readFileSync(olderFile, 'utf8')
 
     const ran = runWorkdesk([command])
-    const folderDir = rawDirOf(`${command}-checkout`)
+    const folderDir = ownerRawDirOf(`${command}-checkout`)
     const planFolderDir = savedFileOf(plan).replace(/\.md$/, '')
 
     assert.equal(ran.status, 0, ran.stderr)
     assert.ok(ran.stdout.includes(`${savedFileOf(context)}\n  Kept in Workdesk: ${brief} -> ${join(folderDir, `${command}-brief.docx`)}\n`), ran.stdout)
     assert.ok(readFileSync(savedFileOf(context), 'utf8').includes(`\`${join(folderDir, `${command}-brief.docx`)}\``))
     assert.ok(readFileSync(savedFileOf(plan), 'utf8').includes(`\`${join(planFolderDir, `${command}-spec.pdf`)}\``))
-    assert.equal(readFileSync(savedFileOf(older), 'utf8'), olderText, 'a replaced document stays as it was')
+    assert.equal(readFileSync(olderFile, 'utf8'), olderText, 'a replaced document stays as it was')
 
     const listed = raw()
     assert.doesNotMatch(listed, /Kept in Workdesk/, 'the second time there is nothing left to copy')
@@ -1312,7 +1351,7 @@ const recordedSave = (kind, document, saved) => [
 
 test('an epic keeps its raw folder under another title and as a newer version', () => {
   const epic = save('epic', VALID_EPIC)
-  const brief = dropFile(rawDirOf('faster-checkout'), 'brief.docx')
+  const brief = dropFile(ownerRawDirOf('faster-checkout'), 'brief.docx')
   const newer = runWorkdesk(['save', '--no-open', '--replaces', idOf(epic), LAYOUT_FILES.epic], {
     input: VALID_EPIC.replace('# Faster Checkout', '# One-Click Checkout'),
   })
@@ -1321,10 +1360,12 @@ test('an epic keeps its raw folder under another title and as a newer version', 
     input: contextFrom(`\`${notes}\``),
   })
 
-  assert.ok(newer.stdout.includes(`Raw folder: ${rawDirOf('faster-checkout')}\n`), newer.stdout)
-  assert.ok(context.stdout.includes(` -> ${rawDirOf('faster-checkout', 'notes.txt')}\n`), context.stdout)
-  assert.ok(raw().startsWith(`Raw folder of One-Click Checkout, #epic:${idOf(newer)}: ${rawDirOf('faster-checkout')}\n  waiting  ${brief}\n`))
-  assert.deepEqual(readdirSync(rawDirOf()).filter(name => !name.startsWith('.')), ['faster-checkout'])
+  assert.ok(newer.stdout.includes(`Raw folder: ${ownerRawDirOf('faster-checkout')}\n`), newer.stdout)
+  assert.ok(context.stdout.includes(` -> ${ownerRawDirOf('faster-checkout', 'notes.txt')}\n`), context.stdout)
+  assert.ok(raw().startsWith(`Raw folder of One-Click Checkout, #epic:${idOf(newer)}: ${ownerRawDirOf('faster-checkout')}\n  waiting  ${brief}\n`))
+  assert.deepEqual(readdirSync(join(sandbox.storeDir, 'Epics')), ['faster-checkout'])
+  assert.equal(savedFileOf(newer), join(sandbox.storeDir, 'Epics', 'faster-checkout', `${idOf(newer)}.md`))
+  assert.ok(existsSync(historyFileOf(savedFileOf(epic))))
 })
 
 test('raw files whose links were taken out of a document are found again, once', () => {
@@ -1343,7 +1384,7 @@ test('raw files whose links were taken out of a document are found again, once',
     ['Bash', { command: `ls ${downloadsDir()}/*; workdesk list epic` }, `${payslip}\nepic  ${epicFile}  Faster Checkout\n`],
     ['Read', { file_path: payslip }, `about ${payslip}`],
   )
-  const folderDir = rawDirOf('faster-checkout')
+  const folderDir = ownerRawDirOf('faster-checkout')
 
   const first = raw()
 
@@ -1377,7 +1418,7 @@ test('a file that only a replaced version still names is found again, and what S
   const tidied = runWorkdesk(['tidy'])
 
   assert.equal(tidied.status, 0, tidied.stderr)
-  assert.ok(existsSync(rawDirOf('faster-checkout', 'prices.pdf')), tidied.stdout)
+  assert.ok(existsSync(ownerRawDirOf('faster-checkout', 'prices.pdf')), tidied.stdout)
   assert.ok(
     readFileSync(savedFileOf(context), 'utf8').includes(`## Source\n\n\`${rawDirOf('brief.docx')}\`\n\nA Word file by Sam, 3 May 2026.\n\n## In short`),
     tidied.stdout,
@@ -1413,7 +1454,7 @@ test('a tool belongs to Workdesk, is found from every folder and comes first in 
   changedOn(logViewer, '2026-03-01')
   const text = readFileSync(savedFileOf(releaseHelper), 'utf8')
 
-  assert.equal(savedFileOf(releaseHelper), join(sandbox.storeDir, 'Tools', 'Workdesk', `${idOf(releaseHelper)}.md`))
+  assert.equal(savedFileOf(releaseHelper), join(sandbox.storeDir, 'Tools', 'release-helper', `${idOf(releaseHelper)}.md`))
   assert.match(text, /^project: Workdesk\nbranch: none\ncommit: none$/m)
   assert.ok(!text.includes(homeDir()), 'the folder it was saved from is not recorded')
 
@@ -1480,28 +1521,23 @@ test('repository paths outside the session provide evidence to distinguish a sav
   assert.match(readFileSync(join(mainDir, 'README.md'), 'utf8'), /# Log Viewer\n\nFind errors in developer build logs\./)
 })
 
-test('a tool that was filed under a project moves to Workdesk', () => {
-  const tool = saveAsBefore('tool', VALID_TOOL, homeDir())
-  assert.ok(savedFileOf(tool).endsWith(`/Tools/home/${idOf(tool)}.md`))
-  const movedTool = join(sandbox.storeDir, 'Tools', 'Workdesk', `${idOf(tool)}.md`)
+test('a tool that was filed under a project is read where it is', () => {
+  const { path } = saveInOldFolder('tool', VALID_TOOL, 'home')
 
-  const listed = runWorkdesk(['list'])
-
-  assert.ok(listed.stderr.includes(`Moved tool from home to Workdesk: ${movedTool}\n`), listed.stderr)
-  assert.ok(!readFileSync(movedTool, 'utf8').includes(homeDir()), 'its folder is no longer recorded')
-  assert.ok(!existsSync(join(sandbox.storeDir, 'Tools', 'home')))
+  assert.ok(runWorkdesk(['list', 'tool'], { cwd: homeDir() }).stdout.includes(`tool  ${path}  Release Helper\n`))
+  assert.ok(existsSync(path))
 })
 
 test('a tool has a raw folder of its own, also beside an epic of the same name', () => {
   const guide = dropFile(downloadsDir(), 'guide.pdf')
   const epic = save('epic', VALID_EPIC.replace('# Faster Checkout', '# Release Helper'))
   const tool = save('tool', VALID_TOOL.replace('## Documents\n\nNone.', `## Documents\n\n- \`${guide}\`: the guide.`))
-  const folderDir = rawDirOf('release-helper-2')
+  const folderDir = join(sandbox.storeDir, 'Tools', 'release-helper-2', 'Raw')
 
-  assert.ok(epic.stdout.includes(`Raw folder: ${rawDirOf('release-helper')}\n`), epic.stdout)
+  assert.ok(epic.stdout.includes(`Raw folder: ${ownerRawDirOf('release-helper')}\n`), epic.stdout)
   assert.ok(tool.stdout.includes(`Raw folder: ${folderDir}\n`), tool.stdout)
   assert.deepEqual(readdirSync(folderDir), ['guide.pdf'])
-  assert.deepEqual(readdirSync(rawDirOf('release-helper')), [])
+  assert.deepEqual(readdirSync(ownerRawDirOf('release-helper')), [])
   assert.ok(raw().includes(`Raw folder of Release Helper, #tool:${idOf(tool)}: ${folderDir}\n  waiting  ${join(folderDir, 'guide.pdf')}\n`))
 })
 
@@ -1636,7 +1672,8 @@ test('a codebase doc belongs to Workdesk, enforces title case, and lists under e
   changedOn(billingOnly, '2026-04-01')
 
   const text = readFileSync(savedFileOf(retryFlow), 'utf8')
-  assert.equal(savedFileOf(retryFlow), join(sandbox.storeDir, 'Codebase Docs', 'Workdesk', `${idOf(retryFlow)}.md`))
+  assert.equal(savedFileOf(retryFlow), join(sandbox.storeDir, 'Personal', 'Codebase Docs', `${idOf(retryFlow)}.md`))
+  assert.equal(savedFileOf(billingOnly), join(sandbox.storeDir, 'Projects', 'billing', 'Codebase Docs', `${idOf(billingOnly)}.md`))
   assert.match(text, /^project: Workdesk\nbranch: none\ncommit: none$/m)
   assert.ok(!text.includes(homeDir()), 'the folder it was saved from is not recorded')
 
@@ -1896,18 +1933,7 @@ A review comment:
 - 40 pull requests from 2026.
 `
 
-const saveVoiceUnderProject = (document = VALID_VOICE) => {
-  const { filedUnder: _filedUnder, ...olderLayout } = JSON.parse(readFileSync(LAYOUT_FILES.voice, 'utf8'))
-  const saved = runWorkdesk(['save', '--no-open', writeLayoutFile('older-voice.json', JSON.stringify(olderLayout))], {
-    input: document,
-  })
-
-  return { path: savedFileOf(saved), id: savedIdsOf('voice', 'acme-api').find(name => DOCUMENT_ID_PATTERN.test(name)) }
-}
-
-const voiceDirOf = project => join(sandbox.storeDir, 'Voice Profiles', project)
-
-test('a voice profile is filed under Workdesk and not under a project, and every project finds it', () => {
+test('a voice profile is filed under Personal and not under a project, and every project finds it', () => {
   const billingDir = join(sandbox.dir, 'billing')
   createRepository(billingDir)
 
@@ -1915,8 +1941,8 @@ test('a voice profile is filed under Workdesk and not under a project, and every
   const [id] = savedIdsOf('voice')
 
   assert.equal(saved.status, 0, saved.stderr)
-  assert.equal(savedFileOf(saved), join(voiceDirOf('Workdesk'), `${id}.md`))
-  assert.deepEqual(readdirSync(join(sandbox.storeDir, 'Voice Profiles')).sort(), ['Workdesk', 'layout.json'])
+  assert.equal(savedFileOf(saved), join(sandbox.storeDir, 'Personal', 'Voice Profiles', `${id}.md`))
+  assert.deepEqual(readdirSync(sandbox.storeDir).filter(name => !name.startsWith('.')), ['Personal'])
   assert.match(readFileSync(savedFileOf(saved), 'utf8'), /^project: Workdesk\nbranch: none\ncommit: none$/m)
   for (const cwd of [sandbox.repositoryDir, billingDir]) {
     assert.ok(runWorkdesk(['list'], { cwd }).stdout.includes(savedFileOf(saved)))
@@ -1929,51 +1955,23 @@ test('a voice profile is filed under Workdesk and not under a project, and every
   assert.equal(runWorkdesk(['list', 'voice', '--all']).stdout.trim().split('\n').length, 1)
 })
 
-test('a voice profile saved under a project moves to Workdesk with its screenshot, change log and earlier version', () => {
-  const screenshot = takeScreenshot('chat.png')
-  const { path, id } = saveVoiceUnderProject(VALID_VOICE.replace('Plain and friendly.', `Plain and friendly.\n\n![A chat](${screenshot})`))
-  const earlierId = '2026-01-02-090000-tone-of-voice'
-  const textBefore = readFileSync(path, 'utf8')
-  writeFileSync(path, textBefore.replace(/^created: /m, `replaces: ${earlierId}\ncreated: `))
-  writeFileSync(join(voiceDirOf('acme-api'), `${earlierId}.md`), VALID_VOICE)
-  writeFileSync(join(voiceDirOf('acme-api'), '.DS_Store'), '')
+test('a voice profile saved under a project is found from every project, with its earlier version and change log', () => {
+  const earlier = saveInOldFolder('voice', VALID_VOICE, 'acme-api', '2026-01-02-090000-tone-of-voice')
+  const { path, id } = saveInOldFolder('voice', VALID_VOICE, 'acme-api', undefined, `replaces: ${earlier.id}\n`)
+  const oldLog = join(sandbox.storeDir, '.changes', 'voice', 'acme-api', `${id}.json`)
+  mkdirSync(dirname(oldLog), { recursive: true })
+  writeFileSync(oldLog, JSON.stringify({ seen: { title: 'Another title', isArchived: false, sections: [] }, entries: [{ at: '2026-01-04', changes: ['Saved'] }] }))
 
-  const listed = runWorkdesk(['list', 'voice', '--all'])
-  const movedPath = join(voiceDirOf('Workdesk'), `${id}.md`)
+  const listed = runWorkdesk(['list', 'voice'], { cwd: homeDir() })
 
-  assert.equal(listed.status, 0, listed.stderr)
-  assert.equal(listed.stdout, `voice  ${movedPath}  Tone of Voice\n`)
-  assert.ok(listed.stderr.includes(`Moved voice from acme-api to Workdesk: ${movedPath}\n`))
-  assert.match(readFileSync(movedPath, 'utf8'), /^project: Workdesk\nbranch: none\ncommit: none$/m)
-  assert.equal(readFileSync(movedPath, 'utf8').split('\n---\n')[1], textBefore.split('\n---\n')[1])
-  assert.deepEqual(readFileSync(join(voiceDirOf('Workdesk'), id, 'chat.png')), ONE_PIXEL_PNG)
-  assert.ok(existsSync(join(voiceDirOf('Workdesk'), `${earlierId}.md`)))
-  assert.ok(!existsSync(voiceDirOf('acme-api')), 'the emptied folder is gone')
-  assert.ok(existsSync(join(sandbox.storeDir, '.changes', 'voice', 'Workdesk', `${id}.json`)))
-  assert.ok(!existsSync(join(sandbox.storeDir, '.changes', 'voice', 'acme-api')))
-  assert.equal(runWorkdesk(['list', 'voice', '--all']).stderr, '', 'nothing is left to move')
-})
-
-test('moving a voice profile overwrites nothing, and keeps a folder that holds something else', () => {
-  const { path, id } = saveVoiceUnderProject()
-  const takenPath = join(voiceDirOf('Workdesk'), `${id}.md`)
-  mkdirSync(voiceDirOf('Workdesk'))
-  writeFileSync(takenPath, 'Another profile')
-
-  assert.equal(runWorkdesk(['list', 'voice']).status, 0)
-  assert.equal(readFileSync(takenPath, 'utf8'), 'Another profile')
-  assert.ok(existsSync(path))
-
-  rmSync(takenPath)
-  writeFileSync(join(voiceDirOf('acme-api'), 'notes.txt'), 'Mine')
-
-  assert.equal(runWorkdesk(['list', 'voice']).status, 0)
-  assert.ok(existsSync(takenPath))
-  assert.deepEqual(readdirSync(voiceDirOf('acme-api')), ['notes.txt'])
+  assert.equal(listed.stdout, `For every project:\nvoice  ${path}  Tone of Voice\n`)
+  const log = JSON.parse(readFileSync(join(sandbox.storeDir, '.changes', 'voice', 'Workdesk', `${id}.json`), 'utf8'))
+  assert.equal(log.entries[0].at, '2026-01-04', 'the log it had is carried on')
+  assert.ok(!existsSync(oldLog))
 })
 
 test('check leaves a voice profile where it is, because it was given the path', () => {
-  const { path } = saveVoiceUnderProject()
+  const { path } = saveInOldFolder('voice', VALID_VOICE, 'acme-api')
   const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.voice, path])
 
   assert.equal(checked.status, 0, checked.stderr)
@@ -2076,7 +2074,7 @@ test('names reaches the title, earlier versions, archived documents, every proje
   const replaced = runWorkdesk(['names', 'Zoë', 'the designer'])
 
   assert.equal(replaced.status, 0, replaced.stderr)
-  for (const file of [earlier, newest, plan]) {
+  for (const file of [historyFileOf(earlier), newest, plan]) {
     assert.ok(!readFileSync(file, 'utf8').includes('Zoë'), file)
   }
   assert.match(readFileSync(newest, 'utf8'), /^title: "?Handover From the Designer"?$/m)
@@ -2197,7 +2195,7 @@ test('list prints this project\'s documents of every kind, and of one kind when 
   const ticketsOnly = runWorkdesk(['list', 'ticket'])
 
   assert.equal(everything.status, 0)
-  assert.match(everything.stdout, /^plan {2}\S+\/Plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway {2}\[0\/2\]$/m)
+  assert.match(everything.stdout, /^plan {2}\S+\/Projects\/acme-api\/Plans\/\S+\.md {2}Move sign-in to the gateway {2}\[0\/2\]$/m)
   assert.match(everything.stdout, /^ticket {2}\S+ {2}Reset password email is never sent {2}\[0\/2\]$/m)
   assert.match(everything.stdout, /^handoff {2}\S+ {2}Login work$/m)
   assert.doesNotMatch(everything.stdout, /Fixed the reset email queue/)
@@ -2222,8 +2220,8 @@ test('list --all prints the documents of every project, and of one kind when ask
   const logsOnly = runWorkdesk(['list', 'log', '--all'])
 
   assert.equal(everything.status, 0, everything.stderr)
-  assert.match(everything.stdout, /^plan {2}\S+\/Plans\/acme-api\/\S+\.md {2}Move sign-in to the gateway {2}\[0\/2\]$/m)
-  assert.match(everything.stdout, /^log {2}\S+\/Work Logs\/billing\/\S+\.md {2}Fixed the reset email queue {2}\[0\/1\]$/m)
+  assert.match(everything.stdout, /^plan {2}\S+\/Projects\/acme-api\/Plans\/\S+\.md {2}Move sign-in to the gateway {2}\[0\/2\]$/m)
+  assert.match(everything.stdout, /^log {2}\S+\/Projects\/billing\/Work Logs\/\S+\.md {2}Fixed the reset email queue {2}\[0\/1\]$/m)
   assert.equal(logsOnly.stdout.trim().split('\n').length, 1)
   assert.match(logsOnly.stdout, /^log {2}/)
 })
@@ -2248,7 +2246,7 @@ test('list refuses a day that is not written YYYY-MM-DD, and an option it does n
     assert.equal(refused.status, 2, listArguments.join(' '))
     assert.match(
       refused.stderr,
-      /^list takes a kind, --all for every project, --for <epic or tool> for the documents that belong to it, --fast to list without refiling or updating change logs, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
+      /^list takes a kind, --all for every project, --for <epic or tool> for the documents that belong to it, --fast to list without updating change logs or looking for misplaced files, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
     )
   }
 })
@@ -2317,7 +2315,7 @@ test('a plan copies a section as the markdown it was written in, and copies its 
   const { body: plan } = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
 
   assert.equal(sectionOf(plan, 'Scope').copyText, '- In: the session check.\n- Out: the login page.')
-  assert.equal(plan.path, join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`))
+  assert.equal(plan.path, join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`))
   assert.ok(plan.copyAll.startsWith('# Move sign-in to the gateway\n\n## Goal\n\n'))
 })
 
@@ -2376,7 +2374,7 @@ const STEPS_SECTION_NUMBER = 4
 test('ticking a box in the browser saves it in the file, and unticking undoes it', async t => {
   save('plan', PLAN_WITH_MORE_TASKS)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   const before = readFileSync(planFile, 'utf8')
   const baseUrl = await startServer(t)
 
@@ -2402,7 +2400,7 @@ test('ticking a box in the browser saves it in the file, and unticking undoes it
 test('ticking is refused from another site, without JSON, or for a box that is not there', async t => {
   save('plan', PLAN_WITH_MORE_TASKS)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   const before = readFileSync(planFile, 'utf8')
   const baseUrl = await startServer(t)
   const firstTask = tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 0)
@@ -2769,10 +2767,12 @@ for (const kind of KINDS) {
     const skill = readFileSync(SKILL_FILES[kind], 'utf8')
 
     assert.ok(!skill.includes('install the workdesk plugin'))
-    assert.ok(
-      skill.includes(`~/Documents/Workdesk/${FOLDER_OF_KIND[kind]}/${PROJECT_OF_KIND[kind] ?? '<project>'}/`),
-      'it names the folder to write to',
-    )
+    const home = PROJECT_OF_KIND[kind] === undefined ? 'Projects/<project>' : 'Personal'
+    const folder = OWNER_KINDS.includes(kind)
+      ? `${FOLDER_OF_KIND[kind]}/<name-in-lower-case-with-dashes>`
+      : `${home}/${FOLDER_OF_KIND[kind]}`
+
+    assert.ok(skill.includes(`~/Documents/Workdesk/${folder}/<YYYY-MM-DD>-`), 'it names the folder to write to')
   })
 }
 
@@ -3045,7 +3045,7 @@ test('save opens the page of the saved document in the web app', async t => {
   assert.equal(saved.status, 0, saved.stderr)
   assert.equal(
     saved.stdout,
-    `Saved plan: ${join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)}\nPage: ${pageUrl}\n`,
+    `Saved plan: ${join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)}\nPage: ${pageUrl}\n`,
   )
   assert.ok(await waitUntil(() => existsSync(openedUrlFile)), 'the browser was started')
   assert.equal(readFileSync(openedUrlFile, 'utf8'), pageUrl)
@@ -3086,7 +3086,7 @@ test('check opens the page of a file that follows its layout, and not of one tha
   t.after(() => runWorkdesk(['stop'], { env, cwd: tmpdir() }))
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   const followingPlan = readFileSync(planFile, 'utf8')
 
   writeFileSync(planFile, followingPlan.replace('## Risks\n\nNone.\n\n', ''))
@@ -3415,9 +3415,9 @@ test('the workdesk command in the bin folder of the plugin runs the script', () 
   assert.equal(ran.stdout, `${PLUGIN_VERSION}\n`)
 })
 
-test('save keeps the layout beside the documents, and a damaged copy still leaves them listed', async t => {
+test('save keeps the layout out of sight, and a damaged copy still leaves them listed', async t => {
   save('ticket', VALID_TICKET)
-  const storedLayoutFile = join(sandbox.storeDir, 'Tickets', 'layout.json')
+  const storedLayoutFile = join(sandbox.storeDir, '.layouts', 'ticket.json')
   const baseUrl = await startServer(t)
 
   assert.deepEqual(
@@ -3430,9 +3430,8 @@ test('save keeps the layout beside the documents, and a damaged copy still leave
   const { status, body: index } = await fetchJson(`${baseUrl}/api/index`)
 
   assert.equal(status, 200)
-  assert.equal(index.documents[0].title, 'Reset password email is never sent')
-  assert.equal(index.kinds.tickets.pluralLabel, 'Tickets')
-  assert.equal(index.kinds.tickets.tone, undefined)
+  assert.deepEqual(index.unsorted.map(({ name }) => name), savedIdsOf('ticket'))
+  assert.ok(runWorkdesk(['list', 'ticket']).stdout.includes('Reset password email is never sent'), 'the next command repairs it')
 })
 
 test('the web app is given the command of each kind and its notice from the layout, word for word', async t => {
@@ -3465,7 +3464,7 @@ test('the web app is given the command of each kind and its notice from the layo
 test('check says whether a saved file still follows its layout', () => {
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
 
   const followed = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, planFile])
   writeFileSync(planFile, readFileSync(planFile, 'utf8').replace('## Risks\n\nNone.\n\n', ''))
@@ -3495,7 +3494,7 @@ test('open takes the file of a saved document and opens its page', async t => {
   const [planId] = savedIdsOf('plan')
   const strayFile = writeLayoutFile('stray.md', '# Not a saved document\n')
 
-  const openedPlan = runWorkdesk(['open', join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)], { env })
+  const openedPlan = runWorkdesk(['open', join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)], { env })
   const openedHandoff = runWorkdesk(
     ['open', join(sandbox.handoffsDir, 'acme-api', '2026-03-05-101500-login-work.md')],
     { env },
@@ -3571,6 +3570,7 @@ const COMMAND_NAMES = [
   'stop',
   'list',
   'kinds',
+  'organise',
   'names',
   'show',
   'search',
@@ -3936,6 +3936,7 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'list', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'show', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'completions', ''), ['fish', 'zsh', 'bash'])
+  assert.deepEqual(completeInBash('workdesk', 'organise', 'u'), ['undo'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', ''), [''])
   assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--fast', '--for', '--history', '--since'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', '--a'), ['--all'])
@@ -3959,6 +3960,7 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk list '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk show '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk completions z'), ['zsh'])
+  assert.deepEqual(completeInFish('workdesk organise und'), ['undo'])
   assert.deepEqual(completeInFish('workdesk list plan '), [''])
   assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--fast', '--for', '--history', '--since'])
   assert.deepEqual(completeInFish('workdesk search --').sort(), ['--archived', '--kind'])
@@ -3987,7 +3989,7 @@ test('save normalizes * and + bullets to - and collapses 3+ blank lines outside 
 
   assert.equal(saved.status, 0, saved.stderr)
   const [planId] = savedIdsOf('plan')
-  const savedText = readFileSync(join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`), 'utf8')
+  const savedText = readFileSync(join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`), 'utf8')
   assert.ok(!savedText.includes('\r'))
   assert.ok(savedText.includes('- `src/auth.ts` checks sessions today.\n  - With *italic* and **bold** details.'))
   assert.ok(savedText.includes('## Approach\n\nMove the check behind'))
@@ -4096,7 +4098,7 @@ test('/api/doc returns section emphasis, linkDetails, and backlinks from active 
     input: `# Gateway brief\n\n## Summary\n\nCovers #plan:${planId}.\n\n## Notes\n\nNone.\n`,
   })
   assert.equal(briefRes.status, 0, briefRes.stderr)
-  const [briefId] = readdirSync(join(sandbox.storeDir, 'Briefs', 'acme-api')).map(fileName => fileName.replace(/\.md$/, ''))
+  const [briefId] = readdirSync(join(sandbox.storeDir, 'Projects', 'acme-api', 'Briefs')).map(fileName => fileName.replace(/\.md$/, ''))
 
   save(
     'handoff',
@@ -4120,7 +4122,7 @@ test('/api/doc returns section emphasis, linkDetails, and backlinks from active 
   assert.equal(newestHandoffRes.status, 0, newestHandoffRes.stderr)
   save('log', VALID_LOG)
   const [logId] = savedIdsOf('log')
-  const logPath = join(sandbox.storeDir, 'Work Logs', 'acme-api', `${logId}.md`)
+  const logPath = join(sandbox.storeDir, 'Projects', 'acme-api', 'Work Logs', `${logId}.md`)
   writeFileSync(
     logPath,
     readFileSync(logPath, 'utf8').replace('## Decisions\n\nNone.', `## Decisions\n\nBackticked \`#plan:${planId}\` only.`),
@@ -4278,7 +4280,7 @@ test('a document that replaces another keeps its own copy of the screenshots it 
 
   assert.ok(readFileSync(secondPath, 'utf8').includes(`![The login page](${secondId}/login.png)`))
   assert.ok(existsSync(join(dirname(secondPath), secondId, 'login.png')))
-  assert.ok(existsSync(join(dirname(firstPath), firstId, 'login.png')))
+  assert.ok(existsSync(join(dirname(historyFileOf(firstPath)), firstId, 'login.png')))
 })
 
 test('check brings in a screenshot added to a saved file, and changes nothing the second time', () => {
@@ -4722,7 +4724,7 @@ const setArchived = (url, isArchived, { origin = new URL(url).origin, body } = {
 test('archiving in the browser marks the file and changes nothing else, and restoring undoes it', async t => {
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   const before = readFileSync(planFile, 'utf8')
   const baseUrl = await startServer(t)
   const isArchivedInIndex = async () => (await fetchJson(`${baseUrl}/api/index`)).body.documents[0].isArchived
@@ -4764,7 +4766,7 @@ test('a file with no front matter can be archived and restored', async t => {
 test('archiving is refused from another site, with a wrong answer, or for a document that is not there', async t => {
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   const before = readFileSync(planFile, 'utf8')
   const baseUrl = await startServer(t)
   const url = archiveUrl(baseUrl, 'plan', planId)
@@ -4825,7 +4827,7 @@ test('the change log of a document of any kind starts when it was saved', async 
 test('the change log records ticks, edits, archiving and restoring, oldest first, and nothing twice', async t => {
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   const baseUrl = await startServer(t)
 
   const ticked = await (await tick(tickUrl(baseUrl, planId, STEPS_SECTION_NUMBER, 0), true)).json()
@@ -4857,7 +4859,7 @@ test('the change log records ticks, edits, archiving and restoring, oldest first
 test('an edit made before a tick is its own entry in the change log', async t => {
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   const baseUrl = await startServer(t)
   writeFileSync(planFile, readFileSync(planFile, 'utf8').replace('Move the check behind', 'Put the check behind'))
 
@@ -4873,7 +4875,7 @@ test('an edit made before a tick is its own entry in the change log', async t =>
 test('list notices an edit, so the change log is kept with the web app closed', async t => {
   save('plan', VALID_PLAN)
   const [planId] = savedIdsOf('plan')
-  const planFile = join(sandbox.storeDir, 'Plans', 'acme-api', `${planId}.md`)
+  const planFile = join(sandbox.storeDir, 'Projects', 'acme-api', 'Plans', `${planId}.md`)
   const original = readFileSync(planFile, 'utf8')
 
   writeFileSync(planFile, original.replace('- [ ] 1. Add', '- [x] 1. Add'))
@@ -5004,7 +5006,7 @@ test('tidy backticks bare or capitalised hyphenated project names in active titl
   assert.match(readFileSync(epicFile, 'utf8'), /^# Rollout for `checkout-web` and Billing$/m)
   assert.match(readFileSync(billingFile, 'utf8'), /^# Update billing hooks$/m)
   assert.match(readFileSync(singleProjectFile, 'utf8'), /^# Billing retry$/m)
-  assert.match(readFileSync(oldPlanFile, 'utf8'), /^# Old Acme-api plan$/m)
+  assert.match(readFileSync(historyFileOf(oldPlanFile), 'utf8'), /^# Old Acme-api plan$/m)
   assert.match(readFileSync(archivedPlanFile, 'utf8'), /^# Archived Acme-api plan$/m)
 
   const secondRun = runWorkdesk(['tidy'])

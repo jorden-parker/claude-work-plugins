@@ -54,6 +54,14 @@ const COMMANDS_WITH_WORDS = [
     ],
   },
   {
+    typedAs: ['/workdesk:organise', '/organise'],
+    words: [
+      { text: 'handoff', description: 'sort only the handoffs' },
+      { text: 'plan', description: 'sort only the plans' },
+      { text: 'undo', description: 'put back what the last clean-up moved' },
+    ],
+  },
+  {
     typedAs: ['/workdesk:pickup', '/pickup'],
     words: [
       { text: 'list', description: 'list saved documents' },

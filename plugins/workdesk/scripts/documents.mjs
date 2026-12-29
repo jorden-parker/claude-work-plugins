@@ -8,14 +8,13 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  rmdirSync,
   statSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { answerFor, isRawAnswer, readAnswers } from './answers.mjs'
 import {
   gitCommonDirOf,
   projectNameOf,
@@ -24,6 +23,18 @@ import {
   resolveProjectName,
   runGitInProject,
 } from './projects.mjs'
+import {
+  HOME_FOLDER_NAMES,
+  PROJECTS_FOLDER_NAME,
+  chooseOwnerName,
+  createPlacer,
+  homeDirOfOwnerFile,
+  isInSharedFolder,
+  listDocumentFiles,
+  listFolderNamesInHomes,
+  ownerNameOf,
+  usualFilesOf,
+} from './places.mjs'
 
 export { resolveProjectName }
 
@@ -36,8 +47,8 @@ export const IMAGE_CONTENT_TYPES = {
   '.webp': 'image/webp',
 }
 const LAYOUT_FILE_NAME = 'layout.json'
+const LAYOUTS_FOLDER_NAME = '.layouts'
 export const RAW_FOLDER_NAME = 'Raw'
-const FINDER_FILE_NAME = '.DS_Store'
 const MAX_TITLE_LENGTH = 100
 const MAX_SLUG_LENGTH = 50
 
@@ -181,7 +192,7 @@ const HANDOFF_LAYOUT_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 
 const BUILT_IN_KINDS = {
   handoff: {
     ...JSON.parse(readFileSync(HANDOFF_LAYOUT_FILE, 'utf8')),
-    rootDir: () => process.env.CLAUDE_HANDOFFS_DIR || join(workdeskRootDir(), 'Handoffs'),
+    legacyDirs: () => [process.env.CLAUDE_HANDOFFS_DIR || join(workdeskRootDir(), 'Handoffs')],
   },
 }
 
@@ -227,16 +238,44 @@ export const readLayout = layoutPath => {
   return layout
 }
 
-const readStoredLayout = kindDir => {
+const readStoredLayout = layoutFile => {
   try {
-    return readLayout(join(kindDir, LAYOUT_FILE_NAME))
+    return readLayout(layoutFile)
   } catch {
-    return {}
+    return undefined
   }
 }
 
-const storeLayout = (kindDir, layout) =>
-  writeFileSync(join(kindDir, LAYOUT_FILE_NAME), `${JSON.stringify(layout, null, 2)}\n`)
+const storedLayoutFileOf = kind => join(workdeskRootDir(), LAYOUTS_FOLDER_NAME, `${kind}.json`)
+
+export const storeLayout = layout => {
+  const layoutFile = storedLayoutFileOf(layout.kind)
+  const text = `${JSON.stringify(layout, null, 2)}\n`
+
+  if (readFileOrNothing(layoutFile)?.toString() !== text) {
+    mkdirSync(dirname(layoutFile), { recursive: true })
+    writeFileAtomic(layoutFile, text)
+  }
+}
+
+/** Whether the layout in a file is also in the folder that keeps the layouts now. */
+export const isLayoutStoredFor = layoutFile => {
+  const kind = readStoredLayout(layoutFile)?.kind
+
+  return kind !== undefined && existsSync(storedLayoutFileOf(kind))
+}
+
+/** Brings the layouts of the kinds that have documents up to date with those of the plugin. */
+export const refreshLayouts = layouts => {
+  const kinds = allKinds()
+  // A folder whose layout was lost still has the name of its kind.
+  const inHomes = listFolderNamesInHomes(layouts.filter(layout => layout.hasRawFolder === true).map(folderNameOf))
+  const hasFolder = layout => inHomes.has(folderNameOf(layout)) || existsSync(join(workdeskRootDir(), folderNameOf(layout)))
+
+  layouts
+    .filter(layout => !Object.hasOwn(BUILT_IN_KINDS, layout.kind) && (isKind(layout.kind, kinds) || hasFolder(layout)))
+    .forEach(storeLayout)
+}
 
 const describeFolderName = folderName => {
   const words = folderName.replace(/[-_.]+/g, ' ')
@@ -244,37 +283,62 @@ const describeFolderName = folderName => {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-const describeKindFolders = () => {
-  const builtInRootDirs = Object.values(BUILT_IN_KINDS).map(kind => kind.rootDir())
+const readStoredLayouts = () => {
+  const layoutsDir = join(workdeskRootDir(), LAYOUTS_FOLDER_NAME)
 
-  return listFolderNames(workdeskRootDir(), KIND_FOLDER_NAME_PATTERN)
-    .filter(
-      folderName =>
-        folderName !== RAW_FOLDER_NAME && !builtInRootDirs.includes(join(workdeskRootDir(), folderName)),
-    )
-    .map(folderName => {
-      const kindDir = join(workdeskRootDir(), folderName)
-      const storedLayout = readStoredLayout(kindDir)
+  return existsSync(layoutsDir)
+    ? readdirSync(layoutsDir)
+        .filter(name => name.endsWith('.json'))
+        .flatMap(name => readStoredLayout(join(layoutsDir, name)) ?? [])
+    : []
+}
 
-      return {
-        kind: storedLayout.kind ?? folderName.toLowerCase().replaceAll(' ', '-'),
-        details: {
-          label: describeFolderName(folderName),
-          pluralLabel: describeFolderName(folderName),
-          ...storedLayout,
-          rootDir: () => kindDir,
-        },
-      }
+// The layouts of the kinds, and the folders that held a kind before each document had a home.
+const describeKinds = () => {
+  const builtInDirs = Object.values(BUILT_IN_KINDS).flatMap(kind => kind.legacyDirs())
+  const found = new Map(
+    readStoredLayouts().map(layout => [layout.kind, { folderName: folderNameOf(layout), layout, legacyDirs: [] }]),
+  )
+  const kindOfFolder = new Map([...found].flatMap(([kind, { folderName }]) => [[folderName, kind], [kind, kind]]))
+  const folderNames = listFolderNames(workdeskRootDir(), KIND_FOLDER_NAME_PATTERN).filter(
+    folderName =>
+      ![RAW_FOLDER_NAME, ...HOME_FOLDER_NAMES].includes(folderName) &&
+      !builtInDirs.includes(join(workdeskRootDir(), folderName)),
+  )
+
+  for (const folderName of folderNames) {
+    const kindDir = join(workdeskRootDir(), folderName)
+    const layoutBeside = readStoredLayout(join(kindDir, LAYOUT_FILE_NAME))
+    const kind = layoutBeside?.kind ?? kindOfFolder.get(folderName) ?? folderName.toLowerCase().replaceAll(' ', '-')
+    const known = found.get(kind)
+
+    found.set(kind, {
+      folderName: known?.folderName ?? folderName,
+      layout: known?.layout ?? layoutBeside ?? {},
+      legacyDirs: [...(known?.legacyDirs ?? []), kindDir],
     })
-    .filter(({ kind }) => !Object.hasOwn(BUILT_IN_KINDS, kind))
+  }
+
+  return [...found]
+    .filter(([kind]) => !Object.hasOwn(BUILT_IN_KINDS, kind))
+    .sort(([, one], [, other]) => one.folderName.localeCompare(other.folderName))
+    .map(([kind, { folderName, layout, legacyDirs }]) => [
+      kind,
+      {
+        label: describeFolderName(folderName),
+        pluralLabel: describeFolderName(folderName),
+        ...layout,
+        legacyDirs: () => legacyDirs,
+      },
+    ])
 }
 
 export const allKinds = () => ({
   ...BUILT_IN_KINDS,
-  ...Object.fromEntries(describeKindFolders().map(({ kind, details }) => [kind, details])),
+  ...Object.fromEntries(describeKinds()),
 })
 
-const folderNameOf = layout => {
+export const folderNameOf = layout => {
   const words = layout.pluralLabel
     .replace(NOT_IN_KIND_FOLDER_NAME_PATTERN, ' ')
     .split(' ')
@@ -284,8 +348,6 @@ const folderNameOf = layout => {
 
   return KIND_FOLDER_NAME_PATTERN.test(words) && !ONLY_DOTS_PATTERN.test(words) ? words : layout.kind
 }
-
-const kindDirFor = layout => allKinds()[layout.kind]?.rootDir() ?? join(workdeskRootDir(), folderNameOf(layout))
 
 export const isKind = (name, kinds = allKinds()) => Object.hasOwn(kinds, name ?? '')
 
@@ -857,9 +919,15 @@ export const describeMoment = moment => {
 }
 
 const writeToUnusedPath = (pathWithoutExtension, fileTextFor) => {
+  // An id names one document in every folder, and two may be saved in the same second.
+  const takenIds = new Set(listDocumentFiles().map(({ path }) => basename(path, '.md')))
+
   for (let copyNumber = 1; ; copyNumber += 1) {
     const candidatePath = `${pathWithoutExtension}${copyNumber === 1 ? '' : `-${copyNumber}`}.md`
 
+    if (takenIds.has(basename(candidatePath, '.md'))) {
+      continue
+    }
     try {
       writeFileSync(candidatePath, fileTextFor(basename(candidatePath, '.md')), { flag: 'wx' })
 
@@ -1103,15 +1171,39 @@ export const listSavedImages = (document, markdown) => {
   return [...images.values()]
 }
 
+const folderForNew = ({ layout, project, sections, owner, ownerName, replaced, checkout }) => {
+  const kinds = allKinds()
+
+  if (ownerName !== undefined) {
+    return (
+      (replaced === undefined ? undefined : homeDirOfOwnerFile(replaced.path)) ??
+      join(workdeskRootDir(), folderNameOf(layout), ownerName)
+    )
+  }
+  const document = {
+    kind: layout.kind,
+    project,
+    id: 'new',
+    fields: { ...checkout, ...(owner === 'none' ? {} : { belongs_to: owner }) },
+    repositories: repositoriesNamedIn(sections, layout.sections),
+  }
+
+  return dirname(createPlacer(listDocuments(), { ...kinds, [layout.kind]: { ...kinds[layout.kind], ...layout } }).pathOf(document))
+}
+
 export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isCheckoutKept = false, belongsTo } = {}) => {
   const body = numberSteps(layout, normalizeMarkdown(markdown))
   const parsed = parseDocument(body)
   const project = layout.filedUnder ?? resolveProjectName()
-  const kindDir = kindDirFor(layout)
-  const projectDir = join(kindDir, project)
-  const images = collectImages(body, [projectDir, process.cwd()])
   const replacedId = replacedIdOrFile === undefined ? undefined : basename(replacedIdOrFile, '.md')
   const replaced = replacedId === undefined ? undefined : readDocument(layout.kind, project, replacedId)
+  // A picture may still be named as it was in an earlier document of the project.
+  const images = collectImages(body, [
+    ...(replaced === undefined ? [] : [dirname(replaced.path)]),
+    join(workdeskRootDir(), PROJECTS_FOLDER_NAME, project, folderNameOf(layout)),
+    ...(allKinds()[layout.kind]?.legacyDirs() ?? []).map(legacyDir => join(legacyDir, project)),
+    process.cwd(),
+  ])
   const keptFields = isCheckoutKept ? replaced?.fields : undefined
   const missingFiles = findMissingFiles(layout, parsed.sections, keptFields)
   const problems = [
@@ -1133,6 +1225,11 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isChec
   const { branch = 'none', commit = 'none', cwd, repo, main_folder: mainFolder } = keptFields ?? describeCheckout(layout)
   // What replaces a document belongs where that one did, unless the save says otherwise.
   const owner = belongsTo ?? replaced?.fields.belongs_to ?? 'none'
+  storeLayout(layout)
+  // The folder of an epic or a tool has its name, which every later version keeps.
+  const ownerName =
+    layout.hasRawFolder !== true ? undefined : replaced === undefined ? chooseOwnerName(layout, parsed.title) : ownerNameOf(replaced)
+  const folderDir = folderForNew({ layout, project, sections: parsed.sections, owner, ownerName, replaced, checkout: { branch, main_folder: mainFolder } })
   const frontMatterFor = id => [
     '---',
     `title: ${JSON.stringify(parsed.title)}`,
@@ -1146,21 +1243,21 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isChec
     ...(repo === undefined ? [] : [`repo: ${repo}`]),
     ...(mainFolder === undefined ? [] : [`main_folder: ${mainFolder}`]),
     ...(owner === 'none' ? [] : [`belongs_to: ${owner}`]),
+    ...(ownerName === undefined ? [] : [`raw_folder: ${ownerName}`]),
     ...(replaced === undefined ? [] : [`replaces: ${replaced.id}`]),
     ...(draft === undefined ? [] : [`plan_draft: ${draft.token}`]),
     '---',
   ].join('\n')
 
-  mkdirSync(projectDir, { recursive: true })
-  storeLayout(kindDir, layout)
+  mkdirSync(folderDir, { recursive: true })
   const idBase = `${fileTimestamp}-${slugify(parsed.title, layout.kind)}`
   const fileTextFor = id => `${frontMatterFor(id)}\n\n${images.linkFrom(id)}`
   let path
   if (draft === undefined) {
-    path = writeToUnusedPath(join(projectDir, idBase), fileTextFor)
+    path = writeToUnusedPath(join(folderDir, idBase), fileTextFor)
   } else {
     const id = draft.reserve(idBase)
-    path = join(projectDir, `${id}.md`)
+    path = join(folderDir, `${id}.md`)
     draft.publish(path, fileTextFor(id))
   }
   writeImages(imagesDirOf(path), images.newImages)
@@ -1216,7 +1313,7 @@ const stripBacktickedReferences = (line, project) =>
       )
     : line
 
-const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+export const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 // A linked worktree has a .git file, and its folder is named after a branch, so only a folder counts.
 const isRepositoryDir = folderDir =>
@@ -1308,11 +1405,10 @@ const createBodyBackticker = projectNames => {
 const isKeptAsWritten = section =>
   section.isPlainList === true || section.isRawSource === true || section.allowed !== undefined
 
-const tidyFile = (layout, filePath, { projectNames = [] } = {}) => {
+const tidyFile = (layout, filePath, { projectNames = [], project } = {}) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
   const { fields, body } = splitFrontMatter(fileText)
   const prefix = fileText.slice(0, fileText.length - body.length)
-  const project = fields.project ?? basename(dirname(filePath))
   const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name)
   const keptSectionNames = layout.sections.filter(isKeptAsWritten).map(section => section.name)
   const backtickProjectNames = createBodyBackticker(projectNames)
@@ -1383,16 +1479,13 @@ const tidyFile = (layout, filePath, { projectNames = [] } = {}) => {
 
 // A replaced or archived document is a record, and stays as it was.
 export const tidyDocuments = (layout, options = {}) => {
-  const kindDir = kindDirFor(layout)
-  const projectNames = options.projectNames ?? knownMultiSegmentProjectNames()
-  const activePaths =
-    options.activePaths ?? new Set(listDocuments({ kind: layout.kind }).filter(isActive).map(document => document.path))
+  const documents = options.documents ?? listDocuments()
+  const projectNames = options.projectNames ?? knownMultiSegmentProjectNames(documents)
 
-  return listFolderNames(kindDir)
-    .flatMap(project => listDocumentIds(join(kindDir, project)).map(id => join(kindDir, project, `${id}.md`)))
-    .filter(path => activePaths.has(path))
-    .sort((earlier, later) => basename(later).localeCompare(basename(earlier)))
-    .map(path => ({ path, ...tidyFile(layout, path, { projectNames }) }))
+  return documents
+    .filter(document => document.kind === layout.kind && isActive(document))
+    .sort((earlier, later) => later.id.localeCompare(earlier.id))
+    .map(({ path, project }) => ({ path, ...tidyFile(layout, path, { projectNames, project }) }))
 }
 
 export const tasksOf = body => {
@@ -1509,6 +1602,22 @@ export const setFrontMatterFields = (path, updates, expectedRevision) => {
   writeFileAtomic(path, newFrontMatter + fileText.slice(frontMatter.length), expectedRevision)
   invalidateDocumentCache(path)
 }
+
+/** Writes another text under the front matter. A plan that was verified stays verified, so use it only for paths. */
+export const replaceDocumentBody = (path, newBody) => {
+  const fileText = readFileSync(path, 'utf8').replace(/\r/g, '')
+  const { fields, body } = splitFrontMatter(fileText)
+  const frontMatter = fileText.slice(0, fileText.length - body.length)
+
+  writeFileAtomic(
+    path,
+    (fields.verified_revision === bodyRevisionOf(body)
+      ? frontMatter.replace(/^verified_revision: .*$/m, `verified_revision: ${bodyRevisionOf(newBody)}`)
+      : frontMatter) + newBody,
+  )
+  invalidateDocumentCache(path)
+}
+
 export const setFrontMatterField = (path, name, value) => setFrontMatterFields(path, { [name]: value })
 
 export const setArchived = (kind, project, id, isArchived) => {
@@ -1520,84 +1629,6 @@ export const setArchived = (kind, project, id, isArchived) => {
   setFrontMatterField(document.path, 'archived', isArchived ? describeMoment(new Date()).createdAt : undefined)
 
   return readDocument(kind, project, id)
-}
-
-const moveDocument = (kindDir, project, id, filedUnder) => {
-  const oldPath = join(kindDir, project, `${id}.md`)
-  const path = join(kindDir, filedUnder, `${id}.md`)
-
-  if (existsSync(path) || existsSync(imagesDirOf(path))) {
-    return undefined
-  }
-
-  try {
-    mkdirSync(dirname(path), { recursive: true })
-    const { atime, mtime } = statSync(oldPath)
-    renameSync(oldPath, path)
-    if (existsSync(imagesDirOf(oldPath))) {
-      renameSync(imagesDirOf(oldPath), imagesDirOf(path))
-    }
-
-    const fileText = readFileSync(path, 'utf8').replace(/\r\n?/g, '\n')
-    const [frontMatter] = FRONT_MATTER_PATTERN.exec(fileText) ?? ['']
-    const movedFrontMatter = frontMatter
-      .replace(/^project: .*$/m, `project: ${filedUnder}`)
-      .replace(/^(branch|commit): .*$/gm, '$1: none')
-      .replace(/^(?:cwd|repo|main_folder): .*\n/gm, '')
-
-    writeFileAtomic(path, movedFrontMatter + fileText.slice(frontMatter.length))
-    utimesSync(path, atime, mtime)
-    invalidateDocumentCache(oldPath)
-    invalidateDocumentCache(path)
-  } catch {
-    return existsSync(path) ? path : undefined
-  }
-
-  return path
-}
-
-const removeEmptiedFolder = folderDir => {
-  try {
-    if (readdirSync(folderDir).every(name => name === FINDER_FILE_NAME)) {
-      rmSync(join(folderDir, FINDER_FILE_NAME), { force: true })
-      rmdirSync(folderDir)
-    }
-  } catch {
-    return
-  }
-}
-
-// A document that belongs to no project may have been saved under one, before its layout set filedUnder or by hand.
-export const refileDocuments = layout => {
-  const { kind, filedUnder } = layout
-  const kindDir = kindDirFor(layout)
-
-  if (filedUnder === undefined || !existsSync(kindDir)) {
-    return []
-  }
-  try {
-    if (readStoredLayout(kindDir).filedUnder !== filedUnder) {
-      storeLayout(kindDir, layout)
-    }
-  } catch {
-    return []
-  }
-
-  return listFolderNames(kindDir)
-    .filter(project => project !== filedUnder)
-    .flatMap(project => {
-      const moved = listDocumentIds(join(kindDir, project)).flatMap(id => {
-        const path = moveDocument(kindDir, project, id, filedUnder)
-
-        return path === undefined ? [] : [{ kind, id, oldProject: project, project: filedUnder, path }]
-      })
-
-      if (moved.length > 0) {
-        removeEmptiedFolder(join(kindDir, project))
-      }
-
-      return moved
-    })
 }
 
 const readForChecking = (layout, filePath) => {
@@ -1630,13 +1661,17 @@ export const finishCheckedFile = (layout, filePath) => {
   }
 }
 
+// A file without details was saved by hand, in the folder of its project.
+const projectOfFile = ({ filedUnder }, filePath, fields) =>
+  fields.project ?? filedUnder ?? basename(dirname(resolve(filePath)))
+
 const findMissingFilesInFile = (layout, { sections }, fields, project) =>
   project === resolveProjectName() ? findMissingFiles(layout, sections, fields) : []
 
 export const findProblemsInFile = (layout, filePath) => {
   const { fields, body, images } = readForChecking(layout, filePath)
   const parsed = parseDocument(body)
-  const project = fields.project ?? basename(dirname(filePath))
+  const project = projectOfFile(layout, filePath, fields)
 
   return [
     ...findLayoutProblems(layout, parsed),
@@ -1650,7 +1685,7 @@ export const findProblemsInFile = (layout, filePath) => {
 /** What could not be checked in a file, because the branch and the commit it was saved from are gone. */
 export const findWarningsInFile = (layout, filePath) => {
   const { fields, body } = readForChecking(layout, filePath)
-  const project = fields.project ?? basename(dirname(filePath))
+  const project = projectOfFile(layout, filePath, fields)
 
   return describeUncheckedFiles(findMissingFilesInFile(layout, parseDocument(body), fields, project))
 }
@@ -1662,58 +1697,91 @@ const listFolderNames = (folderDir, namePattern = SAFE_NAME_PATTERN) =>
         .map(entry => entry.name)
     : []
 
-const listDocumentIds = projectDir =>
-  existsSync(projectDir)
-    ? readdirSync(projectDir, { withFileTypes: true })
-        .filter(entry => entry.isFile() && entry.name.endsWith('.md') && isSafeName(entry.name))
-        .map(entry => basename(entry.name, '.md'))
-    : []
+const sectionNamesOf = layout => (layout.sections ?? []).map(section => section.name)
 
-const documentCache = new Map()
+// Only headings that fit one kind, and not the kind of the folder, say more than the folder does.
+export const findKindByHeadings = (sections, folderKind, kinds) => {
+  const names = sections.map(section => section.name)
+  const fits = kind => {
+    const wanted = sectionNamesOf(kinds[kind])
 
-export const invalidateDocumentCache = path => {
-  if (path === undefined) {
-    documentCache.clear()
-  } else {
-    documentCache.delete(path)
+    return wanted.length > 0 && wanted.length === names.length && wanted.every(name => names.includes(name))
   }
+
+  if (names.length === 0 || (folderKind !== undefined && fits(folderKind))) {
+    return folderKind
+  }
+  const fitting = Object.keys(kinds).filter(fits)
+
+  return fitting.length === 1 ? fitting[0] : folderKind
 }
 
-export const readDocument = (kind, project, id, kinds = allKinds()) => {
-  if (!isKind(kind, kinds) || !isSafeName(project) || !isSafeName(id)) {
-    return undefined
-  }
+/** Whether the front matter says which document this is, as every document that Workdesk saved does. */
+export const hasOwnDetails = ({ title, project, created, kind }) =>
+  title !== undefined && isSafeName(project ?? '') && (created !== undefined || kind !== undefined)
 
-  const path = join(kinds[kind].rootDir(), project, `${id}.md`)
+const parsedFiles = new Map()
+
+const readParsedFile = path => {
   const stats = statSync(path, { throwIfNoEntry: false, bigint: true })
 
   if (stats === undefined || !stats.isFile()) {
-    documentCache.delete(path)
+    parsedFiles.delete(path)
     return undefined
   }
+  const mark = [stats.mtimeNs, stats.ctimeNs, stats.size, stats.ino].join(' ')
+  const known = parsedFiles.get(path)
 
-  const cached = documentCache.get(path)
-
-  if (
-    cached !== undefined &&
-    cached.mtimeNs === stats.mtimeNs &&
-    cached.ctimeNs === stats.ctimeNs &&
-    cached.size === stats.size &&
-    cached.ino === stats.ino &&
-    cached.kind === kind &&
-    cached.project === project &&
-    cached.id === id
-  ) {
-    return cached.document
+  if (known?.mark === mark) {
+    return known
   }
-
   const { fields, body } = splitFrontMatter(readFileSync(path, 'utf8').replace(/\r/g, ''))
-  const parsed = parseDocument(body)
+  const file = { mark, fields, body, parsed: parseDocument(body), documents: new Map() }
+
+  parsedFiles.set(path, file)
+
+  return file
+}
+
+/** Reads a file as a document. What it says about itself decides its kind and project, and its folder fills in the rest. */
+export const readDocumentAt = (file, kinds = allKinds()) => {
+  const { path, place, folderKind, folderProject, isOwner = false } = file
+  const id = basename(path, '.md')
+  const read = isSafeName(id) ? readParsedFile(path) : undefined
+
+  if (read === undefined) {
+    return undefined
+  }
+  const { fields, body, parsed } = read
+  const isDetailed = hasOwnDetails(fields)
+  const kind = isKind(fields.kind, kinds) ? fields.kind : findKindByHeadings(parsed.sections, folderKind, kinds)
+
+  // A raw document may be any text, and one in a folder that no document belongs in may be a note.
+  if (kind === undefined || ((place === 'raw' || place === 'stray') && !isDetailed)) {
+    return undefined
+  }
+  const { filedUnder } = kinds[kind]
+  const project = filedUnder ?? (isSafeName(fields.project ?? '') ? fields.project : isOwner ? undefined : folderProject)
+
+  if (project === undefined) {
+    return undefined
+  }
+  const isShared = isOwner && isInSharedFolder(file, fields, kinds[folderKind].filedUnder)
+  const location = isShared
+    ? { place: 'legacy', folderKind, folderProject }
+    : { place, folderKind, folderProject, homeDir: file.homeDir, isHistory: file.isHistory === true }
+  const key = JSON.stringify([kind, project, location])
+  const known = read.documents.get(key)
+
+  if (known !== undefined) {
+    return known
+  }
   const document = {
     kind,
     project,
     id,
     path,
+    location,
     fields,
     bodyRevision: bodyRevisionOf(body),
     title: parsed.title ?? fields.title ?? id,
@@ -1722,33 +1790,101 @@ export const readDocument = (kind, project, id, kinds = allKinds()) => {
     sections: parsed.sections,
   }
 
-  documentCache.set(path, {
-    mtimeNs: stats.mtimeNs,
-    ctimeNs: stats.ctimeNs,
-    size: stats.size,
-    ino: stats.ino,
-    kind,
-    project,
-    id,
-    document,
-  })
+  read.documents.set(key, document)
 
   return document
 }
 
-// A whole id names one document, so a reference to it holds from any project.
-export const findReferencedDocument = (kind, project, id, kinds = allKinds()) => {
-  const inSameProject = readDocument(kind, project, id, kinds)
+const PLACES_IN_ORDER = ['home', 'legacy', 'stray', 'raw']
+const byPlace = (one, other) =>
+  PLACES_IN_ORDER.indexOf(one.location.place) - PLACES_IN_ORDER.indexOf(other.location.place) ||
+  Number(one.location.isHistory === true) - Number(other.location.isHistory === true) ||
+  one.path.localeCompare(other.path)
 
-  if (inSameProject !== undefined || !isKind(kind, kinds)) {
-    return inSameProject
+// A raw document that a saved one was made from stays a raw document, whatever it holds.
+const isRawSourceOf = documents => {
+  const sums = new Set(documents.flatMap(({ fields }) => fields.raw_sum ?? []))
+
+  return ({ path }) => sums.has(createHash('sha256').update(readFileSync(path)).digest('hex'))
+}
+
+/**
+ * Reads every file in Workdesk. `documents` holds each document once, `copies` the other files with the kind,
+ * project and id of one of them, and `unsorted` the files that do not say what they are.
+ */
+export const readStore = (kinds = allKinds()) => {
+  const files = listDocumentFiles(kinds)
+  const read = files.map(file => ({ file, document: readDocumentAt(file, kinds) }))
+  const answers = readAnswers()
+  const isRawSource = isRawSourceOf(read.flatMap(({ document }) => document ?? []))
+  const found = read
+    .flatMap(({ document }) => document ?? [])
+    .filter(
+      document =>
+        document.location.place !== 'raw' || (!isRawAnswer(answerFor(answers, document.path)) && !isRawSource(document)),
+    )
+    .sort(byPlace)
+  const byKey = new Map()
+  const copies = []
+
+  for (const document of found) {
+    const key = versionKeyOf(document.kind, document.project, document.id)
+
+    if (byKey.has(key)) {
+      copies.push({ document, sameAs: byKey.get(key) })
+    } else {
+      byKey.set(key, document)
+    }
   }
 
-  const elsewhere = listFolderNames(kinds[kind].rootDir()).flatMap(
-    otherProject => readDocument(kind, otherProject, id, kinds) ?? [],
-  )
+  return {
+    documents: [...byKey.values()],
+    copies,
+    unsorted: read.filter(({ file, document }) => document === undefined && file.place !== 'raw').map(({ file }) => file),
+  }
+}
 
-  return elsewhere.length === 1 ? elsewhere[0] : undefined
+export const invalidateDocumentCache = path => {
+  if (path === undefined) {
+    parsedFiles.clear()
+  } else {
+    parsedFiles.delete(path)
+  }
+}
+
+const findDocumentsWithId = (kind, id, kinds) =>
+  listDocumentFiles(kinds)
+    .filter(({ path }) => basename(path, '.md') === id)
+    .flatMap(file => readDocumentAt(file, kinds) ?? [])
+    .filter(document => document.kind === kind)
+    .sort(byPlace)
+
+export const readDocument = (kind, project, id, kinds = allKinds()) => {
+  if (!isKind(kind, kinds) || !isSafeName(project) || !isSafeName(id)) {
+    return undefined
+  }
+  const isWanted = document => document?.kind === kind && document.project === project
+
+  for (const file of usualFilesOf(kind, project, id, kinds)) {
+    const document = existsSync(file.path) ? readDocumentAt(file, kinds) : undefined
+
+    if (isWanted(document)) {
+      return document
+    }
+  }
+
+  return findDocumentsWithId(kind, id, kinds).find(isWanted)
+}
+
+// A whole id names one document, so a reference to it holds from any project.
+export const findReferencedDocument = (kind, project, id, kinds = allKinds()) => {
+  if (!isKind(kind, kinds) || !isSafeName(project) || !isSafeName(id)) {
+    return undefined
+  }
+  const found = findDocumentsWithId(kind, id, kinds)
+  const inSameProject = found.find(document => document.project === project)
+
+  return inSameProject ?? (new Set(found.map(document => document.project)).size === 1 ? found[0] : undefined)
 }
 
 const versionKeyOf = (kind, project, id) => [kind, project, id].join('/')
@@ -1824,29 +1960,13 @@ const findDroppedCycleEdges = documents => {
   return dropped
 }
 
-export const listDocuments = ({ kind, project } = {}) => {
+export const listDocuments = ({ kind, project, store } = {}) => {
   const kinds = allKinds()
-  const canListRepositories = listedKind => kinds[listedKind].sections?.some(section => section.isRepositoryList) === true
   const isForEveryProject = listedKind => kinds[listedKind].filedUnder !== undefined
   const belongsToProject = document =>
     project === undefined || isForEveryProject(document.kind) || isOfProject(document, project)
-  const rawDocuments = Object.keys(kinds)
-    .filter(listedKind => kind === undefined || listedKind === kind)
-    .flatMap(listedKind =>
-      listFolderNames(kinds[listedKind].rootDir())
-        .filter(
-          listedProject =>
-            project === undefined ||
-            listedProject === project ||
-            isForEveryProject(listedKind) ||
-            canListRepositories(listedKind),
-        )
-        .flatMap(listedProject =>
-          listDocumentIds(join(kinds[listedKind].rootDir(), listedProject)).flatMap(
-            id => readDocument(listedKind, listedProject, id, kinds) ?? [],
-          ),
-        ),
-    )
+  const rawDocuments = (store ?? readStore(kinds)).documents
+    .filter(document => kind === undefined || document.kind === kind)
     .map(document => ({
       ...document,
       repositories: repositoriesNamedIn(document.sections, kinds[document.kind].sections),

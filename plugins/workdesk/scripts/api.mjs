@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs'
+import { basename, dirname, relative } from 'node:path'
 
 import { recordChanges } from './changes.mjs'
 import {
@@ -11,11 +12,14 @@ import {
   listDocuments,
   listSavedImages,
   progressOf,
+  readStore,
   revisionOf,
   stepDependenciesOf,
   verifiedCommitOf,
   withoutTaskNumber,
+  workdeskRootDir,
 } from './documents.mjs'
+import { createMisplacedCheck, listUnsorted } from './organise.mjs'
 import { createOwnerLookup } from './owners.mjs'
 import { summarizeSpend } from './spend.mjs'
 
@@ -216,7 +220,10 @@ const findLinkedPlanAddress = (document, kinds, resolveRef, activeUnfinishedPlan
 
 export const describeIndex = () => {
   const kinds = allKinds()
-  const activeDocuments = listDocuments().filter(document => document.replacedBy === undefined)
+  const store = readStore(kinds)
+  const everyDocument = listDocuments({ store })
+  const activeDocuments = everyDocument.filter(document => document.replacedBy === undefined)
+  const { isMisplaced } = createMisplacedCheck(everyDocument, kinds)
   const resolveRef = buildReferenceLookup(activeDocuments)
   const progressByDoc = new Map(activeDocuments.map(document => [document, documentProgress(document, kinds)]))
   const activeUnfinishedPlans = new Set(
@@ -227,6 +234,7 @@ export const describeIndex = () => {
 
   return {
     kinds: Object.fromEntries(Object.entries(kinds).map(([kind, details]) => [kind, describeKind(details)])),
+    unsorted: listUnsorted(store).map(({ path }) => ({ name: basename(path, '.md'), folder: relative(workdeskRootDir(), dirname(path)), path })),
     documents: activeDocuments.map(document => {
       const updatedAt = updatedAtOf(document.path)
       const progress = progressByDoc.get(document)
@@ -242,6 +250,7 @@ export const describeIndex = () => {
         title: document.title,
         repositories: document.repositories.length === 0 ? undefined : document.repositories,
         isArchived: document.isArchived,
+        ...(isMisplaced(document) ? { isMisplaced: true } : {}),
         branch: document.fields.branch === 'none' ? undefined : document.fields.branch,
         progress,
         ...(updatedAt === undefined ? {} : { updatedAt }),
@@ -515,7 +524,9 @@ export const describeDocument = document => {
   const layoutOf = sectionName => details.sections?.find(sectionLayout => sectionLayout.name === sectionName)
   const spend = summarizeSpend({ documentId: id })
   const verifiedCommit = verifiedCommitOf(document)
-  const owner = createOwnerLookup().ownerOf(document)
+  const everyDocument = listDocuments()
+  const owner = createOwnerLookup(everyDocument).ownerOf(document)
+  const listed = everyDocument.find(other => other.path === path)
 
   return {
     kind,
@@ -528,6 +539,7 @@ export const describeDocument = document => {
     ...(owner === undefined ? {} : { belongsTo: { kind: owner.kind, project: owner.project, id: owner.id, title: owner.title, label: kinds[owner.kind].label, tone: kinds[owner.kind].tone } }),
     ...(verifiedCommit === undefined ? {} : { verifiedCommit }),
     isArchived,
+    ...(listed !== undefined && createMisplacedCheck(everyDocument, kinds).isMisplaced(listed) ? { isMisplaced: true } : {}),
     revision: revisionOf(path),
     changeLog: recordChanges(document),
     ...describeVersions(document),

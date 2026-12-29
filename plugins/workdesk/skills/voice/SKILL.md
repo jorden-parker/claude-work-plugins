@@ -13,7 +13,7 @@ Read what the user wrote themselves, work out how they write, and save it with t
 
 What the user gave: $ARGUMENTS
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Voice Profiles/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Personal/Voice Profiles/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 ## 1. Find the saved profile
 
@@ -21,7 +21,7 @@ The one time to write the file yourself is when the `workdesk` command cannot ru
 workdesk list voice --all
 ```
 
-There is one profile for all projects, filed under `Workdesk` and not under the project of this session. The first one listed is in use. The command moves a profile that an older version filed under a project, and says so: use the path it lists. When it answers `list takes one of`, none has been saved yet. That is not a failure.
+There is one profile for all projects, filed under `Workdesk` and not under the project of this session. The first one listed is in use. Use the path it lists, wherever the file is. When it answers `list takes one of`, none has been saved yet. That is not a failure.
 
 **A saved profile is what you know. Never collect it again on your own.** Steps 2 and 3 are only for when none is saved, or when the user asks in words to learn the voice again. Otherwise run no `gh` command, and do not ask for texts.
 

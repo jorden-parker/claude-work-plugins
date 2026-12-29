@@ -15,7 +15,6 @@ import {
   isActive,
   listDocuments,
   readDocument,
-  refileDocuments,
   revisionOf,
   setArchived,
   setTaskDone,
@@ -216,7 +215,7 @@ afterEach(() => {
   rmSync(sandbox.dir, { recursive: true, force: true })
 })
 
-test('list --fast skips refiling and change log updates while listing documents', () => {
+test('list --fast skips change log updates while listing documents', () => {
   writeLayout('Plans', PLAN_LAYOUT)
   writeLayout('Epics', EPIC_LAYOUT)
   writeDocFile('Plans', 'acme-api', '2026-12-24-090000-fast-plan', makePlanDoc())
@@ -245,13 +244,11 @@ test('list --fast skips refiling and change log updates while listing documents'
   const fastList = runWorkdesk(['list', '--fast'])
   assert.equal(fastList.status, 0, fastList.stderr)
   assert.match(fastList.stdout, /2026-12-24-090000-fast-plan/)
-  assert.equal(existsSync(unfiledEpicPath), true, '--fast does not refile epics')
   assert.equal(existsSync(join(sandbox.storeDir, '.changes')), false, '--fast does not write .changes')
 
   const normalList = runWorkdesk(['list'])
   assert.equal(normalList.status, 0, normalList.stderr)
-  assert.equal(existsSync(unfiledEpicPath), false, 'normal list refiles epics')
-  assert.equal(existsSync(join(sandbox.storeDir, 'Epics', 'Workdesk', '2026-12-24-090100-billing-epic.md')), true)
+  assert.equal(existsSync(unfiledEpicPath), true, 'a list moves nothing')
   assert.equal(existsSync(join(sandbox.storeDir, '.changes')), true, 'normal list writes .changes')
 
   // Verify completions and help expose --fast and the new commands
@@ -519,7 +516,7 @@ test('workdesk park CLI and POST /api/park store thoughts securely in Parking Lo
   const parkedCli = runWorkdesk(['park', 'Check', 'flaky', 'billing', 'webhook'])
   assert.equal(parkedCli.status, 0, parkedCli.stderr)
   assert.match(parkedCli.stdout, /^Parked: \d{4}-\d{2}-\d{2} \d{2}:\d{2} Check flaky billing webhook \(acme-api\)\nFile: /)
-  assert.equal(existsSync(join(sandbox.storeDir, 'Parking Lot', 'layout.json')), true)
+  assert.equal(existsSync(join(sandbox.storeDir, '.layouts', 'parking-lot.json')), true)
   assert.equal(existsSync(parkingLotPath()), true)
   assert.equal(existsSync(join(sandbox.storeDir, '.changes', 'parking-lot', 'Workdesk', 'parking-lot.json')), true)
 
@@ -1580,7 +1577,7 @@ test('distinct epics with colliding slugs get isolated raw folders and replaceme
   mkdirSync(join(sandbox.storeDir, 'Raw', 'payment-migration'), { recursive: true })
   assert.equal(rawFolderNameOf(epic1Path), 'payment-migration')
 
-  // External file named by Epic 2 should land inside its isolated Raw/payment-migration-2 folder
+  // External file named by Epic 2 should land inside its own raw folder
   const downloadsDir = join(sandbox.dir, 'Downloads')
   mkdirSync(downloadsDir, { recursive: true })
   const briefPath = join(downloadsDir, 'migration-brief.txt')
@@ -1600,8 +1597,8 @@ test('distinct epics with colliding slugs get isolated raw folders and replaceme
   assert.match(readFileSync(epic2Path, 'utf8'), /^raw_folder: payment-migration-2$/m)
   assert.doesNotMatch(readFileSync(epic1Path, 'utf8'), /^raw_folder:/m)
   assert.ok(
-    existsSync(join(sandbox.storeDir, 'Raw', 'payment-migration-2', 'migration-brief.txt')),
-    'named file copied into isolated Raw/payment-migration-2 folder',
+    existsSync(join(sandbox.storeDir, 'Epics', 'payment-migration-2', 'Raw', 'migration-brief.txt')),
+    'named file copied into own raw folder',
   )
   assert.equal(
     existsSync(join(sandbox.storeDir, 'Raw', 'payment-migration', 'migration-brief.txt')),
@@ -1617,8 +1614,8 @@ test('distinct epics with colliding slugs get isolated raw folders and replaceme
   const epic2v2Path = /^Saved epic: (.+)$/m.exec(saveEpic2v2.stdout)?.[1]
   assert.ok(epic2v2Path, saveEpic2v2.stdout)
   assert.equal(rawFolderNameOf(epic2v2Path), 'payment-migration-2')
-  assert.ok(saveEpic2v2.stdout.includes(join('Raw', 'payment-migration-2')))
-  assert.equal(existsSync(join(sandbox.storeDir, 'Raw', 'payment-migration-3')), false)
+  assert.ok(saveEpic2v2.stdout.includes(join('Epics', 'payment-migration-2', 'Raw')))
+  assert.equal(existsSync(join(sandbox.storeDir, 'Epics', 'payment-migration-3')), false)
 })
 
 test('scripts remain Node 18 compatible without Node 20+ array copy methods', () => {
@@ -1755,7 +1752,7 @@ test('archiving an epic and creating a same-title epic isolates raw folders even
   const epic1Path = /^Saved epic: (.+)$/m.exec(save1.stdout)?.[1]
   assert.ok(epic1Path)
   const epic1Id = epic1Path.split('/').at(-1).replace(/\.md$/, '')
-  const epic1RawDir = join(sandbox.storeDir, 'Raw', rawFolderNameOf(epic1Path))
+  const epic1RawDir = join(sandbox.storeDir, 'Epics', rawFolderNameOf(epic1Path), 'Raw')
   writeFileSync(join(epic1RawDir, 'old-spec.txt'), 'old spec\n')
 
   // Archive Epic 1
@@ -1770,7 +1767,7 @@ test('archiving an epic and creating a same-title epic isolates raw folders even
   const epic2Id = epic2Path.split('/').at(-1).replace(/\.md$/, '')
   const epic2Folder = rawFolderNameOf(epic2Path)
   assert.notEqual(epic2Folder, rawFolderNameOf(epic1Path))
-  const epic2RawDir = join(sandbox.storeDir, 'Raw', epic2Folder)
+  const epic2RawDir = join(sandbox.storeDir, 'Epics', epic2Folder, 'Raw')
   writeFileSync(join(epic2RawDir, 'new-spec.txt'), 'new spec\n')
 
   // Restore Epic 1 and confirm both keep isolated raw folders and attachments
@@ -1783,64 +1780,6 @@ test('archiving an epic and creating a same-title epic isolates raw folders even
   assert.equal(existsSync(join(epic2RawDir, 'new-spec.txt')), true)
   assert.equal(existsSync(join(epic2RawDir, 'old-spec.txt')), false)
   assert.notEqual(epic1Id, epic2Id)
-})
-
-test('CRLF file refiling rewrites front matter cleanly', () => {
-  writeLayout('Epics', EPIC_LAYOUT)
-  const epicId = '2026-12-24-132000-crlf-epic'
-  const crlfEpic = [
-    '---',
-    'title: "CRLF Epic"',
-    'project: acme-api',
-    'branch: feat/crlf',
-    'commit: abc1234',
-    'created: 2026-12-24T13:20:00+0000',
-    `cwd: ${sandbox.repoDir}`,
-    '---',
-    '',
-    '# CRLF Epic',
-    '',
-    '## Epic link',
-    '',
-    'None.',
-    '',
-    '## Goal',
-    '',
-    'Verify CRLF refiling.',
-    '',
-    '## Background',
-    '',
-    '- Saved from repository.',
-    '',
-    '## Repositories',
-    '',
-    '- `acme-api`: main service.',
-    '',
-    '## Documents',
-    '',
-    'None.',
-    '',
-    '## Notes',
-    '',
-    'None.',
-    '',
-    '## Open questions',
-    '',
-    'None.',
-    '',
-  ].join('\r\n')
-  const oldPath = writeDocFile('Epics', 'acme-api', epicId, crlfEpic)
-
-  const moved = refileDocuments(EPIC_LAYOUT)
-  assert.equal(moved.length, 1)
-  assert.equal(existsSync(oldPath), false)
-  assert.equal(moved[0].project, 'Workdesk')
-
-  const movedText = readFileSync(moved[0].path, 'utf8')
-  assert.match(movedText, /^project: Workdesk$/m)
-  assert.match(movedText, /^branch: none$/m)
-  assert.match(movedText, /^commit: none$/m)
-  assert.doesNotMatch(movedText, /^cwd:/m)
 })
 
 test('backdated day record does not collide with today collect-day and invalid calendar dates are rejected', () => {

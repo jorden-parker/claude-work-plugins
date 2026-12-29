@@ -12,7 +12,7 @@ Read a pull request, draft a review in [Conventional Comments](https://conventio
 
 Never post, approve, comment on, or change anything on GitHub: no `gh pr review`, `gh pr comment`, `gh pr edit`, `gh api` calls that write, or pushes. This holds even when the user's tools allow it.
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Reviews/<project>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Projects/<project>/Reviews/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, where `<project>` is the name of the repository's main folder, and tell the user that it was saved without the layout check, and what the command said.
 
 The pull request: $ARGUMENTS
 

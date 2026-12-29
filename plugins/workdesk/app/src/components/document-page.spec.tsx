@@ -206,6 +206,14 @@ test('rail shows On this page outline with progress and attention indicators', (
   expect(within(outline).getByRole('link', { name: 'Blockers' })).toHaveAttribute('href', '#section-3')
 })
 
+test('a document in the wrong folder says so and names the command that moves it', () => {
+  const { rerender } = render(<DocumentPage initialDocument={plan('Nothing.', 0)} />)
+  expect(screen.queryByText('/workdesk:organise')).toBeNull()
+
+  rerender(<DocumentPage initialDocument={{ ...plan('Nothing.', 0), isMisplaced: true }} />)
+  expect(screen.getByText('/workdesk:organise')).toBeInTheDocument()
+})
+
 test('rail names the epic a document is part of, and keeps what belongs to it apart from what names it', () => {
   const linked = (id: string, title: string) => ({ kind: 'epic', label: 'Epic', project: 'Workdesk', id, title })
   const doc = plan('Nothing.', 0)

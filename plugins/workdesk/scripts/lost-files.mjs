@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, join, resolve } from 'node:path'
+import { basename, extname, join, resolve } from 'node:path'
 
 import { recordChanges } from './changes.mjs'
 import {
@@ -24,10 +24,10 @@ import {
   listFilesUnder,
   pathsNamedIn,
   pathsOfRawSource,
-  rawFolderNameFor,
-  rawRootDir,
+  rawDirFor,
   rawSourceNameOf,
 } from './kept-files.mjs'
+import { listRawDirs, rawRootDir } from './places.mjs'
 
 const LOOKED_BACK_FILE_NAME = '.looked-back'
 const SESSION_FILE_PATTERN = /\.jsonl$/
@@ -36,7 +36,7 @@ const HEREDOC_PATTERN = /<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n([\s\S]*?)\n[ \t]*\2(?=
 const SHOWN_FILE_PATTERN = /^File: (.+)\n/
 const LINE_NUMBER_PATTERN = /^\s*\d+(?:\t|→)/gm
 
-const sessionRootDirs = () => [
+export const sessionRootDirs = () => [
   ...new Set(
     [
       process.env.CLAUDE_CONFIG_DIR,
@@ -49,7 +49,7 @@ const sessionRootDirs = () => [
   ),
 ]
 
-const listSessionFiles = (dir, since) => {
+export const listSessionFiles = (dir, since) => {
   try {
     return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
       const path = join(dir, entry.name)
@@ -115,8 +115,8 @@ const documentTextsIn = ({ input = {} }, result) => {
     : []
 }
 
-// A record names a document where it was at the time, and an epic was filed under a project before.
-const keyOf = path => join(basename(dirname(dirname(path))), basename(path))
+// A record names a document where it was at the time, and it may have moved since.
+const keyOf = path => basename(path)
 
 const readDocumentTexts = (paths, since) => {
   const textsOf = new Map([...paths].map(path => [keyOf(path), []]))
@@ -190,7 +190,7 @@ const nameRawFile = (layout, { path: documentPath }, rawPath) => {
 
 const asLost = path => ({ path, reason: 'an earlier version named it, and it is no longer there' })
 
-const restoreRawSource = (layout, document, texts, rawFolderName) => {
+const restoreRawSource = (layout, document, texts, rawDir) => {
   const paths = texts.flatMap(text => pathsOfRawSource(layout, text)).reverse()
   const rawPath = paths.find(path => isFile(path) && !isInWorkdesk(path))
 
@@ -201,7 +201,7 @@ const restoreRawSource = (layout, document, texts, rawFolderName) => {
   }
   recordChanges(document)
   nameRawFile(layout, document, rawPath)
-  const result = keepNamedFiles(layout, document.path, { rawFolderName, isSavedBefore: true })
+  const result = keepNamedFiles(layout, document.path, { rawDir, isSavedBefore: true })
   recordChanges(readDocument(document.kind, document.project, document.id))
 
   return result
@@ -212,13 +212,13 @@ const restoreNamedFiles = ({ path: documentPath }, texts) => {
   const named = [...new Set(texts.flatMap(text => pathsNamedIn(`## Text\n${text}`, () => true)))].filter(
     path => !namedNow.has(path) && !isInWorkdesk(path) && isDocumentFile(path) && !isHidden(path),
   )
-  const rawFileNames = new Set(listFilesUnder(rawRootDir()).map(path => basename(path)))
+  const rawFileNames = new Set(listRawDirs().flatMap(listFilesUnder).map(path => basename(path)))
   const kept = []
   const failed = named.filter(path => !isFile(path) && !rawFileNames.has(basename(path))).map(asLost)
 
   for (const path of named.filter(isFile).filter(isDocumentToKeep)) {
     try {
-      if (findSameFile(rawRootDir(), path) === undefined) {
+      if (findSameFile(listRawDirs(), path) === undefined) {
         kept.push({ path, copyPath: copyToRawFolder(documentPath, path) })
       }
     } catch (failure) {
@@ -267,7 +267,7 @@ export const restoreLostFiles = layouts => {
   const results = [
     ...madeFromRaw.map(document => ({
       path: document.path,
-      ...restoreRawSource(layoutOf(document), document, earlierTexts(document), rawFolderNameFor(document, owners)),
+      ...restoreRawSource(layoutOf(document), document, earlierTexts(document), rawDirFor(document, owners)),
     })),
     ...owners.map(document => ({ path: document.path, ...restoreNamedFiles(document, earlierTexts(document)) })),
   ]

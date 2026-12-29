@@ -12,7 +12,7 @@ Record verified technical documentation of an aspect of one or more codebases fo
 
 What the user gave: $ARGUMENTS
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Codebase Docs/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Personal/Codebase Docs/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 This command only documents code. It does not plan work, change code, track where work stands, or write files inside any repository. For the steps of a piece of work, name `/workdesk:plan`.
 

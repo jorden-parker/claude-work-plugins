@@ -670,7 +670,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
     }
   }, [initialDocument])
 
-  const { title, fields, isArchived = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [], belongsTo, spend } = document
+  const { title, fields, isArchived = false, isMisplaced = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [], belongsTo, spend } = document
   const savedAt = describeSavedAt(document.id)
   const pal = { seed: documentAddress(document), tone: kindInfo.tone }
   const progress = totalProgressOf(sections)
@@ -894,6 +894,17 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                 <ArchiveIcon />
                 <AlertDescription>
                   This {kindInfo.label.toLowerCase()} is archived. It is left out of the lists, and its file is kept.
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {isMisplaced ? (
+              <Alert>
+                <InfoIcon />
+                <AlertDescription>
+                  <p>
+                    This file is in the wrong folder of Workdesk. Type <code>/workdesk:organise</code> in Claude Code to move it
+                    to where it belongs.
+                  </p>
                 </AlertDescription>
               </Alert>
             ) : null}

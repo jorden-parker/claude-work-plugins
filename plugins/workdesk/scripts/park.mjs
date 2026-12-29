@@ -8,12 +8,13 @@ import {
   describeMoment,
   invalidateDocumentCache,
   readDocument,
+  storeLayout,
   tasksOf,
   workdeskRootDir,
   writeFileAtomic,
 } from './documents.mjs'
+import { PERSONAL_FOLDER_NAME } from './places.mjs'
 
-const PARKING_LOT_FOLDER = 'Parking Lot'
 const PARKING_LOT_PROJECT = 'Workdesk'
 const PARKING_LOT_ID = 'parking-lot'
 const PARKING_LOT_SECTION = 'Items'
@@ -23,8 +24,9 @@ const SAFE_PROJECT_PATTERN = /^[A-Za-z0-9._ -]{1,100}$/
 const PARKING_LOT_LAYOUT = {
   kind: 'parking-lot',
   label: 'Parking lot',
-  pluralLabel: PARKING_LOT_FOLDER,
+  pluralLabel: 'Parking Lot',
   tone: 'amber',
+  isPersonal: true,
   filedUnder: PARKING_LOT_PROJECT,
   titleGuidance: '<Parking Lot>',
   sections: [
@@ -37,7 +39,8 @@ const PARKING_LOT_LAYOUT = {
 }
 
 export const parkingLotPath = () =>
-  join(workdeskRootDir(), PARKING_LOT_FOLDER, PARKING_LOT_PROJECT, `${PARKING_LOT_ID}.md`)
+  readDocument(PARKING_LOT_LAYOUT.kind, PARKING_LOT_PROJECT, PARKING_LOT_ID)?.path ??
+  join(workdeskRootDir(), PERSONAL_FOLDER_NAME, PARKING_LOT_LAYOUT.pluralLabel, `${PARKING_LOT_ID}.md`)
 
 const formatTimestamp = moment => {
   const twoDigits = value => String(value).padStart(2, '0')
@@ -45,14 +48,6 @@ const formatTimestamp = moment => {
   const time = [twoDigits(moment.getHours()), twoDigits(moment.getMinutes())].join(':')
 
   return `${date} ${time}`
-}
-
-const ensureLayoutFile = kindDir => {
-  const layoutPath = join(kindDir, 'layout.json')
-
-  if (!existsSync(layoutPath)) {
-    writeFileAtomic(layoutPath, `${JSON.stringify(PARKING_LOT_LAYOUT, null, 2)}\n`)
-  }
 }
 
 const buildNewDocument = (moment, itemLine) => {
@@ -142,9 +137,8 @@ export const parkThought = (text, { project } = {}) => {
   const item = `${formatTimestamp(now)} ${cleanText}${cleanProject === '' ? '' : ` (${cleanProject})`}`
   const itemLine = `- [ ] ${item}`
   const filePath = parkingLotPath()
-  const kindDir = join(workdeskRootDir(), PARKING_LOT_FOLDER)
 
-  ensureLayoutFile(kindDir)
+  storeLayout(PARKING_LOT_LAYOUT)
   mkdirSync(dirname(filePath), { recursive: true })
 
   if (existsSync(filePath)) {

@@ -24,6 +24,7 @@ import {
   useSpend,
   type DocumentSummary,
   type IndexData,
+  type UnsortedFile,
 } from '@/lib/api'
 import { describeDay, describeSavedAt } from '@/lib/dates'
 import { InlineTitle, plainTitleOf } from '@/lib/inline-title'
@@ -41,6 +42,7 @@ const UP_NEXT_LIMIT = 5
 const SEARCH_DEBOUNCE_MS = 200
 const PARK_CONFIRM_MS = 3000
 const UNDO_TOAST_MS = 5000
+const UNSORTED_LIMIT = 10
 const PINNED_STORAGE_KEY = 'workdesk-pinned-doc'
 const PARKING_LOT_ADDRESS = documentAddress({ kind: 'parking-lot', project: 'Workdesk', id: 'parking-lot' })
 
@@ -288,6 +290,7 @@ const DocumentRow = ({ document, index, isTicked, snippet, canPin = false, onTic
         </div>
         <div className="flex flex-wrap items-center gap-2 @[14rem]:col-start-2 @lg:col-start-3">
           {document.isArchived ? <Badge variant="outline">Archived</Badge> : null}
+          {document.isMisplaced ? <Badge variant="outline">Wrong folder</Badge> : null}
           {showProgress ? (
             isAllDone(progress) ? (
               <Badge variant="secondary" className="bg-ds-green-100 text-ds-green-900">
@@ -459,6 +462,34 @@ const EmptyState = ({ index, selection }: { index: IndexData; selection: Selecti
     </Card>
   )
 }
+
+const UnsortedFiles = ({ files }: { files: UnsortedFile[] }) => (
+  <section aria-labelledby="unsorted-heading">
+    <Card className="gap-0 py-0">
+      <CardHeader className="border-b py-3">
+        <CardTitle>
+          <h2 id="unsorted-heading" className="text-sm font-medium">
+            Unsorted
+          </h2>
+        </CardTitle>
+        <p className="text-sm text-muted-foreground">
+          These files do not say what they are. Type <code>/workdesk:organise</code> in Claude Code to sort them.
+        </p>
+      </CardHeader>
+      <ul className="divide-y text-sm">
+        {files.slice(0, UNSORTED_LIMIT).map(({ name, folder, path }) => (
+          <li key={path} className="grid grid-cols-1 gap-0.5 px-4 py-3 wrap-anywhere">
+            <span className="font-medium">{name}</span>
+            <span className="text-muted-foreground">{folder === '' ? 'In the Workdesk folder itself' : folder}</span>
+          </li>
+        ))}
+        {files.length > UNSORTED_LIMIT ? (
+          <li className="px-4 py-3 text-muted-foreground">and {files.length - UNSORTED_LIMIT} more</li>
+        ) : null}
+      </ul>
+    </Card>
+  </section>
+)
 
 const PalsOnDesk = ({ documents, index }: { documents: DocumentSummary[]; index: IndexData }) => (
   <div aria-hidden="true" className="pal-row relative z-1 flex h-16 min-w-0 flex-1 flex-wrap items-end justify-end gap-x-2.5 gap-y-8 @min-[37rem]/desk:gap-x-4">
@@ -806,6 +837,9 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
 
   const filterState: FilterState = { search, hideAllDone, quickWinOnly, showArchived }
   const title = describeSelection({ kind, project }, index)
+  const { unsorted = [] } = index
+  // A file that does not say what it is has no kind or project to filter by.
+  const isUnfiltered = kind === undefined && project === undefined && search.trim() === '' && !quickWinOnly
   const spendScope = project === undefined ? 'All projects' : projectNameOf(project)
   const showSpendPill =
     spend !== undefined &&
@@ -1078,6 +1112,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   ))}
                 </div>
               )}
+              {isUnfiltered && unsorted.length > 0 ? <UnsortedFiles files={unsorted} /> : null}
               {failure === undefined ? null : (
                 <Alert variant="destructive" role="alert" className="reveal">
                   <CircleAlertIcon />

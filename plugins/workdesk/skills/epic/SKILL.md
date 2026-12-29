@@ -12,7 +12,7 @@ Keep everything a session needs to know about an epic in one document, save it w
 
 What the user gave: $ARGUMENTS
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Epics/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Epics/<name-in-lower-case-with-dashes>/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 This command only records context. It does not plan the epic, start its work or change a repository. For the steps of a piece of work, name `/workdesk:plan`. For deep technical documentation of how an aspect of one or more codebases works, name `/workdesk:doc` and link the saved `#doc:<id>` under `## Documents`.
 
@@ -236,7 +236,7 @@ When the check lists problems, fix exactly those in the file and check again. Th
 
 ## 7. Take in the raw folder
 
-Each epic has a raw folder, such as `~/Documents/Workdesk/Raw/faster-checkout/`. The user drops documents into it, in any state, to have them taken in. That is the request: do not ask whether to do it.
+Each epic has a raw folder, such as `~/Documents/Workdesk/Epics/faster-checkout/Raw/`. The user drops documents into it, in any state, to have them taken in. That is the request: do not ask whether to do it.
 
 `workdesk raw` lists the files of each folder. When the documents of an epic still named files in another place, it also copies those into the raw folder, and says so with `Kept in Workdesk:`. The first time, it also finds the raw files of documents whose links were taken out before, such as links to files that were not in Workdesk. It puts those files in the raw folder too. Do not put the old links back: take the files in as below, and the epic names the clean copies.
 

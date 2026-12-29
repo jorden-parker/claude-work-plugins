@@ -5,7 +5,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { allKinds, readDocument, resolveProjectName, splitFrontMatter, workdeskRootDir } from './documents.mjs'
+import { readDocument, resolveProjectName, splitFrontMatter, workdeskRootDir } from './documents.mjs'
 
 const PREFIX = 'workdesk-plan-draft-'
 const DRAFT_NAME = 'plan.md'
@@ -128,8 +128,7 @@ export const withPlanDraft = (path, checkout, replaces, save) => {
   const savedResult = receipt => {
     assertId(receipt.id)
     if (receipt.replaces !== replacedId) throw new Error('Retry with the same --replaces option used when the draft was saved.')
-    const planDir = allKinds().plan?.rootDir()
-    const documentPath = planDir === undefined ? undefined : join(planDir, scope.project, `${receipt.id}.md`)
+    const documentPath = readDocument('plan', scope.project, receipt.id)?.path
     const documentStats = documentPath === undefined ? undefined : lstatSync(documentPath, { throwIfNoEntry: false })
     const fields = documentStats?.isFile() ? splitFrontMatter(readPrivate(documentPath, false)).fields : undefined
     if (fields?.plan_draft !== scope.token || fields?.cwd !== scope.cwd) {

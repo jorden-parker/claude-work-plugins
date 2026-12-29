@@ -10,7 +10,6 @@ import { describeDocument } from '../scripts/api.mjs'
 import {
   invalidateDocumentCache,
   readDocument,
-  refileDocuments,
   resolveRepoIdentity,
   splitFrontMatter,
 } from '../scripts/documents.mjs'
@@ -362,68 +361,4 @@ test('workdesk show tracks Verification: pending vs Verified: <sha> and describe
   assert.equal(explicit.status, 0, explicit.stderr)
   assert.equal(explicit.stdout, 'Verified: deadbeef\n')
   assert.match(runWorkdesk(['show', 'plan', planId], { cwd: repoDir }).stdout, /^Verified: deadbeef$/m)
-})
-
-test('refileDocuments strips repo front-matter field alongside cwd, branch, and commit', () => {
-  const epicsDir = join(sandbox.storeDir, 'Epics', 'acme-api')
-  mkdirSync(epicsDir, { recursive: true })
-  const epicId = '2026-12-24-140000-refile-repo'
-  const oldPath = join(epicsDir, `${epicId}.md`)
-
-  writeFileSync(
-    oldPath,
-    [
-      '---',
-      'title: "Refile Repo Epic"',
-      'project: acme-api',
-      'branch: feat/test',
-      'commit: abc1234',
-      'created: 2026-12-24T14:00:00+0000',
-      'cwd: /tmp/acme-api',
-      'repo: github.com/acme/api',
-      '---',
-      '',
-      '# Refile Repo Epic',
-      '',
-      '## Epic link',
-      '',
-      'None.',
-      '',
-      '## Goal',
-      '',
-      'Test refiling.',
-      '',
-      '## Background',
-      '',
-      'None.',
-      '',
-      '## Repositories',
-      '',
-      'None.',
-      '',
-      '## Documents',
-      '',
-      'None.',
-      '',
-      '## Notes',
-      '',
-      'None.',
-      '',
-      '## Open questions',
-      '',
-      'None.',
-      '',
-    ].join('\n'),
-  )
-
-  const moved = refileDocuments(EPIC_LAYOUT)
-  assert.equal(moved.length, 1)
-  assert.equal(existsSync(oldPath), false)
-
-  const movedText = readFileSync(moved[0].path, 'utf8')
-  assert.match(movedText, /^project: Workdesk$/m)
-  assert.match(movedText, /^branch: none$/m)
-  assert.match(movedText, /^commit: none$/m)
-  assert.doesNotMatch(movedText, /^cwd:/m)
-  assert.doesNotMatch(movedText, /^repo:/m)
 })

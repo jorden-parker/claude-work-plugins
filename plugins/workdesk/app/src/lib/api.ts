@@ -110,11 +110,17 @@ export type DocumentSummary = {
   minutesLeft?: number
   hasUnestimatedSteps?: boolean
   linkedPlanAddress?: string
+  /** Whether its file is in a folder where it does not belong. */
+  isMisplaced?: boolean
 }
+
+/** A file in the Workdesk folder that does not say what it is. */
+export type UnsortedFile = { name: string; folder: string; path: string }
 
 export type IndexData = {
   kinds: Record<string, KindInfo>
   documents: DocumentSummary[]
+  unsorted?: UnsortedFile[]
 }
 
 export type Section = {
@@ -146,6 +152,7 @@ export type DocumentData = {
   verifiedCommit?: string
   fields: Record<string, string>
   isArchived?: boolean
+  isMisplaced?: boolean
   changeLog?: ChangeLogEntry[]
   earlierVersions?: VersionSummary[]
   replacedBy?: VersionSummary

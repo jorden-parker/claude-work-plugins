@@ -19,7 +19,6 @@ import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'nod
 import { fileURLToPath } from 'node:url'
 
 import {
-  RAW_FOLDER_NAME,
   SECTION_LINE_PATTERN,
   allKinds,
   canReplace,
@@ -31,11 +30,22 @@ import {
   splitByProject,
   readDocument,
   setFrontMatterField,
-  slugify,
   splitFrontMatter,
   workdeskRootDir,
 } from './documents.mjs'
 import { recordChanges } from './changes.mjs'
+import { createOwnerLookup } from './owners.mjs'
+import {
+  chooseOwnerName,
+  isSafeFolderName,
+  listRawDirs,
+  rawDirOfOwner,
+  rawFolderNameOf,
+  rawRootDir,
+  sharedRawDirNamed,
+} from './places.mjs'
+
+export { rawFolderNameOf }
 
 // Files that are read, and never settings, keys or code. A picture has its own rule: it is shown in the document.
 const DOCUMENT_FILE_TYPES = new Set(
@@ -49,43 +59,11 @@ const FILE_ADDRESS_PATTERN = /^file:\/\//
 const HOME_PATTERN = /^~(?=\/)/
 const NEEDS_ANGLE_BRACKETS_PATTERN = /[\s()]/
 const FIRST_WORD_PATTERN = /^\S+?(?=[.,;:!?)'*_]*(?:\s|$))/
-const ID_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}-\d{6}-(?=.)/
-const SAFE_RAW_FOLDER_PATTERN = /^[A-Za-z0-9._-]+$/
-const ONLY_DOTS_PATTERN = /^\.+$/
 // Files that Finder and Word make beside the real ones.
 const NOT_A_DROPPED_FILE_PATTERN = /^(\.|~\$)/
 const READ_SIZE_BYTES = 1024 * 1024
 const CHANGED_SINCE = 'none'
 
-const isSafeRawFolderName = name =>
-  typeof name === 'string' && name.length > 0 && SAFE_RAW_FOLDER_PATTERN.test(name) && !ONLY_DOTS_PATTERN.test(name)
-
-export const rawRootDir = () => join(workdeskRootDir(), RAW_FOLDER_NAME)
-
-// A version that replaces an earlier one keeps its raw folder, also under another title.
-export const rawFolderNameOf = (documentPath, visited = new Set()) => {
-  const id = basename(documentPath, '.md')
-  const key = realPathOf(documentPath)
-
-  if (visited.has(key)) {
-    return id.replace(ID_TIMESTAMP_PATTERN, '')
-  }
-  visited.add(key)
-
-  const fields = isFile(documentPath) ? splitFrontMatter(readFileSync(documentPath, 'utf8')).fields : {}
-
-  if (isSafeRawFolderName(fields.raw_folder)) {
-    return fields.raw_folder
-  }
-
-  const { replaces } = fields
-  const earlierPath = replaces === undefined ? undefined : join(dirname(documentPath), `${replaces}.md`)
-
-  return earlierPath !== undefined && canReplace(replaces, id) && isFile(earlierPath)
-    ? rawFolderNameOf(earlierPath, visited)
-    : id.replace(ID_TIMESTAMP_PATTERN, '')
-}
-const rawFolderNamed = name => (name === undefined ? rawRootDir() : join(rawRootDir(), slugify(name, '')))
 const sectionsOf = layout => layout?.sections ?? []
 export const rawSourceNameOf = layout => sectionsOf(layout).find(section => section.isRawSource)?.name
 
@@ -116,8 +94,8 @@ const isUnder = (folderDir, path) => {
 const isInFolder = (folderDir, path) => isUnder(folderDir, path) || isUnder(realPathOf(folderDir), realPathOf(path))
 
 export const isInWorkdesk = path =>
-  [workdeskRootDir(), ...Object.values(allKinds()).map(details => details.rootDir())].some(rootDir =>
-    isInFolder(rootDir, path),
+  [workdeskRootDir(), ...Object.values(allKinds()).flatMap(details => details.legacyDirs())].some(folderDir =>
+    isInFolder(folderDir, path),
   )
 
 const isInRepository = path =>
@@ -298,35 +276,42 @@ const copyInto = (folderDir, path) => {
   }
 }
 
-export const findSameFile = (folderDir, path) => {
+export const findSameFile = (folderDirs, path) => {
   const size = statOf(path)?.size
-  const candidates = listFilesUnder(folderDir).filter(candidate => statOf(candidate)?.size === size)
+  const candidates = folderDirs.flatMap(listFilesUnder).filter(candidate => statOf(candidate)?.size === size)
   const sum = candidates.length === 0 ? undefined : sumOf(path)
 
   return sum === undefined ? undefined : candidates.find(candidate => sumOf(candidate) === sum)
 }
 
 export const copyToRawFolder = (documentPath, path) =>
-  copyInto(rawFolderNamed(rawFolderNameOf(documentPath)), path)
+  copyInto(rawDirOfOwner(documentPath), path)
 
 export const describeFailure = failure =>
   failure.code === 'EPERM' || failure.code === 'EACCES' ? 'this program is not allowed to read it' : failure.message
+
+// A raw document is kept with the epic or tool that the document made from it belongs to.
+const rawDirOfOwnerOf = fields => {
+  const owner = fields.belongs_to === undefined ? undefined : createOwnerLookup().ownerOf({ fields })
+
+  return owner === undefined ? undefined : rawDirOfOwner(owner.path)
+}
 
 /**
  * Copies the documents a saved file names in another place, such as the Downloads folder, into Workdesk, and
  * changes each path to the copy. A raw document goes to the raw folder, and so do the files an epic or a tool names. Any
  * other file goes to the document's own folder, beside its screenshots.
  */
-export const keepNamedFiles = (layout, filePath, { rawFolderName, isSavedBefore = false } = {}) => {
+export const keepNamedFiles = (layout, filePath, { rawDir, isSavedBefore = false } = {}) => {
   if (layout.hasRawFolder === true && !isSavedBefore) {
     makeRawFolder(layout, filePath)
   }
   const rawSourceName = rawSourceNameOf(layout)
-  const ownDir = layout.hasRawFolder ? rawFolderNamed(rawFolderNameOf(filePath)) : imagesDirOf(filePath)
-  const folderDir = rawSourceName === undefined ? ownDir : rawFolderNamed(rawFolderName)
-  const searchedDir = rawSourceName === undefined ? ownDir : rawRootDir()
+  const ownDir = layout.hasRawFolder ? rawDirOfOwner(filePath) : imagesDirOf(filePath)
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
   const { fields, body } = splitFrontMatter(fileText)
+  const folderDir = rawSourceName === undefined ? ownDir : (rawDir ?? rawDirOfOwnerOf(fields) ?? rawRootDir())
+  const searchedDirs = rawSourceName === undefined ? [ownDir] : listRawDirs()
   const isWantedSection = name => rawSourceName === undefined || name === rawSourceName
   const rawPath = pathsOfRawSource(layout, body).find(isFile)
   const copies = new Map()
@@ -337,7 +322,7 @@ export const keepNamedFiles = (layout, filePath, { rawFolderName, isSavedBefore 
 
   const keep = path => {
     try {
-      const copyPath = findSameFile(searchedDir, path) ?? copyInto(folderDir, path)
+      const copyPath = findSameFile(searchedDirs, path) ?? copyInto(folderDir, path)
       kept.push({ path, copyPath })
 
       return copyPath
@@ -364,7 +349,7 @@ export const keepNamedFiles = (layout, filePath, { rawFolderName, isSavedBefore 
   const keptRawPath = copies.get(rawPath) ?? rawPath
   const isNewlyKept = copies.get(rawPath) !== undefined
 
-  if (keptRawPath !== undefined && isInFolder(rawRootDir(), keptRawPath) && (isNewlyKept || fields.raw_sum === undefined)) {
+  if (keptRawPath !== undefined && listRawDirs().some(folder => isInFolder(folder, keptRawPath)) && (isNewlyKept || fields.raw_sum === undefined)) {
     const isChangedSince = isSavedBefore && statOf(rawPath).mtimeMs > Date.parse(fields.created)
     setFrontMatterField(filePath, 'raw_sum', isChangedSince ? CHANGED_SINCE : (sumOf(keptRawPath) ?? CHANGED_SINCE))
   }
@@ -378,10 +363,17 @@ const isNamedIn = ({ kind, id }, document) => {
   return document.sections.some(section => reference.test(section.body))
 }
 
-export const rawFolderNameFor = (document, owners) => {
-  const owner = owners.find(candidate => isNamedIn(document, candidate))
+export const rawDirFor = (document, owners) => {
+  const owner = createOwnerLookup().ownerOf(document) ?? owners.find(candidate => isNamedIn(document, candidate))
 
-  return owner === undefined ? undefined : rawFolderNameOf(owner.path)
+  return owner === undefined ? undefined : rawDirOfOwner(owner.path)
+}
+
+/** The folder a name on the command line means: the one of an epic or tool, or another in the shared folder. */
+export const rawDirNamed = name => {
+  const owner = findRawFolderOwner(name)
+
+  return owner === undefined ? sharedRawDirNamed(name) : rawDirOfOwner(owner.path)
 }
 
 /** The document with a raw folder that has this title, such as an epic or a tool. */
@@ -400,33 +392,26 @@ export const layoutFinder = layouts => {
   return ({ kind }) => layoutOfKind.get(kind) ?? kinds[kind]
 }
 
+// The paths of a document's earlier and newer versions, and its own.
 const replacementChainPathsOf = (documentPath, allDocs) => {
-  const chain = new Set()
-  let currentPath = documentPath
-
-  while (currentPath !== undefined) {
-    const key = realPathOf(currentPath)
-
-    if (chain.has(key)) {
-      break
+  const document = allDocs.find(({ path }) => realPathOf(path) === realPathOf(documentPath))
+  const chain = new Set([realPathOf(documentPath)])
+  const add = found => {
+    if (found === undefined || chain.has(realPathOf(found.path))) {
+      return
     }
-    chain.add(key)
+    chain.add(realPathOf(found.path))
+    addAround(found)
+  }
+  const addAround = ({ kind, id, replaces }) => {
+    const ofKind = allDocs.filter(other => other.kind === kind)
 
-    if (!isFile(currentPath)) {
-      break
-    }
-
-    const id = basename(currentPath, '.md')
-    const { replaces } = splitFrontMatter(readFileSync(currentPath, 'utf8')).fields
-    const earlierPath = replaces === undefined ? undefined : join(dirname(currentPath), `${replaces}.md`)
-
-    currentPath = earlierPath !== undefined && canReplace(replaces, id) && isFile(earlierPath) ? earlierPath : undefined
+    add(ofKind.find(other => other.id === replaces))
+    ofKind.filter(other => other.replaces === id).forEach(add)
   }
 
-  for (const doc of allDocs) {
-    if (doc.replaces !== undefined && chain.has(realPathOf(join(dirname(doc.path), `${doc.replaces}.md`)))) {
-      chain.add(realPathOf(doc.path))
-    }
+  if (document !== undefined) {
+    addAround(document)
   }
 
   return chain
@@ -439,11 +424,11 @@ export const makeRawFolder = (layout, documentPath) => {
 
   if (isFile(documentPath)) {
     const id = basename(documentPath, '.md')
-    const fields = splitFrontMatter(readFileSync(documentPath, 'utf8')).fields
+    const { fields } = splitFrontMatter(readFileSync(documentPath, 'utf8'))
     const earlierPath = fields.replaces === undefined ? undefined : join(dirname(documentPath), `${fields.replaces}.md`)
     const replacesEarlier = earlierPath !== undefined && canReplace(fields.replaces, id) && isFile(earlierPath)
 
-    if (!isSafeRawFolderName(fields.raw_folder) && !replacesEarlier) {
+    if (!isSafeFolderName(fields.raw_folder) && !replacesEarlier) {
       const kinds = allKinds()
       const allDocs = listDocuments()
       const chainPaths = replacementChainPathsOf(documentPath, allDocs)
@@ -455,44 +440,26 @@ export const makeRawFolder = (layout, documentPath) => {
       const chainFolderSlugs = new Set(
         allDocs
           .filter(doc => chainPaths.has(realPathOf(doc.path)) && realPathOf(doc.path) !== realPathOf(documentPath))
-          .map(doc => slugify(rawFolderNameOf(doc.path), ''))
+          .map(doc => rawFolderNameOf(doc.path).toLowerCase())
           .filter(Boolean),
       )
       const diskSlugs = existsSync(rawRootDir())
         ? readdirSync(rawRootDir(), { withFileTypes: true })
             .filter(entry => entry.isDirectory())
-            .map(entry => slugify(entry.name, ''))
+            .map(entry => entry.name.toLowerCase())
             .filter(slug => slug !== '' && !chainFolderSlugs.has(slug))
         : []
-      const usedSlugs = new Set([...otherOwners.map(doc => slugify(rawFolderNameOf(doc.path), '')), ...diskSlugs])
-      const baseSlug = slugify(rawFolderNameOf(documentPath), '')
+      const usedSlugs = new Set([...otherOwners.map(doc => rawFolderNameOf(doc.path).toLowerCase()), ...diskSlugs])
+      const chosen = chooseOwnerName(layout, rawFolderNameOf(documentPath), {
+        isTaken: name => usedSlugs.has(name),
+        isInSharedFolder: true,
+      })
 
-      if (baseSlug !== '') {
-        let chosen = baseSlug
-
-        if (usedSlugs.has(baseSlug)) {
-          const maxSlugLength = 50
-          let suffix = 2
-
-          while (true) {
-            const suffixPart = `-${suffix}`
-            const trimmedBase = baseSlug.slice(0, Math.max(1, maxSlugLength - suffixPart.length)).replace(/-+$/, '')
-            chosen = `${trimmedBase}${suffixPart}`
-            if (!usedSlugs.has(slugify(chosen, ''))) {
-              break
-            }
-            suffix += 1
-          }
-        }
-
-        if (chosen !== fields.raw_folder) {
-          setFrontMatterField(documentPath, 'raw_folder', chosen)
-        }
-      }
+      setFrontMatterField(documentPath, 'raw_folder', chosen)
     }
   }
 
-  const folderDir = rawFolderNamed(rawFolderNameOf(documentPath))
+  const folderDir = rawDirOfOwner(documentPath)
   mkdirSync(folderDir, { recursive: true })
 
   return folderDir
@@ -515,7 +482,7 @@ export const keepFilesOfSavedDocuments = layouts => {
         return { path, kept: [], failed: [] }
       }
       recordChanges(document)
-      const result = keepNamedFiles(layout, path, { rawFolderName: rawFolderNameFor(document, owners), isSavedBefore: true })
+      const result = keepNamedFiles(layout, path, { rawDir: rawDirFor(document, owners), isSavedBefore: true })
       recordChanges(readDocument(kind, project, id))
 
       return { path, ...result }
@@ -529,11 +496,17 @@ export const describeRawFolders = (layouts, project) => {
   const active = everyDocument.filter(isActive)
   const { ofProject, ofEveryProject } = splitByProject(active, project)
   const owners = [...ofProject, ...ofEveryProject].filter(document => layoutOf(document).hasRawFolder)
-  const folderOf = owner => rawFolderNamed(rawFolderNameOf(owner.path))
-  const shownDirs = owners.map(folderOf)
+  const folderOf = owner => rawDirOfOwner(owner.path)
+  // The raw folder that an epic or a tool had before it got a folder of its own may still hold files.
+  const foldersOf = owner => {
+    const versions = [...replacementChainPathsOf(owner.path, everyDocument)].filter(isFile)
+
+    return [...new Set([folderOf(owner), ...versions.map(path => sharedRawDirNamed(rawFolderNameOf(path)))])]
+  }
+  const shownDirs = owners.flatMap(foldersOf)
   const archivedDirs = everyDocument
     .filter(document => layoutOf(document).hasRawFolder)
-    .map(folderOf)
+    .flatMap(foldersOf)
     .filter(folderDir => !shownDirs.includes(folderDir))
   const madeFromRaw = everyDocument
     .filter(document => rawSourceNameOf(layoutOf(document)) !== undefined)
@@ -558,17 +531,17 @@ export const describeRawFolders = (layouts, project) => {
       documents: newestOf(same.length > 0 ? same : earlier),
     }
   }
-  for (const folderDir of [rawRootDir(), ...shownDirs]) {
+  for (const folderDir of [rawRootDir(), ...owners.map(folderOf)]) {
     mkdirSync(folderDir, { recursive: true })
   }
-  const everyFile = listFilesUnder(rawRootDir())
+  const everyFile = listRawDirs().flatMap(listFilesUnder)
 
   return {
     folders: [
       ...owners.map(owner => ({
         folderDir: folderOf(owner),
         owner,
-        files: everyFile.filter(path => isUnder(folderOf(owner), path)).map(describeFile),
+        files: everyFile.filter(path => foldersOf(owner).some(folderDir => isUnder(folderDir, path))).map(describeFile),
       })),
       {
         folderDir: rawRootDir(),

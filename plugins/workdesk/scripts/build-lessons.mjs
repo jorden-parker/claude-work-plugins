@@ -4,7 +4,7 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import {
-  allKinds, isActive, listDocuments, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf, workdeskRootDir,
+  isActive, listDocuments, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf, workdeskRootDir,
 } from './documents.mjs'
 import { gitCommonDirOf, projectNameOf, resolveProjectDir } from './projects.mjs'
 
@@ -38,23 +38,16 @@ const currentRepository = () => {
 }
 
 export const findSavedPlan = file => {
-  const root = allKinds().plan?.rootDir()
   const path = resolve(file)
-  const project = basename(dirname(path))
-  const id = basename(path, '.md')
   // Check the exact saved file, without following a symlink from a plan to another document.
-  const savedRoot = root === undefined ? undefined : resolve(root)
-  if (savedRoot === undefined || !safeName(project) || !safeName(id) ||
-      path !== join(savedRoot, project, `${id}.md`) ||
-      lstatSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() !== true ||
-      lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) {
+  const isPlainFile = lstatSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() === true &&
+    lstatSync(path, { throwIfNoEntry: false })?.isFile() === true
+  const plan = isPlainFile ? listDocuments({ kind: 'plan' }).find(document => document.path === path) : undefined
+  if (plan === undefined || !safeName(plan.project) || !safeName(plan.id)) {
     throw new Error('Give the exact saved plan file printed by workdesk show plan.')
   }
   const revision = revisionOf(path)
-  const plans = listDocuments({ kind: 'plan', project })
-  const plan = plans.find(document => document.project === project && document.id === id)
-  if (plan === undefined) throw new Error('That saved plan could not be read.')
-  return { plan, plans, revision }
+  return { plan, plans: listDocuments({ kind: 'plan', project: plan.project }), revision }
 }
 
 /**

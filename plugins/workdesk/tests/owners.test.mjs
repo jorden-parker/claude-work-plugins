@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -130,7 +130,9 @@ test('assign changes the owner, a newer epic takes over, and a named document is
   const epic = save('web', 'epic', epicNamed('Faster Checkout', 'web'))
   const log = save('web', 'log', logNamed('Checkout work'))
   assert.equal(run('elsewhere', ['assign', 'log', log.id, epic.id]).status, 0)
-  assert.equal(ownerIn(log.path), `epic:${epic.id}`)
+  const ownedPath = log.path.replace('/Personal/', '/Epics/faster-checkout/')
+  assert.equal(ownerIn(ownedPath), `epic:${epic.id}`)
+  assert.ok(!existsSync(log.path), 'it moved to the folder of its epic')
 
   const newer = save('web', 'epic', epicNamed('Quicker Checkout', 'web'), '--replaces', epic.id)
   assert.ok(run('web', ['show', 'log', log.id]).stdout.includes(`Belongs to: #epic:${newer.id}  Quicker Checkout\n`))
@@ -140,6 +142,7 @@ test('assign changes the owner, a newer epic takes over, and a named document is
   assert.ok(hinted.stdout.includes(`run: workdesk assign log ${hinted.id} epic:${newer.id}\n`), hinted.stdout)
 
   assert.equal(run('web', ['assign', 'log', log.id, 'none']).status, 0)
+  assert.ok(!existsSync(ownedPath))
   assert.equal(ownerIn(log.path), undefined)
   assert.equal(run('web', ['assign', 'epic', newer.id, 'none']).status, 2)
 })

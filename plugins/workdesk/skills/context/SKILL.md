@@ -13,7 +13,7 @@ Turn a raw document into clean markdown with correct spelling, save it with the 
 
 The raw document: $ARGUMENTS
 
-The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Context Documents/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
+The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Personal/Context Documents/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
 When no document is named and none was pasted, take in the raw folder: `workdesk raw` lists the files in it. Do each one marked `waiting` or `changed`. When there is none, tell the user where the raw folder is, ask for a document, and stop.
 

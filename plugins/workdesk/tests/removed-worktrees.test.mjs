@@ -162,7 +162,7 @@ test('a save from a removed worktree does not record the branch of the main fold
   assert.equal(saved.status, 0, saved.stderr)
   const path = /^Saved plan: (.+)$/m.exec(saved.stdout)[1]
 
-  assert.match(path, /\/Plans\/acme\//)
+  assert.match(path, /\/Projects\/acme\/Plans\//)
   assert.equal(fieldOf(path, 'branch'), 'unknown')
   assert.equal(fieldOf(path, 'commit'), 'unknown')
   assert.equal(fieldOf(path, 'cwd'), worktree)
@@ -185,8 +185,9 @@ test('--keep-checkout keeps where a document was saved, and finds its files on t
   assert.match(plain.stderr, /which is not there/)
 
   const second = save(repository, ['--replaces', idOf(first), '--keep-checkout'], text)
+  const earlier = first.replace('/Plans/', '/History/Plans/')
   for (const name of ['branch', 'commit', 'cwd', 'repo', 'main_folder']) {
-    assert.equal(fieldOf(second, name), fieldOf(first, name), name)
+    assert.equal(fieldOf(second, name), fieldOf(earlier, name), name)
   }
   assert.equal(fieldOf(second, 'replaces'), idOf(first))
 

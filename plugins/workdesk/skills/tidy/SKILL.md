@@ -33,7 +33,9 @@ In the active documents of every kind, handoffs too, it also copies into Workdes
 
 Tell the user in a line or two what it printed. When it lists documents that do not follow their layout yet, show the user that list and carry on. The plans and handoffs you select in step 2 are corrected in steps 3 and 4. Do not rewrite the others unless the user asks.
 
-When the `workdesk` command cannot run at all, say what it answered and carry on with step 2, reading the files in `~/Documents/Workdesk/Handoffs/<project>/` and `~/Documents/Workdesk/Plans/<project>/` yourself, where `<project>` is the name of the repository's main folder.
+It also lists the documents that are in the wrong place and the files that do not say what they are. This command changes how documents read and moves none of them: tell the user how many there are, and that `/workdesk:organise` sorts them.
+
+When the `workdesk` command cannot run at all, say what it answered and carry on with step 2, reading the files in `~/Documents/Workdesk/Projects/<project>/Handoffs/` and `~/Documents/Workdesk/Projects/<project>/Plans/` yourself, where `<project>` is the name of the repository's main folder. Documents of an earlier version are in `Handoffs/<project>/` and `Plans/<project>/`.
 
 ## 2. Pick the handoffs and plans to tidy
 

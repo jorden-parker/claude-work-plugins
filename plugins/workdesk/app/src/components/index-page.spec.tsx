@@ -43,6 +43,21 @@ test('the list filters by kind and by project, and counts what each filter holds
   expect(screen.getByRole('link', { name: /All projects\s*2/ })).toHaveAttribute('href', '/')
 })
 
+test('files that do not say what they are form a group of their own, and a misplaced document is marked', () => {
+  const [first, ...others] = index.documents
+  const files = Array.from({ length: 12 }, (_, position) => ({ name: `note ${position + 1}`, folder: position === 0 ? '' : 'Loose', path: `/desk/${position}.md` }))
+  const withUnsorted: IndexData = { ...index, documents: [{ ...first, isMisplaced: true }, ...others], unsorted: files }
+  const { rerender } = render(<IndexPage index={withUnsorted} selection={{}} now={now} />)
+
+  const group = within(screen.getByRole('region', { name: 'Unsorted' }))
+  expect(group.getByText('In the Workdesk folder itself')).toBeInTheDocument()
+  expect(group.getByText('and 2 more')).toBeInTheDocument()
+  expect(screen.getAllByText('Wrong folder')).toHaveLength(1)
+
+  rerender(<IndexPage index={withUnsorted} selection={{ project: 'billing' }} now={now} />)
+  expect(screen.queryByRole('region', { name: 'Unsorted' })).toBeNull()
+})
+
 test('a document of several repositories is listed under each of them', async () => {
   const epic = { kind: 'epic', project: 'Workdesk', id: '2026-12-16-100000-faster-checkout', title: 'Faster Checkout', repositories: ['billing', 'shop-web'] }
   const withEpic: IndexData = {
