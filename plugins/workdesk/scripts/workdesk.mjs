@@ -52,6 +52,7 @@ import { findSavedPlan, listBuildLessons, recordBuildLesson } from './build-less
 import { buildPacket } from './build-packet.mjs'
 import { browserCommand } from './browser.mjs'
 import { moveChanges, recordChanges } from './changes.mjs'
+import { addClaudeSettings, removeClaudeSettings } from './claude-settings.mjs'
 import { collectDay, digestDays, isValidCalendarDay } from './collectors.mjs'
 import {
   describeRawFolders,
@@ -128,9 +129,9 @@ const COMMAND_GUIDE = [
   { name: 'raw', takes: '', purpose: 'list the raw documents dropped in the raw folder of each epic and tool, and what was made from each' },
   { name: 'tidy', takes: '', purpose: 'bring every saved document up to date with the newest layout of its kind, and copy in the documents it names elsewhere' },
   { name: 'names', takes: '[name] [words]', purpose: 'list the words in every saved document that may be the name of a person, print where one is, or write other words in its place' },
-  { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder' },
+  { name: 'install', takes: '', purpose: 'put the workdesk command and its shell completions in your home folder, and the automatic handoff settings in Claude Code' },
   { name: 'update', takes: '', purpose: 'update Workdesk to the newest version' },
-  { name: 'uninstall', takes: '', purpose: 'remove the workdesk command and its completions, and keep every document' },
+  { name: 'uninstall', takes: '', purpose: 'remove the workdesk command, its completions and the settings it added to Claude Code, and keep every document' },
   { name: 'completions', takes: '<shell>', purpose: 'print the completions for fish, zsh or bash' },
   { name: 'version', takes: '', purpose: 'print the version' },
   { name: 'help', takes: '', purpose: 'print this' },
@@ -1609,7 +1610,7 @@ const install = () => {
       isOnPath
         ? `Open a new terminal, then run: ${APP_NAME}\n`
         : `${dirname(launcher)} is not on your PATH. Add it, open a new terminal, then run: ${APP_NAME}\n`
-    }`,
+    }${addClaudeSettings()}`,
   )
 }
 
@@ -1756,6 +1757,8 @@ const update = async () => {
 
   if (isOurLauncher(launcher)) {
     runOrStopUpdating(launcher, ['install'])
+  } else {
+    process.stdout.write(addClaudeSettings())
   }
   await restartWithNewestCopy(launcher)
   process.stdout.write('Restart Claude Code: a session that is already open keeps the old version.\n')
@@ -1766,9 +1769,12 @@ const update = async () => {
 
 const uninstall = async () => {
   const { launcher, completions } = findInstallPaths()
+  const removedSettings = removeClaudeSettings()
 
   if (!isOurLauncher(launcher)) {
-    process.stdout.write('Workdesk is not installed as a command. Nothing was removed.\n')
+    process.stdout.write(
+      `${removedSettings}Workdesk is not installed as a command. ${removedSettings === '' ? 'Nothing' : 'Nothing else'} was removed.\n`,
+    )
     return
   }
 
@@ -1779,7 +1785,7 @@ const uninstall = async () => {
 
   removedPaths.forEach(path => rmSync(path))
   process.stdout.write(
-    `Removed:\n${listPaths(removedPaths)}${hasStoppedServer ? 'Stopped the web app.\n' : ''}Your documents and the Claude Code plugin are untouched.\n`,
+    `Removed:\n${listPaths(removedPaths)}${removedSettings}${hasStoppedServer ? 'Stopped the web app.\n' : ''}Your documents and the Claude Code plugin are untouched.\n`,
   )
 }
 

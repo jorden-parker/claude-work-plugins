@@ -110,7 +110,7 @@ With no number, both use the pull request of the branch you are on.
 - **To pick an older document**, run `/workdesk:pickup plan` and choose from the list. It works for every kind.
 - **To load a document without starting its work**, type `#` and pick it.
 - **To see what is saved**, run `/workdesk:pickup list`.
-- **Automatic mid-turn handoff at 30% context:** When live session context reaches `30%` (`WORKDESK_AUTO_HANDOFF_PCT`, default `30`) and at least `80000` tokens (`WORKDESK_AUTO_HANDOFF_MIN_TOKENS`, default `80000` to avoid cache-thrashing on smaller 200k windows; set either to `0` to disable, or `WORKDESK_AUTO_HANDOFF_MIN_TOKENS=0` to trigger strictly at 30%), Workdesk triggers a 2-stage soft-to-hard pivot: first warning Claude to wrap up, then after 3 grace work calls or `+3%` headroom blocking non-handoff edits and commands (with a `classic.Stop` backstop if the turn tries to end without saving). Once idle, a 1-click **Baton Pass** pane opens (`1` clear & pick up or prefill `/workdesk:build` when a plan is linked, `2` clear & prefill next command, `3` stay here with `+15%` snooze), falling back gracefully to a toast/log outside the terminal.
+- **Automatic mid-turn handoff at 150k tokens or 50% context:** After 4+ work tool calls, when live session context reaches `150000` tokens (`WORKDESK_AUTO_HANDOFF_TOKENS`) or `50%` of the window (`WORKDESK_AUTO_HANDOFF_PCT`), whichever comes first, Workdesk triggers a 2-stage soft-to-hard pivot: first warning Claude to wrap up, then after 3 grace work calls or `+3%` headroom blocking non-handoff edits and commands (with a `classic.Stop` backstop if the turn tries to end without saving). Once idle, a 1-click **Baton Pass** pane opens (`1` clear & pick up or prefill `/workdesk:build` when a plan is linked, `2` clear & prefill next command, `3` stay here until `+50k` tokens or `+15%`), falling back gracefully to a toast/log outside the terminal.
 - **Automatic Pit-Stop guardrail:** After 4+ work tool calls in a session, Workdesk checks session size before running your next prompt and opens a quick Pit-Stop prompt when context reaches `120000` tokens or estimated spend reaches `$3.00` (offering **Save handoff now**, **Continue (+40k / +$2)**, or **Silence for this session**). Configure thresholds with `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`, or set either to `0` to disable it.
 
 ## Commands
@@ -488,14 +488,14 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk tidy`      | Bring documents saved by older versions up to date with their layout, and copy in the files they name elsewhere |
 | `workdesk names`     | List the words in your documents that may be the name of a person     |
 | `workdesk update`    | Update the plugin through Claude Code, install the command again, and restart the web app if it is running |
-| `workdesk uninstall` | Remove the command and its completions. Documents and the plugin stay |
+| `workdesk uninstall` | Remove the command, its completions and the settings it added to Claude Code. Documents and the plugin stay |
 | `workdesk help`      | Print every command                                                   |
 
 `workdesk spend --project .` estimates spend for the repository you are in, including its main checkout and linked worktrees. You can also give the project's folder path or its main folder name. Write relative folder paths with a slash, such as `--project ./feature`, since a bare word selects a project by name. If unrelated repositories share a folder name, use the full folder path. The web app's project filter uses the project name and includes projects identified from session logs, including those without a saved document. The default period is a rolling seven days. Workdesk reads the local Claude Code logs in its configured directories (`CLAUDE_CONFIG_DIRS`, `CLAUDE_CONFIG_DIR`, the default Claude directory and loco's configured directory). The estimate uses published token prices, including recorded fast mode, explicit US inference and web-search calls. Models with no known price are shown separately. Older logs whose project cannot be determined are included in the total for all projects.
 
 The dashboard shows a rolling 168-hour estimate and a comparison since local midnight seven days ago, calculated with the same Workdesk logs and rates for a comparable CodeBurn date window.
 
-`install` writes four files and nothing else:
+`install` writes these four files, and the [automatic handoff settings](#settings) in Claude Code's `settings.json`:
 
 ```
 ~/.local/bin/workdesk
@@ -600,10 +600,12 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 | `WORKDESK_BROWSER`    | The command that opens an address in the browser | `open` on macOS, `xdg-open` elsewhere |
 | `WORKDESK_CHROME_BIN` | Chromium-family executable used by `workdesk browser` | Auto-detected Chrome, Chromium, Brave, or Edge |
 | `WORKDESK_BROWSER_EXTRA_ORIGINS` | Comma-separated extra `http(s)://host[:port]` origins allowed by `workdesk browser` (env-only opt-in, no wildcards) | Loopback only (`127.0.0.1`, `localhost`, `[::1]`) |
-| `WORKDESK_AUTO_HANDOFF_PCT` | Context-window percentage threshold for automatic mid-turn handoff (`0` disables) | `30` |
-| `WORKDESK_AUTO_HANDOFF_MIN_TOKENS` | Minimum token floor before automatic mid-turn handoff triggers (`0` removes floor) | `80000` |
+| `WORKDESK_AUTO_HANDOFF_TOKENS` | Tokens in context at which the automatic mid-turn handoff starts (`0` leaves only the percentage) | `150000` |
+| `WORKDESK_AUTO_HANDOFF_PCT` | Percentage of the context window at which it starts, when that comes first (`0` turns the automatic handoff off) | `50` |
 | `WORKDESK_PITSTOP_TOKENS` | Token threshold for the automatic Pit-Stop guardrail (`0` disables) | `120000` |
 | `WORKDESK_PITSTOP_USD` | Estimated USD threshold for the automatic Pit-Stop guardrail (`0` disables) | `3.0` |
+
+`workdesk install` and `workdesk update` write `WORKDESK_AUTO_HANDOFF_TOKENS` and `WORKDESK_AUTO_HANDOFF_PCT` under `env` in `~/.claude/settings.json`, or in `CLAUDE_CONFIG_DIR` when it is set. Change them there. A value you chose is never overwritten, and one you take out stays out. `workdesk uninstall` removes the two only while they hold what Workdesk wrote, which it records in `~/.local/share/workdesk/claude-settings.json`. `claude plugin uninstall` cannot remove them, so run `workdesk uninstall` first. A settings file that is not valid JSON is left alone, and the plugin then uses the same values as its defaults.
 
 ## What save and check reject
 

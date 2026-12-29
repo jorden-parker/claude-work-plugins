@@ -132,12 +132,15 @@ const PITSTOP_SNOOZE_USD = 2.0
 const PITSTOP_MIN_WORK_CALLS = 4
 const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|park)|clear|compact)(?:\s|$)/i
 const BATON_PANE = 'workdesk-baton'
-const DEFAULT_AUTO_HANDOFF_PCT = 30
-const DEFAULT_AUTO_HANDOFF_MIN_TOKENS = 80_000
+// The same values as CLAUDE_SETTINGS in scripts/claude-settings.mjs.
+const DEFAULT_AUTO_HANDOFF_PCT = 50
+const DEFAULT_AUTO_HANDOFF_TOKENS = 150_000
 const AUTO_HANDOFF_MIN_WORK_CALLS = 4
 const AUTO_HANDOFF_GRACE_WORK_CALLS = 3
 const AUTO_HANDOFF_HARD_HEADROOM_PCT = 3
 const AUTO_HANDOFF_SNOOZE_PCT = 15
+const AUTO_HANDOFF_SNOOZE_TOKENS = 50_000
+const AUTO_HANDOFF_MAX_PCT = 95
 const SAVED_HANDOFF_LINE_PATTERN = /^Saved handoff: .*[/\\]([^/\\]+)\.md$/m
 const LINKED_PLAN_HANDOFF_PATTERN = /Continue #plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+) by typing \/workdesk:build/
 const HANDOFF_SKILL_PATTERN = /^(?:workdesk:)?handoff$/i
@@ -401,28 +404,44 @@ const readLiveUsage = async ($: EngineInterface): Promise<LiveUsage | undefined>
   }
 }
 
+type AutoHandoffThresholds = { pctThreshold: number; tokenThreshold: number }
+
 const readAutoHandoffThresholds = async (
   $: EngineInterface,
   activity: SessionActivity,
-): Promise<{ pctThreshold: number; minTokens: number }> => {
-  const [rawPct, rawMinTokens] = await Promise.all([
+): Promise<AutoHandoffThresholds> => {
+  const [rawPct, rawTokens] = await Promise.all([
     $.env.get('WORKDESK_AUTO_HANDOFF_PCT').catch(() => undefined),
-    $.env.get('WORKDESK_AUTO_HANDOFF_MIN_TOKENS').catch(() => undefined),
+    $.env.get('WORKDESK_AUTO_HANDOFF_TOKENS').catch(() => undefined),
   ])
   const envPct = parsePositiveNumber(rawPct, DEFAULT_AUTO_HANDOFF_PCT)
-  const minTokens = parsePositiveNumber(rawMinTokens, DEFAULT_AUTO_HANDOFF_MIN_TOKENS)
-  const pctThreshold = envPct === 0 ? 0 : (activity.autoHandoffNextPct ?? envPct)
+  const envTokens = parsePositiveNumber(rawTokens, DEFAULT_AUTO_HANDOFF_TOKENS)
 
-  return { pctThreshold, minTokens }
+  return {
+    pctThreshold: envPct === 0 ? 0 : (activity.autoHandoffNextPct ?? envPct),
+    tokenThreshold: envTokens === 0 ? 0 : (activity.autoHandoffNextTokens ?? envTokens),
+  }
 }
 
-const shouldTriggerAutoHandoff = (
-  usage: LiveUsage,
-  thresholds: { pctThreshold: number; minTokens: number },
-): boolean =>
-  thresholds.pctThreshold > 0 &&
-  usage.percent >= thresholds.pctThreshold &&
-  (thresholds.minTokens === 0 || !usage.hasTokens || usage.tokens >= thresholds.minTokens)
+// Whichever limit comes first. A percentage of 0 turns the automatic handoff off, tokens of 0 only the token limit.
+const shouldTriggerAutoHandoff = (usage: LiveUsage, { pctThreshold, tokenThreshold }: AutoHandoffThresholds): boolean =>
+  pctThreshold > 0 &&
+  (usage.percent >= pctThreshold || (tokenThreshold > 0 && usage.hasTokens && usage.tokens >= tokenThreshold))
+
+const describeAutoHandoffLimit = ({ pctThreshold, tokenThreshold }: AutoHandoffThresholds): string =>
+  tokenThreshold > 0 ? `${Math.round(tokenThreshold / 1000)}k tokens or ${pctThreshold}%` : `${pctThreshold}%`
+
+const snoozeAutoHandoff = (
+  { pctThreshold, tokenThreshold }: AutoHandoffThresholds,
+  percent: number,
+  tokens: number,
+): Pick<SessionActivity, 'autoHandoffNextPct' | 'autoHandoffNextTokens'> => ({
+  autoHandoffNextPct: Math.min(
+    AUTO_HANDOFF_MAX_PCT,
+    Math.max(pctThreshold, Math.round(percent)) + AUTO_HANDOFF_SNOOZE_PCT,
+  ),
+  autoHandoffNextTokens: Math.max(tokenThreshold, tokens) + AUTO_HANDOFF_SNOOZE_TOKENS,
+})
 
 const isGraceExpired = (activity: SessionActivity, usage: LiveUsage | undefined): boolean =>
   (activity.autoHandoffGraceCalls ?? 0) >= AUTO_HANDOFF_GRACE_WORK_CALLS ||
@@ -798,7 +817,7 @@ export const register: Register = on => {
               const tokenRatio = usage.hasTokens
                 ? ` (~${Math.round(usage.tokens / 1000)}k/${Math.round(usage.window / 1000)}k)`
                 : ''
-              const note = `Workdesk Auto-Handoff: Context reached ${Math.round(usage.percent)}%${tokenRatio} (threshold ${thresholds.pctThreshold}%). You have up to ${AUTO_HANDOFF_GRACE_WORK_CALLS} grace work calls — finish only the immediate coherent edit or check, then run /workdesk:handoff and stop.`
+              const note = `Workdesk Auto-Handoff: Context reached ${Math.round(usage.percent)}%${tokenRatio} (limit ${describeAutoHandoffLimit(thresholds)}). You have up to ${AUTO_HANDOFF_GRACE_WORK_CALLS} grace work calls — finish only the immediate coherent edit or check, then run /workdesk:handoff and stop.`
               return { ...answer, context: [...(answer.context ?? []), note] }
             }
           }
@@ -954,19 +973,18 @@ export const register: Register = on => {
     let resetAutoHandoffFromDone: Partial<SessionActivity> = {}
 
     if (activity.autoHandoffPhase === 'done' && !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)) {
-      const [live, { pctThreshold }] = await Promise.all([
+      const [live, thresholds] = await Promise.all([
         readLiveUsage($),
         readAutoHandoffThresholds($, activity),
       ])
-      const nextPct = Math.min(
-        95,
-        Math.max(pctThreshold, Math.round(live?.percent ?? activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT)) +
-          AUTO_HANDOFF_SNOOZE_PCT,
-      )
       resetAutoHandoffFromDone = {
         autoHandoffPhase: 'idle',
         autoHandoffGraceCalls: 0,
-        autoHandoffNextPct: nextPct,
+        ...snoozeAutoHandoff(
+          thresholds,
+          live?.percent ?? activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT,
+          live?.tokens ?? 0,
+        ),
       }
     }
 
@@ -1391,10 +1409,10 @@ export const register: Register = on => {
         return answer
       }
 
-      const { pctThreshold } = await readAutoHandoffThresholds($, activity)
-      const nextPct = Math.min(
-        95,
-        Math.max(pctThreshold, Math.round(promptState.contextPercent)) + AUTO_HANDOFF_SNOOZE_PCT,
+      const snoozed = snoozeAutoHandoff(
+        await readAutoHandoffThresholds($, activity),
+        promptState.contextPercent,
+        promptState.contextTokens,
       )
 
       await update(
@@ -1404,7 +1422,7 @@ export const register: Register = on => {
           ...current,
           autoHandoffPhase: 'idle' as const,
           autoHandoffGraceCalls: 0,
-          autoHandoffNextPct: nextPct,
+          ...snoozed,
           ...(promptState.contextTokens > 0
             ? {
                 pitStopNextTokens:
@@ -1472,7 +1490,7 @@ export const register: Register = on => {
             hotkey="3"
             onPress={() => $.ui.close({ id: BATON_PANE, value: 'stay' })}
           >
-            Stay here (+15% snooze)
+            Stay here (+50k tokens or +15%)
           </Button>
         </Box>
       </Box>

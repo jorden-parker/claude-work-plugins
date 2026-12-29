@@ -2041,8 +2041,8 @@ const autoHandoffToolHandler = (on: On, listOutput = '') => {
 }
 
 for (const sample of [
-  { percent: 30, tokens: 90_000, window: 300_000, expectedRatio: '~90k/300k' },
-  { percent: 40, tokens: 80_000, window: 200_000, expectedRatio: '~80k/200k' },
+  { percent: 15, tokens: 150_000, window: 1_000_000, expectedRatio: '~150k/1000k' },
+  { percent: 50, tokens: 100_000, window: 200_000, expectedRatio: '~100k/200k' },
 ]) {
   test(`auto-handoff Stage 1 soft pivot attaches note at ${sample.percent}% (${sample.expectedRatio}) after >= 4 work calls`, async ($, on) => {
     autoHandoffToolHandler(on)
@@ -2054,40 +2054,50 @@ for (const sample of [
     expect(fourth.deny).toBeUndefined()
     expect(fourth.context).toHaveLength(1)
     expect(fourth.context?.[0]).toContain(`Context reached ${sample.percent}% (${sample.expectedRatio})`)
-    expect(fourth.context?.[0]).toContain('(threshold 30%)')
+    expect(fourth.context?.[0]).toContain('(limit 150k tokens or 50%)')
     expect(fourth.context?.[0]).toContain('up to 3 grace work calls')
     expect(fourth.context?.[0]).toContain('/workdesk:handoff')
   })
 }
 
-test('auto-handoff respects minimum 4 work calls and 80k token floor', async ($, on) => {
-  let currentUsage = liveUsage(30, 90_000, 300_000)
+test('auto-handoff waits for 4 work calls, and stays quiet below both limits', async ($, on) => {
+  let currentUsage = liveUsage(50, 100_000, 200_000)
   autoHandoffToolHandler(on)
   on('session.usage', () => currentUsage)
 
-  // Before 4 work calls, even 30% / 90k does not trigger
   for (let i = 0; i < 3; i += 1) {
     const res = await $.tool.call(EDIT_CODE)
     expect(res.context ?? []).toEqual([])
   }
 
-  // Drop tokens below 80k floor for the 4th and 5th calls -> does not trigger at 30%
-  currentUsage = liveUsage(30, 60_000, 200_000)
-  const fourth = await $.tool.call(EDIT_CODE)
-  const fifth = await $.tool.call(EDIT_CODE)
-  expect(fourth.context ?? []).toEqual([])
-  expect(fifth.context ?? []).toEqual([])
+  currentUsage = liveUsage(49, 98_000, 200_000)
+  expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
+  currentUsage = liveUsage(14.9, 149_000, 1_000_000)
+  expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
 })
 
-test('auto-handoff triggers at strict 30% below 80k tokens when WORKDESK_AUTO_HANDOFF_MIN_TOKENS=0', async ($, on) => {
-  mock.env(on, { WORKDESK_AUTO_HANDOFF_MIN_TOKENS: '0' })
+test('auto-handoff takes both limits from the environment', async ($, on) => {
+  let currentUsage = liveUsage(29, 58_000, 200_000)
+  mock.env(on, { WORKDESK_AUTO_HANDOFF_PCT: '30', WORKDESK_AUTO_HANDOFF_TOKENS: '90000' })
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(30, 60_000, 200_000))
+  on('session.usage', () => currentUsage)
 
   await doWorkCalls($, 3)
-  const fourth = await $.tool.call(EDIT_CODE)
-  expect(fourth.context).toHaveLength(1)
-  expect(fourth.context?.[0]).toContain('Context reached 30% (~60k/200k) (threshold 30%)')
+  expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
+  currentUsage = liveUsage(9, 90_000, 1_000_000)
+  expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('(limit 90k tokens or 30%)')
+})
+
+test('auto-handoff uses only the percentage when WORKDESK_AUTO_HANDOFF_TOKENS=0', async ($, on) => {
+  let currentUsage = liveUsage(49, 490_000, 1_000_000)
+  mock.env(on, { WORKDESK_AUTO_HANDOFF_TOKENS: '0' })
+  autoHandoffToolHandler(on)
+  on('session.usage', () => currentUsage)
+
+  await doWorkCalls($, 3)
+  expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
+  currentUsage = liveUsage(50, 500_000, 1_000_000)
+  expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('(limit 50%)')
 })
 
 test('auto-handoff is completely disabled when WORKDESK_AUTO_HANDOFF_PCT=0', async ($, on) => {
@@ -2108,7 +2118,7 @@ test('auto-handoff is completely disabled when WORKDESK_AUTO_HANDOFF_PCT=0', asy
 
 test('auto-handoff isolates subagent calls from triggering or being denied by main-loop gate', async ($, on) => {
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(30, 90_000, 300_000))
+  on('session.usage', () => liveUsage(50, 100_000, 200_000))
 
   await doWorkCalls($, 3)
   // Subagent work call as the 4th work call must NOT trigger main-loop auto-handoff
@@ -2118,7 +2128,7 @@ test('auto-handoff isolates subagent calls from triggering or being denied by ma
 
   // Main-loop work call triggers winding_down
   const mainTrigger = await $.tool.call(EDIT_CODE)
-  expect(mainTrigger.context?.[0]).toContain('Context reached 30%')
+  expect(mainTrigger.context?.[0]).toContain('Context reached 50%')
 
   // Exhaust 3 grace calls on main loop -> transitions to 'required'
   await doWorkCalls($, 3)
@@ -2132,7 +2142,7 @@ test('auto-handoff isolates subagent calls from triggering or being denied by ma
 
 test('auto-handoff Stage 2 allows 3 grace calls then enforces hard gate and allows only handoff-safe tools', async ($, on) => {
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(30, 90_000, 300_000))
+  on('session.usage', () => liveUsage(50, 100_000, 200_000))
 
   await doWorkCalls($, 4)
 
@@ -2166,14 +2176,14 @@ test('auto-handoff Stage 2 allows 3 grace calls then enforces hard gate and allo
 })
 
 test('auto-handoff escalates early to required if context jumps +3% over trigger percent', async ($, on) => {
-  let currentUsage = liveUsage(30, 90_000, 300_000)
+  let currentUsage = liveUsage(50, 100_000, 200_000)
   autoHandoffToolHandler(on)
   on('session.usage', () => currentUsage)
 
   await doWorkCalls($, 4)
 
-  // Context jumps from 30% to 33% -> pre-call headroom check immediately denies without remaining grace calls
-  currentUsage = liveUsage(33, 99_000, 300_000)
+  // Context jumps from 50% to 53% -> pre-call headroom check immediately denies without remaining grace calls
+  currentUsage = liveUsage(53, 106_000, 200_000)
   const blocked = await $.tool.call(EDIT_CODE)
   expect(blocked.deny).toContain('Context limit reached')
   expect((await $.tool.call({ tool: 'Bash', command: 'npm test' })).deny).toContain('Context limit reached')
@@ -2181,7 +2191,7 @@ test('auto-handoff escalates early to required if context jumps +3% over trigger
 
 test('classic.Stop blocks once in winding_down and required without double-blocking', async ($, on) => {
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(30, 90_000, 300_000))
+  on('session.usage', () => liveUsage(50, 100_000, 200_000))
   on('classic.Stop', () => ({}))
 
   // Trigger winding_down
@@ -2196,24 +2206,24 @@ test('classic.Stop blocks once in winding_down and required without double-block
   expect((await $.classic.Stop({ stop_hook_active: true })).block).toBeUndefined()
 })
 
-test('classic.Stop triggers auto-handoff if context crosses 30% before turn ends without another work call', async ($, on) => {
-  let currentUsage = liveUsage(25, 60_000, 240_000)
+test('classic.Stop triggers auto-handoff if context crosses 50% before turn ends without another work call', async ($, on) => {
+  let currentUsage = liveUsage(45, 90_000, 200_000)
   autoHandoffToolHandler(on)
   on('session.usage', () => currentUsage)
   on('classic.Stop', () => ({}))
 
   await doWorkCalls($, 4)
-  currentUsage = liveUsage(30, 90_000, 300_000)
+  currentUsage = liveUsage(50, 100_000, 200_000)
 
   const stopped = await $.classic.Stop({ stop_hook_active: false })
-  expect(stopped.block).toContain('Context reached 30%')
+  expect(stopped.block).toContain('Context reached 50%')
   expect((await $.classic.Stop({ stop_hook_active: true })).block).toBeUndefined()
   expect((await $.tool.call(EDIT_CODE)).deny).toContain('Context limit reached')
 })
 
 test('saving handoff moves phase to saved, skips unticked-checklist Stop bounce, and blocks further code edits', async ($, on) => {
   autoHandoffToolHandler(on, planListedAt('1/3'))
-  on('session.usage', () => liveUsage(30, 90_000, 300_000))
+  on('session.usage', () => liveUsage(50, 100_000, 200_000))
   on('classic.Stop', () => ({}))
 
   await $.tool.call(SHOW_PLAN)
@@ -2239,7 +2249,7 @@ test('1-click baton pass pickup (no linked plan) clears session and submits /wor
   const toasts: string[] = []
   const logs: string[] = []
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(31, 93_000, 300_000))
+  on('session.usage', () => liveUsage(51, 102_000, 200_000))
   on('session.state', (_, e) => ({ status: e.status }))
   on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'pickup' } }))
   on('session.load', (_, e) => {
@@ -2291,7 +2301,7 @@ test('1-click baton pass pickup with linked #plan clears session, prefills /work
   const toasts: string[] = []
   const logs: string[] = []
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(31, 93_000, 300_000))
+  on('session.usage', () => liveUsage(51, 102_000, 200_000))
   on('session.state', (_, e) => ({ status: e.status }))
   on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'pickup' } }))
   on('session.load', (_, e) => {
@@ -2350,7 +2360,7 @@ test('1-click baton pass clear clears session and prefills next command without 
   const toasts: string[] = []
   const logs: string[] = []
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(31, 93_000, 300_000))
+  on('session.usage', () => liveUsage(51, 102_000, 200_000))
   on('session.state', (_, e) => ({ status: e.status }))
   on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'clear' } }))
   on('session.load', (_, e) => {
@@ -2396,7 +2406,7 @@ test('1-click baton pass clear clears session and prefills next command without 
 
 for (const dismissKind of ['stay', 'escape'] as const) {
   test(`1-click baton pass ${dismissKind} resets phase to idle and snoozes auto-handoff by +15%`, async ($, on) => {
-    let currentUsage = liveUsage(30, 90_000, 300_000)
+    let currentUsage = liveUsage(50, 100_000, 200_000)
     autoHandoffToolHandler(on)
     on('session.usage', () => currentUsage)
     on('session.state', (_, e) => ({ status: e.status }))
@@ -2411,22 +2421,39 @@ for (const dismissKind of ['stay', 'escape'] as const) {
     await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
     await $.session.state({ status: 'idle' })
 
-    // Below 30 + 15 = 45% -> does not re-trigger
-    currentUsage = liveUsage(44, 132_000, 300_000)
+    // Below 50 + 15 = 65% -> does not re-trigger
+    currentUsage = liveUsage(64, 128_000, 200_000)
     const underSnooze = await $.tool.call(EDIT_CODE)
     expect(underSnooze.deny).toBeUndefined()
     expect(underSnooze.context ?? []).toEqual([])
 
-    // Reaches 45% -> re-triggers
-    currentUsage = liveUsage(45, 135_000, 300_000)
+    // Reaches 65% -> re-triggers
+    currentUsage = liveUsage(65, 130_000, 200_000)
     const atSnooze = await $.tool.call(EDIT_CODE)
-    expect(atSnooze.context?.[0]).toContain('Context reached 45% (~135k/300k) (threshold 45%)')
+    expect(atSnooze.context?.[0]).toContain('Context reached 65% (~130k/200k) (limit 200k tokens or 65%)')
   })
 }
 
+test('1-click baton pass stay on a 1M window snoozes auto-handoff by 50k tokens', async ($, on) => {
+  let currentUsage = liveUsage(15, 150_000, 1_000_000)
+  autoHandoffToolHandler(on)
+  on('session.usage', () => currentUsage)
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'stay' } }))
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+
+  currentUsage = liveUsage(19.9, 199_000, 1_000_000)
+  expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
+  currentUsage = liveUsage(20, 200_000, 1_000_000)
+  expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('(limit 200k tokens or 65%)')
+})
+
 for (const fallbackCase of ['unplaced', 'skip', 'reject'] as const) {
   test(`1-click baton pass fallback (${fallbackCase}) emits toast+log, avoids re-opening, and resets on prompt with +15% snooze`, async ($, on) => {
-    let currentUsage = liveUsage(30, 90_000, 300_000)
+    let currentUsage = liveUsage(50, 100_000, 200_000)
     let openCount = 0
     const toasts: string[] = []
     const logs: string[] = []
@@ -2472,18 +2499,18 @@ for (const fallbackCase of ['unplaced', 'skip', 'reject'] as const) {
 
     // Sending a non-exempt prompt after 'done' resets phase to 'idle' with +15% snooze
     await $.prompt.submit(typedPrompt('Actually keep going here'))
-    currentUsage = liveUsage(44, 132_000, 300_000)
+    currentUsage = liveUsage(64, 128_000, 200_000)
     expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
 
-    currentUsage = liveUsage(45, 135_000, 300_000)
-    expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('Context reached 45% (~135k/300k) (threshold 45%)')
+    currentUsage = liveUsage(65, 130_000, 200_000)
+    expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('Context reached 65% (~130k/200k) (limit 200k tokens or 65%)')
   })
 }
 
 test('workdesk-baton ui.render draws summary and all 3 buttons across surfaces and closes with each value', async ($, on) => {
   const closedPanes: unknown[] = []
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(32, 96_000, 300_000, 1.85))
+  on('session.usage', () => liveUsage(52, 104_000, 200_000, 1.85))
   on('session.state', (_, e) => ({ status: e.status }))
   on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
   on('ui.close', (_, e) => {
@@ -2501,7 +2528,7 @@ test('workdesk-baton ui.render draws summary and all 3 buttons across surfaces a
     const texts = await ui.findAll({ type: 'Text' })
     const buttons = await ui.findAll({ type: 'Button' })
 
-    expect(texts.some(t => t.text?.includes(`Context 32% (~96k/300k) · est. $1.85 · #handoff:${NEWER_ID}`))).toBe(true)
+    expect(texts.some(t => t.text?.includes(`Context 52% (~104k/200k) · est. $1.85 · #handoff:${NEWER_ID}`))).toBe(true)
     expect(buttons.map(button => button.key)).toEqual(['pickup', 'clear', 'stay'])
     expect(buttons[0]?.text).toContain('Clear & pick up in fresh session (recommended)')
 
@@ -2516,7 +2543,7 @@ test('workdesk-baton ui.render draws summary and all 3 buttons across surfaces a
 
 test('workdesk-baton ui.render shows build prefill label for pickup when linked #plan is present', async ($, on) => {
   autoHandoffToolHandler(on)
-  on('session.usage', () => liveUsage(32, 96_000, 300_000, 1.85))
+  on('session.usage', () => liveUsage(52, 104_000, 200_000, 1.85))
   on('session.state', (_, e) => ({ status: e.status }))
   on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
 
@@ -2574,7 +2601,7 @@ test('pit-stop does not open while auto-handoff is in progress (winding_down, re
 
     return { result: text, text, isReadOnly: false } as never
   })
-  on('session.usage', () => liveUsage(35, 140_000, 400_000, 4.0))
+  on('session.usage', () => liveUsage(52, 104_000, 200_000, 4.0))
   on('process.run', (_, e) => {
     if (e.argv.slice(1).join(' ') === 'spend --current --json') {
       spendCalls += 1

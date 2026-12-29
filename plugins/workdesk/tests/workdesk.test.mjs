@@ -3599,6 +3599,7 @@ const homeEnv = () => {
   const env = { ...sandbox.env, HOME: homeDir, PATH: `${dirname(process.execPath)}:${process.env.PATH}` }
   delete env.XDG_CONFIG_HOME
   delete env.XDG_DATA_HOME
+  delete env.CLAUDE_CONFIG_DIR
   mkdirSync(homeDir, { recursive: true })
 
   return env
@@ -3775,6 +3776,78 @@ test('update asks Claude Code for the newest plugin when the copy came from its 
     'plugin update workdesk@some-market',
   ])
   assert.ok(existsSync(installedFiles.fish), 'the completions were written again')
+})
+
+const HANDOFF_SETTINGS = { WORKDESK_AUTO_HANDOFF_TOKENS: '150000', WORKDESK_AUTO_HANDOFF_PCT: '50' }
+const claudeSettingsFileIn = homeDir => join(homeDir, '.claude', 'settings.json')
+const readClaudeSettings = homeDir => JSON.parse(readFileSync(claudeSettingsFileIn(homeDir), 'utf8'))
+const writeClaudeSettings = (homeDir, text) => {
+  mkdirSync(dirname(claudeSettingsFileIn(homeDir)), { recursive: true })
+  writeFileSync(claudeSettingsFileIn(homeDir), text)
+}
+
+test('update sets the automatic handoff in the settings of Claude Code, and uninstall takes it out again', () => {
+  const claude = fakeCommand('claude')
+  const env = { ...homeEnv(), PATH: `${claude.binDir}:${dirname(process.execPath)}:/usr/bin:/bin` }
+  const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
+  const settings = `${JSON.stringify({ model: 'opus', env: { OTHER: '1' } }, null, 4)}\n`
+  writeClaudeSettings(env.HOME, settings)
+
+  // Without the command installed, update writes them itself.
+  const updated = runWorkdesk(['update'], { script: installedScript, env })
+
+  assert.equal(updated.status, 0, updated.stderr)
+  assert.match(updated.stdout, /WORKDESK_AUTO_HANDOFF_TOKENS=150000/)
+  assert.deepEqual(readClaudeSettings(env.HOME), { model: 'opus', env: { OTHER: '1', ...HANDOFF_SETTINGS } })
+
+  const updatedAgain = runWorkdesk(['update'], { script: installedScript, env })
+  assert.doesNotMatch(updatedAgain.stdout, /WORKDESK_AUTO_HANDOFF/)
+
+  const uninstalled = runWorkdesk(['uninstall'], { script: installedScript, env })
+  assert.equal(uninstalled.status, 0, uninstalled.stderr)
+  assert.match(uninstalled.stdout, /WORKDESK_AUTO_HANDOFF_TOKENS/)
+  assert.equal(readFileSync(claudeSettingsFileIn(env.HOME), 'utf8'), settings)
+})
+
+test('install makes the settings file when there is none, and uninstall leaves no setting behind', () => {
+  const env = homeEnv()
+
+  assert.equal(runWorkdesk(['install'], { env }).status, 0)
+  assert.deepEqual(readClaudeSettings(env.HOME), { env: HANDOFF_SETTINGS })
+  assert.equal(runWorkdesk(['uninstall'], { env }).status, 0)
+  assert.deepEqual(readClaudeSettings(env.HOME), {})
+})
+
+test('install and uninstall keep a handoff setting the user chose, changed or took out', () => {
+  const env = homeEnv()
+  writeClaudeSettings(env.HOME, JSON.stringify({ env: { WORKDESK_AUTO_HANDOFF_PCT: '15' } }))
+  runWorkdesk(['install'], { env })
+  assert.deepEqual(readClaudeSettings(env.HOME).env, {
+    WORKDESK_AUTO_HANDOFF_PCT: '15',
+    WORKDESK_AUTO_HANDOFF_TOKENS: '150000',
+  })
+
+  writeClaudeSettings(env.HOME, JSON.stringify({ env: { WORKDESK_AUTO_HANDOFF_PCT: '15' } }))
+  runWorkdesk(['install'], { env })
+  assert.deepEqual(readClaudeSettings(env.HOME).env, { WORKDESK_AUTO_HANDOFF_PCT: '15' })
+
+  const changed = { WORKDESK_AUTO_HANDOFF_PCT: '15', WORKDESK_AUTO_HANDOFF_TOKENS: '90000' }
+  writeClaudeSettings(env.HOME, JSON.stringify({ env: changed }))
+  runWorkdesk(['install'], { env })
+  runWorkdesk(['uninstall'], { env })
+  assert.deepEqual(readClaudeSettings(env.HOME).env, changed)
+})
+
+test('install leaves a settings file it cannot read as it is, and still installs the command', () => {
+  const env = homeEnv()
+  writeClaudeSettings(env.HOME, '{ "env": ')
+
+  const installed = runWorkdesk(['install'], { env })
+
+  assert.equal(installed.status, 0, installed.stderr)
+  assert.match(installed.stdout, /were not written to/)
+  assert.ok(existsSync(installedFilesIn(env.HOME).command))
+  assert.equal(readFileSync(claudeSettingsFileIn(env.HOME), 'utf8'), '{ "env": ')
 })
 
 test('update restarts a running web app with the new copy, so a reload shows the new version', async t => {

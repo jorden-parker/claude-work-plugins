@@ -36,6 +36,7 @@ export type SessionActivity = {
   autoHandoffGraceCalls?: number
   autoHandoffTriggerPct?: number
   autoHandoffNextPct?: number
+  autoHandoffNextTokens?: number
   autoHandoffSavedId?: string
   autoHandoffLinkedPlanId?: string
   autoHandoffSilenced?: boolean
