@@ -4479,7 +4479,7 @@ test('save refuses a document that names a screenshot without showing it, howeve
 
 test('a screenshot that is shown may be named too, in the saved file as well', () => {
   const screenshot = takeScreenshot('after.png')
-  const saved = save('plan', picturedPlan(`![After](${screenshot})`, '', `Taken with \`agent-browser screenshot ${screenshot}\`, kept at ${screenshot}.`))
+  const saved = save('plan', picturedPlan(`![After](${screenshot})`, '', `Taken with \`browser screenshot ${screenshot}\`, kept at ${screenshot}.`))
 
   assert.equal(saved.status, 0, saved.stderr)
   const checked = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, savedFileOf(saved)])
@@ -4493,7 +4493,7 @@ test('a picture that belongs to the project, one that is not there and one insid
   const fenced = takeScreenshot('fenced.png')
   const saved = save(
     'plan',
-    picturedPlan('- Replace `logo.png`.', '- Write the result to `/nowhere/after.png`.', '', '```bash', `agent-browser screenshot ${fenced}`, '```'),
+    picturedPlan('- Replace `logo.png`.', '- Write the result to `/nowhere/after.png`.', '', '```bash', `browser screenshot ${fenced}`, '```'),
   )
 
   assert.equal(saved.status, 0, saved.stderr)
@@ -4782,7 +4782,8 @@ test('the verify skill and tightened prompts steer local loopback browser checks
   assert.doesNotMatch(frontMatter, /^context:\s*fork$/m)
   assert.match(frontMatter, /^allowed-tools: Bash\(workdesk \*\) Read$/m)
   assert.match(frontMatter, /^description:.*loopback/mi)
-  assert.match(frontMatter, /^description:.*agent-browser/mi)
+  assert.match(frontMatter, /^description:.*external browser/mi)
+  assert.doesNotMatch(verifySkill, /agent[-_ ]browser/i)
 
   for (const needle of ['workdesk browser verify', 'workdesk browser start', 'workdesk browser stop', 'export-check', 'Read']) {
     assert.ok(verifySkill.includes(needle), `verify skill includes ${needle}`)
@@ -4792,7 +4793,8 @@ test('the verify skill and tightened prompts steer local loopback browser checks
     const skill = readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
     assert.doesNotMatch(skill, /built-in `workdesk browser verify/, `${name} avoids colliding "built-in" wording`)
     assert.doesNotMatch(skill, /or the browser tool this session has/, `${name} avoids equal-choice fallback wording`)
-    assert.ok(skill.includes('Do not use `agent-browser`'), `${name} explicitly avoids agent-browser for loopback apps`)
+    assert.doesNotMatch(skill, /agent[-_ ]browser/i, `${name} avoids naming a third-party browser CLI`)
+    assert.ok(skill.includes('Do not use external browser skills or tools'), `${name} prefers workdesk browser over external browser tools`)
   }
 
   const planSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'plan', 'SKILL.md'), 'utf8')
@@ -4803,6 +4805,7 @@ test('the verify skill and tightened prompts steer local loopback browser checks
   for (const agentName of ['build-verifier', 'step-recovery', 'hard-step']) {
     const agent = readFileSync(join(PLUGIN_DIR, 'agents', `${agentName}.md`), 'utf8')
     assert.ok(agent.includes('workdesk browser verify'), `${agentName} mentions workdesk browser verify`)
-    assert.ok(agent.includes('agent-browser'), `${agentName} warns against agent-browser for loopback apps`)
+    assert.ok(agent.includes('external browser'), `${agentName} prefers workdesk browser over external browser tools`)
+    assert.doesNotMatch(agent, /agent[-_ ]browser/i, `${agentName} avoids naming a third-party browser CLI`)
   }
 })

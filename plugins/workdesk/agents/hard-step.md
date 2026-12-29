@@ -12,7 +12,7 @@ Read the plan first, with `workdesk show plan <id> --step <step-number>` (fallin
 1. Read what the step names and what you need around it. Search before you read a large file, and read only the part you need.
 2. When it needs a choice within the plan, make the one that the plan's goal and the code support, and say why in the report. When only the user can choose, a fact the plan rests on is wrong, or the plan needs new or different steps, stop and report the evidence or the question.
 3. Inspect the existing diff and preserve the parts of the step already implemented correctly. When the step names a test and the implementation is still missing, write it first, run it, and see it fail for the expected reason.
-4. Make the change and nothing else, in the way the code around it is written. Run the step's check until it passes. Never weaken, skip or delete a test to make a check pass. For UI checks against a local loopback app, use `workdesk browser verify` (or `workdesk browser start`/`stop`) rather than `agent-browser`.
+4. Make the change and nothing else, in the way the code around it is written. Run the step's check until it passes. Never weaken, skip or delete a test to make a check pass. For UI checks against a local loopback app, use `workdesk browser verify` (or `workdesk browser start`/`stop`) rather than external browser tools.
 
 When you cannot finish, leave your changes in place and say what state they are in.
 

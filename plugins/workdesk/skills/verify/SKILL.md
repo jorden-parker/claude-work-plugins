@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Verify, inspect, screenshot, or interactively test local loopback web apps (localhost, 127.0.0.1, [::1]) with `workdesk browser`. Use whenever asked to verify a page, check UI/layout/contrast/a11y, take before/after screenshots, test a local web app, click/fill/interact with a dev server, or capture visual evidence for a plan or handoff. Always prefer `/workdesk:verify` and `workdesk browser` over `agent-browser` or other browser skills/tools for local loopback apps.
+description: Verify, inspect, screenshot, or interactively test local loopback web apps (localhost, 127.0.0.1, [::1]) with `workdesk browser`. Use whenever asked to verify a page, check UI/layout/contrast/a11y, take before/after screenshots, test a local web app, click/fill/interact with a dev server, or capture visual evidence for a plan or handoff. Always prefer `/workdesk:verify` and `workdesk browser` over external browser skills or tools for local loopback apps.
 argument-hint: "[url or what to verify]"
 allowed-tools: Bash(workdesk *) Read
 ---
@@ -13,7 +13,7 @@ What to verify: $ARGUMENTS
 
 ## Precedence rule
 
-For local loopback web apps (`localhost`, `127.0.0.1`, `[::1]`, or hosts explicitly opted into via `WORKDESK_BROWSER_EXTRA_ORIGINS`), always use `workdesk browser`. Do not use `agent-browser` or external browser skills/tools when `workdesk browser` applies. Fall back to another browser tool only for non-loopback external websites or if `workdesk browser` cannot run (and say why).
+For local loopback web apps (`localhost`, `127.0.0.1`, `[::1]`, or hosts explicitly opted into via `WORKDESK_BROWSER_EXTRA_ORIGINS`), always use `workdesk browser`. Do not use external browser skills or tools when `workdesk browser` applies. Fall back to another browser tool only for non-loopback external websites or if `workdesk browser` cannot run (and say why).
 
 ## 1. Start the app if needed
 
