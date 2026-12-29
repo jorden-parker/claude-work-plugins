@@ -8,6 +8,15 @@ export type PitStopPrompt = {
   tokenThreshold: number
   usdThreshold: number
 }
+export type AutoHandoffPhase = 'idle' | 'winding_down' | 'required' | 'saved' | 'done'
+export type BatonPassPrompt = {
+  handoffId?: string
+  linkedPlanId?: string
+  contextPercent: number
+  contextTokens: number
+  contextWindow: number
+  totalUsd?: number
+}
 export type SessionActivity = {
   workCalls: number
   callsSinceCheckpoint: number
@@ -23,6 +32,13 @@ export type SessionActivity = {
   pitStopNextTokens?: number
   pitStopNextUsd?: number
   pitStopSilenced?: boolean
+  autoHandoffPhase?: AutoHandoffPhase
+  autoHandoffGraceCalls?: number
+  autoHandoffTriggerPct?: number
+  autoHandoffNextPct?: number
+  autoHandoffSavedId?: string
+  autoHandoffLinkedPlanId?: string
+  autoHandoffSilenced?: boolean
 }
 
 declare module 'claude-code' {
@@ -32,6 +48,7 @@ declare module 'claude-code' {
       openChecklists: Shaped<OpenChecklist[]>
       sessionActivity: Shaped<SessionActivity>
       pitStopPrompt: Shaped<PitStopPrompt | null>
+      batonPassPrompt: Shaped<BatonPassPrompt | null>
     }
   }
 }

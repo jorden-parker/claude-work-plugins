@@ -109,6 +109,7 @@ With no number, both use the pull request of the branch you are on.
 - **To pick an older document**, run `/workdesk:pickup plan` and choose from the list. It works for every kind.
 - **To load a document without starting its work**, type `#` and pick it.
 - **To see what is saved**, run `/workdesk:pickup list`.
+- **Automatic mid-turn handoff at 30% context:** When live session context reaches `30%` (`WORKDESK_AUTO_HANDOFF_PCT`, default `30`) and at least `80000` tokens (`WORKDESK_AUTO_HANDOFF_MIN_TOKENS`, default `80000` to avoid cache-thrashing on smaller 200k windows; set either to `0` to disable, or `WORKDESK_AUTO_HANDOFF_MIN_TOKENS=0` to trigger strictly at 30%), Workdesk triggers a 2-stage soft-to-hard pivot: first warning Claude to wrap up, then after 3 grace work calls or `+3%` headroom blocking non-handoff edits and commands (with a `classic.Stop` backstop if the turn tries to end without saving). Once idle, a 1-click **Baton Pass** pane opens (`1` clear & pick up or prefill `/workdesk:build` when a plan is linked, `2` clear & prefill next command, `3` stay here with `+15%` snooze), falling back gracefully to a toast/log outside the terminal.
 - **Automatic Pit-Stop guardrail:** After 4+ work tool calls in a session, Workdesk checks session size before running your next prompt and opens a quick Pit-Stop prompt when context reaches `120000` tokens or estimated spend reaches `$3.00` (offering **Save handoff now**, **Continue (+40k / +$2)**, or **Silence for this session**). Configure thresholds with `WORKDESK_PITSTOP_TOKENS` and `WORKDESK_PITSTOP_USD`, or set either to `0` to disable it.
 
 ## Commands
@@ -594,6 +595,8 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 | `CLAUDE_HANDOFFS_DIR` | Where handoffs are saved                         | `<CLAUDE_WORKDESK_DIR>/Handoffs`      |
 | `WORKDESK_PORT`       | The port the web app listens on                  | `4747`                                |
 | `WORKDESK_BROWSER`    | The command that opens an address in the browser | `open` on macOS, `xdg-open` elsewhere |
+| `WORKDESK_AUTO_HANDOFF_PCT` | Context-window percentage threshold for automatic mid-turn handoff (`0` disables) | `30` |
+| `WORKDESK_AUTO_HANDOFF_MIN_TOKENS` | Minimum token floor before automatic mid-turn handoff triggers (`0` removes floor) | `80000` |
 | `WORKDESK_PITSTOP_TOKENS` | Token threshold for the automatic Pit-Stop guardrail (`0` disables) | `120000` |
 | `WORKDESK_PITSTOP_USD` | Estimated USD threshold for the automatic Pit-Stop guardrail (`0` disables) | `3.0` |
 

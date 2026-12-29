@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PromptAutocompleteInput, PromptAutocompleteSuggestion, Register, ToolCallInput } from 'claude-code'
 
-import type { OpenChecklist, PitStopPrompt, SavedDocument, SessionActivity } from '../types'
+import type { BatonPassPrompt, OpenChecklist, PitStopPrompt, SavedDocument, SessionActivity } from '../types'
 
 const PICKUP_COMMAND = 'workdesk:pickup'
 const PARK_COMMAND = 'workdesk:park'
@@ -131,6 +131,22 @@ const PITSTOP_SNOOZE_TOKENS = 40_000
 const PITSTOP_SNOOZE_USD = 2.0
 const PITSTOP_MIN_WORK_CALLS = 4
 const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|park)|clear|compact)(?:\s|$)/i
+const BATON_PANE = 'workdesk-baton'
+const DEFAULT_AUTO_HANDOFF_PCT = 30
+const DEFAULT_AUTO_HANDOFF_MIN_TOKENS = 80_000
+const AUTO_HANDOFF_MIN_WORK_CALLS = 4
+const AUTO_HANDOFF_GRACE_WORK_CALLS = 3
+const AUTO_HANDOFF_HARD_HEADROOM_PCT = 3
+const AUTO_HANDOFF_SNOOZE_PCT = 15
+const SAVED_HANDOFF_LINE_PATTERN = /^Saved handoff: .*[/\\]([^/\\]+)\.md$/m
+const LINKED_PLAN_HANDOFF_PATTERN = /Continue #plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+) by typing \/workdesk:build/
+const HANDOFF_SKILL_PATTERN = /^(?:workdesk:)?handoff$/i
+const HANDOFF_SAFE_BASH_SEGMENT_PATTERN =
+  /^(?:["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/)?(?:[^;\s"'|&]+\/)?workdesk["']?\s+(?:save|check|list|show|template|browser)\b|git\s+(?:status|log|diff|branch|rev-parse|show)\b|cd(?:\s|$))/
+const AUTO_HANDOFF_DENY_MESSAGE =
+  'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'
+const AUTO_HANDOFF_ALREADY_SAVED_DENY =
+  'Workdesk Auto-Handoff: Handoff already saved for this session. Give a brief 2-line summary of current state and first next step, then stop so the user can continue in a fresh session.'
 
 const INITIAL_SESSION_ACTIVITY: SessionActivity = {
   workCalls: 0,
@@ -163,6 +179,12 @@ const pitStopPrompt = atom(
   { plugin: 'workdesk', key: 'pitStopPrompt' } as const,
   null,
   { shape: 'pit-stop-prompt-1' },
+)
+
+const batonPassPrompt = atom(
+  { plugin: 'workdesk', key: 'batonPassPrompt' } as const,
+  null,
+  { shape: 'baton-pass-prompt-1' },
 )
 
 type ListedDocument = SavedDocument & { kind: string; path: string }
@@ -287,6 +309,148 @@ const isWork = (e: ToolCallInput, isReadOnly: boolean): boolean =>
     ? !isReadOnly && !isRecordKeepingBash(e.command)
     : FILE_CHANGING_TOOLS.includes(e.tool) && idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length === 0 &&
       !((e.tool === 'Write' || e.tool === 'Edit') && PLAN_DRAFT_PATH_PATTERN.test(e.file_path))
+
+const isHandoffSafeBash = (command: string): boolean => {
+  const head = command.split('<<')[0] ?? ''
+
+  if (/\$\(|`/.test(head)) {
+    return false
+  }
+
+  const segments = head
+    .split(/&&|\|\||;|\|/)
+    .map(segment => segment.trim())
+    .filter(Boolean)
+
+  return segments.length > 0 && segments.every(segment => HANDOFF_SAFE_BASH_SEGMENT_PATTERN.test(segment))
+}
+
+const isHandoffSafeTool = ($: EngineInterface, e: ToolCallInput): boolean => {
+  if (e.tool === 'Skill') {
+    return typeof e.skill === 'string' && HANDOFF_SKILL_PATTERN.test(e.skill)
+  }
+
+  if (e.tool === 'Bash') {
+    return isHandoffSafeBash(e.command)
+  }
+
+  if (e.tool === 'Read') {
+    return idsNamedIn(e.file_path, DOCUMENT_PATH_PATTERN).length > 0 || e.file_path.startsWith($.plugin.root)
+  }
+
+  if (e.tool === 'Edit' || e.tool === 'Write') {
+    return isDocumentEdited(e)
+  }
+
+  return false
+}
+
+const extractSavedHandoffId = (e: ToolCallInput, output: string): string | undefined => {
+  const saved = SAVED_HANDOFF_LINE_PATTERN.exec(output)?.[1]
+
+  if (saved !== undefined) {
+    return saved
+  }
+
+  if (e.tool === 'Write' && /[/\\]Handoffs[/\\]/i.test(e.file_path)) {
+    return idsNamedIn(e.file_path, DOCUMENT_PATH_PATTERN)[0]
+  }
+
+  return undefined
+}
+
+const extractLinkedPlanId = (e: ToolCallInput): string | undefined => {
+  if (e.tool === 'Bash') {
+    return LINKED_PLAN_HANDOFF_PATTERN.exec(e.command)?.[1]
+  }
+
+  if (e.tool === 'Write') {
+    return LINKED_PLAN_HANDOFF_PATTERN.exec(e.content)?.[1]
+  }
+
+  return undefined
+}
+
+type LiveUsage = {
+  percent: number
+  tokens: number
+  hasTokens: boolean
+  window: number
+  totalUsd?: number
+}
+
+const readLiveUsage = async ($: EngineInterface): Promise<LiveUsage | undefined> => {
+  const usage = await $.session.usage().catch(() => undefined)
+
+  if (usage === undefined || typeof usage.context.percent !== 'number' || !Number.isFinite(usage.context.percent)) {
+    return undefined
+  }
+
+  const tokens =
+    typeof usage.context.tokens === 'number' && Number.isFinite(usage.context.tokens) ? usage.context.tokens : 0
+  const hasTokens = tokens > 0
+  const totalUsd =
+    typeof usage.cost?.usd === 'number' && Number.isFinite(usage.cost.usd) ? usage.cost.usd : undefined
+
+  return {
+    percent: usage.context.percent,
+    tokens,
+    hasTokens,
+    window: usage.context.window,
+    ...(totalUsd !== undefined ? { totalUsd } : {}),
+  }
+}
+
+const readAutoHandoffThresholds = async (
+  $: EngineInterface,
+  activity: SessionActivity,
+): Promise<{ pctThreshold: number; minTokens: number }> => {
+  const [rawPct, rawMinTokens] = await Promise.all([
+    $.env.get('WORKDESK_AUTO_HANDOFF_PCT').catch(() => undefined),
+    $.env.get('WORKDESK_AUTO_HANDOFF_MIN_TOKENS').catch(() => undefined),
+  ])
+  const envPct = parsePositiveNumber(rawPct, DEFAULT_AUTO_HANDOFF_PCT)
+  const minTokens = parsePositiveNumber(rawMinTokens, DEFAULT_AUTO_HANDOFF_MIN_TOKENS)
+  const pctThreshold = envPct === 0 ? 0 : (activity.autoHandoffNextPct ?? envPct)
+
+  return { pctThreshold, minTokens }
+}
+
+const shouldTriggerAutoHandoff = (
+  usage: LiveUsage,
+  thresholds: { pctThreshold: number; minTokens: number },
+): boolean =>
+  thresholds.pctThreshold > 0 &&
+  usage.percent >= thresholds.pctThreshold &&
+  (thresholds.minTokens === 0 || !usage.hasTokens || usage.tokens >= thresholds.minTokens)
+
+const isGraceExpired = (activity: SessionActivity, usage: LiveUsage | undefined): boolean =>
+  (activity.autoHandoffGraceCalls ?? 0) >= AUTO_HANDOFF_GRACE_WORK_CALLS ||
+  (usage !== undefined &&
+    usage.percent >= (activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT) + AUTO_HANDOFF_HARD_HEADROOM_PCT)
+
+export const nextCommandForBatonPass = (handoffId?: string, linkedPlanId?: string): string =>
+  linkedPlanId !== undefined
+    ? `/workdesk:build ${linkedPlanId}`
+    : handoffId !== undefined
+      ? `/workdesk:pickup handoff ${handoffId}`
+      : '/workdesk:pickup'
+
+export const continueAfterBatonClear = async (
+  $: Pick<EngineInterface, 'prompt' | 'ui'>,
+  action: 'pickup' | 'clear',
+  nextCommand: string,
+  linkedPlanId?: string,
+): Promise<void> => {
+  if (action === 'pickup' && linkedPlanId === undefined) {
+    await $.prompt.submit({ text: nextCommand }).catch(() => undefined)
+  } else {
+    await $.prompt.fill({ text: nextCommand, mode: 'replace' }).catch(() => undefined)
+    if (action === 'pickup' && linkedPlanId !== undefined) {
+      $.ui.toast(`Session cleared — press Enter to run ${nextCommand} on Haiku.`)
+    }
+  }
+}
 
 const hasItemsLeft = (progress: string): boolean => {
   const [done, total] = progress.split('/')
@@ -472,6 +636,7 @@ const scopedScoutCall = async ($: EngineInterface, e: ToolCallInput): Promise<To
 
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
+  let isBatonPassOpen = false
 
   on('tool.call', async ($, e, next) => {
     const activity = e.agentId === undefined ? undefined : await read($, sessionActivity)
@@ -493,6 +658,24 @@ export const register: Register = on => {
     if (e.tool === 'Agent' && e.subagent_type === PLAN_SCOUT_AGENT && e.isolation !== undefined) {
       await update($, sessionActivity, current => ({ ...current, planScoutPending: false }), { lasts: 'transcript' })
       return { deny: `The planning scout must use the existing named checkouts. ${NO_PLAN_SCOUT}` }
+    }
+    if (e.agentId === undefined) {
+      const mainActivity = await read($, sessionActivity)
+      if (mainActivity.autoHandoffPhase === 'saved' && !isHandoffSafeTool($, call)) {
+        return { deny: AUTO_HANDOFF_ALREADY_SAVED_DENY }
+      }
+      if (mainActivity.autoHandoffPhase === 'required' && !isHandoffSafeTool($, call)) {
+        return { deny: AUTO_HANDOFF_DENY_MESSAGE }
+      }
+      if (mainActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
+        const usage = await readLiveUsage($)
+        if (isGraceExpired(mainActivity, usage)) {
+          await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
+            lasts: 'transcript',
+          })
+          return { deny: AUTO_HANDOFF_DENY_MESSAGE }
+        }
+      }
     }
     const answer = await next(call)
     if (e.agentId === undefined && e.tool === 'Agent' && e.subagent_type === PLAN_SCOUT_AGENT && (await read($, sessionActivity)).planScoutActive) {
@@ -528,6 +711,99 @@ export const register: Register = on => {
       }
 
       await rememberOpened($, documentsOpenedBy(e, answer.text ?? ''))
+
+      if (e.agentId === undefined) {
+        const savedHandoffId = extractSavedHandoffId(e, answer.text ?? '')
+        const afterActivity = await read($, sessionActivity)
+
+        if (
+          savedHandoffId !== undefined &&
+          (afterActivity.autoHandoffPhase === 'winding_down' || afterActivity.autoHandoffPhase === 'required')
+        ) {
+          const linkedPlanId = extractLinkedPlanId(e)
+          await update(
+            $,
+            sessionActivity,
+            current => ({
+              ...current,
+              autoHandoffPhase: 'saved' as const,
+              autoHandoffSavedId: savedHandoffId,
+              autoHandoffLinkedPlanId: linkedPlanId,
+              autoHandoffGraceCalls: 0,
+            }),
+            { lasts: 'transcript' },
+          )
+          return {
+            ...answer,
+            context: [
+              ...(answer.context ?? []),
+              `Workdesk Auto-Handoff: Saved #handoff:${savedHandoffId}. Reply with a 2-line summary of the current state and first next step, and stop immediately.`,
+            ],
+          }
+        }
+
+        if (afterActivity.autoHandoffPhase === 'winding_down' && isWork(e, answer.isReadOnly === true)) {
+          const nextGrace = (afterActivity.autoHandoffGraceCalls ?? 0) + 1
+          const usage = await readLiveUsage($)
+
+          if (
+            nextGrace >= AUTO_HANDOFF_GRACE_WORK_CALLS ||
+            (usage !== undefined &&
+              usage.percent >= (afterActivity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT) + AUTO_HANDOFF_HARD_HEADROOM_PCT)
+          ) {
+            await update(
+              $,
+              sessionActivity,
+              current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffGraceCalls: nextGrace }),
+              { lasts: 'transcript' },
+            )
+            return {
+              ...answer,
+              context: [
+                ...(answer.context ?? []),
+                'Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. Run /workdesk:handoff and save via `workdesk save`, then stop.',
+              ],
+            }
+          }
+
+          await update(
+            $,
+            sessionActivity,
+            current => ({ ...current, autoHandoffGraceCalls: nextGrace }),
+            { lasts: 'transcript' },
+          )
+        } else if (
+          (afterActivity.autoHandoffPhase ?? 'idle') === 'idle' &&
+          !afterActivity.autoHandoffSilenced &&
+          afterActivity.workCalls >= AUTO_HANDOFF_MIN_WORK_CALLS &&
+          isWork(e, answer.isReadOnly === true)
+        ) {
+          const usage = await readLiveUsage($)
+
+          if (usage !== undefined) {
+            const thresholds = await readAutoHandoffThresholds($, afterActivity)
+
+            if (shouldTriggerAutoHandoff(usage, thresholds)) {
+              await update(
+                $,
+                sessionActivity,
+                current => ({
+                  ...current,
+                  autoHandoffPhase: 'winding_down' as const,
+                  autoHandoffGraceCalls: 0,
+                  autoHandoffTriggerPct: usage.percent,
+                }),
+                { lasts: 'transcript' },
+              )
+              const tokenRatio = usage.hasTokens
+                ? ` (~${Math.round(usage.tokens / 1000)}k/${Math.round(usage.window / 1000)}k)`
+                : ''
+              const note = `Workdesk Auto-Handoff: Context reached ${Math.round(usage.percent)}%${tokenRatio} (threshold ${thresholds.pctThreshold}%). You have up to ${AUTO_HANDOFF_GRACE_WORK_CALLS} grace work calls — finish only the immediate coherent edit or check, then run /workdesk:handoff and stop.`
+              return { ...answer, context: [...(answer.context ?? []), note] }
+            }
+          }
+        }
+      }
     }
 
     return answer
@@ -547,10 +823,45 @@ export const register: Register = on => {
       return answer
     }
 
+    const activity = await read($, sessionActivity)
+
+    if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
+      if (!e.stop_hook_active) {
+        await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
+          lasts: 'transcript',
+        })
+        return {
+          ...answer,
+          block:
+            'Workdesk Auto-Handoff: Context reached the auto-handoff limit and no handoff was saved yet. Immediately invoke /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then reply with a 2-line summary and stop.',
+        }
+      }
+    } else if (
+      (activity.autoHandoffPhase ?? 'idle') === 'idle' &&
+      !activity.autoHandoffSilenced &&
+      activity.workCalls >= AUTO_HANDOFF_MIN_WORK_CALLS &&
+      !e.stop_hook_active
+    ) {
+      const usage = await readLiveUsage($)
+
+      if (usage !== undefined && shouldTriggerAutoHandoff(usage, await readAutoHandoffThresholds($, activity))) {
+        await update(
+          $,
+          sessionActivity,
+          current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffTriggerPct: usage.percent }),
+          { lasts: 'transcript' },
+        )
+        return {
+          ...answer,
+          block: `Workdesk Auto-Handoff: Context reached ${Math.round(usage.percent)}%. Immediately invoke /workdesk:handoff to save a handoff for a fresh session, then reply with a 2-line summary and stop.`,
+        }
+      }
+    }
+
     const checklists = await read($, openChecklists)
     let resetBuildActive = false
 
-    if (checklists.some(checklist => checklist.isWorkedOn)) {
+    if (activity.autoHandoffPhase !== 'saved' && checklists.some(checklist => checklist.isWorkedOn)) {
       const listed = await listSavedDocuments($)
       const stillOpen = checklists.flatMap(checklist => {
         const document = listed.find(({ id }) => id === checklist.id)
@@ -640,9 +951,33 @@ export const register: Register = on => {
       )
     }
 
+    let resetAutoHandoffFromDone: Partial<SessionActivity> = {}
+
+    if (activity.autoHandoffPhase === 'done' && !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)) {
+      const [live, { pctThreshold }] = await Promise.all([
+        readLiveUsage($),
+        readAutoHandoffThresholds($, activity),
+      ])
+      const nextPct = Math.min(
+        95,
+        Math.max(pctThreshold, Math.round(live?.percent ?? activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT)) +
+          AUTO_HANDOFF_SNOOZE_PCT,
+      )
+      resetAutoHandoffFromDone = {
+        autoHandoffPhase: 'idle',
+        autoHandoffGraceCalls: 0,
+        autoHandoffNextPct: nextPct,
+      }
+    }
+
     let pitStopActivityUpdate: Partial<SessionActivity> = {}
+    const autoHandoffActive =
+      activity.autoHandoffPhase === 'winding_down' ||
+      activity.autoHandoffPhase === 'required' ||
+      activity.autoHandoffPhase === 'saved'
 
     if (
+      !autoHandoffActive &&
       !activity.pitStopSilenced &&
       activity.workCalls >= PITSTOP_MIN_WORK_CALLS &&
       !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)
@@ -657,10 +992,26 @@ export const register: Register = on => {
       const usdThreshold = activity.pitStopNextUsd ?? envUsd
 
       if (tokenThreshold > 0 || usdThreshold > 0) {
-        const spend = await $.process
-          .run([`${$.plugin.root}/bin/workdesk`, 'spend', '--current', '--json'])
-          .catch(() => undefined)
-        const health = spend !== undefined && spend.exitCode === 0 ? parseSpendHealth(spend.stdout) : undefined
+        const live = await readLiveUsage($)
+        let health: SpendHealth | undefined
+
+        if (live !== undefined && live.hasTokens) {
+          const [turns, model] = await Promise.all([
+            $.session.turns().catch(() => 0),
+            $.session.model().catch(() => ''),
+          ])
+          health = {
+            contextTokens: live.tokens,
+            totalUsd: live.totalUsd ?? 0,
+            turns,
+            model,
+          }
+        } else {
+          const spend = await $.process
+            .run([`${$.plugin.root}/bin/workdesk`, 'spend', '--current', '--json'])
+            .catch(() => undefined)
+          health = spend !== undefined && spend.exitCode === 0 ? parseSpendHealth(spend.stdout) : undefined
+        }
 
         if (health !== undefined) {
           const hitTokens = tokenThreshold > 0 && health.contextTokens >= tokenThreshold
@@ -728,6 +1079,7 @@ export const register: Register = on => {
           ? { planScoutPending: false, planScoutRoots: [] }
           : {}),
         ...(shouldNudgeCheckpoint ? { hasNudgedCheckpoint: true } : {}),
+        ...resetAutoHandoffFromDone,
         ...pitStopActivityUpdate,
       }),
       { lasts: 'transcript' },
@@ -959,6 +1311,168 @@ export const register: Register = on => {
             onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'silence' })}
           >
             Silence for this session
+          </Button>
+        </Box>
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
+
+  on('session.load', async ($, e, next) => {
+    isBatonPassOpen = false
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('session.state', async ($, e, next) => {
+    const answer = await next(e)
+
+    if (e.status !== 'idle' || isBatonPassOpen) {
+      return answer
+    }
+
+    const activity = await read($, sessionActivity)
+
+    if (activity.autoHandoffPhase !== 'saved') {
+      return answer
+    }
+
+    isBatonPassOpen = true
+    try {
+      const live = await readLiveUsage($)
+      const promptState: BatonPassPrompt = {
+        ...(activity.autoHandoffSavedId !== undefined ? { handoffId: activity.autoHandoffSavedId } : {}),
+        ...(activity.autoHandoffLinkedPlanId !== undefined ? { linkedPlanId: activity.autoHandoffLinkedPlanId } : {}),
+        contextPercent: live?.percent ?? activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT,
+        contextTokens: live?.tokens ?? 0,
+        contextWindow: live?.window ?? 0,
+        ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
+      }
+
+      await update(
+        $,
+        sessionActivity,
+        current => ({ ...current, autoHandoffPhase: 'done' as const }),
+        { lasts: 'transcript' },
+      )
+      await update($, batonPassPrompt, () => promptState)
+
+      const nextCommand = nextCommandForBatonPass(promptState.handoffId, promptState.linkedPlanId)
+
+      const pane = await $.ui.open({
+        id: BATON_PANE,
+        title: 'Handoff saved — start fresh session?',
+        focus: true,
+        closeOnEscape: true,
+        holdToasts: true,
+        rows: 7,
+        wait: true,
+      })
+
+      const fallbackNotice = () => {
+        const ref = promptState.handoffId !== undefined ? `#handoff:${promptState.handoffId}` : 'handoff'
+        const message = `Saved ${ref}. Run /clear then ${nextCommand} to continue in a fresh session.`
+        $.ui.toast(message)
+        $.ui.log(message)
+      }
+
+      if (!pane.isPlaced) {
+        fallbackNotice()
+        return answer
+      }
+
+      if (pane.value === 'pickup' || pane.value === 'clear') {
+        const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
+
+        if (loaded !== undefined && loaded.skip === undefined) {
+          await continueAfterBatonClear($, pane.value, nextCommand, promptState.linkedPlanId)
+        } else {
+          fallbackNotice()
+        }
+
+        return answer
+      }
+
+      const { pctThreshold } = await readAutoHandoffThresholds($, activity)
+      const nextPct = Math.min(
+        95,
+        Math.max(pctThreshold, Math.round(promptState.contextPercent)) + AUTO_HANDOFF_SNOOZE_PCT,
+      )
+
+      await update(
+        $,
+        sessionActivity,
+        current => ({
+          ...current,
+          autoHandoffPhase: 'idle' as const,
+          autoHandoffGraceCalls: 0,
+          autoHandoffNextPct: nextPct,
+          ...(promptState.contextTokens > 0
+            ? {
+                pitStopNextTokens:
+                  Math.max(current.pitStopNextTokens ?? DEFAULT_PITSTOP_TOKENS, promptState.contextTokens) +
+                  PITSTOP_SNOOZE_TOKENS,
+              }
+            : {}),
+        }),
+        { lasts: 'transcript' },
+      )
+    } finally {
+      isBatonPassOpen = false
+    }
+
+    return answer
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'Pane', requestId: BATON_PANE }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const prompt = await read($, batonPassPrompt)
+
+    if (prompt === null) {
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>No handoff baton-pass summary.</Text>
+        </Box>
+      )
+    }
+
+    const tokenNote =
+      prompt.contextTokens > 0 && prompt.contextWindow > 0
+        ? ` (~${Math.round(prompt.contextTokens / 1000)}k/${Math.round(prompt.contextWindow / 1000)}k)`
+        : ''
+    const usdNote = prompt.totalUsd !== undefined ? ` · est. $${prompt.totalUsd.toFixed(2)}` : ''
+    const handoffNote = prompt.handoffId ? ` · #handoff:${prompt.handoffId}` : ''
+    const summary = `Context ${Math.round(prompt.contextPercent)}%${tokenNote}${usdNote}${handoffNote}`
+
+    return (
+      <Box flexDirection="column">
+        <Text dimColor>{summary}</Text>
+        <Text dimColor>Arrows move, Enter picks, 1-3 selects, Esc stays here.</Text>
+        <Box flexDirection="column">
+          <Button
+            key="pickup"
+            plain
+            autoFocus
+            hotkey="1"
+            onPress={() => $.ui.close({ id: BATON_PANE, value: 'pickup' })}
+          >
+            {prompt.linkedPlanId !== undefined
+              ? 'Clear & prefill /workdesk:build (recommended)'
+              : 'Clear & pick up in fresh session (recommended)'}
+          </Button>
+          <Button
+            key="clear"
+            plain
+            hotkey="2"
+            onPress={() => $.ui.close({ id: BATON_PANE, value: 'clear' })}
+          >
+            {'Clear & prefill next command'}
+          </Button>
+          <Button
+            key="stay"
+            plain
+            hotkey="3"
+            onPress={() => $.ui.close({ id: BATON_PANE, value: 'stay' })}
+          >
+            Stay here (+15% snooze)
           </Button>
         </Box>
       </Box>

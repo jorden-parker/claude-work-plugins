@@ -2,6 +2,8 @@ import type { AgentSpawnInput, AgentSpawnResult, On, PromptAutocompleteInput, Pr
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
+import { continueAfterBatonClear, nextCommandForBatonPass } from './register'
+
 const NEWER_ID = '2026-03-05-101500-newer-work'
 const OLDER_ID = '2026-01-01-090000-older-work'
 const listedAs = (kind: string, folder: string) =>
@@ -1986,4 +1988,624 @@ test('pit-stop ui.render draws summary and all 3 buttons across surfaces and clo
 
     await ui.unmount()
   }
+})
+
+const HANDOFF_PATH = `/store/Handoffs/acme-api/${NEWER_ID}.md`
+
+const liveUsage = (percent: number, tokens: number, window: number, usd?: number) => ({
+  value: {
+    startedAt: 0,
+    context: { percent, tokens, window },
+    rateLimits: [],
+    ...(usd === undefined ? {} : { cost: { usd } }),
+  },
+})
+
+const saveHandoffCommand = (linkedPlanId?: string) =>
+  [
+    `workdesk save handoff "Continue work" <<'WORKDESK'`,
+    '## Current state',
+    'Paused mid-task.',
+    '## Next steps',
+    linkedPlanId === undefined ? '- [ ] Resume work' : `- [ ] Continue #plan:${linkedPlanId} by typing /workdesk:build`,
+    'WORKDESK',
+  ].join('\n')
+
+const batonPassPane = () =>
+  ({
+    plugin: 'workdesk',
+    component: 'Pane',
+    requestId: 'workdesk-baton',
+    props: {
+      title: 'Handoff saved — start fresh session?',
+      isFocused: true,
+      bodyColumns: 80,
+      placement: 'inline',
+      scroll: { offset: 0, bodyRows: 7 },
+      view: {},
+    },
+  }) as const
+
+const autoHandoffToolHandler = (on: On, listOutput = '') => {
+  on('process.run', () => exitedWith(0, listOutput))
+  on('tool.call', (_, e) => {
+    const command = e.tool === 'Bash' ? e.command : ''
+    const text = command.startsWith('workdesk save handoff')
+      ? `Saved handoff: ${HANDOFF_PATH}\n`
+      : command.startsWith('workdesk show')
+        ? `File: ${PLAN_PATH}\n\n# Gateway plan\n`
+        : 'ok'
+
+    return { result: text, text, isReadOnly: command.startsWith('git status') || command.startsWith('git log') } as never
+  })
+}
+
+for (const sample of [
+  { percent: 30, tokens: 90_000, window: 300_000, expectedRatio: '~90k/300k' },
+  { percent: 40, tokens: 80_000, window: 200_000, expectedRatio: '~80k/200k' },
+]) {
+  test(`auto-handoff Stage 1 soft pivot attaches note at ${sample.percent}% (${sample.expectedRatio}) after >= 4 work calls`, async ($, on) => {
+    autoHandoffToolHandler(on)
+    on('session.usage', () => liveUsage(sample.percent, sample.tokens, sample.window))
+
+    await doWorkCalls($, 3)
+    const fourth = await $.tool.call(EDIT_CODE)
+
+    expect(fourth.deny).toBeUndefined()
+    expect(fourth.context).toHaveLength(1)
+    expect(fourth.context?.[0]).toContain(`Context reached ${sample.percent}% (${sample.expectedRatio})`)
+    expect(fourth.context?.[0]).toContain('(threshold 30%)')
+    expect(fourth.context?.[0]).toContain('up to 3 grace work calls')
+    expect(fourth.context?.[0]).toContain('/workdesk:handoff')
+  })
+}
+
+test('auto-handoff respects minimum 4 work calls and 80k token floor', async ($, on) => {
+  let currentUsage = liveUsage(30, 90_000, 300_000)
+  autoHandoffToolHandler(on)
+  on('session.usage', () => currentUsage)
+
+  // Before 4 work calls, even 30% / 90k does not trigger
+  for (let i = 0; i < 3; i += 1) {
+    const res = await $.tool.call(EDIT_CODE)
+    expect(res.context ?? []).toEqual([])
+  }
+
+  // Drop tokens below 80k floor for the 4th and 5th calls -> does not trigger at 30%
+  currentUsage = liveUsage(30, 60_000, 200_000)
+  const fourth = await $.tool.call(EDIT_CODE)
+  const fifth = await $.tool.call(EDIT_CODE)
+  expect(fourth.context ?? []).toEqual([])
+  expect(fifth.context ?? []).toEqual([])
+})
+
+test('auto-handoff triggers at strict 30% below 80k tokens when WORKDESK_AUTO_HANDOFF_MIN_TOKENS=0', async ($, on) => {
+  mock.env(on, { WORKDESK_AUTO_HANDOFF_MIN_TOKENS: '0' })
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(30, 60_000, 200_000))
+
+  await doWorkCalls($, 3)
+  const fourth = await $.tool.call(EDIT_CODE)
+  expect(fourth.context).toHaveLength(1)
+  expect(fourth.context?.[0]).toContain('Context reached 30% (~60k/200k) (threshold 30%)')
+})
+
+test('auto-handoff is completely disabled when WORKDESK_AUTO_HANDOFF_PCT=0', async ($, on) => {
+  mock.env(on, { WORKDESK_AUTO_HANDOFF_PCT: '0' })
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(90, 500_000, 555_000))
+  on('classic.Stop', () => ({}))
+
+  await doWorkCalls($, 3)
+  const fourth = await $.tool.call(EDIT_CODE)
+  const fifth = await $.tool.call(EDIT_CODE)
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+
+  expect(fourth.context ?? []).toEqual([])
+  expect(fifth.deny).toBeUndefined()
+  expect(stopped.block).toBeUndefined()
+})
+
+test('auto-handoff isolates subagent calls from triggering or being denied by main-loop gate', async ($, on) => {
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(30, 90_000, 300_000))
+
+  await doWorkCalls($, 3)
+  // Subagent work call as the 4th work call must NOT trigger main-loop auto-handoff
+  const subCallBeforeTrigger = await $.tool.call({ ...EDIT_CODE, agentId: 'sub-1' } as never)
+  expect(subCallBeforeTrigger.deny).toBeUndefined()
+  expect(subCallBeforeTrigger.context ?? []).toEqual([])
+
+  // Main-loop work call triggers winding_down
+  const mainTrigger = await $.tool.call(EDIT_CODE)
+  expect(mainTrigger.context?.[0]).toContain('Context reached 30%')
+
+  // Exhaust 3 grace calls on main loop -> transitions to 'required'
+  await doWorkCalls($, 3)
+  const deniedMain = await $.tool.call(EDIT_CODE)
+  expect(deniedMain.deny).toContain('Context limit reached')
+
+  // Subagent call is still NOT denied by main-loop gate
+  const subCallDuringRequired = await $.tool.call({ ...EDIT_CODE, agentId: 'sub-1' } as never)
+  expect(subCallDuringRequired.deny).toBeUndefined()
+})
+
+test('auto-handoff Stage 2 allows 3 grace calls then enforces hard gate and allows only handoff-safe tools', async ($, on) => {
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(30, 90_000, 300_000))
+
+  await doWorkCalls($, 4)
+
+  // 3 grace work calls are allowed while winding_down
+  const grace1 = await $.tool.call(EDIT_CODE)
+  const grace2 = await $.tool.call(EDIT_CODE)
+  const grace3 = await $.tool.call(EDIT_CODE)
+  expect(grace1.deny).toBeUndefined()
+  expect(grace2.deny).toBeUndefined()
+  expect(grace3.deny).toBeUndefined()
+  expect(grace3.context?.[0]).toContain('Grace window ended')
+
+  // Unsafe tools are denied once phase is 'required'
+  expect((await $.tool.call(EDIT_CODE)).deny).toContain('Context limit reached')
+  expect((await $.tool.call({ tool: 'Bash', command: 'npm test' })).deny).toContain('Context limit reached')
+  expect((await $.tool.call({ tool: 'Skill', skill: 'workdesk:build' } as never)).deny).toContain('Context limit reached')
+  expect((await $.tool.call({ tool: 'Bash', command: 'git status $(whoami)' })).deny).toContain('Context limit reached')
+  expect((await $.tool.call({ tool: 'Read', file_path: '/code/cart.js' })).deny).toContain('Context limit reached')
+
+  // Handoff-safe tools are allowed while 'required'
+  expect((await $.tool.call({ tool: 'Skill', skill: 'workdesk:handoff' } as never)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Skill', skill: 'handoff' } as never)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'git status' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'git log --oneline -n 10' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'workdesk list plan' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Read', file_path: PLAN_PATH })).deny).toBeUndefined()
+  expect(
+    (await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: '- [ ]', new_string: '- [x]' })).deny,
+  ).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })).deny).toBeUndefined()
+})
+
+test('auto-handoff escalates early to required if context jumps +3% over trigger percent', async ($, on) => {
+  let currentUsage = liveUsage(30, 90_000, 300_000)
+  autoHandoffToolHandler(on)
+  on('session.usage', () => currentUsage)
+
+  await doWorkCalls($, 4)
+
+  // Context jumps from 30% to 33% -> pre-call headroom check immediately denies without remaining grace calls
+  currentUsage = liveUsage(33, 99_000, 300_000)
+  const blocked = await $.tool.call(EDIT_CODE)
+  expect(blocked.deny).toContain('Context limit reached')
+  expect((await $.tool.call({ tool: 'Bash', command: 'npm test' })).deny).toContain('Context limit reached')
+})
+
+test('classic.Stop blocks once in winding_down and required without double-blocking', async ($, on) => {
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(30, 90_000, 300_000))
+  on('classic.Stop', () => ({}))
+
+  // Trigger winding_down
+  await doWorkCalls($, 4)
+  const stopWhileWindingDown = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopWhileWindingDown.block).toContain('no handoff was saved yet')
+  expect((await $.classic.Stop({ stop_hook_active: true })).block).toBeUndefined()
+
+  // Now phase is 'required'; stopping again with stop_hook_active: false still blocks once
+  const stopWhileRequired = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopWhileRequired.block).toContain('no handoff was saved yet')
+  expect((await $.classic.Stop({ stop_hook_active: true })).block).toBeUndefined()
+})
+
+test('classic.Stop triggers auto-handoff if context crosses 30% before turn ends without another work call', async ($, on) => {
+  let currentUsage = liveUsage(25, 60_000, 240_000)
+  autoHandoffToolHandler(on)
+  on('session.usage', () => currentUsage)
+  on('classic.Stop', () => ({}))
+
+  await doWorkCalls($, 4)
+  currentUsage = liveUsage(30, 90_000, 300_000)
+
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopped.block).toContain('Context reached 30%')
+  expect((await $.classic.Stop({ stop_hook_active: true })).block).toBeUndefined()
+  expect((await $.tool.call(EDIT_CODE)).deny).toContain('Context limit reached')
+})
+
+test('saving handoff moves phase to saved, skips unticked-checklist Stop bounce, and blocks further code edits', async ($, on) => {
+  autoHandoffToolHandler(on, planListedAt('1/3'))
+  on('session.usage', () => liveUsage(30, 90_000, 300_000))
+  on('classic.Stop', () => ({}))
+
+  await $.tool.call(SHOW_PLAN)
+  await doWorkCalls($, 4)
+
+  const saved = await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  expect(saved.deny).toBeUndefined()
+  expect(saved.context?.[0]).toContain(`Saved #handoff:${NEWER_ID}`)
+
+  // Further code edits before turn ends are denied with already-saved message
+  const editAfterSave = await $.tool.call(EDIT_CODE)
+  expect(editAfterSave.deny).toContain('Handoff already saved for this session')
+
+  // classic.Stop allows turn to end without triggering unticked-checklist bounce
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopped.block).toBeUndefined()
+})
+
+test('1-click baton pass pickup (no linked plan) clears session and submits /workdesk:pickup handoff', async ($, on) => {
+  const loads: unknown[] = []
+  const submitted: string[] = []
+  const filled: unknown[] = []
+  const toasts: string[] = []
+  const logs: string[] = []
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(31, 93_000, 300_000))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'pickup' } }))
+  on('session.load', (_, e) => {
+    loads.push(e)
+
+    return { skip: 'test harness has no core session.load' }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+  on('prompt.fill', (_, e) => {
+    filled.push({ text: e.text, mode: e.mode })
+
+    return { isFilled: true }
+  })
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+
+  const expectedCommand = nextCommandForBatonPass(NEWER_ID)
+  expect(expectedCommand).toBe(`/workdesk:pickup handoff ${NEWER_ID}`)
+  expect(loads).toEqual([{ messages: [] }])
+  expect(toasts.some(text => text.includes(expectedCommand))).toBe(true)
+  expect(logs.some(text => text.includes(expectedCommand))).toBe(true)
+
+  // Post-clear continuation path (session.load core { id } cannot be mocked in claude plugin test).
+  await continueAfterBatonClear($ as never, 'pickup', expectedCommand)
+  expect(submitted).toEqual([expectedCommand])
+  expect(filled).toEqual([])
+})
+
+test('1-click baton pass pickup with linked #plan clears session, prefills /workdesk:build, and emits toast without auto-submit', async ($, on) => {
+  const loads: unknown[] = []
+  const submitted: string[] = []
+  const filled: unknown[] = []
+  const toasts: string[] = []
+  const logs: string[] = []
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(31, 93_000, 300_000))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'pickup' } }))
+  on('session.load', (_, e) => {
+    loads.push(e)
+
+    return { skip: 'test harness has no core session.load' }
+  })
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+  on('prompt.fill', (_, e) => {
+    filled.push({ text: e.text, mode: e.mode })
+
+    return { isFilled: true }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand(PLAN_ID) })
+  await $.session.state({ status: 'idle' })
+
+  const expectedCommand = nextCommandForBatonPass(NEWER_ID, PLAN_ID)
+  expect(expectedCommand).toBe(`/workdesk:build ${PLAN_ID}`)
+  expect(loads).toEqual([{ messages: [] }])
+  expect(toasts.some(text => text.includes(expectedCommand))).toBe(true)
+  expect(logs.some(text => text.includes(expectedCommand))).toBe(true)
+
+  // Post-clear continuation path (session.load core { id } cannot be mocked in claude plugin test,
+  // and test-side $ omits the ui.toast op helper).
+  await continueAfterBatonClear(
+    { prompt: $.prompt, ui: { toast: (text: string) => { toasts.push(text) } } } as never,
+    'pickup',
+    expectedCommand,
+    PLAN_ID,
+  )
+  expect(filled).toEqual([{ text: expectedCommand, mode: 'replace' }])
+  expect(submitted).toEqual([])
+  expect(toasts).toContain(`Session cleared — press Enter to run ${expectedCommand} on Haiku.`)
+})
+
+test('1-click baton pass clear clears session and prefills next command without submitting', async ($, on) => {
+  const loads: unknown[] = []
+  const submitted: string[] = []
+  const filled: unknown[] = []
+  const toasts: string[] = []
+  const logs: string[] = []
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(31, 93_000, 300_000))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'clear' } }))
+  on('session.load', (_, e) => {
+    loads.push(e)
+
+    return { skip: 'test harness has no core session.load' }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+  on('prompt.fill', (_, e) => {
+    filled.push({ text: e.text, mode: e.mode })
+
+    return { isFilled: true }
+  })
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+
+  const expectedCommand = nextCommandForBatonPass(NEWER_ID)
+  expect(loads).toEqual([{ messages: [] }])
+  expect(toasts.some(text => text.includes(expectedCommand))).toBe(true)
+  expect(logs.some(text => text.includes(expectedCommand))).toBe(true)
+
+  // Post-clear continuation path (session.load core { id } cannot be mocked in claude plugin test).
+  await continueAfterBatonClear($ as never, 'clear', expectedCommand)
+  expect(filled).toEqual([{ text: expectedCommand, mode: 'replace' }])
+  expect(submitted).toEqual([])
+})
+
+for (const dismissKind of ['stay', 'escape'] as const) {
+  test(`1-click baton pass ${dismissKind} resets phase to idle and snoozes auto-handoff by +15%`, async ($, on) => {
+    let currentUsage = liveUsage(30, 90_000, 300_000)
+    autoHandoffToolHandler(on)
+    on('session.usage', () => currentUsage)
+    on('session.state', (_, e) => ({ status: e.status }))
+    on('ui.open', () => ({
+      value:
+        dismissKind === 'stay'
+          ? { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'stay' }
+          : { isPlaced: true as const, origin: { kind: 'person' as const } },
+    }))
+
+    await doWorkCalls($, 4)
+    await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+    await $.session.state({ status: 'idle' })
+
+    // Below 30 + 15 = 45% -> does not re-trigger
+    currentUsage = liveUsage(44, 132_000, 300_000)
+    const underSnooze = await $.tool.call(EDIT_CODE)
+    expect(underSnooze.deny).toBeUndefined()
+    expect(underSnooze.context ?? []).toEqual([])
+
+    // Reaches 45% -> re-triggers
+    currentUsage = liveUsage(45, 135_000, 300_000)
+    const atSnooze = await $.tool.call(EDIT_CODE)
+    expect(atSnooze.context?.[0]).toContain('Context reached 45% (~135k/300k) (threshold 45%)')
+  })
+}
+
+for (const fallbackCase of ['unplaced', 'skip', 'reject'] as const) {
+  test(`1-click baton pass fallback (${fallbackCase}) emits toast+log, avoids re-opening, and resets on prompt with +15% snooze`, async ($, on) => {
+    let currentUsage = liveUsage(30, 90_000, 300_000)
+    let openCount = 0
+    const toasts: string[] = []
+    const logs: string[] = []
+    autoHandoffToolHandler(on)
+    on('session.usage', () => currentUsage)
+    on('session.state', (_, e) => ({ status: e.status }))
+    on('prompt.submit', (_, e) => ({ text: e.text }))
+    on('ui.toast', (_, e) => {
+      toasts.push(e.text)
+
+      return { value: undefined }
+    })
+    on('ui.log', (_, e) => {
+      logs.push(e.text)
+
+      return { value: undefined }
+    })
+    on('ui.open', () => {
+      openCount += 1
+
+      return fallbackCase === 'unplaced'
+        ? { value: { isPlaced: false as const, reason: 'no surface' } }
+        : { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'pickup' } }
+    })
+    on('session.load', () => {
+      if (fallbackCase === 'reject') {
+        throw new Error('session.load failed')
+      }
+
+      return { skip: 'unsupported' }
+    })
+
+    await doWorkCalls($, 4)
+    await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+    await $.session.state({ status: 'idle' })
+    // Repeated idle events do not re-open
+    await $.session.state({ status: 'idle' })
+
+    const expectedNotice = `Saved #handoff:${NEWER_ID}. Run /clear then /workdesk:pickup handoff ${NEWER_ID} to continue in a fresh session.`
+    expect(openCount).toBe(1)
+    expect(toasts).toContain(expectedNotice)
+    expect(logs).toContain(expectedNotice)
+
+    // Sending a non-exempt prompt after 'done' resets phase to 'idle' with +15% snooze
+    await $.prompt.submit(typedPrompt('Actually keep going here'))
+    currentUsage = liveUsage(44, 132_000, 300_000)
+    expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
+
+    currentUsage = liveUsage(45, 135_000, 300_000)
+    expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('Context reached 45% (~135k/300k) (threshold 45%)')
+  })
+}
+
+test('workdesk-baton ui.render draws summary and all 3 buttons across surfaces and closes with each value', async ($, on) => {
+  const closedPanes: unknown[] = []
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(32, 96_000, 300_000, 1.85))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+  on('ui.close', (_, e) => {
+    closedPanes.push({ id: e.id, value: e.value })
+
+    return { value: undefined }
+  })
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...batonPassPane(), surface })
+    const texts = await ui.findAll({ type: 'Text' })
+    const buttons = await ui.findAll({ type: 'Button' })
+
+    expect(texts.some(t => t.text?.includes(`Context 32% (~96k/300k) · est. $1.85 · #handoff:${NEWER_ID}`))).toBe(true)
+    expect(buttons.map(button => button.key)).toEqual(['pickup', 'clear', 'stay'])
+    expect(buttons[0]?.text).toContain('Clear & pick up in fresh session (recommended)')
+
+    for (const key of ['pickup', 'clear', 'stay'] as const) {
+      await ui.press({ key })
+      expect(closedPanes.pop()).toEqual({ id: 'workdesk-baton', value: key })
+    }
+
+    await ui.unmount()
+  }
+})
+
+test('workdesk-baton ui.render shows build prefill label for pickup when linked #plan is present', async ($, on) => {
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(32, 96_000, 300_000, 1.85))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand(PLAN_ID) })
+  await $.session.state({ status: 'idle' })
+
+  const linkedUi = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
+  const linkedButtons = await linkedUi.findAll({ type: 'Button' })
+  expect(linkedButtons.map(button => button.key)).toEqual(['pickup', 'clear', 'stay'])
+  expect(linkedButtons[0]?.text).toContain('Clear & prefill /workdesk:build (recommended)')
+  await linkedUi.unmount()
+})
+
+test('pit-stop uses live session.usage without shelling out to spend --current --json when tokens > 0', async ($, on) => {
+  let spendCalls = 0
+  const openedPanes: unknown[] = []
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('session.usage', () => liveUsage(20, 125_000, 625_000, 3.45))
+  on('session.turns', () => ({ value: 14 }))
+  on('session.model', () => ({ value: 'claude-sonnet-4-6' }))
+  on('process.run', (_, e) => {
+    if (e.argv.slice(1).join(' ') === 'spend --current --json') {
+      spendCalls += 1
+    }
+
+    return exitedWith(0, spendJson())
+  })
+  on('ui.open', (_, e) => {
+    openedPanes.push(e)
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'silence' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Next step'))
+
+  expect(spendCalls).toBe(0)
+  expect(openedPanes).toHaveLength(1)
+  expect(openedPanes[0]).toMatchObject({ id: 'workdesk-pitstop' })
+
+  const ui = await $.ui.mount({ ...pitStopPane(), surface: 'terminal' })
+  const texts = await ui.findAll({ type: 'Text' })
+  expect(texts.some(t => t.text?.includes('~125k tokens · est. $3.45 · 14 turns · claude-sonnet-4-6'))).toBe(true)
+  await ui.unmount()
+})
+
+test('pit-stop does not open while auto-handoff is in progress (winding_down, required, saved)', async ($, on) => {
+  let pitStopOpens = 0
+  let spendCalls = 0
+  on('tool.call', (_, e) => {
+    const command = e.tool === 'Bash' ? e.command : ''
+    const text = command.startsWith('workdesk save handoff') ? `Saved handoff: ${HANDOFF_PATH}\n` : 'ok'
+
+    return { result: text, text, isReadOnly: false } as never
+  })
+  on('session.usage', () => liveUsage(35, 140_000, 400_000, 4.0))
+  on('process.run', (_, e) => {
+    if (e.argv.slice(1).join(' ') === 'spend --current --json') {
+      spendCalls += 1
+    }
+
+    return exitedWith(0, spendJson({ contextTokens: 140_000, totalUsd: 4.0 }))
+  })
+  on('ui.open', (_, e) => {
+    if (e.id === 'workdesk-pitstop') {
+      pitStopOpens += 1
+    }
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  // Enter winding_down
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Prompt during winding_down'))
+  expect(pitStopOpens).toBe(0)
+  expect(spendCalls).toBe(0)
+
+  // Exhaust 3 grace calls -> enter required
+  await doWorkCalls($, 3)
+  await $.prompt.submit(typedPrompt('Prompt during required'))
+  expect(pitStopOpens).toBe(0)
+  expect(spendCalls).toBe(0)
+
+  // Save handoff -> enter saved
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.prompt.submit(typedPrompt('Prompt during saved'))
+  expect(pitStopOpens).toBe(0)
+  expect(spendCalls).toBe(0)
 })
