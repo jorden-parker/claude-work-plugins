@@ -76,6 +76,8 @@ Before editing anything, summarize in a few lines:
 5. Once an item passes its check, change `- [ ]` to `- [x]` in the file immediately—before you start the next item, commit, or tell the user it is done (including when done from plain user wording). Your session task list is separate. Update status and add any UI screenshot (step 5).
 6. For any other kind, follow extra instructions; if none, report it loaded and stop.
 7. Follow `## User instructions and constraints` as active user rules. Do not reopen `## Decisions and dead ends` / `## Decisions` without new evidence (say so if you do).
+8. **Stay strictly scoped to `## Goal` on the existing steps.** Do not invent extra steps or unrequested refactors; park optional tangent ideas via `workdesk park "..."` or note them in one line at the end.
+9. **Finish cleanly when `## Goal` is met.** Once every item for `## Goal` is ticked, summarize the concrete milestones shipped and declare the handoff complete — do not invent follow-up chores or save a new handoff with busywork.
 
 ## 5. What you may change in the document
 

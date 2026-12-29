@@ -315,6 +315,9 @@ test('Sonnet recovers a blocked implementation step and verifies the final work 
 
   for (const agent of [recovery, verifier, focused]) assert.match(agent, /^model: sonnet$/m)
   assert.match(recovery, /^disallowedTools: Agent$/m)
+  assert.match(recovery, /^maxTurns: 12$/m)
+  assert.ok(recovery.includes('needs judgement'))
+  assert.ok(recovery.includes('revert any broken speculative edits'))
   assert.match(verifier, /^disallowedTools: Agent, Edit, Write, NotebookEdit$/m)
   assert.match(focused, /^tools: Read$/m, 'the focused verifier cannot execute tests or edit code')
   assert.match(focused, /^effort: low$/m, 'the focused verifier uses the benchmark effort setting')
@@ -663,6 +666,11 @@ test('the skills say that evidence of front-end work is the picture itself', () 
     assert.ok(readFileSync(SKILL_FILES[kind], 'utf8').includes('Naming a screenshot is not showing it'), kind)
   }
   assert.ok(handoffSkill.includes('When the user asks for evidence'))
+  assert.ok(handoffSkill.includes('workdesk list handoff'))
+  assert.ok(handoffSkill.includes('- **Progress:**'))
+  assert.ok(handoffSkill.includes('Needs Opus:'))
+  assert.ok(handoffSkill.includes('Never move the goalposts'))
+  assert.ok(handoffSkill.includes('write `None.` under `## Next steps`'))
   assert.ok(pickupSkill.includes('- **Picture.**'))
 })
 

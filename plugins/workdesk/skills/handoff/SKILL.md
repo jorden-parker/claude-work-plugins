@@ -1,7 +1,7 @@
 ---
 name: handoff
 description: Save a session handoff so a new session can resume the work. Use when asked to hand off, wrap up, save context, or update a handoff.
-argument-hint: "[focus]"
+argument-hint: "[--new] [focus]"
 allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git log *)
 ---
 
@@ -15,12 +15,13 @@ To change or add to a saved handoff, go to section 8.
 
 ## 1. Collect the facts
 
-Batch repository state and saved-plan lookup in one Bash command (outside a git repo, ignore git errors; if `workdesk list plan` answers `list takes one of`, no plan is saved yet):
+Batch repository state, saved-plan lookup, and active handoff lookup in one Bash command (outside a git repo, ignore git errors; if `workdesk list plan` answers `list takes one of`, no plan is saved yet):
 
 ```bash
 git status --short --branch
 git log --oneline -n 10
 workdesk list plan
+workdesk list handoff
 ```
 
 Review the whole session and note:
@@ -32,8 +33,11 @@ Review the whole session and note:
 
 Tool output overrides memory where they disagree.
 
-If this session loaded or saved a handoff for this work, the new handoff replaces it (section 7 `--replaces <id>`):
+If this session loaded or saved a handoff for this work, always update it by replacing it (section 7 `--replaces <id>`; omit only for genuinely unrelated work or `/workdesk:handoff --new`):
 - Write the new handoff whole from current state (do not append to the old one); finished steps leave `## Next steps`.
+- **Lock `## Goal` and stop step creep:** Keep `## Goal` anchored to the original definition of done. Never move the goalposts or invent unrequested follow-up, polish, or cleanup steps.
+- **Keep milestone progress visible:** Carry over completed outcomes concisely into `## Done` (one line each with proof) and summarize progress in `## Current state`.
+- **Let finished work finish:** If `## Goal` is already met, write `None.` under `## Next steps` instead of inventing busywork. Park optional tangent ideas with `workdesk park "..."`.
 - Re-read the earlier handoff. Carry over each line of its `## User instructions and constraints`, plus still-valid decisions, dead ends, and open questions (restating any quoted user words as plain rules).
 
 ## 2. Keep only what the remaining work needs
@@ -43,7 +47,7 @@ Apply one test to every line: without it, would the next session make a mistake,
 Leave out:
 - **Context loaded anyway** (`CLAUDE.md`, `AGENTS.md`, code, `git log`): point to paths, commits, or `#doc:<id>` instead of copying them.
 - **Session narrative:** chronology, completed requests with no follow-up, resolved issues.
-- **Finished work untouched by remaining steps** (except visible UI changes and requested evidence, which stay under `## Done` with proof).
+- **Granular step-by-step history** (keep a crisp 1-line milestone per shipped outcome under `## Done` with proof so progress stays visible; drop low-level play-by-play).
 - **Read-only background files** no next step opens, and one-off slips nobody would repeat.
 - **Duplicates:** say each fact once and cross-reference it (e.g. "the first open question").
 
@@ -84,11 +88,11 @@ Every handoff uses this exact layout; the command rejects anything else.
 
 ## Done
 
-<Bullets: only the finished items a next step builds on or could repeat, one line each, with the check that proved it or the words not verified.>
+<Bullets: concise milestone ledger of completed outcomes shipped so far, one line each, with the check or commit that proved it or the words not verified.>
 
 ## Next steps
 
-<Checklist in order, each item written - [ ] 1. step. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>
+<Checklist in order scoped strictly to ## Goal, each item written - [ ] 1. step (or None. when ## Goal is complete). Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>
 
 ## User instructions and constraints
 
@@ -119,13 +123,14 @@ Checked rules:
 **Goal.** Request, "done" criteria, and why it matters (2–3 sentences).
 
 **Current state.** Start with labelled status lines, then any external state (running server, files elsewhere):
+- `- **Progress:** <completed milestones / remaining scope>` (make real progress obvious at a glance)
 - `- **Checks:** passing at \`<short-sha>\` / failing / not run` (record the commit SHA when passing so `/workdesk:pickup` can skip redundant re-runs if `HEAD` and the tree are unchanged; name the command if failing/partial)
 - `- **Tree:** clean / uncommitted changes` (branch + modified files)
 - `- **In flight:** ...` (half-finished work at stop)
 
-**Done.** Only items a next step builds on or could repeat, plus any finished visible UI change (with screenshot under it). One line each: what exists + proof check (or `not verified`). Put commands once under `## Files, commands and checks`.
+**Done.** Keep a concise milestone ledger of completed outcomes shipped so far (including carried-over milestones from the replaced handoff), plus any finished visible UI change (with screenshot under it). One line each: what exists + proof check or commit (or `not verified`). Put commands once under `## Files, commands and checks`.
 
-**Next steps.** Numbered `- [ ] 1. ` checklist ordered per "The order of the steps". Item 1 is startable without a question (or links the saved plan per step 3). When no plan is linked, make item 1 concrete enough—exact file, symbol or change, and targeted check—that a cheaper model like Sonnet can execute it immediately without re-exploring the codebase. Later items are one line each (plus only conversation-only facts or "if X, then Y" risk guidance).
+**Next steps.** Numbered `- [ ] 1. ` checklist ordered per "The order of the steps", strictly scoped to `## Goal` (typically 1–5 concrete items). When `## Goal` is complete, write `None.` — never invent follow-up chores or polish steps (park optional ideas via `workdesk park "..."`). Item 1 is startable without a question (or links the saved plan per step 3). When no plan is linked, make item 1 concrete—exact file, symbol or change, do-not-touch boundary, and targeted check—and tag multi-file debugging, architecture, hooks/state logic, or ambiguous fixes with `Needs Opus:` so they are not delegated to a weaker model. Later items are one line each (plus only conversation-only facts or "if X, then Y" risk guidance).
 
 **User instructions and constraints.** Active corrections, preferences, and standing rules as plain rules (no completed one-offs, no instruction-file rules, no inferences).
 
@@ -229,7 +234,7 @@ workdesk save "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'
 WORKDESK
 ```
 
-If replacing an earlier handoff of the same work (omit `--replaces` if unsure):
+Always pass `--replaces <id>` when updating this session's active handoff (omit only for genuinely separate work or `/workdesk:handoff --new`):
 
 ```bash
 workdesk save --replaces <id> "${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'

@@ -2,7 +2,14 @@ import type { AgentSpawnInput, AgentSpawnResult, On, PromptAutocompleteInput, Pr
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { compactHandoffSkillPrompt, extractLinkedPlanId, isHandoffSafeTool, rewriteHandoffSaveWithReplaces } from './guardrails'
+import {
+  compactHandoffSkillPrompt,
+  extractLinkedPlanId,
+  extractShownHandoff,
+  isHandoffSafeTool,
+  isHandoffSaveComplete,
+  rewriteHandoffSaveWithReplaces,
+} from './guardrails'
 import { isWork } from './picker'
 import { continueAfterBatonClear, nextCommandForBatonPass } from './register'
 
@@ -3001,8 +3008,9 @@ test('0-token Opus routine-work toast fires once after 6 work calls without cont
   const sixth = await $.tool.call(EDIT_CODE)
   expect(sixth.context ?? []).toEqual([])
   expect(toasts).toHaveLength(1)
-  expect(toasts[0]).toContain('Routine edits on Opus')
-  expect(toasts[0]).toContain('/model sonnet')
+  expect(toasts[0]).toContain('Multi-step edits on Opus')
+  expect(toasts[0]).toContain('/workdesk:plan + /workdesk:build')
+  expect(toasts[0]).not.toContain('/model sonnet')
 
   await doWorkCalls($, 2)
   expect(toasts).toHaveLength(1)
@@ -3040,7 +3048,7 @@ for (const scenario of [
   })
 }
 
-test('Opus routine-work toast tailors message when fromPickup is true', async ($, on) => {
+test('Opus routine-work toast is suppressed when fromPickup is true', async ($, on) => {
   const toasts: string[] = []
   on('process.run', listedBy(ONE_HANDOFF_LISTED))
   on('command.run', () => ({ text: 'skill ran' }))
@@ -3055,17 +3063,15 @@ test('Opus routine-work toast tailors message when fromPickup is true', async ($
   await $.command.run(typedPickup(''))
   await doWorkCalls($, 6)
 
-  expect(toasts).toEqual([
-    'Workdesk: Working off a handoff on Opus — /model sonnet cuts session cost ~2–3x (or /workdesk:plan + /workdesk:build on Haiku for multi-step work).',
-  ])
+  expect(toasts).toEqual([])
 })
 
 for (const scenario of [
-  { name: 'Opus with no linked plan', model: 'claude-opus-4-6', linkedPlanId: undefined, expectTip: true, expectRows: 8 },
-  { name: 'Opus with linked plan', model: 'claude-opus-4-6', linkedPlanId: PLAN_ID, expectTip: false, expectRows: 7 },
-  { name: 'Sonnet with no linked plan', model: 'claude-sonnet-4-6', linkedPlanId: undefined, expectTip: false, expectRows: 7 },
+  { name: 'Opus with no linked plan', model: 'claude-opus-4-6', linkedPlanId: undefined },
+  { name: 'Opus with linked plan', model: 'claude-opus-4-6', linkedPlanId: PLAN_ID },
+  { name: 'Sonnet with no linked plan', model: 'claude-sonnet-4-6', linkedPlanId: undefined },
 ] as const) {
-  test(`workdesk-baton /model sonnet tip for ${scenario.name}`, async ($, on) => {
+  test(`workdesk-baton omits /model sonnet tip for ${scenario.name}`, async ($, on) => {
     let openedRows: number | undefined
     autoHandoffToolHandler(on)
     on('session.usage', () => liveUsage(52, 104_000, 200_000, 1.85))
@@ -3083,13 +3089,11 @@ for (const scenario of [
     await $.tool.call({ tool: 'Bash', command: saveHandoffCommand(scenario.linkedPlanId) })
     await $.session.state({ status: 'idle' })
 
-    expect(openedRows).toBe(scenario.expectRows)
+    expect(openedRows).toBe(7)
     const ui = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
     const texts = await ui.findAll({ type: 'Text' })
-    const hasTip = texts.some(t =>
-      t.text?.includes('Tip: Switch to /model sonnet in the fresh session to cut routine handoff cost ~2–3x.'),
-    )
-    expect(hasTip).toBe(scenario.expectTip)
+    const hasTip = texts.some(t => t.text?.includes('/model sonnet'))
+    expect(hasTip).toBe(false)
     await ui.unmount()
   })
 }
@@ -3445,7 +3449,7 @@ test('auto-handoff lifecycle after pickup updates picked handoff via --replaces 
 })
 
 for (const source of ['single-pickup', 'reference', 'read', 'edit', 'idle-save'] as const) {
-  test(`auto-handoff tracks existing handoff from ${source} and keeps idle manual saves unrewritten`, async ($, on) => {
+  test(`auto-handoff tracks existing handoff from ${source} and enforces --replaces on subsequent saves`, async ($, on) => {
     const seenCommands: string[] = []
     let listed = ONE_HANDOFF_LISTED
     on('process.run', (_, e) => {
@@ -3493,9 +3497,17 @@ for (const source of ['single-pickup', 'reference', 'read', 'edit', 'idle-save']
     } else if (source === 'idle-save') {
       await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
       expect(seenCommands.at(-1)).not.toContain('--replaces')
-      // Saving again while still idle must NOT rewrite the command
+      // Saving again while still idle now enforces --replaces against the session's active handoff
       await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
-      expect(seenCommands.at(-1)).not.toContain('--replaces')
+      expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${NEWER_ID} `)
+      listed = `handoff  ${UPDATED_HANDOFF_PATH}  Updated work\n`
+      await doWorkCalls($, 4)
+      const savedAfterIdle = await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+      expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${UPDATED_HANDOFF_ID} `)
+      expect(savedAfterIdle.context?.[0]).toContain(
+        `Saved #handoff:${UPDATED_HANDOFF_ID} (updated #handoff:${NEWER_ID}).`,
+      )
+      return
     }
 
     listed = `${ONE_HANDOFF_LISTED}`
@@ -3789,4 +3801,344 @@ test('explicit --replaces written during auto-handoff is preserved without dupli
 
   expect(seenCommands.at(-1)).toBe(explicitCommand)
   expect(saved.context?.[0]).toContain(`Saved #handoff:${UPDATED_HANDOFF_ID} (updated #handoff:${OLDER_ID}).`)
+})
+
+const typedHandoff = (args = '') => typedCommand('workdesk:handoff', args)
+
+test('manual /workdesk:handoff injects update header and enforces --replaces when idle', async ($, on) => {
+  const seenCommands: string[] = []
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+      return exitedWith(0, TWO_HANDOFFS_LISTED)
+    }
+    return exitedWith(0, '')
+  })
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('skill.prompt', (_, e) => ({ text: e.text }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: OLDER_ID } }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') {
+      seenCommands.push(e.command)
+      if (e.command.includes('workdesk save')) {
+        return {
+          result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${OLDER_HANDOFF_PATH}\n`,
+          text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${OLDER_HANDOFF_PATH}\n`,
+        } as never
+      }
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.command.run(typedPickup(''))
+  await $.command.run(typedHandoff('focus on tests'))
+  const skillPrompt = await (
+    $.skill as unknown as { prompt: (e: { skill: string; text: string }) => Promise<{ text: string }> }
+  ).prompt({ skill: 'workdesk:handoff', text: '# Save a handoff\n## 1. Collect\nDetails.' })
+  expect(skillPrompt.text).toContain(`Active session handoff: #handoff:${OLDER_ID}.`)
+  expect(skillPrompt.text).toContain(`workdesk save --replaces ${OLDER_ID}`)
+  expect(skillPrompt.text).toContain('/workdesk:handoff --new')
+  expect(skillPrompt.text).toContain('## Goal')
+
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${OLDER_ID} `)
+})
+
+test('/workdesk:handoff --new strips --new, skips update header and --replaces, then resets', async ($, on) => {
+  const seenCommands: string[] = []
+  let seenArgs: string | undefined
+  let listed = ONE_HANDOFF_LISTED
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+      return exitedWith(0, listed)
+    }
+    return exitedWith(0, '')
+  })
+  on('command.run', (_, e) => {
+    if (e.command === 'workdesk:handoff') {
+      seenArgs = e.args
+    }
+    return { text: 'skill ran' }
+  })
+  on('skill.prompt', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') {
+      seenCommands.push(e.command)
+      if (e.command.includes('workdesk save')) {
+        return {
+          result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
+          text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
+        } as never
+      }
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.prompt.submit(typedPrompt(`Continue #handoff:${NEWER_ID}`))
+  await $.command.run(typedHandoff('--new separate task'))
+  expect(seenArgs).toBe('separate task')
+
+  const skillPrompt = await (
+    $.skill as unknown as { prompt: (e: { skill: string; text: string }) => Promise<{ text: string }> }
+  ).prompt({ skill: 'workdesk:handoff', text: '# Save a handoff\n## 1. Collect\nDetails.' })
+  expect(skillPrompt.text).not.toContain('Active session handoff:')
+
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).not.toContain('--replaces')
+
+  // After saving the new handoff, newHandoffRequested is reset so the next save updates it.
+  listed = `handoff  ${UPDATED_HANDOFF_PATH}  Updated work\n`
+  await $.command.run(typedHandoff(''))
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${UPDATED_HANDOFF_ID} `)
+})
+
+test('/workdesk:build resolves linked local handoff via workdesk search and enforces --replaces', async ($, on) => {
+  const seenCommands: string[] = []
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+      return exitedWith(
+        0,
+        [
+          `handoff  ${HANDOFF_PATH}  Newer work  [1/3]`,
+          `handoff  ${OLDER_HANDOFF_PATH}  Older work  [2/2]`,
+          '',
+        ].join('\n'),
+      )
+    }
+    if (e.argv[1] === 'search' && e.argv.includes('--kind') && e.argv.includes(`#plan:${PLAN_ID}`)) {
+      return exitedWith(
+        0,
+        [
+          `#handoff:${OLDER_ID}  Older work  — Continue #plan:${PLAN_ID}`,
+          `#handoff:${NEWER_ID}  Newer work  — Continue #plan:${PLAN_ID}`,
+          '',
+        ].join('\n'),
+      )
+    }
+    return exitedWith(0, '')
+  })
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('skill.prompt', (_, e) => ({ text: e.text }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') {
+      seenCommands.push(e.command)
+      if (e.command.includes('workdesk save')) {
+        return {
+          result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${HANDOFF_PATH}\n`,
+          text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${HANDOFF_PATH}\n`,
+        } as never
+      }
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+  const skillPrompt = await (
+    $.skill as unknown as { prompt: (e: { skill: string; text: string }) => Promise<{ text: string }> }
+  ).prompt({ skill: 'workdesk:handoff', text: '# Save a handoff\n## 1. Collect\nDetails.' })
+  expect(skillPrompt.text).toContain(`Active session handoff: #handoff:${NEWER_ID}.`)
+
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${NEWER_ID} `)
+})
+
+test('extractShownHandoff handles chained Bash output with blank lines before File:', () => {
+  const output = [
+    'M  plugins/workdesk/hooks/register.tsx',
+    '',
+    'ad6f8b4 feat: update existing session handoff',
+    '',
+    `File: ${HANDOFF_PATH}`,
+    'Repo: github.com/acme/api',
+    '',
+    '---',
+    'kind: handoff',
+    '---',
+    '# Newer work',
+  ].join('\n')
+
+  expect(extractShownHandoff(output, 'git status && git log -1 && workdesk show handoff')).toEqual({
+    id: NEWER_ID,
+    isEligible: true,
+  })
+})
+
+test('Read with line-number prefixes ignores archived handoffs', async ($, on) => {
+  const seenCommands: string[] = []
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+      return exitedWith(0, ONE_HANDOFF_LISTED)
+    }
+    return exitedWith(0, '')
+  })
+  on('session.usage', () => liveUsage(50, 100_000, 200_000))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Read') {
+      return {
+        result: 'ok',
+        text: [
+          '     1→---',
+          '     2→title: "Archived handoff"',
+          '     3→kind: handoff',
+          '     4→archived: 2026-03-01T12:00:00Z',
+          '     5→---',
+        ].join('\n'),
+      } as never
+    }
+    if (e.tool === 'Bash') {
+      seenCommands.push(e.command)
+      if (e.command.includes('workdesk save')) {
+        return { result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`, text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n` } as never
+      }
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.tool.call({ tool: 'Read', file_path: HANDOFF_PATH })
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).not.toContain('--replaces')
+})
+
+test('direct Bash handoff path access and Skill(workdesk:pickup) track active handoff', async ($, on) => {
+  const seenCommands: string[] = []
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+      return exitedWith(0, ONE_HANDOFF_LISTED)
+    }
+    return exitedWith(0, '')
+  })
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') {
+      seenCommands.push(e.command)
+      if (e.command.includes('workdesk save')) {
+        return {
+          result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${HANDOFF_PATH}\n`,
+          text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${HANDOFF_PATH}\n`,
+        } as never
+      }
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.tool.call({ tool: 'Bash', command: `cat ${HANDOFF_PATH}` })
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${NEWER_ID} `)
+})
+
+test('Skill tool invocation of workdesk:pickup sets pendingPickupHandoff for next workdesk show', async ($, on) => {
+  const seenCommands: string[] = []
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+      return exitedWith(0, TWO_HANDOFFS_LISTED)
+    }
+    return exitedWith(0, '')
+  })
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') {
+      seenCommands.push(e.command)
+      if (e.command.includes('workdesk show handoff')) {
+        const path = e.command.includes(OLDER_ID) ? OLDER_HANDOFF_PATH : HANDOFF_PATH
+        return {
+          result: `File: ${path}\n\n# Work\n`,
+          text: `File: ${path}\n\n# Work\n`,
+        } as never
+      }
+      if (e.command.includes('workdesk save')) {
+        return {
+          result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${OLDER_HANDOFF_PATH}\n`,
+          text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\nReplaces: ${OLDER_HANDOFF_PATH}\n`,
+        } as never
+      }
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.tool.call({ tool: 'Bash', command: 'workdesk show handoff' })
+  await $.tool.call({ tool: 'Skill', skill: 'workdesk:pickup', args: `handoff ${OLDER_ID}` } as never)
+  await $.tool.call({ tool: 'Bash', command: `workdesk show handoff ${OLDER_ID}` })
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${OLDER_ID} `)
+})
+
+test('rewriteHandoffSaveWithReplaces and isHandoffSafeTool support piped heredocs, continuations, env prefixes, and node workdesk.mjs', async $ => {
+  const piped = {
+    tool_use_id: 't1',
+    tool: 'Bash' as const,
+    command: `cat <<'WORKDESK' | workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json"\n# Updated\nWORKDESK`,
+  }
+  expect(isHandoffSafeTool($ as never, piped)).toBe(true)
+  expect((rewriteHandoffSaveWithReplaces(piped, OLDER_ID) as { command: string }).command).toBe(
+    `cat <<'WORKDESK' | workdesk save --replaces ${OLDER_ID} "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json"\n# Updated\nWORKDESK`,
+  )
+
+  const continued = {
+    tool_use_id: 't1',
+    tool: 'Bash' as const,
+    command: `FOO=bar node /repo/plugins/workdesk/scripts/workdesk.mjs save \\\n  "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'\n# Updated\nWORKDESK`,
+  }
+  expect(isHandoffSafeTool($ as never, continued)).toBe(true)
+  expect((rewriteHandoffSaveWithReplaces(continued, OLDER_ID) as { command: string }).command).toBe(
+    `FOO=bar node /repo/plugins/workdesk/scripts/workdesk.mjs save --replaces ${OLDER_ID}    "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'\n# Updated\nWORKDESK`,
+  )
+
+  const unsafeCat = {
+    tool_use_id: 't1',
+    tool: 'Bash' as const,
+    command: `cat /etc/passwd | workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json"`,
+  }
+  expect(isHandoffSafeTool($ as never, unsafeCat)).toBe(false)
+})
+
+test('isHandoffSaveComplete detects completed handoffs and skips Baton Pass modal on idle', async ($, on) => {
+  const completeCmd = [
+    `workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'`,
+    '# Done work',
+    '## Current state',
+    '- **Progress:** 3/3 milestones shipped',
+    '## Next steps',
+    'None.',
+    'WORKDESK',
+  ].join('\n')
+  expect(isHandoffSaveComplete({ tool_use_id: 't1', tool: 'Bash', command: completeCmd })).toBe(true)
+  expect(isHandoffSaveComplete({ tool_use_id: 't1', tool: 'Bash', command: saveHandoffLayoutCommand() })).toBe(false)
+  expect(isHandoffSaveComplete({ tool_use_id: 't1', tool: 'Bash', command: saveHandoffCommand() })).toBe(false)
+
+  const openedPanes: string[] = []
+  const toasts: string[] = []
+  const logs: string[] = []
+  on('process.run', () => exitedWith(0, ''))
+  on('session.usage', () => liveUsage(50, 100_000, 200_000))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', (_, e) => {
+    openedPanes.push(e.id)
+    return { value: { isPlaced: false as const, reason: 'no surface' } }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+    return { value: undefined }
+  })
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash' && e.command.includes('workdesk save')) {
+      return {
+        result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
+        text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`,
+      } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await doWorkCalls($, 4)
+  const saved = await $.tool.call({ tool: 'Bash', command: completeCmd })
+  expect(saved.context?.[0]).toContain('with no remaining next steps')
+
+  await $.session.state({ status: 'idle' })
+  expect(openedPanes).toEqual([])
+  expect(toasts).toContain(`Saved #handoff:${UPDATED_HANDOFF_ID} — all next steps complete.`)
+  expect(logs).toContain(`Saved #handoff:${UPDATED_HANDOFF_ID} — all next steps complete.`)
 })

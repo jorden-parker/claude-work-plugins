@@ -69,9 +69,9 @@ Run steps one at a time from the top. A step with `Depends on:` starts only afte
 3. Make only the described change matching surrounding style.
 4. Run `Done when:`, keeping long output trimmed to the tail. Retry once if cause and fix are clear.
 
-**Blocked implementation step (Sonnet):** if Haiku stalls or fails twice while the step/expected result remain valid, call `workdesk:step-recovery` once with plan id, step number, existing edits, failure, and error. Run the check yourself after it returns. On Sonnet+ already, recover here. Never spawn a separate subagent for each routine step.
+**Blocked implementation step (Sonnet):** if Haiku stalls or fails twice on a narrow, mechanical single-file/local blocker while the step/expected result remain valid, call `workdesk:step-recovery` once with plan id, step number, existing edits, failure, and error. Inspect `git diff` and run the check yourself after it returns. If it fails or stays blocked, escalate directly to `workdesk:hard-step` (Opus) rather than retrying Sonnet. On Sonnet+ already, recover here. Never spawn a separate subagent for each routine step.
 
-**Step needing judgement (Opus):** for `Needs judgement:` or an unavoidable in-scope design/safety choice, call `workdesk:hard-step` with plan id, step number, attempts, evidence, and remaining choices. On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns.
+**Step needing judgement (Opus):** for `Needs judgement:`, multi-file interactions, subtle logic/state bugs, unclear root causes, or any unavoidable in-scope design/safety choice, call `workdesk:hard-step` directly with plan id, step number, attempts, evidence, and remaining choices. On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns.
 
 For each escalation: call Agent with the named type (foreground, no model override, no extra worktree). Keep successful edits. At most once per tier per step (unless new evidence/user input arrives). Stop if Sonnet stays blocked on implementation without unresolved judgement. Never send the whole build to Opus.
 

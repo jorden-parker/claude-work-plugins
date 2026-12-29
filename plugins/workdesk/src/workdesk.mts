@@ -1302,7 +1302,9 @@ const spendCommand = async (...spendArguments: string[]): Promise<void> => {
     const opusUsd = report.byModel.opus?.usd ?? 0
 
     if (report.totalUsd > 0 && opusUsd / report.totalUsd >= 0.7) {
-      tips.push('Tip: Switching default /model to sonnet cuts routine session cost ~2-3x.')
+      tips.push(
+        `Tip: Opus is ${Math.round((opusUsd / report.totalUsd) * 100)}% of spend — use /workdesk:plan + /workdesk:build to run verified routine steps on Haiku while keeping Opus for complex work.`,
+      )
     }
     if (report.totalUsd > 0 && report.byBucket.cacheWrite1h / report.totalUsd >= 0.4) {
       tips.push(

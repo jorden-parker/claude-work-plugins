@@ -18,11 +18,11 @@
     },
     {
       "name": "Done",
-      "guidance": "<Bullets: only the finished items a next step builds on or could repeat, one line each, with the check that proved it or the words not verified.>"
+      "guidance": "<Bullets: concise milestone ledger of completed outcomes shipped so far, one line each, with the check or commit that proved it or the words not verified.>"
     },
     {
       "name": "Next steps",
-      "guidance": "<Checklist in order, each item written - [ ] 1. step. Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>",
+      "guidance": "<Checklist in order scoped strictly to ## Goal, each item written - [ ] 1. step (or None. when ## Goal is complete). Item 1 names the file, the command and the result to expect. Later items take one line each. Add if X, then Y for known risks.>",
       "isChecklist": true,
       "isNumbered": true
     },

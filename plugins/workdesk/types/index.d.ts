@@ -46,10 +46,13 @@ export type SessionActivity = {
   autoHandoffNextPct?: number
   autoHandoffNextTokens?: number
   activeHandoffId?: string
+  activePlanId?: string
   pendingPickupHandoff?: boolean
+  newHandoffRequested?: boolean
   autoHandoffSavedId?: string
   autoHandoffReplacedId?: string
   autoHandoffLinkedPlanId?: string
+  autoHandoffComplete?: boolean
   autoHandoffSilenced?: boolean
 }
 

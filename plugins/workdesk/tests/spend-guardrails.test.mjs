@@ -408,7 +408,10 @@ test('auditSpend and workdesk spend --top report buckets, idle rewrites, subagen
   assert.match(cliTop.stdout, /Unpriced tokens: 10000 \(local-llama\)/)
   assert.match(cliTop.stdout, /Top sessions:/)
   assert.match(cliTop.stdout, /MAIN\s+alpha-repo\s+opus/)
-  assert.match(cliTop.stdout, /Tip: Switching default \/model to sonnet cuts routine session cost ~2-3x\./)
+  assert.match(
+    cliTop.stdout,
+    /Tip: Opus is \d+% of spend — use \/workdesk:plan \+ \/workdesk:build to run verified routine steps on Haiku while keeping Opus for complex work\./,
+  )
   assert.doesNotMatch(cliTop.stdout, /avoids the 2x long-context tier/)
 
   // Also check --audit alias and --top with no numeric argument

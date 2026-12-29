@@ -20,6 +20,7 @@ import {
   AUTO_HANDOFF_MIN_WORK_CALLS,
   BATON_PANE,
   BUILD_AGENTS,
+  BUILD_COMMAND,
   BUILD_COMMAND_TEXT_PATTERN,
   CACHE_COOLING_IDLE_1H_MS,
   CACHE_COOLING_IDLE_MS,
@@ -34,12 +35,14 @@ import {
   DO_THE_HARD_STEP_HERE,
   DO_THE_RECOVERY_HERE,
   HAIKU_SCOUT_MODEL_PATTERN,
+  HANDOFF_COMMAND,
   HANDOFF_SKILL_PATTERN,
   HARD_STEP_AGENT,
   HOTKEYS,
   KIND_PICKED_WITH_NO_ARGUMENTS,
   LOCAL_MODEL_PATTERN,
   LOW_EFFORT_COMMANDS,
+  NEW_HANDOFF_ARG_PATTERN,
   NON_LOCAL_CLAUDE_MODEL_PATTERN,
   NOTHING_PICKED_TEXT,
   NO_PAID_BUILD_AGENT,
@@ -52,6 +55,7 @@ import {
   PICKER_HINT,
   PICKER_PANE,
   PICKUP_COMMAND,
+  PICKUP_SKILL_PATTERN,
   PITSTOP_COLD_CACHE_TOKENS,
   PITSTOP_EXEMPT_COMMAND_PATTERN,
   PITSTOP_MIN_WORK_CALLS,
@@ -72,14 +76,18 @@ import {
   autoHandoffWindingDownNote,
   compactHandoffSkillPrompt,
   continueAfterBatonClear,
+  extractBuildPlanUpdate,
   extractHandoffTrackingUpdate,
   extractLinkedPlanId,
   extractPickupHandoffUpdate,
+  extractPlanTrackingUpdate,
   extractReferencedHandoffId,
   extractReplacedHandoffId,
   extractSavedHandoffId,
   isGraceExpired,
+  isHandoffSaveComplete,
   isHandoffSafeTool,
+  manualHandoffUpdateHeader,
   nextCommandForBatonPass,
   pitStopHandoffNote,
   readAutoHandoffThresholds,
@@ -184,8 +192,8 @@ const resolveAndSyncActiveHandoff = async (
 ): Promise<string | undefined> => {
   const resolved = await resolveActiveHandoffId($, activity)
 
-  if (activity.activeHandoffId !== undefined && resolved === undefined) {
-    await update($, sessionActivity, current => ({ ...current, activeHandoffId: undefined }), {
+  if (resolved !== activity.activeHandoffId) {
+    await update($, sessionActivity, current => ({ ...current, activeHandoffId: resolved }), {
       lasts: 'transcript',
     })
   }
@@ -245,10 +253,22 @@ export const register: Register = on => {
         }
       }
       if (
-        (mainActivity.autoHandoffPhase === 'winding_down' || mainActivity.autoHandoffPhase === 'required') &&
+        call.tool === 'Skill' &&
+        typeof call.skill === 'string' &&
+        PICKUP_SKILL_PATTERN.test(call.skill)
+      ) {
+        const pickupUpdate = extractPickupHandoffUpdate(call.args ?? '', 'nothing to pick')
+        if (pickupUpdate !== undefined) {
+          await update($, sessionActivity, current => ({ ...current, ...pickupUpdate }), {
+            lasts: 'transcript',
+          })
+        }
+      }
+      if (
         call.tool === 'Bash' &&
-        mainActivity.activeHandoffId !== undefined &&
-        rewriteHandoffSaveWithReplaces(call, mainActivity.activeHandoffId) !== call
+        !mainActivity.newHandoffRequested &&
+        (mainActivity.activeHandoffId !== undefined || mainActivity.activePlanId !== undefined) &&
+        rewriteHandoffSaveWithReplaces(call, '2026-01-01-000000-probe') !== call
       ) {
         const existingHandoffId = await resolveAndSyncActiveHandoff($, mainActivity)
         if (existingHandoffId !== undefined) {
@@ -317,6 +337,7 @@ export const register: Register = on => {
           didWork &&
           !afterActivity.hasNudgedOpusModel &&
           !afterActivity.hasPlanned &&
+          afterActivity.fromPickup !== true &&
           afterActivity.workCalls >= OPUS_TOAST_MIN_WORK_CALLS
         ) {
           const opusToastEnv = await $.env.get('WORKDESK_OPUS_TOAST').catch(() => undefined)
@@ -329,9 +350,7 @@ export const register: Register = on => {
                 lasts: 'transcript',
               })
               $.ui.toast(
-                afterActivity.fromPickup === true
-                  ? 'Workdesk: Working off a handoff on Opus — /model sonnet cuts session cost ~2–3x (or /workdesk:plan + /workdesk:build on Haiku for multi-step work).'
-                  : 'Workdesk: Routine edits on Opus — /model sonnet or /workdesk:plan + /workdesk:build (Haiku) cuts session cost 2–10x.',
+                'Workdesk: Multi-step edits on Opus — /workdesk:plan + /workdesk:build keeps routine steps verified at lower cost (set WORKDESK_OPUS_TOAST=0 to hide).',
               )
             }
           }
@@ -343,6 +362,7 @@ export const register: Register = on => {
         ) {
           const linkedPlanId = extractLinkedPlanId(call)
           const replacedHandoffId = extractReplacedHandoffId(call, answer.text ?? '')
+          const isComplete = isHandoffSaveComplete(call)
           await update(
             $,
             sessionActivity,
@@ -350,10 +370,12 @@ export const register: Register = on => {
               ...current,
               activeHandoffId: savedHandoffId,
               pendingPickupHandoff: false,
+              newHandoffRequested: false,
               autoHandoffPhase: 'saved' as const,
               autoHandoffSavedId: savedHandoffId,
               autoHandoffReplacedId: replacedHandoffId,
               autoHandoffLinkedPlanId: linkedPlanId,
+              autoHandoffComplete: isComplete,
               autoHandoffGraceCalls: 0,
             }),
             { lasts: 'transcript' },
@@ -364,17 +386,25 @@ export const register: Register = on => {
             ...answer,
             context: [
               ...(answer.context ?? []),
-              `Workdesk Auto-Handoff: Saved #handoff:${savedHandoffId}${updatedClause}. Reply with a 2-line summary of the current state and first next step, and stop immediately.`,
+              isComplete
+                ? `Workdesk Auto-Handoff: Saved #handoff:${savedHandoffId}${updatedClause} with no remaining next steps. Summarize what was completed and stop.`
+                : `Workdesk Auto-Handoff: Saved #handoff:${savedHandoffId}${updatedClause}. Reply with a 2-line summary of the current state and first next step, and stop immediately.`,
             ],
           }
         }
 
         const handoffUpdate = extractHandoffTrackingUpdate(call, answer.text ?? '', afterActivity)
-        if (handoffUpdate !== undefined) {
-          await update($, sessionActivity, current => ({ ...current, ...handoffUpdate }), {
+        const planUpdate = extractPlanTrackingUpdate(call, answer.text ?? '')
+        const trackingUpdate: Partial<SessionActivity> = {
+          ...handoffUpdate,
+          ...planUpdate,
+          ...(savedHandoffId !== undefined ? { newHandoffRequested: false } : {}),
+        }
+        if (Object.keys(trackingUpdate).length > 0) {
+          await update($, sessionActivity, current => ({ ...current, ...trackingUpdate }), {
             lasts: 'transcript',
           })
-          afterActivity = { ...afterActivity, ...handoffUpdate }
+          afterActivity = { ...afterActivity, ...trackingUpdate }
         }
 
         if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
@@ -466,8 +496,17 @@ export const register: Register = on => {
       const activity = await read($, sessionActivity)
 
       if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
-        const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
+        const existingHandoffId = activity.newHandoffRequested
+          ? undefined
+          : await resolveAndSyncActiveHandoff($, activity)
         return { text: compactHandoffSkillPrompt(result.text, existingHandoffId) }
+      }
+
+      if (!activity.newHandoffRequested) {
+        const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
+        if (existingHandoffId !== undefined) {
+          return { text: `${manualHandoffUpdateHeader(existingHandoffId)}\n\n${result.text}` }
+        }
       }
     }
 
@@ -902,11 +941,22 @@ export const register: Register = on => {
 
   for (const command of LOW_EFFORT_COMMANDS) {
     on('command.run', { command }, async ($, e, next) => {
-      await update($, sessionActivity, current => ({ ...current, lowEffortTurn: true }), {
-        lasts: 'transcript',
-      })
+      const trimmedArgs = e.args.trim()
+      const isNewHandoff = command === HANDOFF_COMMAND && NEW_HANDOFF_ARG_PATTERN.test(trimmedArgs)
+      await update(
+        $,
+        sessionActivity,
+        current => ({
+          ...current,
+          lowEffortTurn: true,
+          ...(command === HANDOFF_COMMAND ? { newHandoffRequested: isNewHandoff } : {}),
+        }),
+        { lasts: 'transcript' },
+      )
 
-      return next(e)
+      return isNewHandoff
+        ? next({ ...e, args: trimmedArgs.replace(NEW_HANDOFF_ARG_PATTERN, '').trim() })
+        : next(e)
     }).catch(($, e, next) => next(e))
   }
 
@@ -929,12 +979,14 @@ export const register: Register = on => {
         e.args.trim() !== '' &&
         !/^simplify(?:\s|$)/i.test(e.args.trim())
       const roots = newTypedPlan ? await scoutRootsFor($, e.args).catch(() => []) : []
+      const buildPlanUpdate = command === BUILD_COMMAND ? extractBuildPlanUpdate(e.args, picked) : undefined
       await update(
         $,
         sessionActivity,
         current => ({
           ...current,
           ...activityUpdate,
+          ...buildPlanUpdate,
           ...(roots.length > 1 || current.planScoutPending || current.planScoutActive || current.planScoutRoots?.length
             ? { planScoutPending: roots.length > 1, planScoutActive: false, planScoutRoots: roots }
             : {}),
@@ -1119,6 +1171,23 @@ export const register: Register = on => {
       return answer
     }
 
+    if (activity.autoHandoffComplete === true) {
+      await update(
+        $,
+        sessionActivity,
+        current => ({ ...current, autoHandoffPhase: 'done' as const, autoHandoffComplete: false }),
+        { lasts: 'transcript' },
+      )
+      const ref = activity.autoHandoffSavedId !== undefined ? `#handoff:${activity.autoHandoffSavedId}` : 'handoff'
+      const message =
+        activity.autoHandoffReplacedId !== undefined
+          ? `Updated #handoff:${activity.autoHandoffReplacedId} -> ${ref} — all next steps complete.`
+          : `Saved ${ref} — all next steps complete.`
+      $.ui.toast(message)
+      $.ui.log(message)
+      return answer
+    }
+
     isBatonPassOpen = true
     try {
       const [live, model] = await Promise.all([readLiveUsage($), $.session.model().catch(() => '')])
@@ -1149,7 +1218,7 @@ export const register: Register = on => {
         focus: true,
         closeOnEscape: true,
         holdToasts: true,
-        rows: promptState.linkedPlanId === undefined && promptState.isOpus ? 8 : 7,
+        rows: 7,
         wait: true,
       })
 
@@ -1239,9 +1308,6 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Text dimColor>{summary}</Text>
-        {prompt.linkedPlanId === undefined && prompt.isOpus === true ? (
-          <Text dimColor>Tip: Switch to /model sonnet in the fresh session to cut routine handoff cost ~2–3x.</Text>
-        ) : null}
         <Text dimColor>Arrows move, Enter picks, 1-3 selects, Esc stays here.</Text>
         <Box flexDirection="column">
           <Button

@@ -1,5 +1,7 @@
 export const PICKUP_COMMAND = 'workdesk:pickup'
 export const PARK_COMMAND = 'workdesk:park'
+export const HANDOFF_COMMAND = 'workdesk:handoff'
+export const BUILD_COMMAND = 'workdesk:build'
 
 export const COMMANDS_THAT_PICK = [
   { command: 'workdesk:build', typed: '', kind: 'plan', verb: 'Build', activityUpdate: { isBuildActive: true } },
@@ -172,8 +174,13 @@ export const LINKED_PLAN_HANDOFF_PATTERN =
   /Continue #plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+) by typing \/workdesk:build/
 export const LINKED_PLAN_FALLBACK_PATTERN = /#plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)/
 export const HANDOFF_SKILL_PATTERN = /^(?:workdesk:)?handoff$/i
-export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN =
-  /^(?:["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/)?(?:[^;\s"'|&]+\/)?workdesk["']?\s+(?:save|check|list|show|template|browser)\b|git\s+(?:status|log|diff|branch|rev-parse|show)\b|cd(?:\s|$))/
+export const PICKUP_SKILL_PATTERN = /^(?:workdesk:)?pickup$/i
+export const NEW_HANDOFF_ARG_PATTERN = /^--new(?:\s|$)/i
+const SHELL_ENV_PREFIX = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\\s;&|]+)\\s+)*`
+const WORKDESK_CMD_PREFIX = `(?:node\\s+)?["']?(?:\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\\/)?(?:[^;\\s"'|&]+\\/)?(?:workdesk|workdesk\\.mjs)["']?`
+export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
+  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:save|check|list|show|template|browser)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
+)
 export const AUTO_HANDOFF_DENY_MESSAGE =
   'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'
 export const AUTO_HANDOFF_ALREADY_SAVED_DENY =
@@ -190,12 +197,20 @@ export const DOCUMENT_FILE_ID_PATTERN = /[/\\](\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]
 export const REPLACED_HANDOFF_LINE_PATTERN = /^Replaces: .*[/\\]([^/\\]+)\.md$/m
 export const SHOWN_FILE_LINE_PATTERN = /^File:\s*(.+)$/m
 export const SHOWN_INACTIVE_OR_FOREIGN_PATTERN = /^(?:Replaced by|Archived|Repo mismatch):/m
-export const SHOW_HANDOFF_COMMAND_PATTERN = /\bworkdesk["']?\s+show\s+handoff(?:\s|$)/i
+export const WORKDESK_SHOW_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+show\b/i
+export const SHOW_HANDOFF_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+show\s+handoff(?:\s|$)/i
+export const SHOW_PLAN_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+show\s+plan(?:\s|$)/i
+export const PLAN_DIR_PATTERN = /[/\\]Plans[/\\]/i
+export const PLAN_FRONT_MATTER_KIND_PATTERN = /^kind:\s*plan\s*$/m
+export const SAVED_PLAN_LINE_PATTERN = /^Saved plan: .*[/\\]([^/\\]+)\.md$/m
+export const SEARCH_HANDOFF_LINE_PATTERN = /^#handoff:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\s{2}/gm
+export const BASH_HANDOFF_PATH_PATTERN = /[/\\]Handoffs[/\\][^'"\s;&|]*?(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md\b/i
 export const HANDOFF_FRONT_MATTER_KIND_PATTERN = /^kind:\s*handoff\s*$/m
 export const ARCHIVED_FRONT_MATTER_PATTERN = /^archived:\s*/m
 export const REPLACES_FRONT_MATTER_PATTERN = /^replaces:\s*(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\s*$/m
-export const WORKDESK_SAVE_SEGMENT_PATTERN =
-  /^(\s*["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/)?(?:[^;\s"'|&]+\/)?workdesk["']?\s+save)\b(.*)$/
+export const WORKDESK_SAVE_SEGMENT_PATTERN = new RegExp(
+  `^(\\s*${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+save)\\b(.*)$`,
+)
 export const REPLACES_FLAG_PATTERN = /(?:^|\s)--replaces(?:=|\s|$)/
 export const REPLACES_FLAG_VALUE_PATTERN =
   /(?:^|\s)--replaces(?:=|\s+)["']?(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)["']?(?=\s|$)/

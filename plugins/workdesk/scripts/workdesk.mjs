@@ -972,7 +972,7 @@ const spendCommand = async (...spendArguments) => {
         const tips = [];
         const opusUsd = report.byModel.opus?.usd ?? 0;
         if (report.totalUsd > 0 && opusUsd / report.totalUsd >= 0.7) {
-            tips.push('Tip: Switching default /model to sonnet cuts routine session cost ~2-3x.');
+            tips.push(`Tip: Opus is ${Math.round((opusUsd / report.totalUsd) * 100)}% of spend — use /workdesk:plan + /workdesk:build to run verified routine steps on Haiku while keeping Opus for complex work.`);
         }
         if (report.totalUsd > 0 && report.byBucket.cacheWrite1h / report.totalUsd >= 0.4) {
             tips.push(`Tip: 1h cache writes are ${Math.round((report.byBucket.cacheWrite1h / report.totalUsd) * 100)}% of spend — avoid /clear while a 1h cache is warm, keep CLAUDE.md compact, and run plans via /workdesk:build on Haiku.`);
