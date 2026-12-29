@@ -11,6 +11,7 @@ import {
   AUTO_HANDOFF_SNOOZE_PCT,
   AUTO_HANDOFF_SNOOZE_TOKENS,
   BASH_HANDOFF_PATH_PATTERN,
+  BEDROCK_ARN_PATTERN,
   BUILD_RESET_DEFAULT_TOKENS,
   BUILD_RESET_HAIKU_5_5_TOKENS,
   DEFAULT_AUTO_HANDOFF_PCT,
@@ -135,8 +136,55 @@ export const buildResetThresholdFor = (modelId: string | undefined, env?: ModelE
     ? BUILD_RESET_HAIKU_5_5_TOKENS
     : BUILD_RESET_DEFAULT_TOKENS
 
-export const buildResetNote = (tokens: number, limit: number, planId: string): string =>
-  `Workdesk Build Reset: Context reached ~${Math.round(tokens / 1000)}k tokens (limit ${Math.round(limit / 1000)}k for this model). Do NOT save a handoff document — the ticked plan is the handoff. Finish only the current step, run its Done when check, tick it in the plan file, and stop cleanly so the user can /clear and run /workdesk:build ${planId} (focused review stays eligible across resets using the plan's original commit baseline).`
+export const evaluateHaiku55Gate = (params: {
+  workerEnv?: string
+  forcedModel?: string
+  subagentModel?: string
+  useBedrock?: string
+  parentModel: string
+  modelEnv: ModelEnv
+}): 'ok' | 'disabled' | 'unconfirmed' => {
+  const { workerEnv, forcedModel, subagentModel, useBedrock, parentModel, modelEnv } = params
+  if (workerEnv === '0') return 'disabled'
+  const forcedActive = forcedModel !== undefined && !/^(?:0|false)?$/i.test(forcedModel.trim())
+  const subagentActive = subagentModel !== undefined && subagentModel.trim() !== ''
+  if (
+    (forcedActive && modelFamily(forcedModel, modelEnv) !== 'haiku') ||
+    (subagentActive && modelFamily(subagentModel, modelEnv) !== 'haiku')
+  ) {
+    return 'unconfirmed'
+  }
+  if (workerEnv === '1') return 'ok'
+
+  const resolveHaikuAlias = (val: string | undefined): string | undefined => {
+    const trimmed = val?.trim()
+    if (!trimmed) return undefined
+    return trimmed.toLowerCase() === 'haiku' ? modelEnv.haiku : trimmed
+  }
+  const effectiveHaikuPin =
+    (forcedActive ? resolveHaikuAlias(forcedModel) : undefined) ??
+    (subagentActive ? resolveHaikuAlias(subagentModel) : undefined) ??
+    modelEnv.haiku
+  const isBedrockActive =
+    useBedrock === '1' ||
+    BEDROCK_ARN_PATTERN.test(parentModel) ||
+    /^(?:global|us|eu|apac|jp|us-gov)\.anthropic\./i.test(parentModel)
+
+  if (effectiveHaikuPin !== undefined && effectiveHaikuPin.trim() !== '') {
+    return isHaiku55OrNewer(effectiveHaikuPin) ? 'ok' : 'unconfirmed'
+  }
+  return isBedrockActive ? 'unconfirmed' : 'ok'
+}
+
+export const buildResetNote = (tokens: number, limit: number, targetId: string, kind: 'plan' | 'handoff' = 'plan'): string => {
+  const resumeCmd = kind === 'handoff' ? `/workdesk:pickup-haiku ${targetId}` : `/workdesk:build ${targetId}`
+  const docLabel = kind === 'handoff' ? 'ticked handoff' : 'ticked plan'
+  const tail =
+    kind === 'handoff'
+      ? ''
+      : " (focused review stays eligible across resets using the plan's original commit baseline)"
+  return `Workdesk Build Reset: Context reached ~${Math.round(tokens / 1000)}k tokens (limit ${Math.round(limit / 1000)}k for this model). Do NOT save a handoff document — the ${docLabel} is the handoff. Finish only the current step, run its check, tick it in the file, and stop cleanly so the user can /clear and run ${resumeCmd}${tail}.`
+}
 
 export const isEngineVersionAtLeast = (
   version: string | undefined,
@@ -285,6 +333,7 @@ type ParsedHeredoc = {
   commandPrefix: string
   heredocTail: string
   body: string
+  afterClosing: string
   hasExtraAfterClosing: boolean
   valid: boolean
 }
@@ -302,13 +351,13 @@ const splitHandoffHeredoc = (command: string): ParsedHeredoc | undefined => {
   const match = /^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))/.exec(afterHeredoc)
 
   if (match === null) {
-    return { commandPrefix: '', heredocTail: '', body: '', hasExtraAfterClosing: false, valid: false }
+    return { commandPrefix: '', heredocTail: '', body: '', afterClosing: '', hasExtraAfterClosing: false, valid: false }
   }
 
   const newlineOffset = afterHeredoc.search(/\r?\n/)
 
   if (newlineOffset === -1) {
-    return { commandPrefix: '', heredocTail: '', body: '', hasExtraAfterClosing: false, valid: false }
+    return { commandPrefix: '', heredocTail: '', body: '', afterClosing: '', hasExtraAfterClosing: false, valid: false }
   }
 
   const commandPrefix = command.slice(0, heredocIndex + newlineOffset)
@@ -318,7 +367,7 @@ const splitHandoffHeredoc = (command: string): ParsedHeredoc | undefined => {
   const delimiter = match[2] ?? match[3] ?? match[4] ?? ''
 
   if (delimiter === '') {
-    return { commandPrefix: '', heredocTail: '', body: '', hasExtraAfterClosing: false, valid: false }
+    return { commandPrefix: '', heredocTail: '', body: '', afterClosing: '', hasExtraAfterClosing: false, valid: false }
   }
 
   const closingIndex = lines.findIndex((line, index) => {
@@ -329,12 +378,12 @@ const splitHandoffHeredoc = (command: string): ParsedHeredoc | undefined => {
     return allowTabs ? line.replace(/^\t+/, '') === delimiter : line === delimiter
   })
 
-  const hasExtraAfterClosing =
-    closingIndex !== -1 && lines.slice(closingIndex + 1).join('\n').trim() !== ''
+  const afterClosing = closingIndex === -1 ? '' : lines.slice(closingIndex + 1).join('\n')
+  const hasExtraAfterClosing = afterClosing.trim() !== ''
   const body =
     closingIndex === -1 ? lines.slice(1).join('\n') : lines.slice(1, closingIndex).join('\n')
 
-  return { commandPrefix, heredocTail, body, hasExtraAfterClosing, valid: true }
+  return { commandPrefix, heredocTail, body, afterClosing, hasExtraAfterClosing, valid: true }
 }
 
 type ParsedShellSegment = { text: string; nextOp: string | undefined }
@@ -630,6 +679,11 @@ const isHandoffSafeSegments = (text: string): boolean => {
 
 export const isBashRepoMutating = (command: string, depth = 0): boolean => {
   const heredoc = splitHandoffHeredoc(command)
+  if (heredoc !== undefined && heredoc.valid && heredoc.hasExtraAfterClosing && depth < 3) {
+    if (isBashRepoMutating(heredoc.afterClosing, depth + 1)) {
+      return true
+    }
+  }
   const head = heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
   const scanned = scanShellCommand(head)
   if (scanned.unsafeRedirects.some(target => !isSafeSonnetRedirectTarget(target, command))) {
@@ -717,7 +771,7 @@ const STEP_WORKER_DISALLOWED_GIT_SUBCOMMANDS = new Set([
   'worktree',
 ])
 const WORKDESK_DOC_BASH_PATH_PATTERN =
-  /(?:[/\\]Documents[/\\]Workdesk[/\\]|[/\\](?:Handoffs|Plans|Work Logs|Tickets|Reviews|PR Guides|Day Records|Goals|Progress Reports|Codebase Docs|Context Documents|Voice Profiles|Drafts)[/\\])/i
+  /(?:[/\\]Documents[/\\]Workdesk[/\\]|[/\\](?:Handoffs|Plans|Work Logs|Tickets|Reviews|PR Guides|Day Records|Goals|Progress Reports|Codebase Docs|Context Documents|Voice Profiles|Drafts)[/\\][^'"\s;&|]*?\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+\.md\b)/i
 
 export const extractHandoffReadyCounts = (output: string): { ready: number; open: number } | undefined => {
   const match = HAIKU_READY_LINE_PATTERN.exec(output)
@@ -733,6 +787,10 @@ export const isStepWorkerDisallowedBash = (
   depth = 0,
 ): { reason: 'doc' | 'cli' | 'git' } | undefined => {
   const heredoc = splitHandoffHeredoc(command)
+  if (heredoc !== undefined && heredoc.valid && heredoc.hasExtraAfterClosing && depth < 3) {
+    const trailing = isStepWorkerDisallowedBash(heredoc.afterClosing, depth + 1)
+    if (trailing !== undefined) return trailing
+  }
   const head = heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
   const scanned = scanShellCommand(head)
 

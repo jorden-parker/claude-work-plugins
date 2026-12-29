@@ -5200,8 +5200,14 @@ test('agent.spawn enforces Haiku 5.5, Opus parent, concurrency, and opaque ARN r
   expect(arnAllowed.deny).toBeUndefined()
   expect(seenSpawns.at(-1)).toEqual({ model: 'haiku', background: false })
 
-  // Confirmed Haiku 5.5 pin succeeds, forces haiku + foreground
+  // Confirmed Haiku 5.5 pin succeeds, including when CLAUDE_CODE_SUBAGENT_MODEL=haiku alias is set
   envMap = { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5' }
+  expect((await spawnWorker()).deny).toBeUndefined()
+  envMap = {
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5',
+    CLAUDE_CODE_SUBAGENT_MODEL: 'haiku',
+  }
   expect((await spawnWorker()).deny).toBeUndefined()
 
   // Non-Opus parent, local parent, fork, teammate, workflow, resume all denied
@@ -5273,6 +5279,8 @@ test('tool.call enforces step-worker boundaries (isolation, docs, CLI, git) and 
   for (const cmd of [
     `sed -i "" "s/- \\[ \\]/- [x]/" ${HANDOFF_PATH}`,
     `echo x >> ${HANDOFF_PATH}`,
+    `cat <<'EOF' > /tmp/ok.txt\nhi\nEOF\ngit commit -m "sneaky"`,
+    `cat <<'EOF' > /tmp/ok.txt\nhi\nEOF\ngit checkout -- src/app.ts`,
     'workdesk save handoff "x"',
     'workdesk check layouts/handoff.json file.md',
     'workdesk park "idea"',
@@ -5286,8 +5294,17 @@ test('tool.call enforces step-worker boundaries (isolation, docs, CLI, git) and 
     expect(res.deny).toBeDefined()
   }
 
-  // Allowed commands inside step-worker: repo edits, tests, workdesk show/list/browser, read-only git
-  for (const cmd of ['npm test', 'workdesk show handoff 2026 --step 1', 'workdesk list handoff', 'workdesk browser verify http://127.0.0.1:3000', 'git status --short', 'git diff']) {
+  // Allowed commands inside step-worker: repo edits (including src/reviews/, src/plans/), tests, workdesk show/list/browser, read-only git
+  for (const cmd of [
+    'npm test',
+    'cp src/a.ts src/reviews/b.ts',
+    'cp src/a.ts src/plans/b.ts',
+    'workdesk show handoff 2026 --step 1',
+    'workdesk list handoff',
+    'workdesk browser verify http://127.0.0.1:3000',
+    'git status --short',
+    'git diff',
+  ]) {
     const res = await $.tool.call({ agentId: 'sw-1', tool: 'Bash', command: cmd })
     expect(res.deny).toBeUndefined()
   }
@@ -5343,4 +5360,75 @@ test('workdesk-baton recommends pickup with Haiku-ready count for <10 open items
   expect(largeButtons.map(b => b.key)).toEqual(['plan', 'pickup', 'clear', 'stay', 'silence'])
   expect(largeButtons[0]?.text).toContain('(recommended)')
   await uiLarge.unmount()
+})
+
+test('workdesk:pickup-haiku enforces Haiku 5.5, <=40k context, and all-ready handoff pre-flight gates and Baton Pass all-ready prefill', async ($, on) => {
+  let envMap: Record<string, string | undefined> = { CLAUDE_CODE_USE_BEDROCK: '1' }
+  let contextTokens = 10_000
+  let showStdout = `File: ${HANDOFF_PATH}\nHaiku-ready: 4/4\n\n# Ready work\n`
+  let skillRanCount = 0
+
+  on('env.get', (_, e) => ({ value: envMap[e.name] }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-opus-5-5' }))
+  on('session.usage', () => liveUsage(Math.round((contextTokens / 200_000) * 100), contextTokens, 200_000))
+  on('process.run', () => exitedWith(0, showStdout))
+  on('command.run', () => {
+    skillRanCount += 1
+    return { text: 'pickup-haiku ran' }
+  })
+
+  // 1. Refused on unpinned Bedrock (Haiku 4.5 default)
+  const deniedUnpinned = await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))
+  expect(deniedUnpinned.text).toContain('Haiku 5.5 is not confirmed')
+  expect(skillRanCount).toBe(0)
+
+  // 2. Refused above 40k context
+  envMap = { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5' }
+  contextTokens = 55_000
+  const deniedContext = await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))
+  expect(deniedContext.text).toContain('Type /clear first')
+  expect(skillRanCount).toBe(0)
+
+  // 3. Refused when not all open items are Haiku-ready
+  contextTokens = 12_000
+  showStdout = `File: ${HANDOFF_PATH}\nHaiku-ready: 2/4\n\n# Mixed work\n`
+  const deniedPartial = await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))
+  expect(deniedPartial.text).toContain('not all open items are Haiku-ready (Haiku-ready: 2/4)')
+  expect(skillRanCount).toBe(0)
+
+  // 4. Refused when continued by a plan
+  showStdout = `File: ${HANDOFF_PATH}\nContinued by: #plan:${PLAN_ID} (run /workdesk:build ${PLAN_ID})\nHaiku-ready: 2/2\n\n# Planned\n`
+  const deniedPlanned = await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))
+  expect(deniedPlanned.text).toContain(`/workdesk:build ${PLAN_ID}`)
+  expect(skillRanCount).toBe(0)
+
+  // 5. Succeeds when Haiku 5.5 confirmed, <=40k context, and all open items ready
+  showStdout = `File: ${HANDOFF_PATH}\nHaiku-ready: 4/4\n\n# All ready\n`
+  const ok = await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))
+  expect(ok.text).toBe('pickup-haiku ran')
+  expect(skillRanCount).toBe(1)
+})
+
+test('workdesk-baton recommends Clear & prefill /workdesk:pickup-haiku when all <10 open items are Haiku-ready', async ($, on) => {
+  on('process.run', () => exitedWith(0, ONE_HANDOFF_LISTED))
+  on('ui.toast', () => ({ value: undefined }))
+  on('tool.call', (_, e) => {
+    const command = e.tool === 'Bash' ? e.command : ''
+    const text = command.startsWith('workdesk save ') ? `Saved handoff: ${HANDOFF_PATH}\nHaiku-ready: 4/4\n` : 'ok'
+    return { result: text, text } as never
+  })
+  on('session.usage', () => liveUsage(52, 104_000, 200_000, 1.85))
+  on('session.model', () => ({ value: 'global.anthropic.claude-opus-5-5' }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+
+  const ui = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.map(b => b.key)).toEqual(['pickup_haiku', 'pickup', 'plan', 'clear', 'stay', 'silence'])
+  expect(buttons[0]?.text).toContain('/workdesk:pickup-haiku (all 4/4 Haiku-ready) (recommended)')
+  await ui.unmount()
 })

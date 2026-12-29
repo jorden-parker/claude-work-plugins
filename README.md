@@ -53,6 +53,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:setup`     | Asks a few questions, then sets up the terminal command, your tone of voice, your goals, your epics and the tools you build |
 | `/workdesk:handoff`   | A handoff of this session, so a new session can continue the work. It names the saved plan of the work, and replaces the handoff it carried on from, which is kept as an earlier version |
 | `/workdesk:pickup`    | Loads a saved handoff, or any other saved document, picked from a list    |
+| `/workdesk:pickup-haiku` | Carries out a fully Haiku-ready non-plan handoff directly on Haiku 5.5 in a fresh session, escalating a blocked item to Opus and finishing with independent read-only Sonnet verification |
 | `/workdesk:tidy`      | Brings older documents up to date mechanically, links saved plans on handoffs that name none, and tidies already-created handoffs and plans via `--replaces` (keeping earlier versions). Takes people's names out of every saved document |
 | `/workdesk:organise`  | Moves saved documents to the folder of their epic, tool or repository, once you have seen the list of moves. It can be undone (runs on Sonnet) |
 | `/workdesk:log`       | A work log: what was done and what is left                                |

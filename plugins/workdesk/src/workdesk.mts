@@ -417,9 +417,26 @@ interface DraftHandle extends PlanDraftLike {
 }
 
 const HANDOFF_CHECK_COMMAND_PATTERN = /\bCheck:\s*`[^`\n]+`/i
-const HANDOFF_BACKTICK_PATH_PATTERN = /`(?:[^`\n]*[/\\][^`\n]+|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8})`/
 const HANDOFF_NEEDS_OPUS_PATTERN = /\bNeeds Opus:/i
 const HANDOFF_LINKED_PLAN_PATTERN = /#plan:\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+/
+
+const hasBacktickedFilePath = (textWithoutCheck: string): boolean => {
+  for (const match of textWithoutCheck.matchAll(/`([^`\n\s]+)`/g)) {
+    const token = match[1] ?? ''
+    if (
+      token === '' ||
+      token.startsWith('-') ||
+      token.includes('://') ||
+      /^v?\d+(?:\.\d+)+$/i.test(token)
+    ) {
+      continue
+    }
+    if (/[/\\]/.test(token) || /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(token)) {
+      return true
+    }
+  }
+  return false
+}
 
 const countHandoffHaikuReady = (body: string): { ready: number; open: number } => {
   const start = body.search(/^## Next steps\s*$/m)
@@ -447,8 +464,8 @@ const countHandoffHaikuReady = (body: string): { ready: number; open: number } =
     if (
       !HANDOFF_NEEDS_OPUS_PATTERN.test(item.text) &&
       !HANDOFF_LINKED_PLAN_PATTERN.test(item.text) &&
-      HANDOFF_BACKTICK_PATH_PATTERN.test(item.text) &&
-      HANDOFF_CHECK_COMMAND_PATTERN.test(item.text)
+      HANDOFF_CHECK_COMMAND_PATTERN.test(item.text) &&
+      hasBacktickedFilePath(item.text.replace(/\bCheck:\s*`[^`\n]+`/gi, ''))
     ) {
       ready += 1
     }

@@ -1,4 +1,5 @@
 export const PICKUP_COMMAND = 'workdesk:pickup'
+export const PICKUP_HAIKU_COMMAND = 'workdesk:pickup-haiku'
 export const PARK_COMMAND = 'workdesk:park'
 export const HANDOFF_COMMAND = 'workdesk:handoff'
 export const BUILD_COMMAND = 'workdesk:build'
@@ -136,7 +137,9 @@ export const STEP_WORKER_CLI_DENY =
 export const STEP_WORKER_GIT_DENY =
   'workdesk:step-worker must not run stateful git commands (commit, push, reset, checkout, switch, restore, stash, clean, rebase, worktree). Leave edits in the working tree for the parent session.'
 export const BATON_PLAN_DEFAULT_MIN_OPEN_ITEMS = 10
+export const PICKUP_HAIKU_MAX_CONTEXT_TOKENS = 40_000
 export const HAIKU_READY_LINE_PATTERN = /^Haiku-ready:\s*(\d+)\/(\d+)\s*$/m
+export const CONTINUED_BY_PLAN_LINE_PATTERN = /^Continued by:\s*#plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)/m
 
 export const PICKER_PANE = 'workdesk-picker'
 export const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
@@ -176,6 +179,7 @@ export const LOW_EFFORT_COMMANDS = [
 ] as const
 export const BUILD_PRESERVING_COMMANDS = [
   'workdesk:build',
+  'workdesk:pickup-haiku',
   'workdesk:handoff',
   'workdesk:log',
 ] as const

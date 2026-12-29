@@ -795,14 +795,15 @@ test('workdesk save and show compute Haiku-ready counts on handoffs and safely r
       '- [ ] Update `src/auth.ts` to validate token expiry. Check: `npm test -- auth`',
       '- [ ] Needs Opus: Investigate race condition in `src/queue.ts`. Check: `npm test -- queue`',
       '- [ ] Add retry helper in `src/retry.ts`.\n  - Check: `npm test -- retry`',
+      '- [ ] Upgrade `v1.2` dependency. Check: `npm test -- src/dep.test.mjs`',
       '- [ ] Clarify billing policy with product.',
     ].join('\n'),
   )
   const mixedSaved = save('handoff', mixedBody)
   assert.equal(mixedSaved.status, 0, mixedSaved.stderr)
-  assert.match(mixedSaved.stdout, /^Haiku-ready: 2\/5$/m)
+  assert.match(mixedSaved.stdout, /^Haiku-ready: 2\/6$/m)
   const mixedId = basename(savedFileOf(mixedSaved), '.md')
   const mixedShown = runWorkdesk(['show', 'handoff', mixedId])
   assert.equal(mixedShown.status, 0, mixedShown.stderr)
-  assert.match(mixedShown.stdout, /^Haiku-ready: 2\/5$/m)
+  assert.match(mixedShown.stdout, /^Haiku-ready: 2\/6$/m)
 })

@@ -123,6 +123,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:handoff [--new] [focus]` | Save a handoff of this session so a new session can continue the work. Updates the active session handoff via `--replaces` unless `--new` is passed |
 | `/workdesk:pickup`             | Load this project's newest unfinished handoff, check it against the repository, and continue              |
 | `/workdesk:pickup <kind> [id]` | Load a saved document of any kind: the newest unfinished one, or the one whose id contains `[id]`             |
+| `/workdesk:pickup-haiku [id]`  | Carry out a fully Haiku-ready non-plan handoff directly on Haiku 5.5 in a fresh session, escalating at most one blocked item to Opus and finishing with read-only Sonnet verification |
 | `/workdesk:tidy [kind] [id \| all \| names]` | Bring older documents up to date mechanically, link saved plans on handoffs that name none, and tidy already-created handoffs and plans using `--replaces` so earlier versions are kept. Take people's names out of every saved document |
 | `/workdesk:organise [kind \| folder \| undo]` | Move saved documents to the folder of their epic, tool or repository, after questions about what is unclear and your yes to the list of moves (runs on Sonnet). Copy in documents from a folder outside Workdesk. Undo the last clean-up |
 | `/workdesk:log [focus]`        | Write a work log: what was done, with evidence, and what is still to do                        |
