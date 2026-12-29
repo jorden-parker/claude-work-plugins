@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+npm run lint
+npm run typecheck
+
+staged=$(git diff --cached --name-only)
+
+if printf '%s\n' "$staged" | grep -q '^plugins/workdesk/src/'; then
+  npm run build:scripts
+  git diff --exit-code plugins/workdesk/scripts || {
+    echo "plugins/workdesk/scripts/ is out of date with src/. Run 'npm run build:scripts' and stage the generated files." >&2
+    exit 1
+  }
+fi
+
+if printf '%s\n' "$staged" | grep -q '^plugins/workdesk/app/'; then
+  npm run build:web
+  git diff --exit-code plugins/workdesk/web || {
+    echo "plugins/workdesk/web/ is out of date with app/. Run 'npm run build:web' and stage the generated files." >&2
+    exit 1
+  }
+fi
+
+# Clear Git's hook environment so test suites running git in temp dirs stay isolated.
+for var in $(git rev-parse --local-env-vars); do
+  unset "$var"
+done
+
+npm run test:app
+npm run test:scripts

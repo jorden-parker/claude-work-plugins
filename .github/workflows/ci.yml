@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        node-version: [18, 22]
+        node-version: [20, 22]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,7 +25,7 @@ jobs:
         run: bash tests/install.test.sh
 
   web-app:
-    name: Web App (Node 22)
+    name: Web App, TypeScript & Lint (Node 22)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,8 +36,13 @@ jobs:
           cache-dependency-path: plugins/workdesk/app/package-lock.json
       - name: Install dependencies
         run: npm --prefix plugins/workdesk/app ci
-      - name: Lint web app
-        run: npm --prefix plugins/workdesk/app run lint
+      - name: Lint web app, scripts, and hooks
+        run: npm run lint
+      - name: Typecheck scripts and verify committed output
+        run: |
+          plugins/workdesk/app/node_modules/.bin/tsc -p plugins/workdesk/tsconfig.scripts.json --noEmit
+          npm run build:scripts
+          git diff --exit-code plugins/workdesk/scripts
       - name: Test web app
         run: npm --prefix plugins/workdesk/app test
       - name: Build web app and verify committed output

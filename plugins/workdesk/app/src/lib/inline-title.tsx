@@ -1,5 +1,3 @@
-export const plainTitleOf = (title: string): string => title.replace(/`([^`]+)`/g, '$1')
-
 const INLINE_CODE_PATTERN = /(`[^`]+`)/g
 
 export const InlineTitle = ({ text }: { text: string }) => {

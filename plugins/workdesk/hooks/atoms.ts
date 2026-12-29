@@ -1,0 +1,111 @@
+import type { EngineInterface } from 'claude-code'
+
+import type { SavedDocument, SessionActivity } from '../types'
+import { LISTED_DOCUMENT_PATTERN } from './constants'
+
+export const INITIAL_SESSION_ACTIVITY: SessionActivity = {
+  workCalls: 0,
+  callsSinceCheckpoint: 0,
+  hasPlanned: false,
+  isBuildActive: false,
+  hasNudgedCheckpoint: false,
+  fromPickup: false,
+}
+
+export type ListedDocument = SavedDocument & { kind: string; path: string }
+
+export const parseListedDocuments = (listOutput: string): ListedDocument[] =>
+  listOutput.split('\n').flatMap(line => {
+    const [, kind, path, id, title, progress] = LISTED_DOCUMENT_PATTERN.exec(line) ?? []
+
+    return kind !== undefined && path !== undefined && id !== undefined && title !== undefined
+      ? [{ kind, path, id, title, ...(progress === undefined ? {} : { progress }) }]
+      : []
+  })
+
+export function nowMs($: EngineInterface): Promise<number> {
+  return $.clock.now().catch(() => Date.now())
+}
+
+export const parsePositiveNumber = (raw: string | undefined, fallback: number): number => {
+  if (raw === undefined) {
+    return fallback
+  }
+
+  const trimmed = raw.trim()
+
+  if (trimmed === '') {
+    return fallback
+  }
+
+  const parsed = Number(trimmed)
+
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
+}
+
+export type SpendHealth = {
+  contextTokens: number
+  totalUsd: number
+  turns: number
+  model: string
+}
+
+export const parseSpendHealth = (stdout: string): SpendHealth | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(stdout)
+
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return undefined
+    }
+
+    const record = parsed as Record<string, unknown>
+
+    if (
+      typeof record.contextTokens !== 'number' ||
+      !Number.isFinite(record.contextTokens) ||
+      typeof record.totalUsd !== 'number' ||
+      !Number.isFinite(record.totalUsd)
+    ) {
+      return undefined
+    }
+
+    return {
+      contextTokens: record.contextTokens,
+      totalUsd: record.totalUsd,
+      turns: typeof record.turns === 'number' && Number.isFinite(record.turns) ? record.turns : 0,
+      model: typeof record.model === 'string' ? record.model : '',
+    }
+  } catch {
+    return undefined
+  }
+}
+
+export type LiveUsage = {
+  percent: number
+  tokens: number
+  hasTokens: boolean
+  window: number
+  totalUsd?: number
+}
+
+export async function readLiveUsage($: EngineInterface): Promise<LiveUsage | undefined> {
+  const usage = await $.session.usage().catch(() => undefined)
+
+  if (usage === undefined || typeof usage.context.percent !== 'number' || !Number.isFinite(usage.context.percent)) {
+    return undefined
+  }
+
+  const tokens =
+    typeof usage.context.tokens === 'number' && Number.isFinite(usage.context.tokens) ? usage.context.tokens : 0
+  const hasTokens = tokens > 0
+  const totalUsd =
+    typeof usage.cost?.usd === 'number' && Number.isFinite(usage.cost.usd) ? usage.cost.usd : undefined
+
+  return {
+    percent: usage.context.percent,
+    tokens,
+    hasTokens,
+    window: usage.context.window,
+    ...(totalUsd !== undefined ? { totalUsd } : {}),
+  }
+}

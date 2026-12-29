@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
-    "build": "tsc --noEmit && next build && rm -rf ../web && cp -R out ../web",
+    "build": "tsc --noEmit && next build && rm -rf ../web && cp -R out ../web && node scripts/normalize-web.mjs",
     "test": "vitest run",
     "lint": "oxlint"
   },

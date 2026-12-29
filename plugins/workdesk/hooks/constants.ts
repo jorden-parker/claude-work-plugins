@@ -1,0 +1,167 @@
+export const PICKUP_COMMAND = 'workdesk:pickup'
+export const PARK_COMMAND = 'workdesk:park'
+
+export const COMMANDS_THAT_PICK = [
+  { command: 'workdesk:build', typed: '', kind: 'plan', verb: 'Build', activityUpdate: { isBuildActive: true } },
+  {
+    command: 'workdesk:plan',
+    typed: 'simplify',
+    kind: 'plan',
+    verb: 'Simplify',
+    activityUpdate: { fromPickup: false, hasPlanned: true, isBuildActive: false },
+  },
+  {
+    command: 'workdesk:doc',
+    typed: 'refresh',
+    kind: 'doc',
+    verb: 'Refresh',
+    activityUpdate: {},
+  },
+] as const
+
+export const COMMANDS_WITH_WORDS = [
+  {
+    typedAs: ['/workdesk:setup', '/setup'],
+    words: [
+      { text: 'command', description: 'the workdesk command for your terminal' },
+      { text: 'voice', description: 'how you write, for drafts that sound like you' },
+      { text: 'goals', description: 'the goals of your review period' },
+      { text: 'epics', description: 'the epics you work on, with their notes and repositories' },
+      { text: 'tools', description: 'the tools you build and share with teammates' },
+    ],
+  },
+  {
+    typedAs: ['/workdesk:plan', '/plan'],
+    words: [{ text: 'simplify', description: 'redo a saved plan into smaller, proven steps' }],
+  },
+  {
+    typedAs: ['/workdesk:doc', '/doc'],
+    words: [{ text: 'refresh', description: 're-verify a saved codebase doc against current code' }],
+  },
+  {
+    typedAs: ['/workdesk:tidy', '/tidy'],
+    words: [
+      { text: 'all', description: 'tidy all saved plans and handoffs' },
+      { text: 'names', description: "find and strip people's names from saved documents" },
+      { text: 'plan', description: 'tidy saved plans' },
+      { text: 'handoff', description: 'tidy saved handoffs' },
+    ],
+  },
+  {
+    typedAs: ['/workdesk:organise', '/organise'],
+    words: [
+      { text: 'handoff', description: 'sort only the handoffs' },
+      { text: 'plan', description: 'sort only the plans' },
+      { text: 'undo', description: 'put back what the last clean-up moved' },
+    ],
+  },
+  {
+    typedAs: ['/workdesk:pickup', '/pickup'],
+    words: [
+      { text: 'list', description: 'list saved documents' },
+      { text: 'handoff', description: 'pick up the newest unfinished handoff' },
+      { text: 'plan', description: 'pick up a saved plan' },
+      { text: 'log', description: 'pick up a saved work log' },
+      { text: 'epic', description: 'load a saved epic' },
+      { text: 'tool', description: 'load a saved tool you build' },
+      { text: 'doc', description: 'load a saved codebase doc' },
+      { text: 'context', description: 'load a saved context document' },
+      { text: 'ticket', description: 'load a saved ticket draft' },
+      { text: 'review', description: 'load a saved review' },
+      { text: 'pr-guide', description: 'load a saved PR guide' },
+      { text: 'day', description: 'load a saved day record' },
+      { text: 'goals', description: 'load saved goals' },
+      { text: 'progress', description: 'load a saved progress report' },
+      { text: 'draft', description: 'load a saved draft' },
+      { text: 'voice', description: 'load your saved voice profile' },
+    ],
+  },
+] as const
+
+export const HARD_STEP_AGENT = 'workdesk:hard-step'
+export const PLAN_READER_AGENT = 'workdesk:plan-reader'
+export const PLAN_SCOUT_AGENT = 'workdesk:plan-scout'
+export const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
+export const BUILD_VERIFIER_AGENT = 'workdesk:build-verifier'
+export const FOCUSED_VERIFIER_AGENT = 'workdesk:focused-verifier'
+export const BUILD_AGENTS = [HARD_STEP_AGENT, STEP_RECOVERY_AGENT, BUILD_VERIFIER_AGENT, FOCUSED_VERIFIER_AGENT]
+
+export const STRONG_MODEL_PATTERN = /opus|fable/i
+export const LOCAL_MODEL_PATTERN = /local|qwen|llama|deepseek|mistral|ollama|gemma/i
+export const NON_LOCAL_CLAUDE_MODEL_PATTERN = /opus|fable|sonnet|haiku/i
+export const OPUS_SCOUT_MODEL_PATTERN =
+  /^(?:opus|(?:((?:us|eu|apac|global)\.)?anthropic\.)?claude-opus-\d+(?:-\d+)*(?:-v\d+:\d+)?)(?:\[1m\])?$/i
+export const HAIKU_SCOUT_MODEL_PATTERN =
+  /^(?:haiku|(?:(?:(?:us|eu|apac|global)\.)?anthropic\.)?claude-haiku-\d+(?:-\d+)*(?:-v\d+:\d+)?)(?:\[1m\])?$/i
+export const NO_PLAN_SCOUT = 'Continue discovery in this planning session without a scout. Do not try another scout.'
+export const SCOUT_PATH_PATTERN =
+  /`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|(?:^|\s)((?:\.{1,2}[\\/]|\/|[A-Za-z]:[\\/])[^\s`"',;()<>]+)/g
+export const SCOUT_PRIVATE_PATH_PATTERN =
+  /(?:^|[\\/])(?:\.git|\.bare|\.claude|\.agents|\.codex|\.aws|\.env(?:\.[^\\/]+)?|node_modules|id_(?:rsa|ed25519)|[^\\/]+\.(?:pem|p12|pfx|key))(?:[\\/]|$)/i
+export const SCOUT_UNSAFE_PATTERN =
+  /^(?:[\\/]|[A-Za-z]:|~)|\.\.|\\|[{,]\/|(?:^|[\\/{,])(?:\.git|\.bare|\.claude|\.agents|\.codex|\.aws|\.env|node_modules|id_rsa|id_ed25519)/i
+export const MAX_SCOUT_CHECKOUTS = 8
+
+export const DO_THE_HARD_STEP_HERE =
+  'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
+export const DO_THE_RECOVERY_HERE =
+  'This session already runs on Sonnet or a stronger model. Do the bounded implementation recovery here, without another subagent.'
+export const NO_PAID_BUILD_AGENT =
+  'This is a local-model session. Do not start a paid subagent. Keep the changes, stop at any blocked step, and report independent verification as pending.'
+
+export const PICKER_PANE = 'workdesk-picker'
+export const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
+export const NOTHING_PICKED_TEXT = 'Nothing picked.'
+export const KIND_PICKED_WITH_NO_ARGUMENTS = 'handoff'
+export const LISTED_DOCUMENT_PATTERN = /^(\S+) {2}(.+?\/([^/]+)\.md) {2}(.*?)(?: {2}\[(\d+\/\d+)\])?$/
+export const REFERENCE_PATTERN = /(?<![\w/])#([a-z][a-z0-9-]*):([a-z0-9-]+)/g
+export const REFERENCE_TYPED_SO_FAR_PATTERN = /^#(?:([a-z][a-z0-9-]*)(?::([a-z0-9-]*))?)?$/
+export const EXIT_CODE_WHEN_NOT_A_KIND = 2
+export const DOCUMENT_PATH_PATTERN = /\/(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md/g
+export const PLAN_DRAFT_PATH_PATTERN =
+  /^(?:\/|[A-Za-z]:[\\/])(?:[^\\/]+[\\/])*workdesk-plan-draft-[A-Za-z0-9]{6}[\\/]plan\.md$/
+export const OPENED_LINE_PATTERN = /^(?:File|Saved [a-z-]+): .*\/([^/]+)\.md$/gm
+export const OPENING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:show|save)\b/
+export const SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+save\b/
+export const CHECKING_OR_SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:save|check)\b/
+export const RECORD_KEEPING_COMMAND_PATTERN =
+  /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b|^\s*cd(?:\s|$)/
+export const PARK_LIST_FLAGS_PATTERN = /^--(?:list|all)(?:\s+--(?:list|all))*$/
+export const BUILD_COMMAND_TEXT_PATTERN = /^\/(?:workdesk:)?build(?:\s|$)/
+export const FILE_CHANGING_TOOLS = ['Edit', 'Write', 'NotebookEdit']
+export const HOTKEYS = '123456789'
+export const MAX_PICKER_ROWS = 14
+export const AUTOCOMPLETE_CACHE_TTL_MS = 4000
+export const DIRTY_SESSION_WORK_CALLS = 8
+export const CHECKPOINT_NUDGE_WORK_CALLS = 25
+export const CACHE_COOLING_WORK_CALLS = 12
+export const CACHE_COOLING_IDLE_MS = 5 * 60 * 1000
+
+export const PITSTOP_PANE = 'workdesk-pitstop'
+export const DEFAULT_PITSTOP_TOKENS = 120_000
+export const DEFAULT_PITSTOP_USD = 3.0
+export const PITSTOP_SNOOZE_TOKENS = 40_000
+export const PITSTOP_SNOOZE_USD = 2.0
+export const PITSTOP_MIN_WORK_CALLS = 4
+export const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|park)|clear|compact)(?:\s|$)/i
+
+export const BATON_PANE = 'workdesk-baton'
+// The same values as CLAUDE_SETTINGS in scripts/claude-settings.mjs.
+export const DEFAULT_AUTO_HANDOFF_PCT = 50
+export const DEFAULT_AUTO_HANDOFF_TOKENS = 150_000
+export const AUTO_HANDOFF_MIN_WORK_CALLS = 4
+export const AUTO_HANDOFF_GRACE_WORK_CALLS = 3
+export const AUTO_HANDOFF_HARD_HEADROOM_PCT = 3
+export const AUTO_HANDOFF_SNOOZE_PCT = 15
+export const AUTO_HANDOFF_SNOOZE_TOKENS = 50_000
+export const AUTO_HANDOFF_MAX_PCT = 95
+export const SAVED_HANDOFF_LINE_PATTERN = /^Saved handoff: .*[/\\]([^/\\]+)\.md$/m
+export const LINKED_PLAN_HANDOFF_PATTERN =
+  /Continue #plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+) by typing \/workdesk:build/
+export const HANDOFF_SKILL_PATTERN = /^(?:workdesk:)?handoff$/i
+export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN =
+  /^(?:["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/)?(?:[^;\s"'|&]+\/)?workdesk["']?\s+(?:save|check|list|show|template|browser)\b|git\s+(?:status|log|diff|branch|rev-parse|show)\b|cd(?:\s|$))/
+export const AUTO_HANDOFF_DENY_MESSAGE =
+  'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'
+export const AUTO_HANDOFF_ALREADY_SAVED_DENY =
+  'Workdesk Auto-Handoff: Handoff already saved for this session. Give a brief 2-line summary of current state and first next step, then stop so the user can continue in a fresh session.'

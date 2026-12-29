@@ -230,7 +230,7 @@ test('a real-size plan can include the existing Workdesk name-history scripts an
   const { root, git, put, save, packet, log } = fixture(t)
   const people = 'plugins/workdesk/scripts/people.mjs'
   const changes = 'plugins/workdesk/scripts/changes.mjs'
-  const tests = 'plugins/workdesk/tests/workdesk.test.mjs'
+  const tests = 'plugins/workdesk/tests/tidy-and-names.test.mjs'
   for (const path of [people, changes, tests]) put(path, readFileSync(join(PLUGIN, '..', '..', path), 'utf8'))
   git(root, 'add', '.')
   git(root, 'commit', '-qm', 'Name-history baseline')

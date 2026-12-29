@@ -1,2 +1,4 @@
 .DS_Store
+.claude/
+.impeccable/hook.cache.json
 plugins/*/.claude-plugin/types/

@@ -9,7 +9,7 @@ import { PageSkeleton } from '@/components/page-skeleton'
 import { PageTransition } from '@/components/page-transition'
 import { readDocumentIdentity } from '@/lib/addresses'
 import { useDocument } from '@/lib/api'
-import { plainTitleOf } from '@/lib/inline-title'
+import { plainTitleOf } from '@/lib/plain-title'
 import { usePageTitle } from '@/lib/page-title'
 import { cn } from '@/lib/utils'
 

@@ -1,0 +1,19 @@
+{
+  "name": "claude-work-plugins",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "build:scripts": "rm -f plugins/workdesk/scripts/*.mjs && plugins/workdesk/app/node_modules/.bin/tsc -p plugins/workdesk/tsconfig.scripts.json && chmod +x plugins/workdesk/scripts/workdesk.mjs",
+    "build:web": "npm --prefix plugins/workdesk/app run build",
+    "build": "npm run build:scripts && npm run build:web",
+    "lint": "npm --prefix plugins/workdesk/app run lint && plugins/workdesk/app/node_modules/.bin/oxlint plugins/workdesk/src plugins/workdesk/hooks",
+    "typecheck": "plugins/workdesk/app/node_modules/.bin/tsc -p plugins/workdesk/tsconfig.scripts.json --noEmit && plugins/workdesk/app/node_modules/.bin/tsc -p plugins/workdesk/app/tsconfig.json --noEmit && (test -d plugins/workdesk/.claude-plugin/types && plugins/workdesk/app/node_modules/.bin/tsc -p plugins/workdesk || true)",
+    "test:scripts": "node --test plugins/workdesk/tests/*.test.mjs",
+    "test:app": "npm --prefix plugins/workdesk/app test",
+    "test:install": "bash tests/install.test.sh",
+    "test:hooks": "claude plugin test plugins/workdesk",
+    "validate:plugin": "claude plugin validate . && claude plugin validate plugins/workdesk",
+    "setup:hooks": "git config core.hooksPath .githooks",
+    "check": "npm run lint && npm run typecheck && npm run build && git diff --exit-code plugins/workdesk/scripts plugins/workdesk/web && npm run test:scripts && npm run test:app && npm run test:install && (command -v claude >/dev/null 2>&1 && npm run test:hooks && npm run validate:plugin || true)"
+  }
+}

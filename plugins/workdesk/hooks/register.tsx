@@ -1,172 +1,95 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, PromptAutocompleteInput, PromptAutocompleteSuggestion, Register, ToolCallInput } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
-import type { BatonPassPrompt, OpenChecklist, PitStopPrompt, SavedDocument, SessionActivity } from '../types'
-
-const PICKUP_COMMAND = 'workdesk:pickup'
-const PARK_COMMAND = 'workdesk:park'
-// Each command that works on one saved document, as it is typed when it names none.
-const COMMANDS_THAT_PICK = [
-  { command: 'workdesk:build', typed: '', kind: 'plan', verb: 'Build', activityUpdate: { isBuildActive: true } },
-  {
-    command: 'workdesk:plan',
-    typed: 'simplify',
-    kind: 'plan',
-    verb: 'Simplify',
-    activityUpdate: { fromPickup: false, hasPlanned: true, isBuildActive: false },
-  },
-  {
-    command: 'workdesk:doc',
-    typed: 'refresh',
-    kind: 'doc',
-    verb: 'Refresh',
-    activityUpdate: {},
-  },
-] as const
-// Each command whose first word is one of a few, which the typeahead lists while that word is typed.
-const COMMANDS_WITH_WORDS = [
-  {
-    // The command can also be typed without the name of the plugin.
-    typedAs: ['/workdesk:setup', '/setup'],
-    words: [
-      { text: 'command', description: 'the workdesk command for your terminal' },
-      { text: 'voice', description: 'how you write, for drafts that sound like you' },
-      { text: 'goals', description: 'the goals of your review period' },
-      { text: 'epics', description: 'the epics you work on, with their notes and repositories' },
-      { text: 'tools', description: 'the tools you build and share with teammates' },
-    ],
-  },
-  {
-    typedAs: ['/workdesk:plan', '/plan'],
-    words: [{ text: 'simplify', description: 'redo a saved plan into smaller, proven steps' }],
-  },
-  {
-    typedAs: ['/workdesk:doc', '/doc'],
-    words: [{ text: 'refresh', description: 're-verify a saved codebase doc against current code' }],
-  },
-  {
-    typedAs: ['/workdesk:tidy', '/tidy'],
-    words: [
-      { text: 'all', description: 'tidy all saved plans and handoffs' },
-      { text: 'names', description: "find and strip people's names from saved documents" },
-      { text: 'plan', description: 'tidy saved plans' },
-      { text: 'handoff', description: 'tidy saved handoffs' },
-    ],
-  },
-  {
-    typedAs: ['/workdesk:organise', '/organise'],
-    words: [
-      { text: 'handoff', description: 'sort only the handoffs' },
-      { text: 'plan', description: 'sort only the plans' },
-      { text: 'undo', description: 'put back what the last clean-up moved' },
-    ],
-  },
-  {
-    typedAs: ['/workdesk:pickup', '/pickup'],
-    words: [
-      { text: 'list', description: 'list saved documents' },
-      { text: 'handoff', description: 'pick up the newest unfinished handoff' },
-      { text: 'plan', description: 'pick up a saved plan' },
-      { text: 'log', description: 'pick up a saved work log' },
-      { text: 'epic', description: 'load a saved epic' },
-      { text: 'tool', description: 'load a saved tool you build' },
-      { text: 'doc', description: 'load a saved codebase doc' },
-      { text: 'context', description: 'load a saved context document' },
-      { text: 'ticket', description: 'load a saved ticket draft' },
-      { text: 'review', description: 'load a saved review' },
-      { text: 'pr-guide', description: 'load a saved PR guide' },
-      { text: 'day', description: 'load a saved day record' },
-      { text: 'goals', description: 'load saved goals' },
-      { text: 'progress', description: 'load a saved progress report' },
-      { text: 'draft', description: 'load a saved draft' },
-      { text: 'voice', description: 'load your saved voice profile' },
-    ],
-  },
-] as const
-const HARD_STEP_AGENT = 'workdesk:hard-step'
-const PLAN_READER_AGENT = 'workdesk:plan-reader'
-const PLAN_SCOUT_AGENT = 'workdesk:plan-scout'
-const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
-const BUILD_VERIFIER_AGENT = 'workdesk:build-verifier'
-const FOCUSED_VERIFIER_AGENT = 'workdesk:focused-verifier'
-const BUILD_AGENTS = [HARD_STEP_AGENT, STEP_RECOVERY_AGENT, BUILD_VERIFIER_AGENT, FOCUSED_VERIFIER_AGENT]
-const STRONG_MODEL_PATTERN = /opus|fable/i
-const LOCAL_MODEL_PATTERN = /local|qwen|llama|deepseek|mistral|ollama|gemma/i
-const NON_LOCAL_CLAUDE_MODEL_PATTERN = /opus|fable|sonnet|haiku/i
-const OPUS_SCOUT_MODEL_PATTERN = /^(?:opus|(?:((?:us|eu|apac|global)\.)?anthropic\.)?claude-opus-\d+(?:-\d+)*(?:-v\d+:\d+)?)(?:\[1m\])?$/i
-const HAIKU_SCOUT_MODEL_PATTERN = /^(?:haiku|(?:(?:(?:us|eu|apac|global)\.)?anthropic\.)?claude-haiku-\d+(?:-\d+)*(?:-v\d+:\d+)?)(?:\[1m\])?$/i
-const NO_PLAN_SCOUT = 'Continue discovery in this planning session without a scout. Do not try another scout.'
-const SCOUT_PATH_PATTERN = /`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|(?:^|\s)((?:\.{1,2}[\\/]|\/|[A-Za-z]:[\\/])[^\s`"',;()<>]+)/g
-const SCOUT_PRIVATE_PATH_PATTERN = /(?:^|[\\/])(?:\.git|\.bare|\.claude|\.agents|\.codex|\.aws|\.env(?:\.[^\\/]+)?|node_modules|id_(?:rsa|ed25519)|[^\\/]+\.(?:pem|p12|pfx|key))(?:[\\/]|$)/i
-const SCOUT_UNSAFE_PATTERN = /^(?:[\\/]|[A-Za-z]:|~)|\.\.|\\|[{,]\/|(?:^|[\\/{,])(?:\.git|\.bare|\.claude|\.agents|\.codex|\.aws|\.env|node_modules|id_rsa|id_ed25519)/i
-const MAX_SCOUT_CHECKOUTS = 8
-const DO_THE_HARD_STEP_HERE =
-  'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
-const DO_THE_RECOVERY_HERE =
-  'This session already runs on Sonnet or a stronger model. Do the bounded implementation recovery here, without another subagent.'
-const NO_PAID_BUILD_AGENT =
-  'This is a local-model session. Do not start a paid subagent. Keep the changes, stop at any blocked step, and report independent verification as pending.'
-const PICKER_PANE = 'workdesk-picker'
-const PICKER_HINT = 'Arrows move, Enter picks, Esc cancels.'
-const NOTHING_PICKED_TEXT = 'Nothing picked.'
-const KIND_PICKED_WITH_NO_ARGUMENTS = 'handoff'
-const LISTED_DOCUMENT_PATTERN = /^(\S+) {2}(.+?\/([^/]+)\.md) {2}(.*?)(?: {2}\[(\d+\/\d+)\])?$/
-const REFERENCE_PATTERN = /(?<![\w/])#([a-z][a-z0-9-]*):([a-z0-9-]+)/g
-const REFERENCE_TYPED_SO_FAR_PATTERN = /^#(?:([a-z][a-z0-9-]*)(?::([a-z0-9-]*))?)?$/
-const EXIT_CODE_WHEN_NOT_A_KIND = 2
-const DOCUMENT_PATH_PATTERN = /\/(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md/g
-const PLAN_DRAFT_PATH_PATTERN = /^(?:\/|[A-Za-z]:[\\/])(?:[^\\/]+[\\/])*workdesk-plan-draft-[A-Za-z0-9]{6}[\\/]plan\.md$/
-const OPENED_LINE_PATTERN = /^(?:File|Saved [a-z-]+): .*\/([^/]+)\.md$/gm
-const OPENING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:show|save)\b/
-const SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+save\b/
-const CHECKING_OR_SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:save|check)\b/
-const RECORD_KEEPING_COMMAND_PATTERN =
-  /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b|^\s*cd(?:\s|$)/
-const PARK_LIST_FLAGS_PATTERN = /^--(?:list|all)(?:\s+--(?:list|all))*$/
-const BUILD_COMMAND_TEXT_PATTERN = /^\/(?:workdesk:)?build(?:\s|$)/
-const FILE_CHANGING_TOOLS = ['Edit', 'Write', 'NotebookEdit']
-const HOTKEYS = '123456789'
-const MAX_PICKER_ROWS = 14
-const AUTOCOMPLETE_CACHE_TTL_MS = 4000
-const DIRTY_SESSION_WORK_CALLS = 8
-const CHECKPOINT_NUDGE_WORK_CALLS = 25
-const CACHE_COOLING_WORK_CALLS = 12
-const CACHE_COOLING_IDLE_MS = 5 * 60 * 1000
-const PITSTOP_PANE = 'workdesk-pitstop'
-const DEFAULT_PITSTOP_TOKENS = 120_000
-const DEFAULT_PITSTOP_USD = 3.0
-const PITSTOP_SNOOZE_TOKENS = 40_000
-const PITSTOP_SNOOZE_USD = 2.0
-const PITSTOP_MIN_WORK_CALLS = 4
-const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|park)|clear|compact)(?:\s|$)/i
-const BATON_PANE = 'workdesk-baton'
-// The same values as CLAUDE_SETTINGS in scripts/claude-settings.mjs.
-const DEFAULT_AUTO_HANDOFF_PCT = 50
-const DEFAULT_AUTO_HANDOFF_TOKENS = 150_000
-const AUTO_HANDOFF_MIN_WORK_CALLS = 4
-const AUTO_HANDOFF_GRACE_WORK_CALLS = 3
-const AUTO_HANDOFF_HARD_HEADROOM_PCT = 3
-const AUTO_HANDOFF_SNOOZE_PCT = 15
-const AUTO_HANDOFF_SNOOZE_TOKENS = 50_000
-const AUTO_HANDOFF_MAX_PCT = 95
-const SAVED_HANDOFF_LINE_PATTERN = /^Saved handoff: .*[/\\]([^/\\]+)\.md$/m
-const LINKED_PLAN_HANDOFF_PATTERN = /Continue #plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+) by typing \/workdesk:build/
-const HANDOFF_SKILL_PATTERN = /^(?:workdesk:)?handoff$/i
-const HANDOFF_SAFE_BASH_SEGMENT_PATTERN =
-  /^(?:["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/)?(?:[^;\s"'|&]+\/)?workdesk["']?\s+(?:save|check|list|show|template|browser)\b|git\s+(?:status|log|diff|branch|rev-parse|show)\b|cd(?:\s|$))/
-const AUTO_HANDOFF_DENY_MESSAGE =
-  'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'
-const AUTO_HANDOFF_ALREADY_SAVED_DENY =
-  'Workdesk Auto-Handoff: Handoff already saved for this session. Give a brief 2-line summary of current state and first next step, then stop so the user can continue in a fresh session.'
-
-const INITIAL_SESSION_ACTIVITY: SessionActivity = {
-  workCalls: 0,
-  callsSinceCheckpoint: 0,
-  hasPlanned: false,
-  isBuildActive: false,
-  hasNudgedCheckpoint: false,
-  fromPickup: false,
-}
+import type { BatonPassPrompt, OpenChecklist, PitStopPrompt, SessionActivity } from '../types'
+import {
+  INITIAL_SESSION_ACTIVITY,
+  nowMs,
+  parseListedDocuments,
+  parsePositiveNumber,
+  parseSpendHealth,
+  readLiveUsage,
+  type ListedDocument,
+  type SpendHealth,
+} from './atoms'
+import {
+  AUTOCOMPLETE_CACHE_TTL_MS,
+  AUTO_HANDOFF_ALREADY_SAVED_DENY,
+  AUTO_HANDOFF_DENY_MESSAGE,
+  AUTO_HANDOFF_GRACE_WORK_CALLS,
+  AUTO_HANDOFF_HARD_HEADROOM_PCT,
+  AUTO_HANDOFF_MIN_WORK_CALLS,
+  BATON_PANE,
+  BUILD_AGENTS,
+  BUILD_COMMAND_TEXT_PATTERN,
+  CACHE_COOLING_IDLE_MS,
+  CACHE_COOLING_WORK_CALLS,
+  CHECKPOINT_NUDGE_WORK_CALLS,
+  COMMANDS_THAT_PICK,
+  DEFAULT_AUTO_HANDOFF_PCT,
+  DEFAULT_PITSTOP_TOKENS,
+  DEFAULT_PITSTOP_USD,
+  DIRTY_SESSION_WORK_CALLS,
+  DO_THE_HARD_STEP_HERE,
+  DO_THE_RECOVERY_HERE,
+  HAIKU_SCOUT_MODEL_PATTERN,
+  HARD_STEP_AGENT,
+  HOTKEYS,
+  KIND_PICKED_WITH_NO_ARGUMENTS,
+  LOCAL_MODEL_PATTERN,
+  NON_LOCAL_CLAUDE_MODEL_PATTERN,
+  NOTHING_PICKED_TEXT,
+  NO_PAID_BUILD_AGENT,
+  NO_PLAN_SCOUT,
+  OPENED_LINE_PATTERN,
+  OPUS_SCOUT_MODEL_PATTERN,
+  PARK_COMMAND,
+  PARK_LIST_FLAGS_PATTERN,
+  PICKER_HINT,
+  PICKER_PANE,
+  PICKUP_COMMAND,
+  PITSTOP_EXEMPT_COMMAND_PATTERN,
+  PITSTOP_MIN_WORK_CALLS,
+  PITSTOP_PANE,
+  PITSTOP_SNOOZE_TOKENS,
+  PITSTOP_SNOOZE_USD,
+  PLAN_SCOUT_AGENT,
+  REFERENCE_PATTERN,
+  REFERENCE_TYPED_SO_FAR_PATTERN,
+  STEP_RECOVERY_AGENT,
+  STRONG_MODEL_PATTERN,
+} from './constants'
+import {
+  continueAfterBatonClear,
+  describeAutoHandoffLimit,
+  extractLinkedPlanId,
+  extractSavedHandoffId,
+  isGraceExpired,
+  isHandoffSafeTool,
+  nextCommandForBatonPass,
+  readAutoHandoffThresholds,
+  scopedScoutCall,
+  scoutRootsFor,
+  shouldTriggerAutoHandoff,
+  snoozeAutoHandoff,
+} from './guardrails'
+import {
+  askToTick,
+  describeSavedAt,
+  documentsOpenedBy,
+  hasItemsLeft,
+  idsNamedIn,
+  isDocumentEdited,
+  isNamedBy,
+  isReadOnlyPlanAgent,
+  isSaveCommand,
+  isSaveOrCheckCommand,
+  isWork,
+  listSavedDocuments,
+  loadAsReference,
+  pickDocument,
+  wordsToComplete,
+} from './picker'
 
 const savedDocuments = atom(
   { plugin: 'workdesk', key: 'savedDocuments' } as const,
@@ -198,293 +121,6 @@ const batonPassPrompt = atom(
   { shape: 'baton-pass-prompt-1' },
 )
 
-type ListedDocument = SavedDocument & { kind: string; path: string }
-
-const parseListedDocuments = (listOutput: string): ListedDocument[] =>
-  listOutput.split('\n').flatMap(line => {
-    const [, kind, path, id, title, progress] = LISTED_DOCUMENT_PATTERN.exec(line) ?? []
-
-    return kind !== undefined && path !== undefined && id !== undefined && title !== undefined
-      ? [{ kind, path, id, title, ...(progress === undefined ? {} : { progress }) }]
-      : []
-  })
-
-const nowMs = ($: EngineInterface): Promise<number> => $.clock.now().catch(() => Date.now())
-
-const parsePositiveNumber = (raw: string | undefined, fallback: number): number => {
-  if (raw === undefined) {
-    return fallback
-  }
-
-  const trimmed = raw.trim()
-
-  if (trimmed === '') {
-    return fallback
-  }
-
-  const parsed = Number(trimmed)
-
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
-}
-
-type SpendHealth = {
-  contextTokens: number
-  totalUsd: number
-  turns: number
-  model: string
-}
-
-const parseSpendHealth = (stdout: string): SpendHealth | undefined => {
-  try {
-    const parsed: unknown = JSON.parse(stdout)
-
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return undefined
-    }
-
-    const record = parsed as Record<string, unknown>
-
-    if (
-      typeof record.contextTokens !== 'number' ||
-      !Number.isFinite(record.contextTokens) ||
-      typeof record.totalUsd !== 'number' ||
-      !Number.isFinite(record.totalUsd)
-    ) {
-      return undefined
-    }
-
-    return {
-      contextTokens: record.contextTokens,
-      totalUsd: record.totalUsd,
-      turns: typeof record.turns === 'number' && Number.isFinite(record.turns) ? record.turns : 0,
-      model: typeof record.model === 'string' ? record.model : '',
-    }
-  } catch {
-    return undefined
-  }
-}
-
-const describeSavedAt = (documentId: string): string =>
-  `${documentId.slice(0, 10)} ${documentId.slice(11, 13)}:${documentId.slice(13, 15)}`
-
-const listSavedDocuments = async ($: EngineInterface, ...onlyOfKind: string[]): Promise<ListedDocument[]> => {
-  const listed = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'list', ...onlyOfKind])
-
-  return listed.exitCode === 0 ? parseListedDocuments(listed.stdout) : []
-}
-
-const idsNamedIn = (text: string, pattern: RegExp): string[] =>
-  Array.from(text.matchAll(pattern), ([, id]) => id).filter(id => id !== undefined)
-
-const pathOrCommandOf = (e: ToolCallInput): string => {
-  if (e.tool === 'Bash') {
-    return e.command.split('<<')[0] ?? ''
-  }
-
-  if (e.tool === 'NotebookEdit') {
-    return 'notebook_path' in e && typeof e.notebook_path === 'string' ? e.notebook_path : ''
-  }
-
-  return e.tool === 'Read' || e.tool === 'Edit' || e.tool === 'Write' ? e.file_path : ''
-}
-
-const documentsOpenedBy = (e: ToolCallInput, output: string): string[] => {
-  const pathOrCommand = pathOrCommandOf(e)
-
-  return [
-    ...idsNamedIn(pathOrCommand, DOCUMENT_PATH_PATTERN),
-    ...(e.tool === 'Bash' && OPENING_COMMAND_PATTERN.test(pathOrCommand) ? idsNamedIn(output, OPENED_LINE_PATTERN) : []),
-  ]
-}
-
-const isDocumentEdited = (e: ToolCallInput): boolean =>
-  FILE_CHANGING_TOOLS.includes(e.tool) && idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length > 0
-
-const isSaveCommand = (e: ToolCallInput): boolean =>
-  e.tool === 'Bash' && SAVING_COMMAND_PATTERN.test(pathOrCommandOf(e))
-
-const isSaveOrCheckCommand = (e: ToolCallInput): boolean =>
-  e.tool === 'Bash' && CHECKING_OR_SAVING_COMMAND_PATTERN.test(pathOrCommandOf(e))
-
-const isRecordKeepingBash = (command: string): boolean => {
-  const segments = command
-    .split(/&&|\|\||;|\|/)
-    .map(segment => segment.trim())
-    .filter(Boolean)
-
-  return segments.every(segment => RECORD_KEEPING_COMMAND_PATTERN.test(segment))
-}
-
-const isWork = (e: ToolCallInput, isReadOnly: boolean): boolean =>
-  e.tool === 'Bash'
-    ? !isReadOnly && !isRecordKeepingBash(e.command)
-    : FILE_CHANGING_TOOLS.includes(e.tool) && idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length === 0 &&
-      !((e.tool === 'Write' || e.tool === 'Edit') && PLAN_DRAFT_PATH_PATTERN.test(e.file_path))
-
-const isHandoffSafeBash = (command: string): boolean => {
-  const head = command.split('<<')[0] ?? ''
-
-  if (/\$\(|`/.test(head)) {
-    return false
-  }
-
-  const segments = head
-    .split(/&&|\|\||;|\|/)
-    .map(segment => segment.trim())
-    .filter(Boolean)
-
-  return segments.length > 0 && segments.every(segment => HANDOFF_SAFE_BASH_SEGMENT_PATTERN.test(segment))
-}
-
-const isHandoffSafeTool = ($: EngineInterface, e: ToolCallInput): boolean => {
-  if (e.tool === 'Skill') {
-    return typeof e.skill === 'string' && HANDOFF_SKILL_PATTERN.test(e.skill)
-  }
-
-  if (e.tool === 'Bash') {
-    return isHandoffSafeBash(e.command)
-  }
-
-  if (e.tool === 'Read') {
-    return idsNamedIn(e.file_path, DOCUMENT_PATH_PATTERN).length > 0 || e.file_path.startsWith($.plugin.root)
-  }
-
-  if (e.tool === 'Edit' || e.tool === 'Write') {
-    return isDocumentEdited(e)
-  }
-
-  return false
-}
-
-const extractSavedHandoffId = (e: ToolCallInput, output: string): string | undefined => {
-  const saved = SAVED_HANDOFF_LINE_PATTERN.exec(output)?.[1]
-
-  if (saved !== undefined) {
-    return saved
-  }
-
-  if (e.tool === 'Write' && /[/\\]Handoffs[/\\]/i.test(e.file_path)) {
-    return idsNamedIn(e.file_path, DOCUMENT_PATH_PATTERN)[0]
-  }
-
-  return undefined
-}
-
-const extractLinkedPlanId = (e: ToolCallInput): string | undefined => {
-  if (e.tool === 'Bash') {
-    return LINKED_PLAN_HANDOFF_PATTERN.exec(e.command)?.[1]
-  }
-
-  if (e.tool === 'Write') {
-    return LINKED_PLAN_HANDOFF_PATTERN.exec(e.content)?.[1]
-  }
-
-  return undefined
-}
-
-type LiveUsage = {
-  percent: number
-  tokens: number
-  hasTokens: boolean
-  window: number
-  totalUsd?: number
-}
-
-const readLiveUsage = async ($: EngineInterface): Promise<LiveUsage | undefined> => {
-  const usage = await $.session.usage().catch(() => undefined)
-
-  if (usage === undefined || typeof usage.context.percent !== 'number' || !Number.isFinite(usage.context.percent)) {
-    return undefined
-  }
-
-  const tokens =
-    typeof usage.context.tokens === 'number' && Number.isFinite(usage.context.tokens) ? usage.context.tokens : 0
-  const hasTokens = tokens > 0
-  const totalUsd =
-    typeof usage.cost?.usd === 'number' && Number.isFinite(usage.cost.usd) ? usage.cost.usd : undefined
-
-  return {
-    percent: usage.context.percent,
-    tokens,
-    hasTokens,
-    window: usage.context.window,
-    ...(totalUsd !== undefined ? { totalUsd } : {}),
-  }
-}
-
-type AutoHandoffThresholds = { pctThreshold: number; tokenThreshold: number }
-
-const readAutoHandoffThresholds = async (
-  $: EngineInterface,
-  activity: SessionActivity,
-): Promise<AutoHandoffThresholds> => {
-  const [rawPct, rawTokens] = await Promise.all([
-    $.env.get('WORKDESK_AUTO_HANDOFF_PCT').catch(() => undefined),
-    $.env.get('WORKDESK_AUTO_HANDOFF_TOKENS').catch(() => undefined),
-  ])
-  const envPct = parsePositiveNumber(rawPct, DEFAULT_AUTO_HANDOFF_PCT)
-  const envTokens = parsePositiveNumber(rawTokens, DEFAULT_AUTO_HANDOFF_TOKENS)
-
-  return {
-    pctThreshold: envPct === 0 ? 0 : (activity.autoHandoffNextPct ?? envPct),
-    tokenThreshold: envTokens === 0 ? 0 : (activity.autoHandoffNextTokens ?? envTokens),
-  }
-}
-
-// Whichever limit comes first. A percentage of 0 turns the automatic handoff off, tokens of 0 only the token limit.
-const shouldTriggerAutoHandoff = (usage: LiveUsage, { pctThreshold, tokenThreshold }: AutoHandoffThresholds): boolean =>
-  pctThreshold > 0 &&
-  (usage.percent >= pctThreshold || (tokenThreshold > 0 && usage.hasTokens && usage.tokens >= tokenThreshold))
-
-const describeAutoHandoffLimit = ({ pctThreshold, tokenThreshold }: AutoHandoffThresholds): string =>
-  tokenThreshold > 0 ? `${Math.round(tokenThreshold / 1000)}k tokens or ${pctThreshold}%` : `${pctThreshold}%`
-
-const snoozeAutoHandoff = (
-  { pctThreshold, tokenThreshold }: AutoHandoffThresholds,
-  percent: number,
-  tokens: number,
-): Pick<SessionActivity, 'autoHandoffNextPct' | 'autoHandoffNextTokens'> => ({
-  autoHandoffNextPct: Math.min(
-    AUTO_HANDOFF_MAX_PCT,
-    Math.max(pctThreshold, Math.round(percent)) + AUTO_HANDOFF_SNOOZE_PCT,
-  ),
-  autoHandoffNextTokens: Math.max(tokenThreshold, tokens) + AUTO_HANDOFF_SNOOZE_TOKENS,
-})
-
-const isGraceExpired = (activity: SessionActivity, usage: LiveUsage | undefined): boolean =>
-  (activity.autoHandoffGraceCalls ?? 0) >= AUTO_HANDOFF_GRACE_WORK_CALLS ||
-  (usage !== undefined &&
-    usage.percent >= (activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT) + AUTO_HANDOFF_HARD_HEADROOM_PCT)
-
-export const nextCommandForBatonPass = (handoffId?: string, linkedPlanId?: string): string =>
-  linkedPlanId !== undefined
-    ? `/workdesk:build ${linkedPlanId}`
-    : handoffId !== undefined
-      ? `/workdesk:pickup handoff ${handoffId}`
-      : '/workdesk:pickup'
-
-export const continueAfterBatonClear = async (
-  $: Pick<EngineInterface, 'prompt' | 'ui'>,
-  action: 'pickup' | 'clear',
-  nextCommand: string,
-  linkedPlanId?: string,
-): Promise<void> => {
-  if (action === 'pickup' && linkedPlanId === undefined) {
-    await $.prompt.submit({ text: nextCommand }).catch(() => undefined)
-  } else {
-    await $.prompt.fill({ text: nextCommand, mode: 'replace' }).catch(() => undefined)
-    if (action === 'pickup' && linkedPlanId !== undefined) {
-      $.ui.toast(`Session cleared — press Enter to run ${nextCommand} on Haiku.`)
-    }
-  }
-}
-
-const hasItemsLeft = (progress: string): boolean => {
-  const [done, total] = progress.split('/')
-
-  return done !== total
-}
-
 const rememberOpened = async ($: EngineInterface, ids: string[]): Promise<void> => {
   if (ids.length === 0) {
     return
@@ -511,12 +147,6 @@ const rememberOpened = async ($: EngineInterface, ids: string[]): Promise<void> 
   )
 }
 
-// These agents run plan checks independently and do none of its implementation.
-const isReadOnlyPlanAgent = async ($: EngineInterface, agentId: string | undefined): Promise<boolean> =>
-  agentId !== undefined && (await $.agent.list()).some(({ id, type }) =>
-    id === agentId && (type === PLAN_READER_AGENT || type === PLAN_SCOUT_AGENT || type === BUILD_VERIFIER_AGENT || type === FOCUSED_VERIFIER_AGENT),
-  )
-
 const rememberWork = async ($: EngineInterface): Promise<void> => {
   if ((await read($, openChecklists)).some(checklist => !checklist.isWorkedOn)) {
     await update(
@@ -528,138 +158,7 @@ const rememberWork = async ($: EngineInterface): Promise<void> => {
   }
 }
 
-const askToTick = (documents: ListedDocument[]): string =>
-  [
-    'You did work after opening a saved Workdesk checklist, and ticked nothing in it:',
-    ...documents.map(({ kind, id, path, progress }) => `- #${kind}:${id} (${progress} ticked): ${path}`),
-    '',
-    'Look at its items again now.',
-    '- For each item that is finished and checked, change its `- [ ]` to `- [x]` in that file.',
-    '- For an item that has work left, leave it unticked and write what is left under it as `  - [ ] ` subtasks.',
-    '- When you change an item, correct the section that says where the work stands too, such as `## Current state` in a handoff, so that it agrees with the ticks.',
-    '- When this work belongs to none of its items, change nothing.',
-    '',
-    'Then reply briefly with what you ticked (or that nothing in the checklist was finished).',
-  ].join('\n')
-
-const loadAsReference = async ($: EngineInterface, reference: string): Promise<string[]> => {
-  const [kind = '', idPart = ''] = reference.slice(1).split(':')
-  const shown = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'show', kind, idPart])
-
-  if (shown.exitCode === EXIT_CODE_WHEN_NOT_A_KIND) {
-    return []
-  }
-
-  return [
-    shown.exitCode === 0
-      ? `The user's message names this saved ${kind} as ${reference}. It is reference only: answer from it, and do not pick it up or continue its work unless the user asks. When the user does ask for work that is an item of its checklist, change its \`- [ ]\` to \`- [x]\` in the file as soon as the item is finished and checked, and correct the section that says where the work stands, such as \`## Current state\` in a handoff, so that it agrees with the ticks. It may be older than the repository.\n\n${shown.stdout}`
-      : `${reference} could not be loaded. Tell the user what the workdesk command said:\n${shown.stderr}`,
-  ]
-}
-
-const isFinished = ({ progress }: ListedDocument): boolean => progress !== undefined && !hasItemsLeft(progress)
-
-const unfinishedFirst = (documents: ListedDocument[]): ListedDocument[] => [
-  ...documents.filter(document => !isFinished(document)),
-  ...documents.filter(isFinished),
-]
-
-type Picked = { id: string } | 'nothing picked' | 'nothing to pick'
-
-const pickDocument = async ($: EngineInterface, kind: string, verb: string): Promise<Picked> => {
-  const documents = unfinishedFirst(await listSavedDocuments($, kind))
-
-  if (documents.length < 2) {
-    return 'nothing to pick'
-  }
-
-  await update($, savedDocuments, () => documents)
-  const picker = await $.ui.open({
-    id: PICKER_PANE,
-    title: `${verb}: ${kind}`,
-    focus: true,
-    closeOnEscape: true,
-    holdToasts: true,
-    rows: Math.min(documents.length + 1, MAX_PICKER_ROWS),
-    wait: true,
-  })
-
-  if (!picker.isPlaced) {
-    return 'nothing to pick'
-  }
-
-  return typeof picker.value === 'string' ? { id: picker.value } : 'nothing picked'
-}
-
-const isNamedBy = (kindTyped: string, idPartTyped: string | undefined) => (document: ListedDocument): boolean =>
-  idPartTyped === undefined
-    ? document.kind.startsWith(kindTyped)
-    : document.kind === kindTyped && document.id.includes(idPartTyped)
-
-// A word typed in full is left out, because nothing of it is left to complete.
-const wordsToComplete = ({ text, start, token }: PromptAutocompleteInput): PromptAutocompleteSuggestion[] => {
-  const typedBefore = text.slice(0, start).trimEnd()
-  const typedSoFar = token.toLowerCase()
-
-  return COMMANDS_WITH_WORDS.filter(({ typedAs }) => typedAs.some(name => name === typedBefore)).flatMap(({ words }) =>
-    words.filter(word => word.text.startsWith(typedSoFar) && word.text !== typedSoFar),
-  )
-}
-
-// Only a directory explicitly named in a new planning request can be added.
-// Resolve a linked worktree to its checkout, never to its bare project container.
-const scoutCheckoutPaths = (args: string): string[] => [...new Set(
-  Array.from(args.matchAll(SCOUT_PATH_PATTERN), match => match.slice(1).find(value => value !== undefined) ?? '')
-    .filter(path => /[\\/]/.test(path) && !/^(?:[a-z]+:\/\/|[\\/]{2})/i.test(path)),
-)]
-
-const absoluteScoutPath = (cwd: string, path: string): string =>
-  /^(?:\/|[A-Za-z]:[\\/])/.test(path) ? path : `${cwd.replace(/[\\/]$/, '')}/${path}`
-
-const checkoutRoot = async ($: EngineInterface, path: string): Promise<string | undefined> => {
-  const directory = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
-  if (directory?.kind !== 'dir' || directory.realPath === undefined) return undefined
-  const git = await $.process.run(['git', '-C', directory.realPath, 'rev-parse', '--show-toplevel'])
-  if (git.exitCode !== 0 || git.stdout.trim() === '') return undefined
-  const root = await $.fs.stat(git.stdout.trim(), { resolve: true }).catch(() => undefined)
-  return root?.kind === 'dir' ? root.realPath : undefined
-}
-
-const scoutRootsFor = async ($: EngineInterface, args: string): Promise<string[]> => {
-  const named = scoutCheckoutPaths(args)
-  if (named.length === 0 || named.length > MAX_SCOUT_CHECKOUTS) return []
-  const cwd = await $.session.cwd()
-  const active = await checkoutRoot($, cwd)
-  if (active === undefined) return []
-  const roots = await Promise.all(named.map(async path => {
-    const directory = await $.fs.stat(absoluteScoutPath(cwd, path), { resolve: true }).catch(() => undefined)
-    if (directory?.kind !== 'dir' || directory.realPath === undefined) return undefined
-    const root = await checkoutRoot($, directory.realPath)
-    return root === directory.realPath ? root : undefined
-  }))
-  if (roots.some(root => root === undefined)) return []
-  const unique = [...new Set([active, ...roots.filter((root): root is string => root !== undefined)])]
-  return unique.length > 1 ? unique : []
-}
-
-const scopedScoutCall = async ($: EngineInterface, e: ToolCallInput): Promise<ToolCallInput | undefined> => {
-  const tool = e as { tool: string; file_path?: string; path?: string; pattern?: string; glob?: string }
-  const path = tool.tool === 'Read' ? tool.file_path : ['Glob', 'Grep'].includes(tool.tool) ? tool.path : undefined
-  if (typeof path !== 'string' || path.trim() === '') return undefined
-  const filePattern = tool.tool === 'Glob' ? tool.pattern : tool.tool === 'Grep' ? tool.glob : undefined
-  if ((tool.tool === 'Glob' && typeof filePattern !== 'string') ||
-    (typeof filePattern === 'string' && (SCOUT_UNSAFE_PATTERN.test(filePattern) || SCOUT_PRIVATE_PATH_PATTERN.test(filePattern)))) return undefined
-  const real = (await $.fs.stat(absoluteScoutPath(await $.session.cwd(), path), { resolve: true }).catch(() => undefined))?.realPath
-  if (real === undefined) return undefined
-  const roots = (await read($, sessionActivity)).planScoutRoots ?? []
-  const allowed = roots.some(root => {
-    const separator = /^[A-Za-z]:\\/.test(root) ? '\\' : '/'
-    const inside = real === root || real.startsWith(`${root}${separator}`)
-    return inside && !SCOUT_PRIVATE_PATH_PATTERN.test(real.slice(root.length))
-  })
-  if (!allowed) return undefined
-  return Object.assign({}, e as object, tool.tool === 'Read' ? { file_path: real } : { path: real }) as ToolCallInput
-}
+export { continueAfterBatonClear, nextCommandForBatonPass }
 
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
@@ -671,13 +170,18 @@ export const register: Register = on => {
     let call = e
     if (knownScout && !activity?.planScoutActive) return { deny: 'This planning scout is no longer authorized.' }
     if (activity?.planScoutActive) {
-      const agent = knownScout ? { type: PLAN_SCOUT_AGENT } :
-        (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)
-      if (agent === undefined) return { deny: 'Cannot identify this child while the planning scout is active. Continue without this call.' }
+      const agent = knownScout
+        ? { type: PLAN_SCOUT_AGENT }
+        : (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)
+      if (agent === undefined) {
+        return { deny: 'Cannot identify this child while the planning scout is active. Continue without this call.' }
+      }
       if (agent.type === PLAN_SCOUT_AGENT) {
-        const scoped = await scopedScoutCall($, e).catch(() => undefined)
+        const scoped = await scopedScoutCall($, e, activity.planScoutRoots ?? []).catch(() => undefined)
         if (scoped === undefined) {
-          return { deny: 'The planning scout can only Read, Glob or Grep an explicit authorized checkout path. Do not read secrets, private configuration, Git metadata or another worktree.' }
+          return {
+            deny: 'The planning scout can only Read, Glob or Grep an explicit authorized checkout path. Do not read secrets, private configuration, Git metadata or another worktree.',
+          }
         }
         call = scoped
       }
@@ -705,8 +209,15 @@ export const register: Register = on => {
       }
     }
     const answer = await next(call)
-    if (e.agentId === undefined && e.tool === 'Agent' && e.subagent_type === PLAN_SCOUT_AGENT && (await read($, sessionActivity)).planScoutActive) {
-      await update($, sessionActivity, activity => ({ ...activity, planScoutActive: false, planScoutRoots: [] }), { lasts: 'transcript' })
+    if (
+      e.agentId === undefined &&
+      e.tool === 'Agent' &&
+      e.subagent_type === PLAN_SCOUT_AGENT &&
+      (await read($, sessionActivity)).planScoutActive
+    ) {
+      await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
+        lasts: 'transcript',
+      })
     }
 
     if (answer.deny === undefined) {
@@ -720,7 +231,7 @@ export const register: Register = on => {
         await update(
           $,
           sessionActivity,
-          activity => ({ ...activity, callsSinceCheckpoint: 0, hasNudgedCheckpoint: false }),
+          current => ({ ...current, callsSinceCheckpoint: 0, hasNudgedCheckpoint: false }),
           { lasts: 'transcript' },
         )
       } else if (isWork(e, answer.isReadOnly === true) && !(await isReadOnlyPlanAgent($, e.agentId))) {
@@ -728,10 +239,10 @@ export const register: Register = on => {
         await update(
           $,
           sessionActivity,
-          activity => ({
-            ...activity,
-            workCalls: activity.workCalls + 1,
-            callsSinceCheckpoint: activity.callsSinceCheckpoint + 1,
+          current => ({
+            ...current,
+            workCalls: current.workCalls + 1,
+            callsSinceCheckpoint: current.callsSinceCheckpoint + 1,
           }),
           { lasts: 'transcript' },
         )
@@ -793,12 +304,9 @@ export const register: Register = on => {
             }
           }
 
-          await update(
-            $,
-            sessionActivity,
-            current => ({ ...current, autoHandoffGraceCalls: nextGrace }),
-            { lasts: 'transcript' },
-          )
+          await update($, sessionActivity, current => ({ ...current, autoHandoffGraceCalls: nextGrace }), {
+            lasts: 'transcript',
+          })
         } else if (
           (afterActivity.autoHandoffPhase ?? 'idle') === 'idle' &&
           !afterActivity.autoHandoffSilenced &&
@@ -838,7 +346,9 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined && (await read($, sessionActivity)).planScoutAgentId === e.agentId) {
-      await update($, sessionActivity, activity => ({ ...activity, planScoutActive: false, planScoutRoots: [] }), { lasts: 'transcript' })
+      await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
+        lasts: 'transcript',
+      })
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -914,10 +424,10 @@ export const register: Register = on => {
     await update(
       $,
       sessionActivity,
-      activity => ({
-        ...activity,
+      current => ({
+        ...current,
         lastTurnAt: now,
-        ...(activity.planScoutPending || activity.planScoutActive || activity.planScoutRoots?.length
+        ...(current.planScoutPending || current.planScoutActive || current.planScoutRoots?.length
           ? { planScoutPending: false, planScoutActive: false, planScoutRoots: [] }
           : {}),
         ...(resetBuildActive ? { isBuildActive: false } : {}),
@@ -981,10 +491,7 @@ export const register: Register = on => {
     let resetAutoHandoffFromDone: Partial<SessionActivity> = {}
 
     if (activity.autoHandoffPhase === 'done' && !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)) {
-      const [live, thresholds] = await Promise.all([
-        readLiveUsage($),
-        readAutoHandoffThresholds($, activity),
-      ])
+      const [live, thresholds] = await Promise.all([readLiveUsage($), readAutoHandoffThresholds($, activity)])
       resetAutoHandoffFromDone = {
         autoHandoffPhase: 'idle',
         autoHandoffGraceCalls: 0,
@@ -1022,16 +529,8 @@ export const register: Register = on => {
         let health: SpendHealth | undefined
 
         if (live !== undefined && live.hasTokens) {
-          const [turns, model] = await Promise.all([
-            $.session.turns().catch(() => 0),
-            $.session.model().catch(() => ''),
-          ])
-          health = {
-            contextTokens: live.tokens,
-            totalUsd: live.totalUsd ?? 0,
-            turns,
-            model,
-          }
+          const [turns, model] = await Promise.all([$.session.turns().catch(() => 0), $.session.model().catch(() => '')])
+          health = { contextTokens: live.tokens, totalUsd: live.totalUsd ?? 0, turns, model }
         } else {
           const spend = await $.process
             .run([`${$.plugin.root}/bin/workdesk`, 'spend', '--current', '--json'])
@@ -1134,7 +633,11 @@ export const register: Register = on => {
       cached !== undefined ? undefined : $.process.run([`${$.plugin.root}/bin/workdesk`, 'list', '--fast']),
     ])
     const documents =
-      cached !== undefined ? cached : listed !== undefined && listed.exitCode === 0 ? parseListedDocuments(listed.stdout) : []
+      cached !== undefined
+        ? cached
+        : listed !== undefined && listed.exitCode === 0
+          ? parseListedDocuments(listed.stdout)
+          : []
 
     if (cached === undefined && listed !== undefined && listed.exitCode === 0) {
       autocompleteCache = { at: now, documents }
@@ -1161,11 +664,7 @@ export const register: Register = on => {
   on('command.run', { command: PARK_COMMAND }, async ($, e) => {
     const trimmed = e.args.trim()
     const parkArgs =
-      trimmed === ''
-        ? ['--list']
-        : PARK_LIST_FLAGS_PATTERN.test(trimmed)
-          ? trimmed.split(/\s+/)
-          : [trimmed]
+      trimmed === '' ? ['--list'] : PARK_LIST_FLAGS_PATTERN.test(trimmed) ? trimmed.split(/\s+/) : [trimmed]
     const ran = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'park', ...parkArgs])
 
     return {
@@ -1177,40 +676,55 @@ export const register: Register = on => {
   on('command.run', { command: PICKUP_COMMAND }, async ($, e, next) => {
     const words = e.args.trim().split(/\s+/).filter(Boolean)
     const [kind = KIND_PICKED_WITH_NO_ARGUMENTS] = words
-    const picked = words.length > 1 ? 'nothing to pick' : await pickDocument($, kind, 'Pick up')
+    const picked =
+      words.length > 1
+        ? 'nothing to pick'
+        : await pickDocument($, kind, 'Pick up', async documents => {
+            await update($, savedDocuments, () => documents)
+          })
 
     if (picked === 'nothing picked') {
       return { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
     }
 
-    await update(
-      $,
-      sessionActivity,
-      activity => ({ ...activity, fromPickup: true, isBuildActive: false }),
-      { lasts: 'transcript' },
-    )
+    await update($, sessionActivity, current => ({ ...current, fromPickup: true, isBuildActive: false }), {
+      lasts: 'transcript',
+    })
 
     return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${kind} ${picked.id}` })
   }).catch(($, e, next) => next(e))
 
   for (const { command, typed, kind, verb, activityUpdate } of COMMANDS_THAT_PICK) {
     on('command.run', { command }, async ($, e, next) => {
-      const picked = e.args.trim().toLowerCase() === typed ? await pickDocument($, kind, verb) : 'nothing to pick'
+      const picked =
+        e.args.trim().toLowerCase() === typed
+          ? await pickDocument($, kind, verb, async documents => {
+              await update($, savedDocuments, () => documents)
+            })
+          : 'nothing to pick'
 
       if (picked === 'nothing picked') {
         return { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
       }
 
-      const newTypedPlan = command === 'workdesk:plan' && ['composer', 'bridge', 'sdk'].includes(e.origin.kind) &&
-        e.args.trim() !== '' && !/^simplify(?:\s|$)/i.test(e.args.trim())
+      const newTypedPlan =
+        command === 'workdesk:plan' &&
+        ['composer', 'bridge', 'sdk'].includes(e.origin.kind) &&
+        e.args.trim() !== '' &&
+        !/^simplify(?:\s|$)/i.test(e.args.trim())
       const roots = newTypedPlan ? await scoutRootsFor($, e.args).catch(() => []) : []
-      await update($, sessionActivity, activity => ({
-        ...activity,
-        ...activityUpdate,
-        ...(roots.length > 1 || activity.planScoutPending || activity.planScoutActive || activity.planScoutRoots?.length
-          ? { planScoutPending: roots.length > 1, planScoutActive: false, planScoutRoots: roots }
-          : {}),
-      }), { lasts: 'transcript' })
+      await update(
+        $,
+        sessionActivity,
+        current => ({
+          ...current,
+          ...activityUpdate,
+          ...(roots.length > 1 || current.planScoutPending || current.planScoutActive || current.planScoutRoots?.length
+            ? { planScoutPending: roots.length > 1, planScoutActive: false, planScoutRoots: roots }
+            : {}),
+        }),
+        { lasts: 'transcript' },
+      )
 
       return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${typed} ${picked.id}`.trim() })
     }).catch(($, e, next) => next(e))
@@ -1220,7 +734,9 @@ export const register: Register = on => {
     if (e.subagentType === PLAN_SCOUT_AGENT) {
       const activity = await read($, sessionActivity)
       if (!activity.planScoutPending || (activity.planScoutRoots?.length ?? 0) < 2) {
-        return { deny: `A new typed plan must identify the active checkout and at least one other accessible checkout root. ${NO_PLAN_SCOUT}` }
+        return {
+          deny: `A new typed plan must identify the active checkout and at least one other accessible checkout root. ${NO_PLAN_SCOUT}`,
+        }
       }
       await update($, sessionActivity, current => ({ ...current, planScoutPending: false }), { lasts: 'transcript' })
       const [loco, forcedModel, subagentModel] = await Promise.all([
@@ -1228,29 +744,50 @@ export const register: Register = on => {
         $.env.get('CLAUDE_CODE_SUBAGENT_MODEL_FORCE').catch(() => 'unknown'),
         $.env.get('CLAUDE_CODE_SUBAGENT_MODEL').catch(() => 'unknown'),
       ])
-      if (e.parentAgentId !== undefined || e.fork || e.isTeammate || e.workflow || e.resume ||
-        !OPUS_SCOUT_MODEL_PATTERN.test(e.parentModel) || LOCAL_MODEL_PATTERN.test(e.parentModel) || loco !== undefined ||
+      if (
+        e.parentAgentId !== undefined ||
+        e.fork ||
+        e.isTeammate ||
+        e.workflow ||
+        e.resume ||
+        !OPUS_SCOUT_MODEL_PATTERN.test(e.parentModel) ||
+        LOCAL_MODEL_PATTERN.test(e.parentModel) ||
+        loco !== undefined ||
         (forcedModel !== undefined && !/^(?:0|false)?$/i.test(forcedModel)) ||
-        (subagentModel !== undefined && !HAIKU_SCOUT_MODEL_PATTERN.test(subagentModel))) {
-        return { deny: `A scout requires a recognized Opus planning session without a forced subagent model. ${NO_PLAN_SCOUT}` }
+        (subagentModel !== undefined && !HAIKU_SCOUT_MODEL_PATTERN.test(subagentModel))
+      ) {
+        return {
+          deny: `A scout requires a recognized Opus planning session without a forced subagent model. ${NO_PLAN_SCOUT}`,
+        }
       }
       await update($, sessionActivity, current => ({ ...current, planScoutActive: true }), { lasts: 'transcript' })
-      const started = await next({ ...e, model: 'haiku', background: false, cwd: activity.planScoutRoots![0],
-        prompt: `Authorized checkout roots (read only):\n${activity.planScoutRoots!.join('\n')}\n\n${e.prompt}` })
-      await update($, sessionActivity, current => ({
-        ...current,
-        ...(started.agentId !== undefined ? { planScoutAgentId: started.agentId } : {}),
-        ...(started.deny !== undefined || !HAIKU_SCOUT_MODEL_PATTERN.test(started.model)
-          ? { planScoutActive: false, planScoutRoots: [] }
-          : {}),
-      }), { lasts: 'transcript' })
+      const started = await next({
+        ...e,
+        model: 'haiku',
+        background: false,
+        cwd: activity.planScoutRoots![0],
+        prompt: `Authorized checkout roots (read only):\n${activity.planScoutRoots!.join('\n')}\n\n${e.prompt}`,
+      })
+      await update(
+        $,
+        sessionActivity,
+        current => ({
+          ...current,
+          ...(started.agentId !== undefined ? { planScoutAgentId: started.agentId } : {}),
+          ...(started.deny !== undefined || !HAIKU_SCOUT_MODEL_PATTERN.test(started.model)
+            ? { planScoutActive: false, planScoutRoots: [] }
+            : {}),
+        }),
+        { lasts: 'transcript' },
+      )
       return started
     }
     if (!BUILD_AGENTS.includes(e.subagentType ?? '')) {
       return next(e)
     }
 
-    const isLocal = LOCAL_MODEL_PATTERN.test(e.parentModel) ||
+    const isLocal =
+      LOCAL_MODEL_PATTERN.test(e.parentModel) ||
       (!NON_LOCAL_CLAUDE_MODEL_PATTERN.test(e.parentModel) &&
         (await $.env.get('LOCO_HOME').catch(() => undefined)) !== undefined)
 
@@ -1265,10 +802,8 @@ export const register: Register = on => {
       return { deny: DO_THE_RECOVERY_HERE }
     }
 
-    // Keep the independent verifier even on Sonnet or Opus. A background agent
-    // ends the turn, and the model that build sets lasts only for that turn.
     return next({ ...e, background: false })
-  }).catch(($, e, next) => e.subagentType === PLAN_SCOUT_AGENT ? { deny: NO_PLAN_SCOUT } : next(e))
+  }).catch(($, e, next) => (e.subagentType === PLAN_SCOUT_AGENT ? { deny: NO_PLAN_SCOUT } : next(e)))
 
   on('ui.render', { component: 'Pane', requestId: PICKER_PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -1286,7 +821,10 @@ export const register: Register = on => {
               {...(position < HOTKEYS.length ? { hotkey: HOTKEYS.charAt(position) } : {})}
               onPress={() => $.ui.close({ id: PICKER_PANE, value: document.id })}
             >
-              {document.title}{document.progress === undefined ? '' : ' '}{document.progress === undefined ? null : <Text dimColor>[{document.progress}]</Text>} <Text dimColor>{describeSavedAt(document.id)}</Text>
+              {document.title}
+              {document.progress === undefined ? '' : ' '}
+              {document.progress === undefined ? null : <Text dimColor>[{document.progress}]</Text>}{' '}
+              <Text dimColor>{describeSavedAt(document.id)}</Text>
             </Button>
           ))}
         </Box>
@@ -1373,12 +911,9 @@ export const register: Register = on => {
         ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
       }
 
-      await update(
-        $,
-        sessionActivity,
-        current => ({ ...current, autoHandoffPhase: 'done' as const }),
-        { lasts: 'transcript' },
-      )
+      await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'done' as const }), {
+        lasts: 'transcript',
+      })
       await update($, batonPassPrompt, () => promptState)
 
       const nextCommand = nextCommandForBatonPass(promptState.handoffId, promptState.linkedPlanId)

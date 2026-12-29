@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react'
 
-import { InlineTitle, plainTitleOf } from '@/lib/inline-title'
+import { InlineTitle } from '@/lib/inline-title'
+import { plainTitleOf } from '@/lib/plain-title'
 
 test('plainTitleOf strips inline backtick delimiters', () => {
   expect(plainTitleOf('Move sign-in to the gateway')).toBe('Move sign-in to the gateway')

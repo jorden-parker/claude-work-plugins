@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
+const REPO_DIR = join(PLUGIN_DIR, '..', '..')
+const SKILLS_DIR = join(PLUGIN_DIR, 'skills')
+const LAYOUTS_DIR = join(PLUGIN_DIR, 'layouts')
+const HOOKS_DIR = join(PLUGIN_DIR, 'hooks')
+
+const readSkill = name => readFileSync(join(SKILLS_DIR, name, 'SKILL.md'), 'utf8')
+
+const readHooksSource = () =>
+  readdirSync(HOOKS_DIR)
+    .filter(name => /\.(?:ts|tsx)$/.test(name) && !name.includes('.test.'))
+    .sort()
+    .map(name => readFileSync(join(HOOKS_DIR, name), 'utf8'))
+    .join('\n')
+
+const extractSection = (text, heading) => {
+  const index = text.indexOf(heading)
+  assert.notEqual(index, -1, `missing heading "${heading}"`)
+  const rest = text.slice(index)
+  const nextHeading = rest.slice(heading.length).search(/\n##?#? |\nPipe the /)
+  return (nextHeading === -1 ? rest : rest.slice(0, heading.length + nextHeading)).trim()
+}
+
+const skills = readdirSync(SKILLS_DIR)
+  .filter(name => existsSync(join(SKILLS_DIR, name, 'SKILL.md')))
+  .sort()
+
+const layouts = readdirSync(LAYOUTS_DIR)
+  .filter(name => name.endsWith('.json'))
+  .map(name => name.replace(/\.json$/, ''))
+  .sort()
+
+const readLayoutJson = kind => JSON.parse(readFileSync(join(LAYOUTS_DIR, `${kind}.json`), 'utf8'))
+
+test('every skill is listed in marketplace.json and both READMEs', () => {
+  const marketplace = JSON.parse(readFileSync(join(REPO_DIR, '.claude-plugin', 'marketplace.json'), 'utf8'))
+  const description = marketplace.plugins[0].description
+  const rootReadme = readFileSync(join(REPO_DIR, 'README.md'), 'utf8')
+  const pluginReadme = readFileSync(join(PLUGIN_DIR, 'README.md'), 'utf8')
+
+  for (const skill of skills) {
+    const command = `/workdesk:${skill}`
+    assert.ok(description.includes(command), `.claude-plugin/marketplace.json is missing ${command}`)
+    assert.ok(rootReadme.includes(command), `README.md is missing ${command}`)
+    assert.ok(pluginReadme.includes(command), `plugins/workdesk/README.md is missing ${command}`)
+  }
+})
+
+test('every layout has a matching skill, pickup listing, and autocomplete entry', () => {
+  const pickupSkill = readSkill('pickup')
+  const hooksSource = readHooksSource()
+  const pickupStart = hooksSource.indexOf("typedAs: ['/workdesk:pickup'")
+  assert.notEqual(pickupStart, -1, 'hooks must define /workdesk:pickup words')
+  const pickupWordsStart = hooksSource.indexOf('words: [', pickupStart)
+  const pickupEnd = hooksSource.indexOf('],', pickupWordsStart)
+  const pickupBlock = hooksSource.slice(pickupWordsStart, pickupEnd)
+
+  for (const kind of layouts) {
+    assert.ok(skills.includes(kind), `layout "${kind}" is missing skills/${kind}/SKILL.md`)
+    assert.ok(pickupSkill.includes(kind), `skills/pickup/SKILL.md is missing "${kind}"`)
+    assert.ok(pickupBlock.includes(`'${kind}'`), `hooks /workdesk:pickup autocomplete is missing "${kind}"`)
+  }
+})
+
+test('shared SKILL.md sections stay word-for-word identical', () => {
+  const tickSkills = ['plan', 'handoff', 'log']
+  const tickReference = extractSection(readSkill(tickSkills[0]), '### Tick each item when it is done')
+  for (const skill of tickSkills.slice(1)) {
+    assert.equal(
+      extractSection(readSkill(skill), '### Tick each item when it is done'),
+      tickReference,
+      `${skill}/SKILL.md "### Tick each item when it is done" drifted from plan/SKILL.md`,
+    )
+  }
+
+  const namesReference = extractSection(readSkill('plan'), '### Names, spelling and grammar')
+  const screenshotsReference = extractSection(readSkill('plan'), '### Screenshots')
+  for (const kind of layouts) {
+    const skillText = readSkill(kind)
+    assert.equal(
+      extractSection(skillText, '### Names, spelling and grammar'),
+      namesReference,
+      `${kind}/SKILL.md "### Names, spelling and grammar" drifted from plan/SKILL.md`,
+    )
+    assert.equal(
+      extractSection(skillText, '### Screenshots'),
+      screenshotsReference,
+      `${kind}/SKILL.md "### Screenshots" drifted from plan/SKILL.md`,
+    )
+  }
+
+  const ownableKinds = layouts.filter(kind => {
+    const layout = readLayoutJson(kind)
+    return !layout.isPersonal && !layout.hasRawFolder && kind !== 'voice' && kind !== 'goals' && kind !== 'day' && kind !== 'progress'
+  })
+  const belongsReference = extractSection(readSkill('plan'), '### Where the document belongs')
+  for (const kind of ownableKinds) {
+    const skillText = readSkill(kind)
+    assert.equal(
+      extractSection(skillText, '### Where the document belongs'),
+      belongsReference,
+      `${kind}/SKILL.md "### Where the document belongs" drifted from plan/SKILL.md`,
+    )
+  }
+
+  for (const skill of ['plan', 'handoff']) {
+    assert.ok(readSkill(skill).includes('**Never quote the user.**'), `${skill}/SKILL.md must include **Never quote the user.**`)
+  }
+  assert.ok(readSkill('tidy').includes('**No quotes of the user**'), 'tidy/SKILL.md must include **No quotes of the user**')
+
+  const loopbackLine = line => line.includes('For local loopback apps (`localhost`, `127.0.0.1`, `[::1]`)')
+  const planLoopback = readSkill('plan').split('\n').find(loopbackLine)
+  const handoffLoopback = readSkill('handoff').split('\n').find(loopbackLine)
+  assert.ok(planLoopback, 'plan/SKILL.md must specify loopback browser rule')
+  assert.equal(handoffLoopback, planLoopback, 'handoff/SKILL.md loopback browser bullet drifted from plan/SKILL.md')
+})
+
+test('auto-handoff defaults match between claude-settings.mjs and hooks', () => {
+  const settingsScript = readFileSync(join(PLUGIN_DIR, 'scripts', 'claude-settings.mjs'), 'utf8')
+  const hooksSource = readHooksSource()
+
+  const settingsTokens = /WORKDESK_AUTO_HANDOFF_TOKENS:\s*'(\d+)'/.exec(settingsScript)?.[1]
+  const settingsPct = /WORKDESK_AUTO_HANDOFF_PCT:\s*'(\d+)'/.exec(settingsScript)?.[1]
+  const hookTokens = /DEFAULT_AUTO_HANDOFF_TOKENS\s*=\s*([\d_]+)/.exec(hooksSource)?.[1]?.replaceAll('_', '')
+  const hookPct = /DEFAULT_AUTO_HANDOFF_PCT\s*=\s*([\d_]+)/.exec(hooksSource)?.[1]?.replaceAll('_', '')
+
+  assert.ok(settingsTokens && hookTokens, 'expected auto-handoff token defaults in both files')
+  assert.ok(settingsPct && hookPct, 'expected auto-handoff percent defaults in both files')
+  assert.equal(settingsTokens, hookTokens, 'WORKDESK_AUTO_HANDOFF_TOKENS drifted between claude-settings.mjs and hooks')
+  assert.equal(settingsPct, hookPct, 'WORKDESK_AUTO_HANDOFF_PCT drifted between claude-settings.mjs and hooks')
+})

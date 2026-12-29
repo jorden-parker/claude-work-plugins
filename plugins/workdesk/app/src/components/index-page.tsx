@@ -1,22 +1,18 @@
 'use client'
 
-import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CircleAlertIcon, PinIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CircleAlertIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react'
 import Link from 'next/link'
-import { useEffect, useRef, useState, ViewTransition, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, ViewTransition, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 
-import { CopyButton } from '@/components/copy-button'
 import { Desk, DeskLamp } from '@/components/desk'
-import { KindBadge, ToneDot } from '@/components/kind-badge'
-import { PaperPal } from '@/components/paper-pal'
+import { DocumentRow, EmptyState, FilterGroup, PalsOnDesk, UnsortedFiles } from '@/components/index-document-row'
+import { UpNextStrip } from '@/components/index-up-next'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
-import { documentAddress, indexAddress, resumeCommandFor, type Selection } from '@/lib/addresses'
+import { documentAddress, indexAddress, type Selection } from '@/lib/addresses'
 import {
-  fetchDocumentAhead,
   parkThought,
   reasonOf,
   saveAllArchived,
@@ -24,26 +20,21 @@ import {
   useSpend,
   type DocumentSummary,
   type IndexData,
-  type UnsortedFile,
 } from '@/lib/api'
 import { describeDay, describeSavedAt } from '@/lib/dates'
-import { InlineTitle, plainTitleOf } from '@/lib/inline-title'
-import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
+import { InlineTitle } from '@/lib/inline-title'
+import { isAllDone } from '@/lib/paper-pal'
+import { plainTitleOf } from '@/lib/plain-title'
 import { isProjectFolder, matchesProjectQuery, projectNameOf } from '@/lib/project-name'
 import { formatWeeklySpend, weeklySpendTooltip } from '@/lib/spend'
-import { formatShortTimeLeft } from '@/lib/time-left'
 import { NAV_FORWARD } from '@/lib/transitions'
+import { buildUpNextEntries, isUpNextCandidate, readPinnedAddress, writePinnedAddress } from '@/lib/up-next'
 import { cn } from '@/lib/utils'
 
-const PALS_ON_DESK = 9
 const QUICK_WIN_MAX_MINUTES = 20
-const STALE_QUIET_DAYS = 14
-const UP_NEXT_LIMIT = 5
 const SEARCH_DEBOUNCE_MS = 200
 const PARK_CONFIRM_MS = 3000
 const UNDO_TOAST_MS = 5000
-const UNSORTED_LIMIT = 10
-const PINNED_STORAGE_KEY = 'workdesk-pinned-doc'
 const PARKING_LOT_ADDRESS = documentAddress({ kind: 'parking-lot', project: 'Workdesk', id: 'parking-lot' })
 
 type FilterState = { search: string; hideAllDone: boolean; quickWinOnly: boolean; showArchived: boolean }
@@ -71,112 +62,6 @@ const filterHref = (selection: Selection, { search, hideAllDone, quickWinOnly, s
   return query === '' ? '/' : `/?${query}`
 }
 
-const readPinnedAddress = () => {
-  if (typeof window === 'undefined') {
-    return undefined
-  }
-  try {
-    return window.localStorage.getItem(PINNED_STORAGE_KEY) ?? undefined
-  } catch {
-    return undefined
-  }
-}
-
-const writePinnedAddress = (address: string | undefined) => {
-  if (typeof window === 'undefined') {
-    return
-  }
-  try {
-    if (address === undefined) {
-      window.localStorage.removeItem(PINNED_STORAGE_KEY)
-    } else {
-      window.localStorage.setItem(PINNED_STORAGE_KEY, address)
-    }
-  } catch {
-    // Storage unavailable (private mode or quota exceeded).
-  }
-}
-
-type UpNextEntry = {
-  document: DocumentSummary
-  pairedDocument?: DocumentSummary
-  sortKey: string
-}
-
-const summaryKey = ({ kind, project, id }: Pick<DocumentSummary, 'kind' | 'project' | 'id'>) => `${kind}/${project}/${id}`
-
-const isUpNextCandidate = (document: DocumentSummary) =>
-  !document.isArchived &&
-  document.kind !== 'parking-lot' &&
-  document.progress !== undefined &&
-  document.progress.done < document.progress.total
-
-const buildUpNextEntries = (visible: DocumentSummary[], pinnedAddress: string | undefined): UpNextEntry[] => {
-  const candidates = visible.filter(isUpNextCandidate)
-  const bySummaryKey = new Map(candidates.map(doc => [summaryKey(doc), doc]))
-  const pairedHandoffsByPlan = new Map<string, DocumentSummary[]>()
-  const absorbedHandoffs = new Set<string>()
-
-  for (const doc of candidates) {
-    if (doc.kind === 'handoff' && doc.linkedPlanAddress !== undefined && bySummaryKey.has(doc.linkedPlanAddress)) {
-      const existing = pairedHandoffsByPlan.get(doc.linkedPlanAddress) ?? []
-      existing.push(doc)
-      pairedHandoffsByPlan.set(doc.linkedPlanAddress, existing)
-      absorbedHandoffs.add(summaryKey(doc))
-    }
-  }
-
-  const sortValueOf = (doc: DocumentSummary) => doc.updatedAt ?? doc.id
-  const entries: UpNextEntry[] = []
-
-  for (const doc of candidates) {
-    const key = summaryKey(doc)
-
-    if (absorbedHandoffs.has(key)) {
-      const plan = doc.linkedPlanAddress === undefined ? undefined : bySummaryKey.get(doc.linkedPlanAddress)
-
-      if (
-        pinnedAddress !== undefined &&
-        documentAddress(doc) === pinnedAddress &&
-        plan !== undefined &&
-        documentAddress(plan) !== pinnedAddress
-      ) {
-        const sortKey = sortValueOf(doc) >= sortValueOf(plan) ? sortValueOf(doc) : sortValueOf(plan)
-        entries.push({ document: doc, pairedDocument: plan, sortKey })
-      }
-      continue
-    }
-
-    const linkedHandoffs = pairedHandoffsByPlan.get(key)
-    if (linkedHandoffs !== undefined && linkedHandoffs.length > 0) {
-      const pinnedHandoff = linkedHandoffs.find(
-        handoff => pinnedAddress !== undefined && documentAddress(handoff) === pinnedAddress,
-      )
-      if (pinnedHandoff !== undefined && documentAddress(doc) !== pinnedAddress) {
-        continue
-      }
-      const primaryHandoff = [...linkedHandoffs].sort((a, b) => sortValueOf(b).localeCompare(sortValueOf(a)))[0]
-      const sortKey =
-        sortValueOf(doc) >= sortValueOf(primaryHandoff) ? sortValueOf(doc) : sortValueOf(primaryHandoff)
-      entries.push({ document: doc, pairedDocument: primaryHandoff, sortKey })
-    } else {
-      entries.push({ document: doc, sortKey: sortValueOf(doc) })
-    }
-  }
-
-  entries.sort((a, b) => b.sortKey.localeCompare(a.sortKey))
-
-  if (pinnedAddress !== undefined) {
-    const pinnedIndex = entries.findIndex(entry => documentAddress(entry.document) === pinnedAddress)
-    if (pinnedIndex > 0) {
-      const [pinnedEntry] = entries.splice(pinnedIndex, 1)
-      entries.unshift(pinnedEntry)
-    }
-  }
-
-  return entries.slice(0, UP_NEXT_LIMIT)
-}
-
 const isEditableTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
@@ -194,327 +79,6 @@ const readInitialFilters = () => {
     showArchived: params.get('archived') === '1' || params.get('archived') === 'true',
   }
 }
-
-const staleDaysOf = (updatedAt: string | undefined, now: Date) => {
-  if (updatedAt === undefined) {
-    return undefined
-  }
-  const parsed = Date.parse(updatedAt)
-  if (Number.isNaN(parsed)) {
-    return undefined
-  }
-  const days = Math.floor((now.getTime() - parsed) / 86_400_000)
-
-  return days >= STALE_QUIET_DAYS ? days : undefined
-}
-
-type FilterLink = { href: string; label: ReactNode; tone?: string; count: number; isCurrent: boolean }
-
-type FilterGroupProps = { heading: string; links: FilterLink[]; onPick: () => void }
-
-const FilterGroup = ({ heading, links, onPick }: FilterGroupProps) => (
-  <section className="grid grid-cols-1 gap-1">
-    <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{heading}</h2>
-    <ul className="grid grid-cols-1 gap-0.5">
-      {links.map(({ href, label, tone, count, isCurrent }) => (
-        <li key={href}>
-          <Link
-            href={href}
-            scroll={false}
-            onClick={onPick}
-            aria-current={isCurrent ? 'true' : undefined}
-            className={cn(
-              'flex min-h-8 items-baseline justify-between gap-3 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5 transition-colors hover:bg-accent active:bg-accent/60',
-              isCurrent && 'bg-accent font-medium',
-            )}
-          >
-            <span className="flex min-w-0 items-baseline gap-2.5">
-              {tone === undefined ? null : <ToneDot tone={tone} className="-translate-y-0.5" />}
-              <span className="min-w-0">{label}</span>
-            </span>
-            <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{count}</span>
-          </Link>
-        </li>
-      ))}
-    </ul>
-  </section>
-)
-
-type DocumentRowProps = {
-  document: DocumentSummary
-  index: IndexData
-  isTicked: boolean
-  snippet?: string
-  canPin?: boolean
-  onTick: (isTicked: boolean) => void
-  onPin?: (address: string) => void
-}
-
-const DocumentRow = ({ document, index, isTicked, snippet, canPin = false, onTick, onPin }: DocumentRowProps) => {
-  const kindInfo = index.kinds[document.kind]
-  const progress = document.progress
-  const address = documentAddress(document)
-  const showProgress = progress !== undefined && progress.total > 0
-
-  return (
-    <li data-tone={kindInfo?.tone} className={cn('pal-perch flex items-start transition-colors', isTicked && 'bg-accent/50')}>
-      <Checkbox
-        aria-label={`Select ${plainTitleOf(document.title)}`}
-        checked={isTicked}
-        onCheckedChange={isChecked => onTick(isChecked === true)}
-        className="row-checkbox mt-6 ml-4 after:-inset-x-4 after:-inset-y-6"
-      />
-      <Link
-        href={address}
-        transitionTypes={NAV_FORWARD}
-        onPointerEnter={() => fetchDocumentAhead(document)}
-        onFocus={() => fetchDocumentAhead(document)}
-        className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-4 gap-y-2 py-3 pr-4 pl-3 @[14rem]:grid-cols-[2.25rem_minmax(0,1fr)] @lg:grid-cols-[2.25rem_minmax(0,1fr)_auto]"
-      >
-        <ViewTransition name={palTransitionName(address)} share="pal-move" default="none">
-          <span className="justify-self-center">
-            <PaperPal seed={address} tone={kindInfo?.tone} mood={moodOf(document)} className="h-11" />
-          </span>
-        </ViewTransition>
-        <div className="grid min-w-0 grid-cols-1 gap-0.5">
-          <span className="font-medium"><InlineTitle text={document.title} /></span>
-          <span className="text-muted-foreground">
-            <span className={cn(isProjectFolder(document.project) && 'font-mono text-xs')}>
-              {projectNameOf(document.project)}
-            </span>
-            {document.branch === undefined ? null : <span className="font-mono text-xs"> · {document.branch}</span>}
-          </span>
-          {snippet === undefined || snippet === '' ? null : (
-            <span className="text-xs text-muted-foreground">{snippet}</span>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-2 @[14rem]:col-start-2 @lg:col-start-3">
-          {document.isArchived ? <Badge variant="outline">Archived</Badge> : null}
-          {document.isMisplaced ? <Badge variant="outline">Wrong folder</Badge> : null}
-          {showProgress ? (
-            isAllDone(progress) ? (
-              <Badge variant="secondary" className="bg-ds-green-100 text-ds-green-900">
-                All done
-              </Badge>
-            ) : (
-              <Badge variant="secondary" className="text-muted-foreground tabular-nums">
-                {progress.done}/{progress.total}
-              </Badge>
-            )
-          ) : null}
-          <KindBadge tone={kindInfo?.tone} label={kindInfo?.label ?? document.kind} />
-          <span className="w-10 text-right font-mono text-xs text-muted-foreground tabular-nums">{describeSavedAt(document.id).time}</span>
-        </div>
-      </Link>
-      {canPin && onPin !== undefined ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-pressed={false}
-          aria-label={`Pin ${plainTitleOf(document.title)}`}
-          title="Pin to top of Up next"
-          onClick={() => onPin(address)}
-          className="mt-4.5 mr-3 shrink-0 text-muted-foreground"
-        >
-          <PinIcon />
-        </Button>
-      ) : null}
-    </li>
-  )
-}
-
-type UpNextStripProps = {
-  entries: UpNextEntry[]
-  index: IndexData
-  now: Date
-  pinnedAddress?: string
-  onTogglePin: (address: string) => void
-}
-
-const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }: UpNextStripProps) => (
-  <section aria-labelledby="up-next-heading">
-    <Card className="gap-0 py-0">
-      <CardHeader className="border-b py-3">
-        <CardTitle>
-          <h2 id="up-next-heading" className="text-sm font-medium">
-            Up next
-          </h2>
-        </CardTitle>
-      </CardHeader>
-      <ul className="divide-y">
-        {entries.map(({ document, pairedDocument }) => {
-          const address = documentAddress(document)
-          const kindInfo = index.kinds[document.kind]
-          const isPinned = pinnedAddress === address
-          const timeLeft =
-            document.minutesLeft === undefined
-              ? undefined
-              : formatShortTimeLeft(document.minutesLeft, document.hasUnestimatedSteps)
-          const staleDays = staleDaysOf(document.updatedAt, now)
-          const resumeCommand = resumeCommandFor(document)
-
-          return (
-            <li
-              key={address}
-              className="pal-perch flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-            >
-              <div className="flex min-w-[min(100%,14rem)] flex-1 items-start gap-3">
-                <PaperPal seed={address} tone={kindInfo?.tone} mood={moodOf(document)} className="h-9 shrink-0" />
-                <div className="grid min-w-0 flex-1 gap-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Link
-                      href={address}
-                      transitionTypes={NAV_FORWARD}
-                      onPointerEnter={() => fetchDocumentAhead(document)}
-                      onFocus={() => fetchDocumentAhead(document)}
-                      className="font-medium underline-offset-4 hover:underline"
-                    >
-                      <InlineTitle text={document.title} />
-                    </Link>
-                    {pairedDocument === undefined ? null : (
-                      <Badge variant="outline" asChild className="bg-card">
-                        <Link
-                          href={documentAddress(pairedDocument)}
-                          transitionTypes={NAV_FORWARD}
-                          onPointerEnter={() => fetchDocumentAhead(pairedDocument)}
-                          onFocus={() => fetchDocumentAhead(pairedDocument)}
-                        >
-                          <ToneDot tone={index.kinds[pairedDocument.kind]?.tone} />
-                          <span>
-                            Paired {index.kinds[pairedDocument.kind]?.label.toLowerCase() ?? pairedDocument.kind}: <InlineTitle text={pairedDocument.title} />
-                          </span>
-                        </Link>
-                      </Badge>
-                    )}
-                  </div>
-                  {document.nextStep === undefined ? null : (
-                    <p className="text-xs text-muted-foreground">{document.nextStep.text}</p>
-                  )}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {timeLeft === undefined ? null : (
-                  <Badge variant="secondary" className="text-muted-foreground tabular-nums">
-                    {timeLeft}
-                  </Badge>
-                )}
-                {staleDays === undefined ? null : (
-                  <Badge variant="outline" className="text-muted-foreground tabular-nums">
-                    {staleDays}d quiet
-                  </Badge>
-                )}
-                <Button
-                  type="button"
-                  variant={isPinned ? 'secondary' : 'ghost'}
-                  size="sm"
-                  aria-pressed={isPinned}
-                  aria-label={`${isPinned ? 'Pinned' : 'Pin'} ${plainTitleOf(document.title)}`}
-                  title={isPinned ? 'Unpin from Up next' : 'Pin to top of Up next'}
-                  onClick={() => onTogglePin(address)}
-                >
-                  <PinIcon data-icon="inline-start" />
-                  {isPinned ? 'Pinned' : 'Pin'}
-                </Button>
-                <CopyButton
-                  text={resumeCommand}
-                  label="Resume"
-                  spokenLabel={`Copy resume command for ${plainTitleOf(document.title)}`}
-                />
-              </div>
-            </li>
-          )
-        })}
-      </ul>
-    </Card>
-  </section>
-)
-
-const EmptyState = ({ index, selection }: { index: IndexData; selection: Selection }) => {
-  const { kind, project } = selection
-  const what = kind === undefined ? 'Nothing is' : `No ${index.kinds[kind].pluralLabel.toLowerCase()} are`
-  const where = project === undefined ? '' : ` for ${isProjectFolder(project) ? `\`${projectNameOf(project)}\`` : projectNameOf(project)}`
-  const kindsWithCommand = Object.entries(index.kinds).filter(
-    ([listedKind, kindInfo]) => (kind === undefined || listedKind === kind) && kindInfo.command !== undefined,
-  )
-
-  return (
-    <Card>
-      <CardContent className="grid grid-cols-1 gap-4 py-4 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-6">
-        <PaperPal seed="empty" mood="asleep" className="h-20 sm:row-span-2" />
-        <p className="self-end text-lg font-semibold tracking-tight">
-          <InlineTitle text={`${what} saved${where} yet.`} />
-        </p>
-        {kindsWithCommand.length === 0 ? null : (
-          <div className="grid gap-2 text-sm">
-            <p className="text-muted-foreground">In Claude Code, inside the project, run one of these:</p>
-            <ul className="grid gap-1.5">
-              {kindsWithCommand.map(([listedKind, kindInfo]) => (
-                <li key={listedKind} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs">{kindInfo.command}</code>
-                  <span className="text-muted-foreground">{kindInfo.commandPurpose}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  )
-}
-
-const UnsortedFiles = ({ files }: { files: UnsortedFile[] }) => (
-  <section aria-labelledby="unsorted-heading">
-    <Card className="gap-0 py-0">
-      <CardHeader className="border-b py-3">
-        <CardTitle>
-          <h2 id="unsorted-heading" className="text-sm font-medium">
-            Unsorted
-          </h2>
-        </CardTitle>
-        <p className="text-sm text-muted-foreground">
-          These files do not say what they are. Type <code>/workdesk:organise</code> in Claude Code to sort them.
-        </p>
-      </CardHeader>
-      <ul className="divide-y text-sm">
-        {files.slice(0, UNSORTED_LIMIT).map(({ name, folder, path }) => (
-          <li key={path} className="grid grid-cols-1 gap-0.5 px-4 py-3 wrap-anywhere">
-            <span className="font-medium">{name}</span>
-            <span className="text-muted-foreground">{folder === '' ? 'In the Workdesk folder itself' : folder}</span>
-          </li>
-        ))}
-        {files.length > UNSORTED_LIMIT ? (
-          <li className="px-4 py-3 text-muted-foreground">and {files.length - UNSORTED_LIMIT} more</li>
-        ) : null}
-      </ul>
-    </Card>
-  </section>
-)
-
-const PalsOnDesk = ({ documents, index }: { documents: DocumentSummary[]; index: IndexData }) => (
-  <div aria-hidden="true" className="pal-row relative z-1 flex h-16 min-w-0 flex-1 flex-wrap items-end justify-end gap-x-2.5 gap-y-8 @min-[37rem]/desk:gap-x-4">
-    {documents.slice(0, PALS_ON_DESK).map((document, position) => (
-      <Link
-        key={documentAddress(document)}
-        href={documentAddress(document)}
-        tabIndex={-1}
-        transitionTypes={NAV_FORWARD}
-        onPointerEnter={() => fetchDocumentAhead(document)}
-        data-caption={plainTitleOf(document.title)}
-        className="pal-caption pal-climb relative block"
-        style={{ animationDelay: `${position * 45}ms` }}
-      >
-        <PaperPal
-          seed={documentAddress(document)}
-          tone={index.kinds[document.kind]?.tone}
-          mood={moodOf(document)}
-          isWatching
-          className="h-16"
-        />
-      </Link>
-    ))}
-  </div>
-)
 
 const projectsOf = ({ project, repositories = [] }: DocumentSummary) => [project, ...repositories]
 

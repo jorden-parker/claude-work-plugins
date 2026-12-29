@@ -1,12 +1,9 @@
-import { lstatSync, readFileSync } from 'node:fs'
-import { parseArgs } from 'node:util'
-
-import { parseTheme, parseViewport, runVerify } from './browser-actions.mjs'
-import { parseLoopbackUrl } from './browser-cdp.mjs'
-import { callSession, runBroker, startSession, stopSessions } from './browser-session.mjs'
-
-const MAX_SPEC_BYTES = 64 * 1024
-
+import { lstatSync, readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { parseTheme, parseViewport, runVerify, } from './browser-actions.mjs';
+import { parseLoopbackUrl } from './browser-cdp.mjs';
+import { callSession, runBroker, startSession, stopSessions } from './browser-session.mjs';
+const MAX_SPEC_BYTES = 64 * 1024;
 const BROWSER_USAGE = `Usage: workdesk browser <command> [options]
 
 One-shot verification:
@@ -50,350 +47,384 @@ Interactive session (loopback-only, no TCP debug port):
   export-check
   status
   stop [--all]
-`
-
+`;
+const errorMessage = (error) => error instanceof Error ? error.message : String(error);
 const exitWith = (code, message) => {
-  process.stderr.write(message.endsWith('\n') ? message : `${message}\n`)
-  process.exit(code)
-}
-
+    process.stderr.write(message.endsWith('\n') ? message : `${message}\n`);
+    process.exit(code);
+};
 const parseOrExit = (args, options) => {
-  try {
-    return parseArgs({ args, options, allowPositionals: true })
-  } catch (error) {
-    return exitWith(2, `${error.message}\n\n${BROWSER_USAGE}`)
-  }
-}
-
+    try {
+        return parseArgs({ args, options, allowPositionals: true });
+    }
+    catch (error) {
+        return exitWith(2, `${errorMessage(error)}\n\n${BROWSER_USAGE}`);
+    }
+};
+const toVerifyStep = (item) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error('Each verify step must be a JSON object.');
+    }
+    return item;
+};
 const loadVerifySpec = (urlPositional, values) => {
-  let spec = {}
-  if (values.spec !== undefined) {
-    let raw
-    if (values.spec === '-') {
-      raw = readFileSync(0, 'utf8')
-      if (Buffer.byteLength(raw, 'utf8') > MAX_SPEC_BYTES) {
-        throw new Error(`Verify spec from stdin exceeds ${MAX_SPEC_BYTES} bytes.`)
-      }
-    } else {
-      const stats = lstatSync(values.spec, { throwIfNoEntry: false })
-      if (stats === undefined || !stats.isFile() || stats.size > MAX_SPEC_BYTES) {
-        throw new Error(`Verify spec must be a regular file up to ${MAX_SPEC_BYTES} bytes.`)
-      }
-      raw = readFileSync(values.spec, 'utf8')
+    let spec = {};
+    if (values.spec !== undefined) {
+        let raw;
+        if (values.spec === '-') {
+            raw = readFileSync(0, 'utf8');
+            if (Buffer.byteLength(raw, 'utf8') > MAX_SPEC_BYTES) {
+                throw new Error(`Verify spec from stdin exceeds ${MAX_SPEC_BYTES} bytes.`);
+            }
+        }
+        else {
+            const stats = lstatSync(values.spec, { throwIfNoEntry: false });
+            if (stats === undefined || !stats.isFile() || stats.size > MAX_SPEC_BYTES) {
+                throw new Error(`Verify spec must be a regular file up to ${MAX_SPEC_BYTES} bytes.`);
+            }
+            raw = readFileSync(values.spec, 'utf8');
+        }
+        let parsed;
+        try {
+            parsed = JSON.parse(raw);
+        }
+        catch {
+            throw new Error('Verify spec must be valid JSON.');
+        }
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Verify spec must be a JSON object.');
+        }
+        spec = { ...parsed };
     }
-    let parsed
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      throw new Error('Verify spec must be valid JSON.')
+    const urlCandidate = urlPositional ?? spec.url;
+    if (!urlCandidate)
+        throw new Error('verify needs a loopback URL (positional or in --spec).');
+    if (typeof urlCandidate !== 'string')
+        throw new Error('URL must be a non-empty string.');
+    const url = urlCandidate;
+    parseLoopbackUrl(url);
+    const steps = Array.isArray(spec.steps) ? spec.steps.map(toVerifyStep) : [];
+    if (values['wait-text'] !== undefined)
+        steps.push({ action: 'wait', text: values['wait-text'] });
+    if (values['wait-selector'] !== undefined)
+        steps.push({ action: 'wait', selector: values['wait-selector'] });
+    for (const target of values['assert-visible'] ?? [])
+        steps.push({ action: 'assert', kind: 'visible', target });
+    for (const target of values['assert-hidden'] ?? [])
+        steps.push({ action: 'assert', kind: 'hidden', target });
+    for (const value of values['assert-text'] ?? [])
+        steps.push({ action: 'assert', kind: 'text', value });
+    const specOrigins = Array.isArray(spec.allowOrigins) ? spec.allowOrigins.map(String) : [];
+    const allowOrigins = [...specOrigins, ...(values['allow-origin'] ?? [])];
+    const viewport = values.viewport ?? (typeof spec.viewport === 'string' ? spec.viewport : undefined);
+    const theme = values.theme ?? (typeof spec.theme === 'string' ? spec.theme : undefined);
+    if (viewport !== undefined)
+        parseViewport(viewport);
+    if (theme !== undefined)
+        parseTheme(theme);
+    const timeoutMs = values.timeout !== undefined
+        ? Number(values.timeout)
+        : typeof spec.timeoutMs === 'number'
+            ? spec.timeoutMs
+            : undefined;
+    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000)) {
+        throw new Error('--timeout must be between 1000 and 60000 milliseconds.');
     }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Verify spec must be a JSON object.')
-    }
-    spec = { ...parsed }
-  }
-  const url = urlPositional ?? spec.url
-  if (!url) throw new Error('verify needs a loopback URL (positional or in --spec).')
-  parseLoopbackUrl(url)
-
-  const steps = Array.isArray(spec.steps) ? [...spec.steps] : []
-  if (values['wait-text'] !== undefined) steps.push({ action: 'wait', text: values['wait-text'] })
-  if (values['wait-selector'] !== undefined) steps.push({ action: 'wait', selector: values['wait-selector'] })
-  for (const target of values['assert-visible'] ?? []) steps.push({ action: 'assert', kind: 'visible', target })
-  for (const target of values['assert-hidden'] ?? []) steps.push({ action: 'assert', kind: 'hidden', target })
-  for (const value of values['assert-text'] ?? []) steps.push({ action: 'assert', kind: 'text', value })
-
-  const allowOrigins = [...(spec.allowOrigins ?? []), ...(values['allow-origin'] ?? [])]
-  const viewport = values.viewport ?? spec.viewport
-  const theme = values.theme ?? spec.theme
-  if (viewport !== undefined) parseViewport(viewport)
-  if (theme !== undefined) parseTheme(theme)
-
-  const timeoutMs = values.timeout !== undefined ? Number(values.timeout) : spec.timeoutMs
-  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000)) {
-    throw new Error('--timeout must be between 1000 and 60000 milliseconds.')
-  }
-
-  return {
-    ...spec,
-    url,
-    viewport,
-    theme,
-    allowOrigins,
-    steps,
-    checkContrast: Boolean(values['check-contrast'] || spec.checkContrast),
-    strictA11y: Boolean(values['strict-a11y'] || spec.strictA11y),
-    allowHttpErrors: Boolean(values['allow-http-errors'] || spec.allowHttpErrors),
-    ignoreOverflow: Boolean(values['ignore-overflow'] || spec.ignoreOverflow),
-    screenshot: Boolean(values.screenshot || spec.screenshot),
-    fullPage: Boolean(values['full-page'] || spec.fullPage),
-    name: values.name ?? spec.name,
-    before: values.before ?? spec.before,
-    expectChange: Boolean(values['expect-change'] || spec.expectChange),
-    timeoutMs,
-  }
-}
-
+    return {
+        url,
+        viewport,
+        theme,
+        allowOrigins,
+        steps,
+        checkContrast: Boolean(values['check-contrast'] || spec.checkContrast),
+        strictA11y: Boolean(values['strict-a11y'] || spec.strictA11y),
+        allowHttpErrors: Boolean(values['allow-http-errors'] || spec.allowHttpErrors),
+        ignoreOverflow: Boolean(values['ignore-overflow'] || spec.ignoreOverflow),
+        screenshot: Boolean(values.screenshot || spec.screenshot),
+        screenshotTarget: typeof spec.screenshotTarget === 'string' ? spec.screenshotTarget : undefined,
+        fullPage: Boolean(values['full-page'] || spec.fullPage),
+        name: values.name ?? (typeof spec.name === 'string' ? spec.name : undefined),
+        before: values.before ?? (typeof spec.before === 'string' ? spec.before : undefined),
+        expectChange: Boolean(values['expect-change'] || spec.expectChange),
+        timeoutMs,
+    };
+};
 const runInteractive = async (cmd, params, sessionId) => {
-  try {
-    const res = await callSession(cmd, params, { sessionId })
-    process.stdout.write(`${res.output}\n`)
-    if (!res.ok) process.exit(1)
-  } catch (error) {
-    exitWith(1, error.message)
-  }
-}
-
+    try {
+        const res = await callSession(cmd, params, { sessionId });
+        process.stdout.write(`${res.output}\n`);
+        if (!res.ok)
+            process.exit(1);
+    }
+    catch (error) {
+        exitWith(1, errorMessage(error));
+    }
+};
 export const browserCommand = async (...args) => {
-  const [sub, ...rest] = args
-  if (sub === undefined || sub === 'help' || sub === '--help' || sub === '-h') {
-    process.stdout.write(BROWSER_USAGE)
-    return
-  }
-
-  if (sub === '__broker') {
-    if (rest.length !== 1) process.exit(2)
-    await runBroker(rest[0])
-    return
-  }
-
-  if (sub === 'verify') {
-    const { values, positionals } = parseOrExit(rest, {
-      spec: { type: 'string' },
-      viewport: { type: 'string' },
-      theme: { type: 'string' },
-      'allow-origin': { type: 'string', multiple: true },
-      'wait-text': { type: 'string' },
-      'wait-selector': { type: 'string' },
-      'assert-visible': { type: 'string', multiple: true },
-      'assert-hidden': { type: 'string', multiple: true },
-      'assert-text': { type: 'string', multiple: true },
-      'check-contrast': { type: 'boolean' },
-      'strict-a11y': { type: 'boolean' },
-      'allow-http-errors': { type: 'boolean' },
-      'ignore-overflow': { type: 'boolean' },
-      screenshot: { type: 'boolean' },
-      'full-page': { type: 'boolean' },
-      name: { type: 'string' },
-      before: { type: 'string' },
-      'expect-change': { type: 'boolean' },
-      timeout: { type: 'string' },
-    })
-    if (positionals.length > 1) exitWith(2, BROWSER_USAGE)
-    let spec
-    try {
-      spec = loadVerifySpec(positionals[0], values)
-    } catch (error) {
-      exitWith(2, error.message)
+    const [sub, ...rest] = args;
+    if (sub === undefined || sub === 'help' || sub === '--help' || sub === '-h') {
+        process.stdout.write(BROWSER_USAGE);
+        return;
     }
-    try {
-      const result = await runVerify(spec)
-      process.stdout.write(result.output)
-      if (!result.ok) process.exit(result.exitCode)
-    } catch (error) {
-      exitWith(1, `Browser verification: FAIL\nError: ${error.message}`)
+    if (sub === '__broker') {
+        if (rest.length !== 1)
+            process.exit(2);
+        await runBroker(rest[0]);
+        return;
     }
-    return
-  }
-
-  if (sub === 'start') {
-    const { values, positionals } = parseOrExit(rest, {
-      headed: { type: 'boolean' },
-      'allow-origin': { type: 'string', multiple: true },
-      'idle-seconds': { type: 'string' },
-      viewport: { type: 'string' },
-      theme: { type: 'string' },
-    })
-    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
-    const idleSeconds = values['idle-seconds'] !== undefined ? Number(values['idle-seconds']) : 180
-    if (!Number.isFinite(idleSeconds) || idleSeconds < 30 || idleSeconds > 600) {
-      exitWith(2, '--idle-seconds must be between 30 and 600.')
+    if (sub === 'verify') {
+        const { values, positionals } = parseOrExit(rest, {
+            spec: { type: 'string' },
+            viewport: { type: 'string' },
+            theme: { type: 'string' },
+            'allow-origin': { type: 'string', multiple: true },
+            'wait-text': { type: 'string' },
+            'wait-selector': { type: 'string' },
+            'assert-visible': { type: 'string', multiple: true },
+            'assert-hidden': { type: 'string', multiple: true },
+            'assert-text': { type: 'string', multiple: true },
+            'check-contrast': { type: 'boolean' },
+            'strict-a11y': { type: 'boolean' },
+            'allow-http-errors': { type: 'boolean' },
+            'ignore-overflow': { type: 'boolean' },
+            screenshot: { type: 'boolean' },
+            'full-page': { type: 'boolean' },
+            name: { type: 'string' },
+            before: { type: 'string' },
+            'expect-change': { type: 'boolean' },
+            timeout: { type: 'string' },
+        });
+        if (positionals.length > 1)
+            exitWith(2, BROWSER_USAGE);
+        let spec;
+        try {
+            spec = loadVerifySpec(positionals[0], values);
+        }
+        catch (error) {
+            exitWith(2, errorMessage(error));
+        }
+        if (spec === undefined) {
+            return exitWith(2, BROWSER_USAGE);
+        }
+        try {
+            const result = await runVerify(spec);
+            process.stdout.write(result.output);
+            if (!result.ok)
+                process.exit(result.exitCode);
+        }
+        catch (error) {
+            exitWith(1, `Browser verification: FAIL\nError: ${errorMessage(error)}`);
+        }
+        return;
     }
-    try {
-      const started = await startSession({
-        headed: Boolean(values.headed),
-        allowOrigins: values['allow-origin'] ?? [],
-        idleSeconds,
-        viewport: values.viewport ?? '1280x800',
-        theme: values.theme ?? 'light',
-      })
-      process.stdout.write(`${started.output}\n`)
-    } catch (error) {
-      exitWith(1, error.message)
+    if (sub === 'start') {
+        const { values, positionals } = parseOrExit(rest, {
+            headed: { type: 'boolean' },
+            'allow-origin': { type: 'string', multiple: true },
+            'idle-seconds': { type: 'string' },
+            viewport: { type: 'string' },
+            theme: { type: 'string' },
+        });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        const idleSeconds = values['idle-seconds'] !== undefined ? Number(values['idle-seconds']) : 180;
+        if (!Number.isFinite(idleSeconds) || idleSeconds < 30 || idleSeconds > 600) {
+            exitWith(2, '--idle-seconds must be between 30 and 600.');
+        }
+        try {
+            const started = await startSession({
+                headed: Boolean(values.headed),
+                allowOrigins: values['allow-origin'] ?? [],
+                idleSeconds,
+                viewport: values.viewport ?? '1280x800',
+                theme: values.theme ?? 'light',
+            });
+            process.stdout.write(`${started.output}\n`);
+        }
+        catch (error) {
+            exitWith(1, errorMessage(error));
+        }
+        return;
     }
-    return
-  }
-
-  if (sub === 'stop') {
-    const { values, positionals } = parseOrExit(rest, {
-      all: { type: 'boolean' },
-      session: { type: 'string' },
-    })
-    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
-    try {
-      const msg = await stopSessions({ sessionId: values.session, all: Boolean(values.all) })
-      process.stdout.write(`${msg}\n`)
-    } catch (error) {
-      exitWith(1, error.message)
+    if (sub === 'stop') {
+        const { values, positionals } = parseOrExit(rest, {
+            all: { type: 'boolean' },
+            session: { type: 'string' },
+        });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        try {
+            const msg = await stopSessions({ sessionId: values.session, all: Boolean(values.all) });
+            process.stdout.write(`${msg}\n`);
+        }
+        catch (error) {
+            exitWith(1, errorMessage(error));
+        }
+        return;
     }
-    return
-  }
-
-  if (sub === 'status') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
-    await runInteractive('status', {}, values.session)
-    return
-  }
-
-  if (sub === 'open') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length !== 1) exitWith(2, 'open requires a loopback URL.')
-    try { parseLoopbackUrl(positionals[0]) } catch (error) { exitWith(2, error.message) }
-    await runInteractive('open', { url: positionals[0] }, values.session)
-    return
-  }
-
-  if (sub === 'snapshot') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, root: { type: 'string' } })
-    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
-    await runInteractive('snapshot', { root: values.root }, values.session)
-    return
-  }
-
-  if (sub === 'click') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, double: { type: 'boolean' } })
-    if (positionals.length !== 1) exitWith(2, 'click requires a target ref or selector.')
-    await runInteractive('click', { target: positionals[0], double: Boolean(values.double) }, values.session)
-    return
-  }
-
-  if (sub === 'hover') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length !== 1) exitWith(2, 'hover requires a target ref or selector.')
-    await runInteractive('hover', { target: positionals[0] }, values.session)
-    return
-  }
-
-  if (sub === 'fill') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, 'no-clear': { type: 'boolean' } })
-    if (positionals.length !== 2) exitWith(2, 'fill requires <target> and <text>.')
-    await runInteractive('fill', { target: positionals[0], value: positionals[1], clear: !values['no-clear'] }, values.session)
-    return
-  }
-
-  if (sub === 'select') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length !== 2) exitWith(2, 'select requires <target> and <value>.')
-    await runInteractive('select', { target: positionals[0], value: positionals[1] }, values.session)
-    return
-  }
-
-  if (sub === 'press') {
-    const { values, positionals } = parseOrExit(rest, {
-      session: { type: 'string' },
-      modifier: { type: 'string', multiple: true },
-    })
-    if (positionals.length !== 1) exitWith(2, 'press requires a key name (e.g. Enter, Escape, Tab).')
-    await runInteractive('press', { key: positionals[0], modifiers: values.modifier ?? [] }, values.session)
-    return
-  }
-
-  if (sub === 'scroll') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, target: { type: 'string' } })
-    if (positionals.length < 1 || positionals.length > 2) exitWith(2, 'scroll requires <up|down|left|right> [amount].')
-    const direction = positionals[0].toLowerCase()
-    if (!['up', 'down', 'left', 'right'].includes(direction)) {
-      exitWith(2, 'scroll direction must be up, down, left or right.')
+    if (sub === 'status') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        await runInteractive('status', {}, values.session);
+        return;
     }
-    const amount = positionals[1] !== undefined ? Number(positionals[1]) : 400
-    if (!Number.isFinite(amount) || amount <= 0) exitWith(2, 'scroll amount must be a positive number.')
-    await runInteractive('scroll', { direction, amount, target: values.target }, values.session)
-    return
-  }
-
-  if (sub === 'viewport') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length !== 1) exitWith(2, 'viewport requires <WxH>.')
-    try { parseViewport(positionals[0]) } catch (error) { exitWith(2, error.message) }
-    await runInteractive('viewport', { value: positionals[0] }, values.session)
-    return
-  }
-
-  if (sub === 'theme') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length !== 1) exitWith(2, 'theme requires light or dark.')
-    try { parseTheme(positionals[0]) } catch (error) { exitWith(2, error.message) }
-    await runInteractive('theme', { value: positionals[0] }, values.session)
-    return
-  }
-
-  if (sub === 'wait') {
-    const { values, positionals } = parseOrExit(rest, {
-      session: { type: 'string' },
-      text: { type: 'string' },
-      selector: { type: 'string' },
-      hidden: { type: 'string' },
-      'network-idle': { type: 'boolean' },
-      ms: { type: 'string' },
-    })
-    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
-    const ms = values.ms !== undefined ? Number(values.ms) : undefined
-    if (ms !== undefined && (!Number.isFinite(ms) || ms < 0 || ms > 10000)) {
-      exitWith(2, '--ms must be between 0 and 10000.')
+    if (sub === 'open') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length !== 1)
+            exitWith(2, 'open requires a loopback URL.');
+        try {
+            parseLoopbackUrl(positionals[0]);
+        }
+        catch (error) {
+            exitWith(2, errorMessage(error));
+        }
+        await runInteractive('open', { url: positionals[0] }, values.session);
+        return;
     }
-    await runInteractive(
-      'wait',
-      { text: values.text, selector: values.selector, hidden: values.hidden, networkIdle: Boolean(values['network-idle']), ms },
-      values.session,
-    )
-    return
-  }
-
-  if (sub === 'style') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length < 2) exitWith(2, 'style requires <target> and at least one CSS property.')
-    await runInteractive('style', { target: positionals[0], props: positionals.slice(1) }, values.session)
-    return
-  }
-
-  if (sub === 'logs') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, all: { type: 'boolean' } })
-    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
-    await runInteractive('logs', { all: Boolean(values.all) }, values.session)
-    return
-  }
-
-  if (sub === 'screenshot') {
-    const { values, positionals } = parseOrExit(rest, {
-      session: { type: 'string' },
-      'full-page': { type: 'boolean' },
-      ref: { type: 'string' },
-      name: { type: 'string' },
-      before: { type: 'string' },
-      'expect-change': { type: 'boolean' },
-    })
-    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
-    await runInteractive(
-      'screenshot',
-      {
-        fullPage: Boolean(values['full-page']),
-        ref: values.ref,
-        name: values.name,
-        before: values.before,
-        expectChange: Boolean(values['expect-change']),
-      },
-      values.session,
-    )
-    return
-  }
-
-  if (sub === 'export-check') {
-    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
-    await runInteractive('export-check', {}, values.session)
-    return
-  }
-
-  exitWith(2, `Unknown browser subcommand: ${sub}\n\n${BROWSER_USAGE}`)
-}
+    if (sub === 'snapshot') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, root: { type: 'string' } });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        await runInteractive('snapshot', { root: values.root }, values.session);
+        return;
+    }
+    if (sub === 'click') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, double: { type: 'boolean' } });
+        if (positionals.length !== 1)
+            exitWith(2, 'click requires a target ref or selector.');
+        await runInteractive('click', { target: positionals[0], double: Boolean(values.double) }, values.session);
+        return;
+    }
+    if (sub === 'hover') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length !== 1)
+            exitWith(2, 'hover requires a target ref or selector.');
+        await runInteractive('hover', { target: positionals[0] }, values.session);
+        return;
+    }
+    if (sub === 'fill') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, 'no-clear': { type: 'boolean' } });
+        if (positionals.length !== 2)
+            exitWith(2, 'fill requires <target> and <text>.');
+        await runInteractive('fill', { target: positionals[0], value: positionals[1], clear: !values['no-clear'] }, values.session);
+        return;
+    }
+    if (sub === 'select') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length !== 2)
+            exitWith(2, 'select requires <target> and <value>.');
+        await runInteractive('select', { target: positionals[0], value: positionals[1] }, values.session);
+        return;
+    }
+    if (sub === 'press') {
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            modifier: { type: 'string', multiple: true },
+        });
+        if (positionals.length !== 1)
+            exitWith(2, 'press requires a key name (e.g. Enter, Escape, Tab).');
+        await runInteractive('press', { key: positionals[0], modifiers: values.modifier ?? [] }, values.session);
+        return;
+    }
+    if (sub === 'scroll') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, target: { type: 'string' } });
+        if (positionals.length < 1 || positionals.length > 2)
+            exitWith(2, 'scroll requires <up|down|left|right> [amount].');
+        const direction = positionals[0].toLowerCase();
+        if (!['up', 'down', 'left', 'right'].includes(direction)) {
+            exitWith(2, 'scroll direction must be up, down, left or right.');
+        }
+        const amount = positionals[1] !== undefined ? Number(positionals[1]) : 400;
+        if (!Number.isFinite(amount) || amount <= 0)
+            exitWith(2, 'scroll amount must be a positive number.');
+        await runInteractive('scroll', { direction, amount, target: values.target }, values.session);
+        return;
+    }
+    if (sub === 'viewport') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length !== 1)
+            exitWith(2, 'viewport requires <WxH>.');
+        try {
+            parseViewport(positionals[0]);
+        }
+        catch (error) {
+            exitWith(2, errorMessage(error));
+        }
+        await runInteractive('viewport', { value: positionals[0] }, values.session);
+        return;
+    }
+    if (sub === 'theme') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length !== 1)
+            exitWith(2, 'theme requires light or dark.');
+        try {
+            parseTheme(positionals[0]);
+        }
+        catch (error) {
+            exitWith(2, errorMessage(error));
+        }
+        await runInteractive('theme', { value: positionals[0] }, values.session);
+        return;
+    }
+    if (sub === 'wait') {
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            text: { type: 'string' },
+            selector: { type: 'string' },
+            hidden: { type: 'string' },
+            'network-idle': { type: 'boolean' },
+            ms: { type: 'string' },
+        });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        const ms = values.ms !== undefined ? Number(values.ms) : undefined;
+        if (ms !== undefined && (!Number.isFinite(ms) || ms < 0 || ms > 10000)) {
+            exitWith(2, '--ms must be between 0 and 10000.');
+        }
+        await runInteractive('wait', { text: values.text, selector: values.selector, hidden: values.hidden, networkIdle: Boolean(values['network-idle']), ms }, values.session);
+        return;
+    }
+    if (sub === 'style') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length < 2)
+            exitWith(2, 'style requires <target> and at least one CSS property.');
+        await runInteractive('style', { target: positionals[0], props: positionals.slice(1) }, values.session);
+        return;
+    }
+    if (sub === 'logs') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, all: { type: 'boolean' } });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        await runInteractive('logs', { all: Boolean(values.all) }, values.session);
+        return;
+    }
+    if (sub === 'screenshot') {
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            'full-page': { type: 'boolean' },
+            ref: { type: 'string' },
+            name: { type: 'string' },
+            before: { type: 'string' },
+            'expect-change': { type: 'boolean' },
+        });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        await runInteractive('screenshot', {
+            fullPage: Boolean(values['full-page']),
+            ref: values.ref,
+            name: values.name,
+            before: values.before,
+            expectChange: Boolean(values['expect-change']),
+        }, values.session);
+        return;
+    }
+    if (sub === 'export-check') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        await runInteractive('export-check', {}, values.session);
+        return;
+    }
+    exitWith(2, `Unknown browser subcommand: ${sub}\n\n${BROWSER_USAGE}`);
+};

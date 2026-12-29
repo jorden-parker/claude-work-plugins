@@ -62,9 +62,14 @@ Every kind of document must work the same way as the kinds already there. Nothin
 
 ## Commands
 
-Run from the repository root. This is the full set of checks:
+Run from the repository root. Use `npm run check` to run everything (lint, typecheck, builds with clean-diff verification on `plugins/workdesk/scripts` and `plugins/workdesk/web`, scripts/app/install tests, and hooks tests + plugin validation when `claude` is on PATH). Run `npm run setup:hooks` to activate `.githooks/` (pre-commit and Conventional Commits `commit-msg`).
+
+Individual commands:
 
 ```
+npm run lint
+npm run typecheck
+npm run build:scripts && git diff --exit-code plugins/workdesk/scripts
 node --test plugins/workdesk/tests/*.test.mjs
 claude plugin test plugins/workdesk
 claude plugin validate .
@@ -77,7 +82,7 @@ bash tests/install.test.sh
 One test at a time:
 
 ```
-node --test --test-name-pattern "<part of the test's name>" plugins/workdesk/tests/workdesk.test.mjs
+node --test --test-name-pattern "<part of the test's name>" plugins/workdesk/tests/save-and-layouts.test.mjs
 npm --prefix plugins/workdesk/app test -- -t "<part of the test's name>"
 ```
 
@@ -89,11 +94,12 @@ The web app has `npm run dev` (live reload, `/api` sent to a Workdesk server on 
 
 ## How workdesk fits together
 
-- **The command.** `bin/workdesk` starts `scripts/workdesk.mjs`, a Node CLI with no dependencies. Claude Code puts `bin/` on the PATH, so skills call `workdesk` by name. `scripts/documents.mjs` holds layouts, kinds, storage, an in-memory stat-validated document cache, and the checks `save` and `check` apply. `scripts/changes.mjs` keeps the change logs. `scripts/kept-files.mjs` copies the files that documents name into Workdesk and reads the raw folders. `scripts/lost-files.mjs` finds the files that documents named before. `scripts/people.mjs` finds and replaces people's names. `scripts/places.mjs` says where a document belongs and finds the files, `scripts/moves.mjs` moves them, `scripts/organise.mjs` plans, applies and undoes a clean-up, `scripts/organise-report.mjs` prints it, and `scripts/answers.mjs` keeps the user's answers. `scripts/park.mjs` appends zero-token thoughts to the Parking Lot (invoked locally by `/workdesk:park`, whose skill sets `disable-model-invocation: true` so it stays out of Claude's system prompt). `scripts/collectors.mjs` implements `collect-day` and `digest-days`. `scripts/spend.mjs` estimates Claude Code spend from local session logs. `scripts/browser.mjs`, `scripts/browser-cdp.mjs`, `scripts/browser-actions.mjs`, `scripts/browser-session.mjs` and `scripts/browser-png.mjs` provide zero-dependency, loopback-only Chromium CDP verification, interactive driving and PNG pixel diffing, surfaced via `/workdesk:verify` (`skills/verify/SKILL.md`). `scripts/api.mjs` builds the JSON the web app reads (including search, next-step metadata and spend).
+- **The command.** `bin/workdesk` starts `scripts/workdesk.mjs`, a zero-dependency Node CLI compiled from strict TypeScript sources in `plugins/workdesk/src/*.mts` via `npm run build:scripts` (`plugins/workdesk/tsconfig.scripts.json`). Both `src/*.mts` and compiled `scripts/*.mjs` are committed because installed plugins never run `npm install`. `src/markdown-parser.mts`, `src/layout.mts`, `src/document-tidy.mts`, and `src/documents.mts` hold parsing, layouts, tidying, storage, stat-validated caching, and validation (`documents.mts` re-exports the public surface). `src/server.mts` holds the HTTP server, routing, and CSP headers; `src/workdesk.mts` holds CLI dispatch and lifecycle. `src/places.mts`, `src/moves.mts`, `src/organise.mts`, `src/organise-report.mts`, and `src/answers.mts` handle document homes and `/workdesk:organise`. `src/changes.mts`, `src/kept-files.mts`, `src/lost-files.mts`, `src/people.mts`, `src/park.mts`, `src/collectors.mts`, `src/spend.mts`, `src/browser*.mts`, and `src/api.mts` hold the remaining modules.
 - **Documents.** Each is a markdown file at `~/Documents/Workdesk/<home>/<Folder>/<YYYY-MM-DD>-<HHMMSS>-<slug>.md`, where the home is `Projects/<repository>`, `Epics/<name>`, `Tools/<name>` or `Personal`. The file name without `.md` is the id. The project is the repository's folder name. `<Folder>` comes from the layout's `pluralLabel`. A kind exists for `list` and `show` once its folder exists, so a kind with nothing saved yet is reported as not a kind. `handoff` is the one kind that is always known.
 - **Saving never depends on the web app.** `save` and `check` open the document's page themselves. When the app cannot start they still exit 0 and print `Not opened in the app:`. `--no-open` skips opening. Skills never call `workdesk open` after a save.
-- **The web app.** The source is `app/` (Next.js App Router as a static export, Tailwind, shadcn). Its built files are in `web/` and are committed, because nothing is built at install time. `workdesk serve` serves `web/` and `/api` on `127.0.0.1:4747`. Change `app/`, run the build, and commit `app/` and `web/` together. Read `plugins/workdesk/app/AGENTS.md` before touching Next.js code.
-- **The hooks module.** `hooks/hooks.json` names `hooks/register.tsx`. The values it keeps in `$.state` are declared in `types/index.d.ts`, which `plugin.json` names under `types`.
+- **The web app.** The source is `app/` (Next.js App Router as a static export, Tailwind, shadcn), with `index-page.tsx` and `document-page.tsx` split into focused components (`index-up-next.tsx`, `index-document-row.tsx`, `document-focus-step.tsx`, `document-sections.tsx`, `document-sidebar.tsx`, and `lib/up-next.ts`). Its built files are in `web/` and are committed, normalized deterministically by `app/scripts/normalize-web.mjs`, because nothing is built at install time. `workdesk serve` serves `web/` and `/api` on `127.0.0.1:4747`. Change `app/`, run the build, and commit `app/` and `web/` together. Read `plugins/workdesk/app/AGENTS.md` before touching Next.js code.
+- **The hooks module.** `hooks/hooks.json` names `hooks/register.tsx`, backed by `hooks/constants.ts`, `hooks/atoms.ts`, `hooks/guardrails.ts`, and `hooks/picker.ts`. The 5 `atom(...)` declarations stay in `hooks/register.tsx`, and exported helpers taking `$` use `function` declarations to satisfy Claude Code's static analyzer. The values it keeps in `$.state` are declared in `types/index.d.ts`, which `plugin.json` names under `types`.
+- **Tests.** CLI/script tests live in `plugins/workdesk/tests/*.test.mjs` (never `*.test.ts`/`*.test.tsx`), with `tests/helpers/sandbox.mjs` providing shared fixtures, `tests/contracts.test.mjs` enforcing manifest/skill/defaults parity, and 6 domain test files (`plans-and-build`, `epics-tools-raw`, `tidy-and-names`, `server-and-api`, `cli-and-versions`, `save-and-layouts`) running in parallel.
 
 `plugins/workdesk/README.md` has every command, the fields of a layout file, the settings and the limits.
 

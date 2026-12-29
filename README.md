@@ -89,23 +89,33 @@ Every document is a markdown file in `~/Documents/Workdesk`. It is saved whether
 
 ```
 .claude-plugin/marketplace.json   lists the plugins
-install.sh                         sets up a machine in one line
+package.json                      unified scripts (check, build, lint, typecheck, test, setup:hooks)
+.githooks/                        pre-commit and commit-msg hooks (Conventional Commits, lint, typecheck, tests)
+install.sh                        sets up a machine in one line
 plugins/workdesk/
   .claude-plugin/plugin.json
-  skills/<kind>/SKILL.md           one command for each kind of document, setup, pickup, tidy and organise
-  layouts/<kind>.json              the layout of each kind of document
-  hooks/                           the picker, the # references, completed words and the check for ticks, and their tests
-  scripts/                         the workdesk command and the web app's server
-  bin/                             commands Claude can run by name
-  app/                             the web app's source (Next.js, shadcn)
-  web/                             the web app's built files, committed
-  tests/
-tests/install.test.sh              the installer's tests
+  skills/<kind>/SKILL.md          one command for each kind of document, setup, pickup, tidy and organise
+  layouts/<kind>.json             the layout of each kind of document
+  hooks/                          the picker, # references, completions, guardrails, tick check, and their tests
+  src/                            TypeScript sources for the workdesk CLI and web app server
+  scripts/                        compiled zero-dependency .mjs output committed for install without npm install
+  bin/                            commands Claude can run by name
+  app/                            the web app's source (Next.js, shadcn)
+  web/                            the web app's built files, committed
+  tests/                          parallel domain test files, contract parity tests, and helpers/sandbox.mjs
+tests/install.test.sh             the installer's tests
 ```
 
 ## Checks
 
+Run `npm run check` from the repository root (runs lint, typecheck, builds with clean-diff checks on `scripts/` and `web/`, all test suites, and plugin validation when `claude` is installed). To enable the git hooks locally, run `npm run setup:hooks`.
+
+Individual commands:
+
 ```
+npm run lint
+npm run typecheck
+npm run build
 node --test plugins/workdesk/tests/*.test.mjs
 claude plugin test plugins/workdesk
 claude plugin validate .
