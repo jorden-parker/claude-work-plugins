@@ -15,7 +15,6 @@ import {
 import {
   AUTOCOMPLETE_CACHE_TTL_MS,
   AUTO_HANDOFF_ALREADY_SAVED_DENY,
-  AUTO_HANDOFF_DENY_MESSAGE,
   AUTO_HANDOFF_GRACE_WORK_CALLS,
   AUTO_HANDOFF_HARD_HEADROOM_PCT,
   AUTO_HANDOFF_MIN_WORK_CALLS,
@@ -67,15 +66,25 @@ import {
   STRONG_MODEL_PATTERN,
 } from './constants'
 import {
+  autoHandoffDenyMessage,
+  autoHandoffGraceEndedNote,
+  autoHandoffStopBlockMessage,
+  autoHandoffWindingDownNote,
   compactHandoffSkillPrompt,
   continueAfterBatonClear,
-  describeAutoHandoffLimit,
+  extractHandoffTrackingUpdate,
   extractLinkedPlanId,
+  extractPickupHandoffUpdate,
+  extractReferencedHandoffId,
+  extractReplacedHandoffId,
   extractSavedHandoffId,
   isGraceExpired,
   isHandoffSafeTool,
   nextCommandForBatonPass,
+  pitStopHandoffNote,
   readAutoHandoffThresholds,
+  resolveActiveHandoffId,
+  rewriteHandoffSaveWithReplaces,
   scopedScoutCall,
   scoutRootsFor,
   shouldTriggerAutoHandoff,
@@ -169,6 +178,21 @@ const rememberWork = async ($: EngineInterface): Promise<void> => {
 const hasEnoughActivity = (activity: SessionActivity, minWork: number): boolean =>
   activity.workCalls >= minWork || (activity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS
 
+const resolveAndSyncActiveHandoff = async (
+  $: EngineInterface,
+  activity: SessionActivity,
+): Promise<string | undefined> => {
+  const resolved = await resolveActiveHandoffId($, activity)
+
+  if (activity.activeHandoffId !== undefined && resolved === undefined) {
+    await update($, sessionActivity, current => ({ ...current, activeHandoffId: undefined }), {
+      lasts: 'transcript',
+    })
+  }
+
+  return resolved
+}
+
 export { continueAfterBatonClear, nextCommandForBatonPass }
 
 export const register: Register = on => {
@@ -207,7 +231,8 @@ export const register: Register = on => {
         return { deny: AUTO_HANDOFF_ALREADY_SAVED_DENY }
       }
       if (mainActivity.autoHandoffPhase === 'required' && !isHandoffSafeTool($, call)) {
-        return { deny: AUTO_HANDOFF_DENY_MESSAGE }
+        const existingHandoffId = await resolveAndSyncActiveHandoff($, mainActivity)
+        return { deny: autoHandoffDenyMessage(existingHandoffId) }
       }
       if (mainActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
         const usage = await readLiveUsage($)
@@ -215,7 +240,19 @@ export const register: Register = on => {
           await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
             lasts: 'transcript',
           })
-          return { deny: AUTO_HANDOFF_DENY_MESSAGE }
+          const existingHandoffId = await resolveAndSyncActiveHandoff($, mainActivity)
+          return { deny: autoHandoffDenyMessage(existingHandoffId) }
+        }
+      }
+      if (
+        (mainActivity.autoHandoffPhase === 'winding_down' || mainActivity.autoHandoffPhase === 'required') &&
+        call.tool === 'Bash' &&
+        mainActivity.activeHandoffId !== undefined &&
+        rewriteHandoffSaveWithReplaces(call, mainActivity.activeHandoffId) !== call
+      ) {
+        const existingHandoffId = await resolveAndSyncActiveHandoff($, mainActivity)
+        if (existingHandoffId !== undefined) {
+          call = rewriteHandoffSaveWithReplaces(call, existingHandoffId)
         }
       }
     }
@@ -273,8 +310,8 @@ export const register: Register = on => {
       await rememberOpened($, documentsOpenedBy(e, answer.text ?? ''))
 
       if (e.agentId === undefined) {
-        const savedHandoffId = extractSavedHandoffId(e, answer.text ?? '')
-        const afterActivity = await read($, sessionActivity)
+        const savedHandoffId = extractSavedHandoffId(call, answer.text ?? '')
+        let afterActivity = await read($, sessionActivity)
 
         if (
           didWork &&
@@ -304,26 +341,40 @@ export const register: Register = on => {
           savedHandoffId !== undefined &&
           (afterActivity.autoHandoffPhase === 'winding_down' || afterActivity.autoHandoffPhase === 'required')
         ) {
-          const linkedPlanId = extractLinkedPlanId(e)
+          const linkedPlanId = extractLinkedPlanId(call)
+          const replacedHandoffId = extractReplacedHandoffId(call, answer.text ?? '')
           await update(
             $,
             sessionActivity,
             current => ({
               ...current,
+              activeHandoffId: savedHandoffId,
+              pendingPickupHandoff: false,
               autoHandoffPhase: 'saved' as const,
               autoHandoffSavedId: savedHandoffId,
+              autoHandoffReplacedId: replacedHandoffId,
               autoHandoffLinkedPlanId: linkedPlanId,
               autoHandoffGraceCalls: 0,
             }),
             { lasts: 'transcript' },
           )
+          const updatedClause =
+            replacedHandoffId === undefined ? '' : ` (updated #handoff:${replacedHandoffId})`
           return {
             ...answer,
             context: [
               ...(answer.context ?? []),
-              `Workdesk Auto-Handoff: Saved #handoff:${savedHandoffId}. Reply with a 2-line summary of the current state and first next step, and stop immediately.`,
+              `Workdesk Auto-Handoff: Saved #handoff:${savedHandoffId}${updatedClause}. Reply with a 2-line summary of the current state and first next step, and stop immediately.`,
             ],
           }
+        }
+
+        const handoffUpdate = extractHandoffTrackingUpdate(call, answer.text ?? '', afterActivity)
+        if (handoffUpdate !== undefined) {
+          await update($, sessionActivity, current => ({ ...current, ...handoffUpdate }), {
+            lasts: 'transcript',
+          })
+          afterActivity = { ...afterActivity, ...handoffUpdate }
         }
 
         if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
@@ -341,12 +392,10 @@ export const register: Register = on => {
               current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffGraceCalls: nextGrace }),
               { lasts: 'transcript' },
             )
+            const existingHandoffId = await resolveAndSyncActiveHandoff($, afterActivity)
             return {
               ...answer,
-              context: [
-                ...(answer.context ?? []),
-                'Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. Run /workdesk:handoff and save via `workdesk save`, then stop.',
-              ],
+              context: [...(answer.context ?? []), autoHandoffGraceEndedNote(existingHandoffId)],
             }
           }
 
@@ -376,10 +425,8 @@ export const register: Register = on => {
                 }),
                 { lasts: 'transcript' },
               )
-              const tokenRatio = usage.hasTokens
-                ? ` (~${Math.round(usage.tokens / 1000)}k/${Math.round(usage.window / 1000)}k)`
-                : ''
-              const note = `Workdesk Auto-Handoff: Context reached ${Math.round(usage.percent)}%${tokenRatio} (limit ${describeAutoHandoffLimit(thresholds)}). You have up to ${AUTO_HANDOFF_GRACE_WORK_CALLS} grace work calls — finish only the immediate coherent edit or check, then run /workdesk:handoff and stop.`
+              const existingHandoffId = await resolveAndSyncActiveHandoff($, afterActivity)
+              const note = autoHandoffWindingDownNote(usage, thresholds, existingHandoffId)
               return { ...answer, context: [...(answer.context ?? []), note] }
             }
           }
@@ -419,7 +466,8 @@ export const register: Register = on => {
       const activity = await read($, sessionActivity)
 
       if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
-        return { text: compactHandoffSkillPrompt(result.text) }
+        const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
+        return { text: compactHandoffSkillPrompt(result.text, existingHandoffId) }
       }
     }
 
@@ -467,10 +515,10 @@ export const register: Register = on => {
         await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
           lasts: 'transcript',
         })
+        const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
         return {
           ...answer,
-          block:
-            'Workdesk Auto-Handoff: Context reached the auto-handoff limit and no handoff was saved yet. Immediately invoke /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then reply with a 2-line summary and stop.',
+          block: autoHandoffStopBlockMessage('existing', undefined, existingHandoffId),
         }
       }
     } else if (
@@ -488,9 +536,10 @@ export const register: Register = on => {
           current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffTriggerPct: usage.percent }),
           { lasts: 'transcript' },
         )
+        const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
         return {
           ...answer,
-          block: `Workdesk Auto-Handoff: Context reached ${Math.round(usage.percent)}%. Immediately invoke /workdesk:handoff to save a handoff for a fresh session, then reply with a 2-line summary and stop.`,
+          block: autoHandoffStopBlockMessage('fresh', usage.percent, existingHandoffId),
         }
       }
     }
@@ -540,8 +589,13 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     const referencesNamed = [...new Set(Array.from(e.text.matchAll(REFERENCE_PATTERN), ([reference]) => reference))]
-    const loaded = await Promise.all(referencesNamed.map(reference => loadAsReference($, reference)))
-    const references = loaded.flat()
+    const loadedEntries = await Promise.all(
+      referencesNamed.map(async reference => ({ reference, lines: await loadAsReference($, reference) })),
+    )
+    const references = loadedEntries.flatMap(({ lines }) => lines)
+    const referencedHandoffId = loadedEntries
+      .flatMap(({ reference, lines }) => lines.map(line => extractReferencedHandoffId(reference, line)))
+      .find((id): id is string => id !== undefined)
     await rememberOpened($, idsNamedIn(references.join('\n'), OPENED_LINE_PATTERN))
 
     const [activity, checklists, now, live] = await Promise.all([
@@ -550,6 +604,10 @@ export const register: Register = on => {
       nowMs($),
       readLiveUsage($),
     ])
+    const effectiveActivity: SessionActivity =
+      activity.activeHandoffId === undefined && referencedHandoffId !== undefined
+        ? { ...activity, activeHandoffId: referencedHandoffId }
+        : activity
     const trimmedText = e.text.trim()
     const notes: string[] = []
 
@@ -696,15 +754,17 @@ export const register: Register = on => {
             if (pane.isPlaced) {
               pitStopHandledColdCache = true
               if (pane.value === 'handoff') {
+                const existingHandoffId = await resolveActiveHandoffId($, effectiveActivity)
                 pitStopActivityUpdate = {
                   pitStopSilenced: true,
                   autoHandoffPhase: 'required' as const,
                   autoHandoffGraceCalls: 0,
                   autoHandoffTriggerPct: live?.percent ?? DEFAULT_AUTO_HANDOFF_PCT,
+                  ...(effectiveActivity.activeHandoffId !== undefined && existingHandoffId === undefined
+                    ? { activeHandoffId: undefined }
+                    : {}),
                 }
-                notes.push(
-                  `The user chose 'Save handoff now' from the Workdesk Pit-Stop guardrail (~${Math.round(health.contextTokens / 1000)}k tokens, est. $${health.totalUsd.toFixed(2)}). Do NOT start new work from their message yet. Immediately run /workdesk:handoff for this session, include their message as the first unticked item under ## Next steps so nothing is lost, and tell them to run /clear and /workdesk:pickup.`,
-                )
+                notes.push(pitStopHandoffNote(health.contextTokens, health.totalUsd, existingHandoffId))
               } else if (pane.value === 'silence') {
                 pitStopActivityUpdate = { pitStopSilenced: true }
               } else {
@@ -737,6 +797,11 @@ export const register: Register = on => {
         ...(shouldNudgeCheckpoint ? { hasNudgedCheckpoint: true } : {}),
         ...(effectiveCacheTtl !== undefined && effectiveCacheTtl !== activity.detectedCacheTtl
           ? { detectedCacheTtl: effectiveCacheTtl }
+          : {}),
+        ...(activity.activeHandoffId === undefined &&
+        referencedHandoffId !== undefined &&
+        !('activeHandoffId' in pitStopActivityUpdate)
+          ? { activeHandoffId: referencedHandoffId }
           : {}),
         ...resetAutoHandoffFromDone,
         ...pitStopActivityUpdate,
@@ -821,9 +886,16 @@ export const register: Register = on => {
       return { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
     }
 
-    await update($, sessionActivity, current => ({ ...current, fromPickup: true, isBuildActive: false }), {
-      lasts: 'transcript',
-    })
+    const pickupHandoffUpdate = extractPickupHandoffUpdate(e.args, picked)
+
+    await update(
+      $,
+      sessionActivity,
+      current => ({ ...current, fromPickup: true, isBuildActive: false, ...pickupHandoffUpdate }),
+      {
+        lasts: 'transcript',
+      },
+    )
 
     return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${kind} ${picked.id}` })
   }).catch(($, e, next) => next(e))
@@ -1052,6 +1124,7 @@ export const register: Register = on => {
       const [live, model] = await Promise.all([readLiveUsage($), $.session.model().catch(() => '')])
       const promptState: BatonPassPrompt = {
         ...(activity.autoHandoffSavedId !== undefined ? { handoffId: activity.autoHandoffSavedId } : {}),
+        ...(activity.autoHandoffReplacedId !== undefined ? { replacedHandoffId: activity.autoHandoffReplacedId } : {}),
         ...(activity.autoHandoffLinkedPlanId !== undefined ? { linkedPlanId: activity.autoHandoffLinkedPlanId } : {}),
         contextPercent: live?.percent ?? activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT,
         contextTokens: live?.tokens ?? 0,
@@ -1069,7 +1142,10 @@ export const register: Register = on => {
 
       const pane = await $.ui.open({
         id: BATON_PANE,
-        title: 'Handoff saved — start fresh session?',
+        title:
+          promptState.replacedHandoffId !== undefined
+            ? 'Handoff updated — start fresh session?'
+            : 'Handoff saved — start fresh session?',
         focus: true,
         closeOnEscape: true,
         holdToasts: true,
@@ -1079,7 +1155,11 @@ export const register: Register = on => {
 
       const fallbackNotice = () => {
         const ref = promptState.handoffId !== undefined ? `#handoff:${promptState.handoffId}` : 'handoff'
-        const message = `Saved ${ref}. Run /clear then ${nextCommand} to continue in a fresh session.`
+        const lead =
+          promptState.replacedHandoffId !== undefined
+            ? `Updated #handoff:${promptState.replacedHandoffId} -> ${ref}.`
+            : `Saved ${ref}.`
+        const message = `${lead} Run /clear then ${nextCommand} to continue in a fresh session.`
         $.ui.toast(message)
         $.ui.log(message)
       }
@@ -1149,7 +1229,11 @@ export const register: Register = on => {
         ? ` (~${Math.round(prompt.contextTokens / 1000)}k/${Math.round(prompt.contextWindow / 1000)}k)`
         : ''
     const usdNote = prompt.totalUsd !== undefined ? ` · est. $${prompt.totalUsd.toFixed(2)}` : ''
-    const handoffNote = prompt.handoffId ? ` · #handoff:${prompt.handoffId}` : ''
+    const handoffNote = prompt.handoffId
+      ? prompt.replacedHandoffId !== undefined
+        ? ` · #handoff:${prompt.handoffId} (replaces #handoff:${prompt.replacedHandoffId})`
+        : ` · #handoff:${prompt.handoffId}`
+      : ''
     const summary = `Context ${Math.round(prompt.contextPercent)}%${tokenNote}${usdNote}${handoffNote}`
 
     return (

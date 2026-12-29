@@ -178,3 +178,30 @@ export const AUTO_HANDOFF_DENY_MESSAGE =
   'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'
 export const AUTO_HANDOFF_ALREADY_SAVED_DENY =
   'Workdesk Auto-Handoff: Handoff already saved for this session. Give a brief 2-line summary of current state and first next step, then stop so the user can continue in a fresh session.'
+
+export const PICKUP_NON_HANDOFF_WORDS: ReadonlySet<string> = new Set(
+  COMMANDS_WITH_WORDS.filter(({ typedAs }) => typedAs.some(name => name === '/workdesk:pickup'))
+    .flatMap(({ words }) => words.map(word => word.text.toLowerCase()))
+    .filter(word => word !== 'handoff'),
+)
+export const SAFE_DOCUMENT_ID_PATTERN = /^\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+$/
+export const HANDOFF_DIR_PATTERN = /[/\\]Handoffs[/\\]/i
+export const DOCUMENT_FILE_ID_PATTERN = /[/\\](\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md$/
+export const REPLACED_HANDOFF_LINE_PATTERN = /^Replaces: .*[/\\]([^/\\]+)\.md$/m
+export const SHOWN_FILE_LINE_PATTERN = /^File:\s*(.+)$/m
+export const SHOWN_INACTIVE_OR_FOREIGN_PATTERN = /^(?:Replaced by|Archived|Repo mismatch):/m
+export const SHOW_HANDOFF_COMMAND_PATTERN = /\bworkdesk["']?\s+show\s+handoff(?:\s|$)/i
+export const HANDOFF_FRONT_MATTER_KIND_PATTERN = /^kind:\s*handoff\s*$/m
+export const ARCHIVED_FRONT_MATTER_PATTERN = /^archived:\s*/m
+export const REPLACES_FRONT_MATTER_PATTERN = /^replaces:\s*(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\s*$/m
+export const WORKDESK_SAVE_SEGMENT_PATTERN =
+  /^(\s*["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/)?(?:[^;\s"'|&]+\/)?workdesk["']?\s+save)\b(.*)$/
+export const REPLACES_FLAG_PATTERN = /(?:^|\s)--replaces(?:=|\s|$)/
+export const REPLACES_FLAG_VALUE_PATTERN =
+  /(?:^|\s)--replaces(?:=|\s+)["']?(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)["']?(?=\s|$)/
+export const IN_FLAG_PATTERN = /(?:^|\s)--in(?:=|\s|$)/
+export const HANDOFF_LAYOUT_ARG_PATTERN = /(?:^|[/\\'"\s])handoff\.json(?=['"\s]|$)/i
+export const OTHER_LAYOUT_ARG_PATTERN = /\.json(?=['"\s]|$)/i
+export const HANDOFF_SHORTHAND_SAVE_ARG_PATTERN = /^\s+(?:--no-open\s+)*handoff(?:\s|$)/i
+export const LIST_FOREIGN_SECTION_PATTERN = /^(?:From other repositories\b[^\r\n]*:|For every project:)/m
+export const NO_DOCUMENTS_SAVED_PATTERN = /^No documents saved\b/m

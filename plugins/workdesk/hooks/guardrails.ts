@@ -1,8 +1,10 @@
 import type { EngineInterface, ToolCallInput } from 'claude-code'
 
 import type { SessionActivity } from '../types'
-import { parsePositiveNumber, type LiveUsage } from './atoms'
+import { parseListedDocuments, parsePositiveNumber, type LiveUsage } from './atoms'
 import {
+  ARCHIVED_FRONT_MATTER_PATTERN,
+  AUTO_HANDOFF_DENY_MESSAGE,
   AUTO_HANDOFF_GRACE_WORK_CALLS,
   AUTO_HANDOFF_HARD_HEADROOM_PCT,
   AUTO_HANDOFF_MAX_PCT,
@@ -10,24 +12,51 @@ import {
   AUTO_HANDOFF_SNOOZE_TOKENS,
   DEFAULT_AUTO_HANDOFF_PCT,
   DEFAULT_AUTO_HANDOFF_TOKENS,
+  DOCUMENT_FILE_ID_PATTERN,
   DOCUMENT_PATH_PATTERN,
+  HANDOFF_DIR_PATTERN,
+  HANDOFF_FRONT_MATTER_KIND_PATTERN,
+  HANDOFF_LAYOUT_ARG_PATTERN,
   HANDOFF_SAFE_BASH_SEGMENT_PATTERN,
+  HANDOFF_SHORTHAND_SAVE_ARG_PATTERN,
   HANDOFF_SKILL_PATTERN,
+  IN_FLAG_PATTERN,
+  KIND_PICKED_WITH_NO_ARGUMENTS,
   LINKED_PLAN_FALLBACK_PATTERN,
   LINKED_PLAN_HANDOFF_PATTERN,
+  LIST_FOREIGN_SECTION_PATTERN,
   MAX_SCOUT_CHECKOUTS,
+  NO_DOCUMENTS_SAVED_PATTERN,
+  OTHER_LAYOUT_ARG_PATTERN,
+  PICKUP_NON_HANDOFF_WORDS,
+  REPLACED_HANDOFF_LINE_PATTERN,
+  REPLACES_FLAG_PATTERN,
+  REPLACES_FLAG_VALUE_PATTERN,
+  REPLACES_FRONT_MATTER_PATTERN,
+  SAFE_DOCUMENT_ID_PATTERN,
   SAVED_HANDOFF_LINE_PATTERN,
   SCOUT_PATH_PATTERN,
   SCOUT_PRIVATE_PATH_PATTERN,
   SCOUT_UNSAFE_PATTERN,
+  SHOW_HANDOFF_COMMAND_PATTERN,
+  SHOWN_FILE_LINE_PATTERN,
+  SHOWN_INACTIVE_OR_FOREIGN_PATTERN,
+  WORKDESK_SAVE_SEGMENT_PATTERN,
 } from './constants'
-import { idsNamedIn, isDocumentEdited } from './picker'
+import { idsNamedIn, isDocumentEdited, type Picked } from './picker'
 
 const AUTO_HANDOFF_FAST_PATH_HEADER = [
   'Auto-Handoff fast path: context limit reached — write and save the handoff with minimum tool calls.',
   'In ONE Bash call, run: `git status --short --branch && git log --oneline -n 10 && workdesk list plan`.',
   'Write the handoff concisely, save it via `workdesk save`, give a 2-line summary, and stop immediately.',
 ].join('\n')
+
+const autoHandoffExistingFastPathHeader = (existingHandoffId: string): string =>
+  [
+    `Auto-Handoff fast path: context limit reached — update existing #handoff:${existingHandoffId} instead of creating a new one, with minimum tool calls.`,
+    `In ONE Bash call, run: \`git status --short --branch && git log --oneline -n 10 && workdesk list plan && workdesk show handoff ${existingHandoffId}\`.`,
+    `Write the updated handoff whole from current state (carry over still-valid constraints, decisions, and open questions; drop finished steps), save it via \`workdesk save --replaces ${existingHandoffId}\`, give a 2-line summary, and stop immediately.`,
+  ].join('\n')
 
 const COMPACT_HANDOFF_STRIPPED_SUBSECTIONS = [
   'Front-end work needs a screenshot',
@@ -36,7 +65,11 @@ const COMPACT_HANDOFF_STRIPPED_SUBSECTIONS = [
   'Tick each item when it is done',
 ]
 
-export const compactHandoffSkillPrompt = (text: string): string => {
+export const compactHandoffSkillPrompt = (text: string, existingHandoffId?: string): string => {
+  const header =
+    existingHandoffId === undefined
+      ? AUTO_HANDOFF_FAST_PATH_HEADER
+      : autoHandoffExistingFastPathHeader(existingHandoffId)
   let compacted = text.replace(/(?:^|\r?\n)## 8\. Change a saved handoff\b[\s\S]*$/, '')
 
   for (const title of COMPACT_HANDOFF_STRIPPED_SUBSECTIONS) {
@@ -46,7 +79,60 @@ export const compactHandoffSkillPrompt = (text: string): string => {
 
   compacted = compacted.replace(/(?:\r?\n){3,}/g, '\n\n').trim()
 
-  return compacted === '' ? AUTO_HANDOFF_FAST_PATH_HEADER : `${AUTO_HANDOFF_FAST_PATH_HEADER}\n\n${compacted}`
+  return compacted === '' ? header : `${header}\n\n${compacted}`
+}
+
+export const autoHandoffDenyMessage = (existingHandoffId?: string): string =>
+  existingHandoffId === undefined
+    ? AUTO_HANDOFF_DENY_MESSAGE
+    : `Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` (ticking any finished plan steps), then stop.`
+
+export const autoHandoffGraceEndedNote = (existingHandoffId?: string): string =>
+  existingHandoffId === undefined
+    ? 'Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. Run /workdesk:handoff and save via `workdesk save`, then stop.'
+    : `Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. Run /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\`, then stop.`
+
+export const autoHandoffWindingDownNote = (
+  usage: LiveUsage,
+  thresholds: AutoHandoffThresholds,
+  existingHandoffId?: string,
+): string => {
+  const tokenRatio = usage.hasTokens
+    ? ` (~${Math.round(usage.tokens / 1000)}k/${Math.round(usage.window / 1000)}k)`
+    : ''
+  const action =
+    existingHandoffId === undefined
+      ? 'run /workdesk:handoff and stop.'
+      : `run /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` and stop.`
+  return `Workdesk Auto-Handoff: Context reached ${Math.round(usage.percent)}%${tokenRatio} (limit ${describeAutoHandoffLimit(thresholds)}). You have up to ${AUTO_HANDOFF_GRACE_WORK_CALLS} grace work calls — finish only the immediate coherent edit or check, then ${action}`
+}
+
+export const autoHandoffStopBlockMessage = (
+  kind: 'existing' | 'fresh',
+  percent: number | undefined,
+  existingHandoffId?: string,
+): string => {
+  if (kind === 'existing') {
+    return existingHandoffId === undefined
+      ? 'Workdesk Auto-Handoff: Context reached the auto-handoff limit and no handoff was saved yet. Immediately invoke /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then reply with a 2-line summary and stop.'
+      : `Workdesk Auto-Handoff: Context reached the auto-handoff limit and #handoff:${existingHandoffId} was not updated yet. Immediately invoke /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` (ticking any finished plan steps), then reply with a 2-line summary and stop.`
+  }
+  const rounded = Math.round(percent ?? 0)
+  return existingHandoffId === undefined
+    ? `Workdesk Auto-Handoff: Context reached ${rounded}%. Immediately invoke /workdesk:handoff to save a handoff for a fresh session, then reply with a 2-line summary and stop.`
+    : `Workdesk Auto-Handoff: Context reached ${rounded}%. Immediately invoke /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` for a fresh session, then reply with a 2-line summary and stop.`
+}
+
+export const pitStopHandoffNote = (
+  contextTokens: number,
+  totalUsd: number,
+  existingHandoffId?: string,
+): string => {
+  const target =
+    existingHandoffId === undefined
+      ? 'for this session'
+      : `to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\``
+  return `The user chose 'Save handoff now' from the Workdesk Pit-Stop guardrail (~${Math.round(contextTokens / 1000)}k tokens, est. $${totalUsd.toFixed(2)}). Do NOT start new work from their message yet. Immediately run /workdesk:handoff ${target}, include their message as the first unticked item under ## Next steps so nothing is lost, and tell them to run /clear and /workdesk:pickup.`
 }
 
 const isHandoffSafeSegments = (text: string): boolean => {
@@ -131,6 +217,194 @@ export function isHandoffSafeTool($: EngineInterface, e: ToolCallInput): boolean
   return false
 }
 
+export const extractDocumentIdFromPath = (path: string): string | undefined =>
+  DOCUMENT_FILE_ID_PATTERN.exec(path.trim())?.[1]
+
+const frontMatterOf = (text: string): string => /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1] ?? ''
+
+const shownParts = (output: string): { header: string; body: string } => {
+  const match = /\r?\n\r?\n/.exec(output)
+  if (match === null) {
+    return { header: output, body: '' }
+  }
+  return { header: output.slice(0, match.index), body: output.slice(match.index + match[0].length) }
+}
+
+export const extractShownHandoff = (
+  output: string,
+  command?: string,
+): { id: string; isEligible: boolean } | undefined => {
+  const { header, body } = shownParts(output)
+  const filePath = SHOWN_FILE_LINE_PATTERN.exec(header)?.[1]?.trim()
+  if (filePath === undefined) {
+    return undefined
+  }
+  const id = extractDocumentIdFromPath(filePath)
+  if (id === undefined) {
+    return undefined
+  }
+  const frontMatter = frontMatterOf(body)
+  const isHandoff =
+    HANDOFF_DIR_PATTERN.test(filePath) ||
+    HANDOFF_FRONT_MATTER_KIND_PATTERN.test(frontMatter) ||
+    (command !== undefined && SHOW_HANDOFF_COMMAND_PATTERN.test(command.split('<<')[0] ?? ''))
+  if (!isHandoff) {
+    return undefined
+  }
+  const isEligible =
+    !SHOWN_INACTIVE_OR_FOREIGN_PATTERN.test(header) && !ARCHIVED_FRONT_MATTER_PATTERN.test(frontMatter)
+  return { id, isEligible }
+}
+
+export const extractReferencedHandoffId = (reference: string, loadedText: string): string | undefined => {
+  if (!/^#handoff:/i.test(reference)) {
+    return undefined
+  }
+  const fileStart = /^File:\s*/m.exec(loadedText)
+  if (fileStart === null) {
+    return undefined
+  }
+  const found = extractShownHandoff(loadedText.slice(fileStart.index))
+  return found?.isEligible ? found.id : undefined
+}
+
+export const extractReplacedHandoffId = (e: ToolCallInput, output: string): string | undefined => {
+  const replaced = REPLACED_HANDOFF_LINE_PATTERN.exec(output)?.[1]
+  if (replaced !== undefined) {
+    return replaced
+  }
+  if (e.tool === 'Bash') {
+    return REPLACES_FLAG_VALUE_PATTERN.exec(e.command.split('<<')[0] ?? '')?.[1]
+  }
+  if (e.tool === 'Write') {
+    return REPLACES_FRONT_MATTER_PATTERN.exec(frontMatterOf(e.content))?.[1]
+  }
+  return undefined
+}
+
+export const extractPickupHandoffUpdate = (
+  args: string,
+  picked: Picked,
+): Partial<SessionActivity> | undefined => {
+  const words = args.trim().split(/\s+/).filter(Boolean)
+  if ((words.at(-1) ?? '').toLowerCase() === 'list') {
+    return undefined
+  }
+  const [firstWord = KIND_PICKED_WITH_NO_ARGUMENTS, secondWord] = words
+  if (firstWord.toLowerCase() !== 'handoff' && PICKUP_NON_HANDOFF_WORDS.has(firstWord.toLowerCase())) {
+    return undefined
+  }
+  if (typeof picked === 'object') {
+    return { activeHandoffId: picked.id, pendingPickupHandoff: false }
+  }
+  const explicitId = firstWord.toLowerCase() === 'handoff' ? secondWord : firstWord
+  if (explicitId !== undefined && SAFE_DOCUMENT_ID_PATTERN.test(explicitId)) {
+    return { activeHandoffId: explicitId, pendingPickupHandoff: true }
+  }
+  return { pendingPickupHandoff: true }
+}
+
+export const extractHandoffTrackingUpdate = (
+  e: ToolCallInput,
+  output: string,
+  current: SessionActivity,
+): Partial<SessionActivity> | undefined => {
+  const savedId = extractSavedHandoffId(e, output)
+  if (savedId !== undefined) {
+    return { activeHandoffId: savedId, pendingPickupHandoff: false }
+  }
+  if (e.tool === 'Edit' && HANDOFF_DIR_PATTERN.test(e.file_path)) {
+    const id = extractDocumentIdFromPath(e.file_path)
+    if (id !== undefined) {
+      return { activeHandoffId: id, pendingPickupHandoff: false }
+    }
+  }
+  if (e.tool === 'Bash' && /\bworkdesk["']?\s+show\b/i.test(e.command.split('<<')[0] ?? '')) {
+    const shown = extractShownHandoff(output, e.command)
+    if (shown !== undefined) {
+      if (shown.isEligible && (current.pendingPickupHandoff || current.activeHandoffId === undefined)) {
+        return { activeHandoffId: shown.id, pendingPickupHandoff: false }
+      }
+      if (!shown.isEligible && current.pendingPickupHandoff) {
+        return {
+          activeHandoffId: current.activeHandoffId === shown.id ? undefined : current.activeHandoffId,
+          pendingPickupHandoff: false,
+        }
+      }
+    }
+  }
+  if (e.tool === 'Read' && HANDOFF_DIR_PATTERN.test(e.file_path)) {
+    const id = extractDocumentIdFromPath(e.file_path)
+    if (
+      id !== undefined &&
+      current.activeHandoffId === undefined &&
+      !ARCHIVED_FRONT_MATTER_PATTERN.test(frontMatterOf(output))
+    ) {
+      return { activeHandoffId: id }
+    }
+  }
+  return undefined
+}
+
+export const rewriteHandoffSaveWithReplaces = (e: ToolCallInput, existingHandoffId: string): ToolCallInput => {
+  if (e.tool !== 'Bash' || !SAFE_DOCUMENT_ID_PATTERN.test(existingHandoffId)) {
+    return e
+  }
+  const heredocIndex = e.command.indexOf('<<')
+  const head = heredocIndex === -1 ? e.command : e.command.slice(0, heredocIndex)
+  const tail = heredocIndex === -1 ? '' : e.command.slice(heredocIndex)
+  const parts = head.split(/(&&|\|\||;|\||\r?\n)/)
+  let changed = false
+
+  for (let i = 0; i < parts.length; i += 2) {
+    const segment = parts[i] ?? ''
+    const match = WORKDESK_SAVE_SEGMENT_PATTERN.exec(segment)
+    if (match === null) {
+      continue
+    }
+    const prefix = match[1] ?? ''
+    const rest = match[2] ?? ''
+    if (REPLACES_FLAG_PATTERN.test(rest) || IN_FLAG_PATTERN.test(rest)) {
+      continue
+    }
+    const isHandoffSave =
+      HANDOFF_LAYOUT_ARG_PATTERN.test(rest) ||
+      (!OTHER_LAYOUT_ARG_PATTERN.test(rest) && HANDOFF_SHORTHAND_SAVE_ARG_PATTERN.test(rest))
+    if (!isHandoffSave) {
+      continue
+    }
+    parts[i] = `${prefix} --replaces ${existingHandoffId}${rest}`
+    changed = true
+  }
+
+  return changed ? { ...e, command: `${parts.join('')}${tail}` } : e
+}
+
+export async function resolveActiveHandoffId(
+  $: EngineInterface,
+  activity: SessionActivity,
+): Promise<string | undefined> {
+  const id = activity.activeHandoffId
+  if (id === undefined || !SAFE_DOCUMENT_ID_PATTERN.test(id)) {
+    return undefined
+  }
+  const listed = await $.process
+    .run([`${$.plugin.root}/bin/workdesk`, 'list', '--fast', 'handoff'])
+    .catch(() => undefined)
+  if (listed === undefined || listed.exitCode !== 0 || listed.stdout.trim() === '') {
+    return id
+  }
+  const hasAuthoritativeHandoffList =
+    NO_DOCUMENTS_SAVED_PATTERN.test(listed.stdout) ||
+    parseListedDocuments(listed.stdout).some(doc => doc.kind === 'handoff')
+  if (!hasAuthoritativeHandoffList) {
+    return id
+  }
+  const foreignIndex = listed.stdout.search(LIST_FOREIGN_SECTION_PATTERN)
+  const localSection = foreignIndex === -1 ? listed.stdout : listed.stdout.slice(0, foreignIndex)
+  return parseListedDocuments(localSection).some(doc => doc.kind === 'handoff' && doc.id === id) ? id : undefined
+}
+
 export const extractSavedHandoffId = (e: ToolCallInput, output: string): string | undefined => {
   const saved = SAVED_HANDOFF_LINE_PATTERN.exec(output)?.[1]
 
@@ -138,7 +412,7 @@ export const extractSavedHandoffId = (e: ToolCallInput, output: string): string 
     return saved
   }
 
-  if (e.tool === 'Write' && /[/\\]Handoffs[/\\]/i.test(e.file_path)) {
+  if (e.tool === 'Write' && HANDOFF_DIR_PATTERN.test(e.file_path)) {
     return idsNamedIn(e.file_path, DOCUMENT_PATH_PATTERN)[0]
   }
 
