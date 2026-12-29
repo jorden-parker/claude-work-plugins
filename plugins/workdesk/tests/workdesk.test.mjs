@@ -5036,6 +5036,93 @@ test('tidy backticks a repository without documents anywhere in a title when it 
   assert.ok(readFileSync(file, 'utf8').includes(`\n# ${title}\n`))
 })
 
+test('tidy backticks project names in the body of a handoff, and leaves code, links, paths and quotes', () => {
+  createRepository(join(sandbox.dir, 'checkout-web'))
+  const planId = '2026-01-01-090000-acme-api'
+  writeSavedFile('Plans', `${planId}.md`, VALID_PLAN)
+  const kept = [
+    '- `acme-api` and ``npm --prefix acme-api test`` are code already.',
+    '- [the site](https://example.com/acme-api) and https://example.com/acme-api and git@example.com:acme-api.git',
+    '- src/acme-api/index.ts, ../acme-api, acme-api/src, acme-api.config.js, @acme/acme-api, --filter=acme-api',
+    '- ~/Downloads/Notes on acme-api today.pdf',
+    '- feat/acme-api, my-acme-api, acme-api-v2 and acme_api',
+    `- #plan:${planId}`,
+    '- `npm run build',
+    '  --workspace acme-api`',
+    '> The log said acme-api is down.',
+    '[docs]: acme-api "Docs"',
+    '',
+    '```',
+    'cd acme-api',
+    '```',
+  ].join('\n')
+  const file = savedFileOf(
+    save(
+      'handoff',
+      VALID_HANDOFF.replace('- The build passes.', `- Acme-api's build passes, and **checkout-web** calls acme-api.\n${kept}`)
+        .replace('Tell the team.', 'Release checkout-web. Then [open acme-api](https://example.com/acme-api).')
+        .replace('- `npm test` runs the checks.', '| Project | State |\n| --- | --- |\n| acme-api | (Checkout-web) |'),
+    ),
+  )
+
+  const firstRun = runWorkdesk(['tidy'])
+  assert.equal(firstRun.status, 0, firstRun.stderr)
+
+  const text = readFileSync(file, 'utf8')
+  assert.ok(text.includes("- `acme-api`'s build passes, and **`checkout-web`** calls `acme-api`.\n"), text)
+  assert.ok(text.includes(kept), text)
+  assert.ok(text.includes('2. Release `checkout-web`. Then [open `acme-api`](https://example.com/acme-api).'), text)
+  assert.ok(text.includes('| `acme-api` | (`checkout-web`) |'), text)
+  assert.match(text, /^project: acme-api$/m)
+
+  assert.equal(runWorkdesk(['tidy']).stdout, 'Every document already follows its layout.\n')
+})
+
+test('tidy backticks project names in the body of every kind, but not in values that are copied as they are', () => {
+  save('plan', VALID_PLAN)
+  const logFile = savedFileOf(save('log', VALID_LOG.replace('The reset email', 'In acme-api, the reset email')))
+  const ticketFile = savedFileOf(
+    save(
+      'ticket',
+      VALID_TICKET.replace('Asking for a reset', 'In acme-api, asking for a reset').replace(
+        /## Labels\n\n[^#]*/,
+        '## Labels\n\n- acme-api\n\n',
+      ),
+    ),
+  )
+
+  const tidied = runWorkdesk(['tidy'])
+  assert.equal(tidied.status, 0, tidied.stderr)
+
+  assert.match(readFileSync(logFile, 'utf8'), /^In `acme-api`, the reset email/m)
+  assert.match(readFileSync(ticketFile, 'utf8'), /^In `acme-api`, asking for a reset/m)
+  assert.match(readFileSync(ticketFile, 'utf8'), /^- acme-api$/m)
+})
+
+test('tidy keeps a plan verified when it only formats it, and does not verify one that changed since', () => {
+  const planText = VALID_PLAN.replace('Move the check', 'In acme-api, move the check')
+  const verifiedFile = savedFileOf(save('plan', planText))
+  const changedFile = savedFileOf(save('plan', planText))
+  const bodyRevisionIn = file =>
+    createHash('sha256')
+      .update(readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, ''))
+      .digest('hex')
+      .slice(0, 16)
+  const mark = (file, revision) =>
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace(/^---\n/, `---\nverified_commit: abc1234\nverified_revision: ${revision}\n`),
+    )
+  mark(verifiedFile, bodyRevisionIn(verifiedFile))
+  mark(changedFile, '0123456789abcdef')
+
+  assert.equal(runWorkdesk(['tidy']).status, 0)
+
+  assert.match(readFileSync(verifiedFile, 'utf8'), /^In `acme-api`, move the check/m)
+  assert.ok(readFileSync(verifiedFile, 'utf8').includes(`\nverified_revision: ${bodyRevisionIn(verifiedFile)}\n`))
+  assert.ok(readFileSync(changedFile, 'utf8').includes('\nverified_revision: 0123456789abcdef\n'))
+})
+
 test('workdesk search matches backticked project names in titles when queried without backticks', () => {
   save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Migrate `acme-api` to v2'))
 

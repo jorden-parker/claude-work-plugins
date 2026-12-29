@@ -105,6 +105,13 @@ export const writeFileAtomic = (filePath, content, expectedRevision) => {
     throw error
   }
 }
+// Code, a link's address, an image, a tag, a reference, an address and a path stop working when backticks go into them.
+// A path may hold spaces when it ends in a file type.
+const KEPT_AS_WRITTEN_IN_BODY_PATTERN =
+  /(`+)[^`].*?\1(?!`)|!\[(?:\[[^\]]*\]|[^[\]])*\]\([^)]*\)|\]\((?:<[^>]*>|[^)]*)\)|\[[^\]]*\](?!\()|<[^>]+>|#[a-z][a-z0-9-]*:[a-z0-9-]+|[a-z][a-z0-9+.-]*:\/\/\S+|(?<![\p{L}\p{N}_./~])(?:~|\/[^\s/]+)\/[^`"|]*?\.[a-z][a-z0-9]{1,4}(?![\p{L}\p{N}_/-])/giu
+const LINK_DEFINITION_PATTERN = /^\s*\[[^\]]+\]:/
+const QUOTE_LINE_PATTERN = /^\s*(?:[-*+]\s+)?>/
+const INDENTED_CODE_PATTERN = /^(?: {4}|\t)(?!\s*(?:[-*+]|\d+[.)])\s)/
 const PLACEHOLDER_PATTERN = /^<.*>$/
 const FIRST_NUMBERED_ITEM_PATTERN = /^1\.\s/
 const CHECKLIST_ITEM_PATTERN = /^[-*+]\s+\[[ xX]\]\s/
@@ -1261,14 +1268,57 @@ const backtickProjectNamesInTitle = (title, projectNames) => {
     .join('')
 }
 
+const projectNamePatternInBody = projectNames =>
+  new RegExp(
+    `(?<![\\p{L}\\p{N}_\`/\\\\.@:=$~#+-])(?:${projectNames.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_\`/\\\\@=#+-]|[.:][\\p{L}\\p{N}_])`,
+    'giu',
+  )
+
+const createBodyBackticker = projectNames => {
+  if (projectNames.length === 0) {
+    return line => line
+  }
+  const canonicalByLower = new Map(projectNames.map(name => [name.toLowerCase(), name]))
+  const namePattern = projectNamePatternInBody(projectNames)
+
+  return line => {
+    // A backtick with no partner on its line belongs to code that runs over several lines.
+    const isInLongerCode = line.replace(KEPT_AS_WRITTEN_IN_BODY_PATTERN, '').includes('`')
+
+    if (
+      isInLongerCode ||
+      [LINK_DEFINITION_PATTERN, QUOTE_LINE_PATTERN, INDENTED_CODE_PATTERN].some(pattern => pattern.test(line))
+    ) {
+      return line
+    }
+    const kept = [...line.matchAll(KEPT_AS_WRITTEN_IN_BODY_PATTERN)].map(({ index, 0: text }) => [
+      index,
+      index + text.length,
+    ])
+
+    return line.replace(namePattern, (match, position) =>
+      kept.some(([start, end]) => position >= start && position < end)
+        ? match
+        : `\`${canonicalByLower.get(match.toLowerCase()) ?? match}\``,
+    )
+  }
+}
+
+// These are values to copy or to match exactly, or say where a raw file is.
+const isKeptAsWritten = section =>
+  section.isPlainList === true || section.isRawSource === true || section.allowed !== undefined
+
 const tidyFile = (layout, filePath, { projectNames = [] } = {}) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
   const { fields, body } = splitFrontMatter(fileText)
   const prefix = fileText.slice(0, fileText.length - body.length)
   const project = fields.project ?? basename(dirname(filePath))
   const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name)
+  const keptSectionNames = layout.sections.filter(isKeptAsWritten).map(section => section.name)
+  const backtickProjectNames = createBodyBackticker(projectNames)
   const fences = createFenceTracker()
   let isInChecklist = false
+  let isInKeptSection = false
   let hasSeenSection = false
   let hasSeenTitle = false
   let newTitle
@@ -1284,6 +1334,7 @@ const tidyFile = (layout, filePath, { projectNames = [] } = {}) => {
     if (sectionName !== undefined) {
       hasSeenSection = true
       isInChecklist = checklistNames.includes(sectionName)
+      isInKeptSection = keptSectionNames.includes(sectionName)
       return line
     }
 
@@ -1304,15 +1355,22 @@ const tidyFile = (layout, filePath, { projectNames = [] } = {}) => {
 
     const withChecklist = isInChecklist ? toChecklistItem(line) : line
 
-    return stripBacktickedReferences(withChecklist, project)
+    const withReferences = stripBacktickedReferences(withChecklist, project)
+
+    return hasSeenSection && !isInKeptSection ? backtickProjectNames(withReferences) : withReferences
   })
   const normalizedBody = numberSteps(layout, normalizeMarkdown(tidiedLines.join('\n')))
   const leadingGap = prefix === '' ? '' : prefix.endsWith('\n') ? '\n' : '\n\n'
   const tidiedBody = `${leadingGap}${normalizedBody}`
-  const nextPrefix =
+  const titledPrefix =
     newTitle !== undefined && fields.title !== undefined
       ? prefix.replace(/^title: .*$/m, () => `title: ${JSON.stringify(newTitle)}`)
       : prefix
+  // Formatting changes nothing that was verified, so a mark that was valid stays valid.
+  const nextPrefix =
+    fields.verified_revision === bodyRevisionOf(body)
+      ? titledPrefix.replace(/^verified_revision: .*$/m, `verified_revision: ${bodyRevisionOf(tidiedBody)}`)
+      : titledPrefix
   const isChanged = tidiedBody !== body || nextPrefix !== prefix
 
   if (isChanged) {
