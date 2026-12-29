@@ -35,6 +35,7 @@ import {
   reloadDocument,
   saveArchived,
   saveTick,
+  type BacklinkSummary,
   type ChangeLogEntry,
   type DocumentData,
   type LinkDetail,
@@ -530,6 +531,24 @@ const LinkedDocumentRow = ({
   </Link>
 )
 
+const LinkedDocumentGroup = ({ heading, documents }: { heading: string; documents: BacklinkSummary[] }) =>
+  documents.length === 0 ? null : (
+    <div className="grid grid-cols-1 gap-1.5">
+      <h3 className="text-xs font-medium text-muted-foreground">{heading}</h3>
+      <ul className="grid grid-cols-1 gap-1">
+        {documents.map(linked => {
+          const href = documentAddress(linked)
+
+          return (
+            <li key={href}>
+              <LinkedDocumentRow href={href} tone={linked.tone} title={linked.title} label={linked.label} />
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+
 const useSectionInView = (anchors: string[]) => {
   const [current, setCurrent] = useState(anchors[0])
   const watched = anchors.join(' ')
@@ -651,7 +670,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
     }
   }, [initialDocument])
 
-  const { title, fields, isArchived = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [], spend } = document
+  const { title, fields, isArchived = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [], belongsTo, spend } = document
   const savedAt = describeSavedAt(document.id)
   const pal = { seed: documentAddress(document), tone: kindInfo.tone }
   const progress = totalProgressOf(sections)
@@ -1013,12 +1032,14 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                   )}
                 </Card>
               )}
-              {outgoingLinks.length === 0 && backlinks.length === 0 ? null : (
+              {outgoingLinks.length === 0 && backlinks.length === 0 && belongsTo === undefined ? null : (
                 <Card size="sm" className="gap-3">
                   <CardHeader>
                     <CardTitle className="text-xs font-medium text-muted-foreground">Linked documents</CardTitle>
                   </CardHeader>
                   <CardContent className="grid grid-cols-1 gap-3">
+                    <LinkedDocumentGroup heading="Part of" documents={belongsTo === undefined ? [] : [belongsTo]} />
+                    <LinkedDocumentGroup heading="Belonging to it" documents={backlinks.filter(({ isPart }) => isPart === true)} />
                     {outgoingLinks.length === 0 ? null : (
                       <div className="grid grid-cols-1 gap-1.5">
                         <h3 className="text-xs font-medium text-muted-foreground">Links to</h3>
@@ -1037,22 +1058,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                         </ul>
                       </div>
                     )}
-                    {backlinks.length === 0 ? null : (
-                      <div className="grid grid-cols-1 gap-1.5">
-                        <h3 className="text-xs font-medium text-muted-foreground">Referenced by</h3>
-                        <ul className="grid grid-cols-1 gap-1">
-                          {backlinks.map(backlink => {
-                            const href = documentAddress(backlink)
-
-                            return (
-                              <li key={href}>
-                                <LinkedDocumentRow href={href} tone={backlink.tone} title={backlink.title} label={backlink.label} />
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      </div>
-                    )}
+                    <LinkedDocumentGroup heading="Referenced by" documents={backlinks.filter(({ isPart }) => isPart !== true)} />
                   </CardContent>
                 </Card>
               )}

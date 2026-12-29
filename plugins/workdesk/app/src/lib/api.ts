@@ -24,6 +24,8 @@ export type BacklinkSummary = {
   project: string
   id: string
   title: string
+  /** Whether the document belongs to this one, which is then an epic or a tool. */
+  isPart?: boolean
 }
 
 export type KindInfo = {
@@ -148,6 +150,7 @@ export type DocumentData = {
   earlierVersions?: VersionSummary[]
   replacedBy?: VersionSummary
   backlinks?: BacklinkSummary[]
+  belongsTo?: BacklinkSummary
   spend?: SpendSummary
   kindInfo: KindInfo
   copyAll: string

@@ -106,6 +106,19 @@ Rules the command checks:
 - In `## Pull request`, include the pull request's URL (or branch compared with its base) and record the base and head commit SHAs on a line such as `` Base: `<baseSha>` · Head: `<headSha>` `` so a later repeat review can diff incrementally. When updating an earlier review, clearly mark in `## Summary` or `## Comments` which earlier comments are resolved vs still open.
 - No placeholder in angle brackets is left over.
 
+### Where the document belongs
+
+A document belongs to one epic or tool, or to none. Without `--for` it belongs to none, and stays with its repository.
+
+- **Add `--for "#epic:<id>"` or `--for "#tool:<id>"` after `workdesk save`** when one of these is true:
+  - the user named that epic or tool for this work
+  - the work continues a document that belongs to it, such as a plan. `workdesk show` prints that as `Belongs to:`
+  - this session loaded that epic or tool, and the work serves its goal
+- **A repository is only a hint.** An epic can list this repository while the work has nothing to do with it. Never use `--for` for that reason alone.
+- With `--replaces`, the new document belongs where the earlier one did. Leave `--for` out, unless that was wrong.
+- Ask only when two epics or tools really fit. Otherwise decide, and tell the user where it went and why, in one line.
+- When `save` says that the document names one that belongs to an epic or a tool, run the command it prints if this is the same work. `workdesk assign <kind> <id> none` takes a document out again.
+
 ### Names, spelling and grammar
 
 Nothing in a saved document may look untidy. The user often types fast or speaks, so what they gave can hold typing errors and misheard words.

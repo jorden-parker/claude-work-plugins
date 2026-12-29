@@ -16,6 +16,7 @@ import {
   verifiedCommitOf,
   withoutTaskNumber,
 } from './documents.mjs'
+import { createOwnerLookup } from './owners.mjs'
 import { summarizeSpend } from './spend.mjs'
 
 const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
@@ -451,9 +452,11 @@ const buildReferenceLookup = documents => {
 
 const findBacklinks = ({ kind, id, path }, kinds, allDocs = listDocuments()) => {
   const resolveRef = buildReferenceLookup(allDocs)
+  const { ownerOf } = createOwnerLookup(allDocs)
   const backlinks = allDocs
     .filter(other => isActive(other) && other.path !== path)
     .filter(other =>
+      ownerOf(other)?.path === path ||
       other.sections.some(section =>
         Array.from(stripCodeAndBackticks(section.body).matchAll(REFERENCE_PATTERN)).some(
           ([, refKind, refId]) =>
@@ -473,6 +476,7 @@ const findBacklinks = ({ kind, id, path }, kinds, allDocs = listDocuments()) => 
         project: other.project,
         id: other.id,
         title: other.title,
+        ...(ownerOf(other)?.path === path ? { isPart: true } : {}),
       }
     })
 
@@ -511,6 +515,7 @@ export const describeDocument = document => {
   const layoutOf = sectionName => details.sections?.find(sectionLayout => sectionLayout.name === sectionName)
   const spend = summarizeSpend({ documentId: id })
   const verifiedCommit = verifiedCommitOf(document)
+  const owner = createOwnerLookup().ownerOf(document)
 
   return {
     kind,
@@ -520,6 +525,7 @@ export const describeDocument = document => {
     title,
     fields,
     ...(fields.repo === undefined ? {} : { repo: fields.repo }),
+    ...(owner === undefined ? {} : { belongsTo: { kind: owner.kind, project: owner.project, id: owner.id, title: owner.title, label: kinds[owner.kind].label, tone: kinds[owner.kind].tone } }),
     ...(verifiedCommit === undefined ? {} : { verifiedCommit }),
     isArchived,
     revision: revisionOf(path),

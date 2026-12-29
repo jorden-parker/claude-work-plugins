@@ -66,6 +66,17 @@ import {
 } from './kept-files.mjs'
 import { restoreLostFiles } from './lost-files.mjs'
 import { listParked, parkThought } from './park.mjs'
+import {
+  NO_OWNER,
+  belongsToValueOf,
+  canBelong,
+  createOwnerLookup,
+  describeOwner,
+  findOwner,
+  findOwnersOfNamed,
+  findRelatedDocuments,
+  setOwner,
+} from './owners.mjs'
 import { findName, findPossibleNames, replaceName } from './people.mjs'
 import { forgetRemovedFolder, leaveRemovedFolder } from './projects.mjs'
 import { auditSpend, readCurrentSessionHealth, summarizeSpend } from './spend.mjs'
@@ -113,14 +124,15 @@ const COMMAND_GUIDE = [
   { name: 'open', takes: '[page or file]', purpose: 'start the web app if it is not running, and open it in the browser' },
   { name: 'serve', takes: '', purpose: 'run the web app in this terminal' },
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
-  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics and tools (--all: every project, --since <day>, --history: replaced and archived ones too, --fast: skip refiling and change logs)" },
+  { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics and tools (--all: every project, --for <epic or tool>: what belongs to it, --since <day>, --history: replaced and archived ones too, --fast: skip refiling and change logs)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies)" },
   { name: 'search', takes: '<query>', purpose: 'search saved documents by text, title, branch or repository (--kind <kind>, --archived)' },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'plan-draft', takes: '--in <folder>', purpose: 'allocate a private temporary plan file path for writing a plan once before saving' },
-  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --keep-checkout: with the branch, commit and folder of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
+  { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --keep-checkout: with the branch, commit and folder of that earlier one, --for <epic or tool>: as part of that one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
+  { name: 'assign', takes: '<kind> <id> <epic or tool>', purpose: 'say which epic or tool a saved document belongs to, or none' },
   { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
   { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
   { name: 'build-packet', takes: '<plan file>', purpose: 'prepare bounded independent review evidence from a saved plan and Git (--revision <revision>, --baseline <commit>, check results as JSON on standard input, --fingerprint: compare the review state without writing a packet)' },
@@ -146,14 +158,16 @@ const SAVE_OPTIONS = {
   'no-open': { type: 'boolean' },
   replaces: { type: 'string' },
   'keep-checkout': { type: 'boolean' },
+  for: { type: 'string' },
   in: { type: 'string' },
   'raw-folder': { type: 'string' },
   'from-draft': { type: 'string' },
 }
-const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --keep-checkout with it to keep the branch, commit and folder of that document, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, --from-draft <path> for an allocated private plan draft (requires --in), and --no-open.\n'
+const SAVE_USAGE = 'save takes a layout, --replaces <id> for the earlier document this one replaces, --keep-checkout with it to keep the branch, commit and folder of that document, --for <epic or tool> for the one it belongs to or --for none, --in <folder> for the repository it belongs to, --raw-folder <name> for the raw folder that keeps the document it was made from, --from-draft <path> for an allocated private plan draft (requires --in), and --no-open.\n'
 const LIST_OPTIONS = {
   all: { type: 'boolean', purpose: 'list every project' },
   fast: { type: 'boolean', purpose: 'list without refiling or updating change logs' },
+  for: { type: 'string', purpose: 'only the documents of this epic or tool, from every project' },
   history: { type: 'boolean', purpose: 'also list the documents that are archived or that a newer one replaces' },
   since: { type: 'string', purpose: 'only documents saved on or after this day, YYYY-MM-DD' },
 }
@@ -201,9 +215,11 @@ const MAX_PARK_TEXT_LENGTH = 500
 const SAFE_PROJECT_PATTERN = /^[A-Za-z0-9._ -]{1,100}$/
 const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic and tool.\n'
 const EVERY_PROJECT_HEADING = 'For every project:'
+const RELATED_HEADING = 'From other repositories of an epic or tool that lists this one:'
+const ASSIGN_USAGE = 'assign takes a kind, the id of a saved document, and the epic or tool it belongs to, such as #epic:<id>, or none.\n'
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
-  'list takes a kind, --all for every project, --fast to list without refiling or updating change logs, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
+  'list takes a kind, --all for every project, --for <epic or tool> for the documents that belong to it, --fast to list without refiling or updating change logs, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
 const NAMES_USAGE = 'names takes nothing, a name to look for, or a name and the words to write in its place. Put quotes around each.\n'
 const MAX_SAMPLE_LENGTH = 90
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
@@ -382,9 +398,76 @@ const describeRawFolder = (layout, documentFile) => {
   return folderDir === undefined ? '' : `Raw folder: ${folderDir}\n`
 }
 
+const requireBelonging = layout => {
+  if (!canBelong(layout)) {
+    exitWith(2, `${capitalise(layout.label.toLowerCase())} documents belong to no epic or tool.\n`)
+  }
+}
+
+const readOwnerOrExit = written => {
+  if (written.trim().toLowerCase() === NO_OWNER) {
+    return undefined
+  }
+  const { owner, problem } = findOwner(written)
+
+  return owner ?? exitWith(1, `${problem}\n`)
+}
+
+const readOwnerValueOrExit = written => belongsToValueOf(readOwnerOrExit(written)) ?? NO_OWNER
+
+// Says where the document went, and names an epic or tool that it seems to be part of. It never decides that itself.
+const describeBelonging = (layout, document) => {
+  if (!canBelong(layout)) {
+    return ''
+  }
+  const documents = listDocuments()
+  const owner = createOwnerLookup(documents).ownerOf(document)
+
+  if (owner !== undefined) {
+    return `Belongs to: ${describeOwner(owner)}\n`
+  }
+
+  return findOwnersOfNamed(document, documents)
+    .map(
+      ({ target, owner: likelyOwner }) =>
+        `Belongs to no epic or tool, but it names #${target.kind}:${target.id}, which belongs to ${describeOwner(likelyOwner)}. If this is the same work, run: workdesk assign ${document.kind} ${document.id} ${belongsToValueOf(likelyOwner)}\n`,
+    )
+    .join('')
+}
+
+const assign = (...assignArguments) => {
+  const [kind, idPart, ownerName, ...unexpectedArguments] = assignArguments
+
+  if (!isKind(kind) || !idPart || !ownerName || unexpectedArguments.length > 0) {
+    exitWith(2, ASSIGN_USAGE)
+  }
+  requireBelonging(allKinds()[kind])
+
+  const everywhere = listDocuments({ kind })
+  const exact = everywhere.filter(document => document.id === idPart)
+  const matching = exact.length > 0 ? exact : everywhere.filter(document => document.id.includes(idPart))
+
+  if (matching.length !== 1) {
+    exitWith(
+      1,
+      matching.length === 0
+        ? `No ${kind} has an id containing ${idPart}.\n`
+        : `${idPart} matches ${matching.length} documents. Give more of the id:\n${matching.map(({ path }) => `  ${path}\n`).join('')}`,
+    )
+  }
+
+  const [document] = matching
+  const owner = readOwnerOrExit(ownerName)
+
+  setOwner(document, owner)
+  process.stdout.write(
+    `#${document.kind}:${document.id} ${owner === undefined ? 'belongs to no epic or tool' : `belongs to ${describeOwner(owner)}`}.\n`,
+  )
+}
+
 const save = (...saveArguments) => {
   const {
-    values: { replaces, 'keep-checkout': isCheckoutKept, in: projectDir, 'raw-folder': rawFolderName, 'from-draft': draftPath },
+    values: { replaces, 'keep-checkout': isCheckoutKept, for: ownerName, in: projectDir, 'raw-folder': rawFolderName, 'from-draft': draftPath },
     positionals: [layoutFile],
   } = readOptions(saveArguments, SAVE_OPTIONS, SAVE_USAGE)
   const layout = readLayoutOrExit('save', layoutFile)
@@ -405,19 +488,24 @@ const save = (...saveArguments) => {
     process.chdir(projectDir)
     forgetRemovedFolder()
   }
+  if (ownerName !== undefined) {
+    requireBelonging(layout)
+  }
   const perform = draft => {
     if (draft?.completed !== undefined) return { saved: draft.completed, details: '' }
     refile()
+    const belongsTo = ownerName === undefined ? undefined : readOwnerValueOrExit(ownerName)
     const rawFolderOwner = rawFolderName === undefined ? undefined : findRawFolderOwner(rawFolderName)
-    const saved = saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft, { isCheckoutKept })
+    const saved = saveDocument(layout, draft === undefined ? readFileSync(0, 'utf8') : draft.markdown, replaces, draft, { isCheckoutKept, belongsTo })
     if (saved.problems.length > 0) return { saved }
     const rawFolderOutput = describeRawFolder(layout, saved.path)
     const keptFiles = keepNamedFiles(layout, saved.path, {
       rawFolderName: rawFolderOwner === undefined ? rawFolderName : rawFolderNameOf(rawFolderOwner.path),
     })
-    recordChanges(readDocument(layout.kind, saved.project, saved.id))
+    const savedDocument = readDocument(layout.kind, saved.project, saved.id)
+    recordChanges(savedDocument)
     draft?.complete(saved)
-    return { saved, details: `${describeKeptFiles(keptFiles)}${rawFolderOutput}` }
+    return { saved, details: `${describeBelonging(layout, savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` }
   }
   let result
   if (draftPath === undefined) {
@@ -703,6 +791,7 @@ const show = (...showArguments) => {
 
   const [document] = matching
   const { path, replacedBy, isArchived, fields } = document
+  const owner = createOwnerLookup().ownerOf(document)
   const kinds = allKinds()
   const fileText = readFileSync(path, 'utf8')
   let bodyToPrint = fileText
@@ -735,7 +824,7 @@ const show = (...showArguments) => {
   const revisionLine = kind === 'plan' ? `Revision: ${createHash('sha256').update(fileText).digest('hex').slice(0, 16)}\n` : ''
 
   process.stdout.write(
-    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
+    `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
   )
 }
 
@@ -768,7 +857,7 @@ const searchCommand = (...searchArguments) => {
 
 const list = (...listArguments) => {
   const {
-    values: { all: isEveryProject = false, fast: isFast = false, history: isWithHistory = false, since },
+    values: { all: isAll = false, for: ownerName, fast: isFast = false, history: isWithHistory = false, since },
     positionals: [kind, ...unexpectedArguments],
   } = readOptions(listArguments, LIST_OPTIONS, LIST_USAGE)
 
@@ -784,16 +873,25 @@ const list = (...listArguments) => {
   }
 
   const kinds = allKinds()
+  const isEveryProject = isAll || ownerName !== undefined
   const project = isEveryProject ? undefined : resolveProjectName()
-  const saved = listDocuments({ kind, project })
+  const everywhere = listDocuments()
+  const wantedOwner = ownerName === undefined ? undefined : readOwnerOrExit(ownerName)
+  const { ownerOf } = createOwnerLookup(everywhere)
+  const saved = listDocuments({ kind, project }).filter(
+    document => ownerName === undefined || ownerOf(document)?.path === wantedOwner?.path,
+  )
   if (!isFast) {
     saved.forEach(recordChanges)
   }
-  const documents = saved.filter(
-    document =>
-      (isWithHistory || isActive(document)) &&
-      (since === undefined || (DATED_ID_PATTERN.test(document.id) && document.id >= since)),
-  )
+  const isWanted = document =>
+    (isWithHistory || isActive(document)) &&
+    (since === undefined || (DATED_ID_PATTERN.test(document.id) && document.id >= since))
+  const documents = saved.filter(isWanted)
+  const related =
+    project === undefined
+      ? []
+      : findRelatedDocuments(project, new Set(saved.map(({ path }) => path)), kind, everywhere).filter(isWanted)
 
   const describeListed = document => {
     const progress = documentProgress(document, kinds)
@@ -806,10 +904,12 @@ const list = (...listArguments) => {
     project === undefined ? { ofProject: documents, ofEveryProject: [] } : splitByProject(documents, project)
 
   process.stdout.write(
-    documents.length === 0
+    documents.length + related.length === 0
       ? `No documents saved${project === undefined ? '' : ` for ${project}`}${since === undefined ? '' : ` since ${since}`}.\n`
       : [
           ...ofProject.map(describeListed),
+          ...(related.length === 0 ? [] : [`${RELATED_HEADING}\n`]),
+          ...related.map(describeListed),
           ...(ofEveryProject.length === 0 ? [] : [`${EVERY_PROJECT_HEADING}\n`]),
           ...ofEveryProject.map(describeListed),
         ].join(''),
@@ -1816,7 +1916,7 @@ const printUsage = () => process.stdout.write(USAGE)
 const OPTIONS_THAT_NAME_A_PROJECT = {
   save: ['--in'],
   'plan-draft': ['--in'],
-  list: ['--all'],
+  list: ['--all', '--for'],
   park: ['--project', '--no-project', '--all'],
   show: [],
   'build-lessons': [],
@@ -1840,6 +1940,7 @@ const stopWithoutProject = (commandName, commandArguments, { folder, mainFolder 
 
 const COMMANDS = {
   save,
+  assign,
   'plan-draft': planDraft,
   template: printTemplate,
   check,

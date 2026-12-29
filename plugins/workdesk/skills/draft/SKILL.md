@@ -86,6 +86,19 @@ Rules the command checks:
 
 `## Text` holds only what will be sent. It may name people, such as in its greeting, because it is sent as it stands. No other section does, and neither does the title. Notes to the user go under `## Check before you send it`. `## Based on` names a document saved in Workdesk as `#<kind>:<id>`, with its whole id, in plain text and not in backticks, so that it is a link.
 
+### Where the document belongs
+
+A document belongs to one epic or tool, or to none. Without `--for` it belongs to none, and stays with its repository.
+
+- **Add `--for "#epic:<id>"` or `--for "#tool:<id>"` after `workdesk save`** when one of these is true:
+  - the user named that epic or tool for this work
+  - the work continues a document that belongs to it, such as a plan. `workdesk show` prints that as `Belongs to:`
+  - this session loaded that epic or tool, and the work serves its goal
+- **A repository is only a hint.** An epic can list this repository while the work has nothing to do with it. Never use `--for` for that reason alone.
+- With `--replaces`, the new document belongs where the earlier one did. Leave `--for` out, unless that was wrong.
+- Ask only when two epics or tools really fit. Otherwise decide, and tell the user where it went and why, in one line.
+- When `save` says that the document names one that belongs to an epic or a tool, run the command it prints if this is the same work. `workdesk assign <kind> <id> none` takes a document out again.
+
 ### Names, spelling and grammar
 
 Nothing in a saved document may look untidy. The user often types fast or speaks, so what they gave can hold typing errors and misheard words.

@@ -529,7 +529,7 @@ test('save files a valid plan under the project with front matter from the repos
     `Saved plan: ${planPath}\nPage: http://127.0.0.1:4999/doc/plan/acme-api/${planId}\n`,
   )
   const planFile = readFileSync(planPath, 'utf8')
-  assert.match(planFile, /^---\ntitle: "Move sign-in to the gateway"\nproject: acme-api\nbranch: main\ncommit: [0-9a-f]{7,}\ncreated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}\ncwd: .*\/acme-api\nrepo: local:.*\/acme-api\nmain_folder: .*\/acme-api\n---\n\n# Move sign-in/)
+  assert.match(planFile, /^---\ntitle: "Move sign-in to the gateway"\nkind: plan\nid: [0-9-]+move-sign-in-to-the-gateway\nproject: acme-api\nbranch: main\ncommit: [0-9a-f]{7,}\ncreated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}\ncwd: .*\/acme-api\nrepo: local:.*\/acme-api\nmain_folder: .*\/acme-api\n---\n\n# Move sign-in/)
   assert.ok(planFile.endsWith(VALID_PLAN.replace('- [ ] Add', '- [ ] 1. Add').replace('- [ ] Remove', '- [ ] 2. Remove')))
 })
 
@@ -2248,7 +2248,7 @@ test('list refuses a day that is not written YYYY-MM-DD, and an option it does n
     assert.equal(refused.status, 2, listArguments.join(' '))
     assert.match(
       refused.stderr,
-      /^list takes a kind, --all for every project, --fast to list without refiling or updating change logs, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
+      /^list takes a kind, --all for every project, --for <epic or tool> for the documents that belong to it, --fast to list without refiling or updating change logs, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>\.\n$/,
     )
   }
 })
@@ -3584,6 +3584,7 @@ const COMMAND_NAMES = [
   'plan-draft',
   'save',
   'check',
+  'assign',
   'mark-verified',
   'build-lessons',
   'build-packet',
@@ -3936,7 +3937,7 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'show', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'completions', ''), ['fish', 'zsh', 'bash'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', ''), [''])
-  assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--fast', '--history', '--since'])
+  assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--fast', '--for', '--history', '--since'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', '--a'), ['--all'])
   assert.deepEqual(completeInBash('workdesk', 'search', '--').sort(), ['--archived', '--kind'])
   assert.deepEqual(completeInBash('workdesk', 'search', '--kind', ''), ['handoff', 'plan'])
@@ -3959,7 +3960,7 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk show '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk completions z'), ['zsh'])
   assert.deepEqual(completeInFish('workdesk list plan '), [''])
-  assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--fast', '--history', '--since'])
+  assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--fast', '--for', '--history', '--since'])
   assert.deepEqual(completeInFish('workdesk search --').sort(), ['--archived', '--kind'])
   assert.deepEqual(completeInFish('workdesk search --kind '), ['handoff', 'plan'])
   assert.ok(

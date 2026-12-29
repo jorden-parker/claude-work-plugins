@@ -1096,7 +1096,7 @@ export const listSavedImages = (document, markdown) => {
   return [...images.values()]
 }
 
-export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isCheckoutKept = false } = {}) => {
+export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isCheckoutKept = false, belongsTo } = {}) => {
   const body = numberSteps(layout, normalizeMarkdown(markdown))
   const parsed = parseDocument(body)
   const project = layout.filedUnder ?? resolveProjectName()
@@ -1124,9 +1124,13 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isChec
 
   const { createdAt, fileTimestamp } = describeMoment(new Date())
   const { branch = 'none', commit = 'none', cwd, repo, main_folder: mainFolder } = keptFields ?? describeCheckout(layout)
-  const frontMatter = [
+  // What replaces a document belongs where that one did, unless the save says otherwise.
+  const owner = belongsTo ?? replaced?.fields.belongs_to ?? 'none'
+  const frontMatterFor = id => [
     '---',
     `title: ${JSON.stringify(parsed.title)}`,
+    `kind: ${layout.kind}`,
+    `id: ${id}`,
     `project: ${project}`,
     `branch: ${branch}`,
     `commit: ${commit}`,
@@ -1134,6 +1138,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isChec
     ...(cwd === undefined ? [] : [`cwd: ${cwd}`]),
     ...(repo === undefined ? [] : [`repo: ${repo}`]),
     ...(mainFolder === undefined ? [] : [`main_folder: ${mainFolder}`]),
+    ...(owner === 'none' ? [] : [`belongs_to: ${owner}`]),
     ...(replaced === undefined ? [] : [`replaces: ${replaced.id}`]),
     ...(draft === undefined ? [] : [`plan_draft: ${draft.token}`]),
     '---',
@@ -1142,7 +1147,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isChec
   mkdirSync(projectDir, { recursive: true })
   storeLayout(kindDir, layout)
   const idBase = `${fileTimestamp}-${slugify(parsed.title, layout.kind)}`
-  const fileTextFor = id => `${frontMatter}\n\n${images.linkFrom(id)}`
+  const fileTextFor = id => `${frontMatterFor(id)}\n\n${images.linkFrom(id)}`
   let path
   if (draft === undefined) {
     path = writeToUnusedPath(join(projectDir, idBase), fileTextFor)
@@ -1480,7 +1485,7 @@ const moveDocument = (kindDir, project, id, filedUnder) => {
     const movedFrontMatter = frontMatter
       .replace(/^project: .*$/m, `project: ${filedUnder}`)
       .replace(/^(branch|commit): .*$/gm, '$1: none')
-      .replace(/^(?:cwd|repo): .*\n/gm, '')
+      .replace(/^(?:cwd|repo|main_folder): .*\n/gm, '')
 
     writeFileAtomic(path, movedFrontMatter + fileText.slice(frontMatter.length))
     utimesSync(path, atime, mtime)

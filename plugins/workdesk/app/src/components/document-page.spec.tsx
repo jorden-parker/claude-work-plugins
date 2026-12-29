@@ -206,6 +206,20 @@ test('rail shows On this page outline with progress and attention indicators', (
   expect(within(outline).getByRole('link', { name: 'Blockers' })).toHaveAttribute('href', '#section-3')
 })
 
+test('rail names the epic a document is part of, and keeps what belongs to it apart from what names it', () => {
+  const linked = (id: string, title: string) => ({ kind: 'epic', label: 'Epic', project: 'Workdesk', id, title })
+  const doc = plan('Nothing.', 0)
+  doc.belongsTo = linked('2026-12-01-090000-checkout', 'Faster Checkout')
+  doc.backlinks = [{ ...linked('2026-12-02-090000-a', 'A part'), isPart: true }, linked('2026-12-03-090000-b', 'A mention')]
+
+  render(<DocumentPage initialDocument={doc} />)
+
+  const listUnder = (name: string) => within(screen.getByRole('heading', { name }).parentElement!)
+  expect(listUnder('Part of').getByRole('link', { name: /Faster Checkout/ })).toBeInTheDocument()
+  expect(listUnder('Belonging to it').getAllByRole('link')).toHaveLength(1)
+  expect(listUnder('Referenced by').getByRole('link', { name: /A mention/ })).toBeInTheDocument()
+})
+
 test('rail shows outgoing linked documents and incoming backlinks', () => {
   const doc = plan('Continue #plan:2026-12-21-090000-gateway.', 0)
   doc.sections[0].linkDetails = {

@@ -8,6 +8,7 @@
   "titleGuidance": "<Tone of Voice, in title case>",
   "isTitleCased": true,
   "filedUnder": "Workdesk",
+  "isPersonal": true,
   "sections": [
     {
       "name": "In short",
