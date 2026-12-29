@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 
 const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
 const WORKDESK_SCRIPT = join(PLUGIN_DIR, 'scripts', 'workdesk.mjs')
-const KINDS = ['handoff', 'log', 'plan', 'ticket', 'review', 'pr-guide', 'day', 'goals', 'progress', 'epic', 'tool', 'context', 'voice', 'draft']
+const KINDS = ['handoff', 'log', 'plan', 'ticket', 'review', 'pr-guide', 'day', 'goals', 'progress', 'epic', 'tool', 'doc', 'context', 'voice', 'draft']
 const LAYOUT_FILES = Object.fromEntries(KINDS.map(kind => [kind, join(PLUGIN_DIR, 'layouts', `${kind}.json`)]))
 const SKILL_FILES = Object.fromEntries(KINDS.map(kind => [kind, join(PLUGIN_DIR, 'skills', kind, 'SKILL.md')]))
 const PICKUP_SKILL_FILE = join(PLUGIN_DIR, 'skills', 'pickup', 'SKILL.md')
@@ -382,6 +382,7 @@ const FOLDER_OF_KIND = {
   progress: 'Progress Reports',
   epic: 'Epics',
   tool: 'Tools',
+  doc: 'Codebase Docs',
   context: 'Context Documents',
   voice: 'Voice Profiles',
   draft: 'Drafts',
@@ -390,6 +391,7 @@ const FOLDER_OF_KIND = {
 const PROJECT_OF_KIND = {
   epic: 'Workdesk',
   tool: 'Workdesk',
+  doc: 'Workdesk',
   context: 'Workdesk',
   voice: 'Workdesk',
   goals: 'Workdesk',
@@ -1557,6 +1559,211 @@ test('the plan, draft and setup skills know a saved tool', () => {
   assert.ok(draftSkill.includes('workdesk list tool'))
   assert.ok(draftSkill.includes('run `/workdesk:tool` to add it'))
   assert.ok(readFileSync(join(PLUGIN_DIR, 'skills', 'setup', 'SKILL.md'), 'utf8').includes('workdesk list tool'))
+})
+
+const VALID_DOC = `# Payment Retry Flow
+
+## Epic or tool
+
+None.
+
+## In short
+
+Retries failed invoice charges with exponential backoff across billing and the API gateway. This document covers retry scheduling and idempotency keys, and leaves out refund handling.
+
+## Repositories
+
+- \`acme-api\`: accepts checkout requests and forwards idempotency keys.
+  - Path: \`/Users/sam/src/acme-api\`
+  - Branch: \`main\`
+  - Verified commit: \`abc1234\` (2026-12-29)
+- \`billing\`: schedules and executes invoice charge retries.
+  - Path: \`/Users/sam/src/billing\`
+  - Branch: \`main\`
+  - Verified commit: \`def5678\` (2026-12-29)
+
+## How it works
+
+### Retry queue
+
+Failed charges are written with an idempotency key and retried with exponential backoff.
+
+## Key files and symbols
+
+| Repository | File | Symbol or area | Role |
+| --- | --- | --- | --- |
+| \`billing\` | \`src/retries.ts\` | \`scheduleRetry\` | Enqueues failed charges |
+
+## Constraints and gotchas
+
+- **Idempotency keys** must stay unique per invoice attempt.
+
+## Related documents
+
+None.
+
+## Open questions
+
+None.
+`
+
+test('a codebase doc belongs to Workdesk, enforces title case, and lists under each covered repository', async t => {
+  const billingDir = createBilling()
+  const elsewhereDir = createBilling('elsewhere')
+  const rejected = save('doc', VALID_DOC.replace('# Payment Retry Flow', '# Payment retry flow'), { cwd: homeDir() })
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /write the title in title case: # Payment Retry Flow/)
+
+  const retryFlow = save('doc', VALID_DOC, { cwd: homeDir() })
+  const authContract = save(
+    'doc',
+    VALID_DOC.replace('# Payment Retry Flow', '# Auth Contract').replace('- `billing`: schedules and executes invoice charge retries.\n  - Path: `/Users/sam/src/billing`\n  - Branch: `main`\n  - Verified commit: `def5678` (2026-12-29)\n', ''),
+  )
+  const concepts = save(
+    'doc',
+    VALID_DOC.replace('# Payment Retry Flow', '# Idempotency Principles').replace(/## Repositories\n[\s\S]*?\n## How it works/, '## Repositories\n\nNone.\n\n## How it works'),
+  )
+  const billingOnly = save(
+    'doc',
+    VALID_DOC.replace('# Payment Retry Flow', '# Billing Retry Rules').replace('- `acme-api`: accepts checkout requests and forwards idempotency keys.\n  - Path: `/Users/sam/src/acme-api`\n  - Branch: `main`\n  - Verified commit: `abc1234` (2026-12-29)\n', ''),
+  )
+  for (const saved of [retryFlow, authContract, concepts, billingOnly]) {
+    assert.equal(saved.status, 0, saved.stderr)
+  }
+  changedOn(retryFlow, '2026-01-01')
+  changedOn(authContract, '2026-02-01')
+  changedOn(concepts, '2026-03-01')
+  changedOn(billingOnly, '2026-04-01')
+
+  const text = readFileSync(savedFileOf(retryFlow), 'utf8')
+  assert.equal(savedFileOf(retryFlow), join(sandbox.storeDir, 'Codebase Docs', 'Workdesk', `${idOf(retryFlow)}.md`))
+  assert.match(text, /^project: Workdesk\nbranch: none\ncommit: none$/m)
+  assert.ok(!text.includes(homeDir()), 'the folder it was saved from is not recorded')
+
+  const lineOf = (saved, title) => `doc  ${savedFileOf(saved)}  ${title}\n`
+  const listedIn = cwd => runWorkdesk(['list', 'doc'], { cwd }).stdout
+  assert.equal(
+    listedIn(billingDir),
+    `${lineOf(billingOnly, 'Billing Retry Rules')}${lineOf(retryFlow, 'Payment Retry Flow')}For every project:\n${lineOf(concepts, 'Idempotency Principles')}${lineOf(authContract, 'Auth Contract')}`,
+  )
+  assert.equal(
+    listedIn(sandbox.repositoryDir),
+    `${lineOf(authContract, 'Auth Contract')}${lineOf(retryFlow, 'Payment Retry Flow')}For every project:\n${lineOf(billingOnly, 'Billing Retry Rules')}${lineOf(concepts, 'Idempotency Principles')}`,
+  )
+  assert.equal(
+    listedIn(elsewhereDir),
+    `For every project:\n${lineOf(billingOnly, 'Billing Retry Rules')}${lineOf(concepts, 'Idempotency Principles')}${lineOf(authContract, 'Auth Contract')}${lineOf(retryFlow, 'Payment Retry Flow')}`,
+  )
+
+  const { body: index } = await fetchJson(`${await startServer(t)}/api/index`)
+  assert.deepEqual(index.documents.find(({ id }) => id === idOf(retryFlow)).repositories, ['acme-api', 'billing'])
+  assert.equal(index.documents.find(({ id }) => id === idOf(concepts)).repositories, undefined)
+  assert.deepEqual(index.documents.find(({ id }) => id === idOf(billingOnly)).repositories, ['billing'])
+})
+
+test('a codebase doc links both ways with its epic or tool via plain #epic and #tool references', async t => {
+  const epic = save('epic', VALID_EPIC)
+  const tool = save('tool', VALID_TOOL)
+  assert.equal(epic.status, 0, epic.stderr)
+  assert.equal(tool.status, 0, tool.stderr)
+
+  const epicDoc = save('doc', VALID_DOC.replace('## Epic or tool\n\nNone.', `## Epic or tool\n\n#epic:${idOf(epic)}`))
+  const toolDoc = save(
+    'doc',
+    VALID_DOC.replace('# Payment Retry Flow', '# Release Helper Internals').replace('## Epic or tool\n\nNone.', `## Epic or tool\n\n#tool:${idOf(tool)}`),
+  )
+  assert.equal(epicDoc.status, 0, epicDoc.stderr)
+  assert.equal(toolDoc.status, 0, toolDoc.stderr)
+
+  const baseUrl = await startServer(t)
+  const { body: epicDocData } = await fetchJson(`${baseUrl}/api/doc/doc/Workdesk/${idOf(epicDoc)}`)
+  const { body: epicData } = await fetchJson(`${baseUrl}/api/doc/epic/Workdesk/${idOf(epic)}`)
+  const { body: toolDocData } = await fetchJson(`${baseUrl}/api/doc/doc/Workdesk/${idOf(toolDoc)}`)
+  const { body: toolData } = await fetchJson(`${baseUrl}/api/doc/tool/Workdesk/${idOf(tool)}`)
+
+  assert.ok(epicDocData.sections.find(section => section.name === 'Epic or tool').links[`#epic:${idOf(epic)}`])
+  assert.ok(epicData.backlinks.some(backlink => backlink.kind === 'doc' && backlink.id === idOf(epicDoc)))
+  assert.ok(toolDocData.sections.find(section => section.name === 'Epic or tool').links[`#tool:${idOf(tool)}`])
+  assert.ok(toolData.backlinks.some(backlink => backlink.kind === 'doc' && backlink.id === idOf(toolDoc)))
+})
+
+test('the doc skill is interactive, read-only, cross-repo by default, and integrated across skills', () => {
+  const docSkill = readFileSync(SKILL_FILES.doc, 'utf8')
+  const [, frontMatter, instructions] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(docSkill)
+
+  assert.doesNotMatch(frontMatter, /^context:\s*fork$/m)
+  assert.match(frontMatter, /^model: sonnet$/m)
+  assert.match(frontMatter, /^allowed-tools:.*\bRead\b.*\bGlob\b.*\bGrep\b.*\bAskUserQuestion\b/m)
+  assert.match(frontMatter, /^allowed-tools:.*Bash\(git -C \* rev-parse \*\).*Bash\(git -C \* remote get-url \*\).*Bash\(git -C \* worktree list --porcelain\)/m)
+  for (const needle of [
+    'rev-parse --show-toplevel',
+    'rev-parse --path-format=absolute --git-common-dir',
+    'remote get-url origin',
+    'worktree list --porcelain',
+    '`.bare`',
+    'Cross-repository by default; single-repository only when asked.',
+    'Verified commit',
+    'workdesk search --kind doc',
+    '## 7. Refresh a saved codebase doc',
+    'call `AskUserQuestion`',
+    '`multiSelect: true`',
+    'workdesk check --no-open "${CLAUDE_PLUGIN_ROOT}/layouts/epic.json"',
+  ]) {
+    assert.ok(instructions.includes(needle), `doc skill includes ${needle}`)
+  }
+
+  assert.ok(readFileSync(SKILL_FILES.plan, 'utf8').includes('workdesk search --kind doc'))
+  assert.ok(readFileSync(SKILL_FILES.epic, 'utf8').includes('/workdesk:doc'))
+  assert.ok(readFileSync(SKILL_FILES.tool, 'utf8').includes('/workdesk:doc'))
+  assert.ok(readFileSync(SKILL_FILES.handoff, 'utf8').includes('#doc:<id>'))
+  assert.ok(readFileSync(SKILL_FILES.draft, 'utf8').includes('codebase docs'))
+  assert.ok(readFileSync(PICKUP_SKILL_FILE, 'utf8').includes('`doc`'))
+})
+
+test('workdesk search searches across kinds, filters by kind and archive state, and rejects bad inputs', () => {
+  const plan = save('plan', VALID_PLAN.replace('gateway', 'payment webhook gateway'))
+  const doc = save('doc', VALID_DOC)
+  const replaced = save('doc', VALID_DOC.replace('# Payment Retry Flow', '# Old Retry Flow').replace('exponential backoff', 'webhook backoff'))
+  const newer = runWorkdesk(['save', '--no-open', '--replaces', idOf(replaced), LAYOUT_FILES.doc], {
+    input: VALID_DOC.replace('# Payment Retry Flow', '# New Retry Flow').replace('exponential backoff', 'linear delay'),
+  })
+  const archived = save('doc', VALID_DOC.replace('# Payment Retry Flow', '# Archived Retry Flow').replace('exponential backoff', 'archived backoff'))
+  assert.equal(plan.status, 0, plan.stderr)
+  assert.equal(doc.status, 0, doc.stderr)
+  assert.equal(replaced.status, 0, replaced.stderr)
+  assert.equal(newer.status, 0, newer.stderr)
+  assert.equal(archived.status, 0, archived.stderr)
+  const archivedFile = savedFileOf(archived)
+  writeFileSync(archivedFile, readFileSync(archivedFile, 'utf8').replace('\n---\n', '\narchived: 2026-12-29T10:00:00+0000\n---\n'))
+
+  const crossKind = runWorkdesk(['search', 'payment'])
+  assert.equal(crossKind.status, 0, crossKind.stderr)
+  assert.match(crossKind.stdout, new RegExp(`^#doc:${idOf(doc)}  Payment Retry Flow  — .+`, 'm'))
+  assert.match(crossKind.stdout, new RegExp(`^#plan:${idOf(plan)}  Move sign-in to the payment webhook gateway  — .+`, 'm'))
+
+  const docOnly = runWorkdesk(['search', '--kind', 'doc', 'backoff'])
+  assert.equal(docOnly.status, 0, docOnly.stderr)
+  assert.match(docOnly.stdout, new RegExp(`#doc:${idOf(doc)}`))
+  assert.doesNotMatch(docOnly.stdout, new RegExp(idOf(replaced)), 'replaced doc is excluded')
+  assert.doesNotMatch(docOnly.stdout, new RegExp(idOf(archived)), 'archived doc is excluded by default')
+
+  const withArchived = runWorkdesk(['search', '--kind', 'doc', '--archived', 'backoff'])
+  assert.equal(withArchived.status, 0, withArchived.stderr)
+  assert.match(withArchived.stdout, new RegExp(`#doc:${idOf(doc)}`))
+  assert.match(withArchived.stdout, new RegExp(`#doc:${idOf(archived)}`))
+  assert.doesNotMatch(withArchived.stdout, new RegExp(idOf(replaced)), 'replaced doc stays excluded')
+
+  const byRepo = runWorkdesk(['search', '--kind', 'doc', 'billing'])
+  assert.equal(byRepo.status, 0, byRepo.stderr)
+  assert.match(byRepo.stdout, new RegExp(`#doc:${idOf(doc)}`))
+
+  const unseenKind = runWorkdesk(['search', '--kind', 'review', 'backoff'])
+  assert.equal(unseenKind.status, 0, unseenKind.stderr)
+  assert.equal(unseenKind.stdout, 'No documents match "backoff".\n')
+
+  assert.equal(runWorkdesk(['search']).status, 2)
+  assert.equal(runWorkdesk(['search', '   ']).status, 2)
+  assert.equal(runWorkdesk(['search', '--kind', '../bad', 'backoff']).status, 2)
 })
 
 test('the name of an epic and of a context document is in title case', () => {
@@ -3300,6 +3507,7 @@ const COMMAND_NAMES = [
   'kinds',
   'names',
   'show',
+  'search',
   'raw',
   'tidy',
   'park',
@@ -3590,6 +3798,8 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', ''), [''])
   assert.deepEqual(completeInBash('workdesk', 'list', '--'), ['--all', '--fast', '--history', '--since'])
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', '--a'), ['--all'])
+  assert.deepEqual(completeInBash('workdesk', 'search', '--').sort(), ['--archived', '--kind'])
+  assert.deepEqual(completeInBash('workdesk', 'search', '--kind', ''), ['handoff', 'plan'])
 })
 
 test('fish completes the commands, the kinds and the shells', { skip: !hasShell('fish') }, () => {
@@ -3610,6 +3820,8 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk completions z'), ['zsh'])
   assert.deepEqual(completeInFish('workdesk list plan '), [''])
   assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--fast', '--history', '--since'])
+  assert.deepEqual(completeInFish('workdesk search --').sort(), ['--archived', '--kind'])
+  assert.deepEqual(completeInFish('workdesk search --kind '), ['handoff', 'plan'])
   assert.ok(
     completeInFish(`workdesk template ${LAYOUT_FILES.plan.slice(0, -3)}`).some(completion =>
       completion.endsWith('plan.json'),

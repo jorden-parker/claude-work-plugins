@@ -41,6 +41,7 @@ const typedCommand = (command: string, args: string) => ({
 const typedPickup = (args: string) => typedCommand('workdesk:pickup', args)
 const typedBuild = (args: string) => typedCommand('workdesk:build', args)
 const typedPlan = (args: string) => typedCommand('workdesk:plan', args)
+const typedDoc = (args: string) => typedCommand('workdesk:doc', args)
 
 const exitedWith = (exitCode: number, stdout: string, stderr = '') => ({
   value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
@@ -240,6 +241,75 @@ test('a simplify picker closed without a pick changes no plan', async ($, on) =>
   })
 
   const answer = await $.command.run(typedPlan('simplify'))
+
+  expect(hasSkillRun).toBe(false)
+  expect(answer.text).toBe('Nothing picked.')
+})
+
+for (const typed of ['refresh', ' Refresh ']) {
+  test(`typed as "${typed}" with several codebase docs, doc refreshes the doc picked`, async ($, on) => {
+    let paneAskedFor: unknown
+    let argsTheSkillReceived: string | undefined
+    let argvRun: readonly string[] = []
+    on('process.run', (_, e) => {
+      argvRun = e.argv
+
+      return exitedWith(0, listedAs('doc', 'Codebase Docs'))
+    })
+    on('ui.open', (_, e) => {
+      paneAskedFor = e
+
+      return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: OLDER_ID } }
+    })
+    on('command.run', (_, e) => {
+      argsTheSkillReceived = e.args
+
+      return { text: 'skill ran' }
+    })
+
+    await $.command.run(typedDoc(typed))
+
+    expect(argvRun.slice(1)).toEqual(['list', 'doc'])
+    expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Refresh: doc' })
+    expect(argsTheSkillReceived).toBe(`refresh ${OLDER_ID}`)
+  })
+}
+
+for (const typed of ['', 'refresh older', 'payment retry flow']) {
+  test(`typed with "${typed}", doc runs as typed and lists nothing`, async ($, on) => {
+    let listRunCount = 0
+    let argsTheSkillReceived: string | undefined
+    on('process.run', () => {
+      listRunCount += 1
+
+      return exitedWith(0, listedAs('doc', 'Codebase Docs'))
+    })
+    on('command.run', (_, e) => {
+      argsTheSkillReceived = e.args
+
+      return { text: 'skill ran' }
+    })
+
+    await $.command.run(typedDoc(typed))
+
+    expect(listRunCount).toBe(0)
+    expect(argsTheSkillReceived).toBe(typed)
+  })
+}
+
+test('a doc refresh picker closed without a pick changes no doc', async ($, on) => {
+  let hasSkillRun = false
+  on('process.run', listedBy(listedAs('doc', 'Codebase Docs')))
+  on('ui.open', () => ({
+    value: { isPlaced: true as const, origin: { kind: 'person' as const } },
+  }))
+  on('command.run', () => {
+    hasSkillRun = true
+
+    return { text: 'skill ran' }
+  })
+
+  const answer = await $.command.run(typedDoc('refresh'))
 
   expect(hasSkillRun).toBe(false)
   expect(answer.text).toBe('Nothing picked.')
@@ -578,6 +648,36 @@ test('a saved tool is picked and referred to like every other kind', async ($, o
 
   expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Pick up: tool' })
   expect(argsTheSkillReceived).toBe(`tool ${PLAN_ID}`)
+})
+
+test('a saved codebase doc uses #doc references and is picked like every other kind', async ($, on) => {
+  let argsTheSkillReceived: string | undefined
+  let paneAskedFor: unknown
+  const listed = [NEWER_ID, PLAN_ID].map(id => `doc  /store/Codebase Docs/Workdesk/${id}.md  Payment Retry Flow\n`).join('')
+  on('process.run', listedBy(listed))
+  on('prompt.autocomplete', () => ({ suggestions: [] }))
+  on('ui.open', (_, e) => {
+    paneAskedFor = e
+
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: PLAN_ID } }
+  })
+  on('command.run', (_, e) => {
+    argsTheSkillReceived = e.args
+
+    return { text: 'skill ran' }
+  })
+
+  expect((await suggestionsWhileTyping($, '#doc')).map(suggestion => suggestion.text)).toEqual([
+    `#doc:${NEWER_ID}`,
+    `#doc:${PLAN_ID}`,
+  ])
+  expect((await suggestionsWhileTyping($, '#doc:gateway')).map(suggestion => suggestion.text)).toEqual([
+    `#doc:${PLAN_ID}`,
+  ])
+  await $.command.run(typedPickup('doc'))
+
+  expect(paneAskedFor).toMatchObject({ id: 'workdesk-picker', title: 'Pick up: doc' })
+  expect(argsTheSkillReceived).toBe(`doc ${PLAN_ID}`)
 })
 
 test('saved documents come before rows another plugin adds for #', async ($, on) => {
@@ -1484,10 +1584,14 @@ test('5-minute cache-cooling note fires once after idle gap on a 12+ work-call s
 for (const [typedBefore, token, expected] of [
   ['/workdesk:plan ', 's', ['simplify']],
   ['/plan ', 's', ['simplify']],
+  ['/workdesk:doc ', 'r', ['refresh']],
+  ['/doc ', 'r', ['refresh']],
   ['/workdesk:tidy ', 'a', ['all']],
   ['/tidy ', 'n', ['names']],
   ['/workdesk:pickup ', 'l', ['list', 'log']],
   ['/pickup ', 'p', ['plan', 'pr-guide', 'progress']],
+  ['/workdesk:pickup ', 'd', ['doc', 'day', 'draft']],
+  ['/pickup ', 'do', ['doc']],
   ['/workdesk:pickup ', 't', ['tool', 'ticket']],
   ['/pickup ', 'to', ['tool']],
 ] as const) {

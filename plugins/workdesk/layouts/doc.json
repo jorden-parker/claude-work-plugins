@@ -1,0 +1,53 @@
+{
+  "kind": "doc",
+  "label": "Codebase doc",
+  "pluralLabel": "Codebase docs",
+  "tone": "blue",
+  "command": "/workdesk:doc",
+  "commandPurpose": "documents how an aspect of one or more codebases works for an epic or tool",
+  "attributesLabel": "Codebase doc",
+  "titleGuidance": "<The aspect being documented, in title case>",
+  "isTitleCased": true,
+  "filedUnder": "Workdesk",
+  "sections": [
+    {
+      "name": "Epic or tool",
+      "guidance": "<Reference to the epic or tool this belongs to, such as #epic:id or #tool:id in plain text, or None.>",
+      "isAttribute": true
+    },
+    {
+      "name": "In short",
+      "guidance": "<Two or three sentences: what this aspect does, why it matters for the epic or tool, and what this document covers and leaves out.>",
+      "emphasis": "lead"
+    },
+    {
+      "name": "Repositories",
+      "guidance": "<Bullets: one for each repository covered, starting with the name of its main folder in backticks, then its role in this aspect. Under it: its path, branch and verified commit with date. Write None. when not tied to a repository.>",
+      "isRepositoryList": true
+    },
+    {
+      "name": "How it works",
+      "guidance": "<The architecture, data flow, lifecycle, contracts and behaviour verified in code. Use ### headings for each part, file and symbol names in backticks, and compact tables or text diagrams where they help.>"
+    },
+    {
+      "name": "Key files and symbols",
+      "guidance": "<A compact table (Repository | File | Symbol or area | Role) or bullets naming every entry point, core module, config and test a session needs to open.>",
+      "emphasis": "reference"
+    },
+    {
+      "name": "Constraints and gotchas",
+      "guidance": "<Bullets: invariants, edge cases, implicit coupling, failure modes and traps verified in the code that an implementation must not break.>",
+      "emphasis": "attention"
+    },
+    {
+      "name": "Related documents",
+      "guidance": "<Bullets: each related document, starting with its #kind:id reference in plain text, its repository path in backticks or its link, then what to read it for.>",
+      "emphasis": "reference"
+    },
+    {
+      "name": "Open questions",
+      "guidance": "<Bullets: gaps, repositories that could not be inspected locally, or ambiguous behaviour, and who can settle each.>",
+      "emphasis": "attention"
+    }
+  ]
+}

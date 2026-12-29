@@ -15,6 +15,13 @@ const COMMANDS_THAT_PICK = [
     verb: 'Simplify',
     activityUpdate: { fromPickup: false, hasPlanned: true, isBuildActive: false },
   },
+  {
+    command: 'workdesk:doc',
+    typed: 'refresh',
+    kind: 'doc',
+    verb: 'Refresh',
+    activityUpdate: {},
+  },
 ] as const
 // Each command whose first word is one of a few, which the typeahead lists while that word is typed.
 const COMMANDS_WITH_WORDS = [
@@ -34,6 +41,10 @@ const COMMANDS_WITH_WORDS = [
     words: [{ text: 'simplify', description: 'redo a saved plan into smaller, proven steps' }],
   },
   {
+    typedAs: ['/workdesk:doc', '/doc'],
+    words: [{ text: 'refresh', description: 're-verify a saved codebase doc against current code' }],
+  },
+  {
     typedAs: ['/workdesk:tidy', '/tidy'],
     words: [
       { text: 'all', description: 'tidy all saved plans and handoffs' },
@@ -51,6 +62,7 @@ const COMMANDS_WITH_WORDS = [
       { text: 'log', description: 'pick up a saved work log' },
       { text: 'epic', description: 'load a saved epic' },
       { text: 'tool', description: 'load a saved tool you build' },
+      { text: 'doc', description: 'load a saved codebase doc' },
       { text: 'context', description: 'load a saved context document' },
       { text: 'ticket', description: 'load a saved ticket draft' },
       { text: 'review', description: 'load a saved review' },

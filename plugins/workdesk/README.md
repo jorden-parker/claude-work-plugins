@@ -33,6 +33,8 @@ Type a command in Claude Code, inside the project you are working on. You can al
 | Keep the notes and context of an epic             | `/workdesk:epic faster checkout`                 |
 | Take in the documents I dropped in the raw folder | `/workdesk:epic`                                 |
 | Keep the notes of a tool I build for teammates    | `/workdesk:tool release helper`                  |
+| Document how part of a codebase works             | `/workdesk:doc payment retry flow`               |
+| Re-verify a codebase doc after code changes       | `/workdesk:doc refresh`                          |
 | Turn a raw document into clean markdown           | `/workdesk:context ~/Downloads/brief.docx`       |
 | Write something that sounds like me               | `/workdesk:draft tell Sam we need a higher limit` |
 | Draft a Shortcut ticket                           | `/workdesk:ticket reset email is never sent`     |
@@ -67,6 +69,14 @@ A raw file is turned into clean markdown first, as `/workdesk:context` does, and
 ### A tool you build
 
 `/workdesk:tool <the tool>` does the same for a project of your own that serves your work, such as a developer tool you share with teammates. Its document also says who the tool is for and how to install and use it. Start from an existing checkout with `/workdesk:tool Release Helper in "/Users/sam/work tools/dev-tools"` or `/workdesk:setup tools Release Helper in "/Users/sam/work tools/dev-tools"` from any folder. Everything under [An epic](#an-epic) works the same way: `/workdesk:tool the installer needs Node 18` adds a note, `/workdesk:tool` alone takes in its raw folder, and `/workdesk:pickup tool` or `#tool` loads it in a new session.
+
+### Documenting aspects of a codebase
+
+`/workdesk:doc <aspect>` writes code-verified technical documentation for an aspect of one or more codebases tied to an epic or tool (or standalone), saved in `Codebase Docs/Workdesk`.
+
+- **Cross-repository by default.** When tied to an epic or tool, Claude reads its listed repositories and documents the aspect across every relevant one. Ask for one repository (for example, "only in `billing`") to scope inspection and `## Repositories` strictly to that repository.
+- **Linked both ways.** Each doc names `#epic:<id>` or `#tool:<id>` under `## Epic or tool`, and adds `#doc:<id>` under that epic or tool's `## Documents`.
+- **Easy to find and keep fresh.** Use `workdesk search --kind doc "<terms>"` to search across docs, `#doc:<id>` to load one in a message, and `/workdesk:doc refresh` to check `git` changes since each repository's `Verified commit` and update what drifted.
 
 ### A message, a comment or an email
 
@@ -122,6 +132,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:progress [period]`  | Sum up the day records by goal, for a performance review                                       |
 | `/workdesk:epic [epic, or what to add]` | Keep an epic's notes, documents and repositories in one document, take in its raw folder, or show it |
 | `/workdesk:tool [tool, or what to add]` | Keep the notes, audience, install steps, documents and repositories of a tool you build in one document, take in its raw folder, or show it |
+| `/workdesk:doc [aspect \| refresh [id]]` | Document or look up how an aspect of one or more codebases works for an epic or tool, across repositories unless scoped to one |
 | `/workdesk:context [file, link or text]` | Turn a raw document into clean, correctly spelled markdown, and save it. With nothing named: what waits in the raw folder |
 | `/workdesk:draft <what to write>` | Draft a text in your own tone of voice, and save it with the project it is about. Nothing is sent |
 | `/workdesk:voice [texts, notes, or what to change]` | Learn how you write, or show or correct what was learned                |
@@ -130,16 +141,17 @@ With no number, both use the pull request of the branch you are on.
 - Each command that writes a document saves it and opens its page in the web app.
 - Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.
 - `[pr]` is a number, a URL or a branch. With none, it is the current branch's pull request.
-- The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `tool`, `context`, `voice` and `draft`. Each command is named after the kind it writes.
+- The kinds are `handoff`, `log`, `plan`, `ticket`, `review`, `pr-guide`, `day`, `goals`, `progress`, `epic`, `tool`, `doc`, `context`, `voice` and `draft`. Each command is named after the kind it writes.
 - The parts of `/workdesk:setup` complete as you type: after the command, type the first letter of a part, such as `e`, and Tab writes `epics`. Before the first letter, Claude Code shows the names of the parts but no list. Like the picker, this needs a Claude Code version that loads hooks modules.
 
 ### The picker
 
-`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. `/workdesk:build` typed alone opens the list of plans, and builds the one you pick. `/workdesk:plan simplify` opens the same list, and makes the one you pick again. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. Documents with every item ticked come last.
+`/workdesk:pickup` typed alone opens a list of the project's handoffs when there are two or more, showing checklist progress on documents that have checklists. `/workdesk:pickup plan` does the same for plans, and so on for every kind. `/workdesk:build` typed alone opens the list of plans, and builds the one you pick. `/workdesk:plan simplify` opens the same list, and makes the one you pick again. `/workdesk:doc refresh` opens the list of codebase docs, and re-verifies the one you pick. The arrow keys move, Enter picks, the digits 1 to 9 pick a row directly, and Esc cancels. Documents with every item ticked come last.
 
 - With one document of the kind, it loads that one.
 - `/workdesk:build` with words after it opens no list. It builds the plan whose id you typed, or the newest unfinished one when the words are an instruction, such as `only step 3`.
 - `/workdesk:plan simplify` with words after it opens no list either. It takes the plan whose id you typed.
+- `/workdesk:doc refresh` with words after it opens no list either. It takes the codebase doc whose id you typed.
 - `/workdesk:pickup <kind> list` prints the documents instead.
 - The picker needs a Claude Code version that loads hooks modules. Where it cannot be shown, the newest document that is not finished is loaded, or the newest one when all are.
 
@@ -328,7 +340,7 @@ Documents say what someone does, such as the designer or a reviewer, and never w
 
 You can type fast or dictate. Claude corrects the spelling, grammar and capital letters of what it saves, and keeps every exact value.
 
-- **The names of epics, tools and context documents are in title case**, such as Faster Checkout. `save` and `check` refuse one that is not. The titles of other documents say what the work is, so they are written as sentences, such as "Move sign-in to the gateway".
+- **The names of epics, tools, codebase docs and context documents are in title case**, such as Faster Checkout. `save` and `check` refuse one that is not. The titles of other documents say what the work is, so they are written as sentences, such as "Move sign-in to the gateway".
 - **The web app shows a project in title case**, so the folder `checkout-web` reads Checkout Web, and `acme-api` reads Acme API. The folder, the address and the files keep their own name, and the filter finds a project by either.
 - Folders, branches, paths, commands and code stay exactly as they are.
 - `/workdesk:tidy all` corrects the handoffs and plans you saved before.
@@ -378,6 +390,7 @@ A file Claude wrote itself still shows in the web app, and `workdesk check <layo
 | `progress` | Period, Summary, By goal, Other work, Before the review (a checklist), Sources                             |
 | `epic`     | Epic link, Goal, Background, Repositories, Documents, Notes, Open questions                                |
 | `tool`     | Link, Goal, Audience, Background, Install and usage, Repositories, Documents, Notes, Open questions       |
+| `doc`      | Epic or tool, In short, Repositories, How it works, Key files and symbols, Constraints and gotchas, Related documents, Open questions |
 | `context`  | Source, In short, Document, Unclear                                                                        |
 | `voice`    | In short, Habits, Words, By kind of text, Examples, Based on                                               |
 | `draft`    | For, Text, Check before you send it, Based on                                                              |
@@ -458,6 +471,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk list`      | List the documents of the project you are in, then the epics, tools and other documents that belong to no project (`--fast` skips refiling and change log updates) |
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
+| `workdesk search <query>` | Search saved documents by text, title, branch or repository (`--kind <kind>`, `--archived`) |
 | `workdesk show plan <id> --step <n>` | Focus a saved plan on step `n` and its dependencies             |
 | `workdesk mark-verified <file> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
 | `workdesk build-lessons [plan file]` | Show recent planning lessons from this repository, prioritizing a named plan and its earlier versions |
@@ -559,8 +573,8 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 ~/Documents/Workdesk/.changes/<kind>/<project>/<id>.json
 ```
 
-- `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Tools`, `Context Documents`, `Voice Profiles` or `Drafts`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
-- `<project>` is the name of the repository's main folder. A worktree files under its repository, and a bare repository kept in a hidden folder, such as `~/src/acme-api/.bare`, files under the folder that holds it. Outside a repository it is the name of the current folder. Epics, tools, context documents and voice profiles belong to no project, so for them it is always `Workdesk`.
+- `<Folder>` is `Handoffs`, `Work Logs`, `Plans`, `Tickets`, `Reviews`, `PR Guides`, `Day Records`, `Goals`, `Progress Reports`, `Epics`, `Tools`, `Codebase Docs`, `Context Documents`, `Voice Profiles` or `Drafts`: the layout's `pluralLabel` in title case. A folder whose `layout.json` names the kind is used instead, whatever its name, so renaming a folder keeps it in use.
+- `<project>` is the name of the repository's main folder. A worktree files under its repository, and a bare repository kept in a hidden folder, such as `~/src/acme-api/.bare`, files under the folder that holds it. Outside a repository it is the name of the current folder. Epics, tools, codebase docs, context documents and voice profiles belong to no project, so for them it is always `Workdesk`.
 - `save` adds front matter to each file: the title, project, branch, commit, time and folder (a document that belongs to no project has `none` for the branch and commit, and no folder), and `replaces` with the id of the earlier document when it was saved with `--replaces`. Archiving adds `archived` with the time. A context document has `raw_sum`, the SHA-256 sum of its raw file, or `none` when that file was edited later.
 - `Raw` holds the raw documents. It is the one folder there that is not a kind of document, so no kind can have that name.
 - `.changes` holds the change log of each document, with a copy of its text as it was last seen, to compare with the next time.
@@ -597,8 +611,8 @@ A document that breaks a rule of its layout is not saved. `save` lists every pro
 - A section the layout marks as numbered that is not a numbered list starting with `1.`. In a numbered checklist, a step whose written number is not its place in the list
 - In `## Steps` of a plan, an unticked step that starts with a word such as Read, Investigate or Decide and so changes nothing, one without `Done when:`, and one whose `Read:` line names a file that is not there. A file is looked for in the repository, beside it and in the current folder, and a file that an earlier step names may be missing. `workdesk tidy` does not look for the files
 - A section whose text does not match what the layout allows. In a ticket: a story type other than `feature`, `bug` or `chore`, an estimate that is not a whole number, or a due date not written `YYYY-MM-DD`
-- A section the layout marks as a list of repositories, such as `## Repositories` in an epic or a tool, with an item that does not start with a folder's name in backticks
-- The title of an epic, a tool or a context document that is not in title case
+- A section the layout marks as a list of repositories, such as `## Repositories` in an epic, a tool or a codebase doc, with an item that does not start with a folder's name in backticks
+- The title of an epic, a tool, a codebase doc or a context document that is not in title case
 - A placeholder from the template left in place
 - A code fence that is never closed
 - An image whose file is not there, that is not a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file, or that says nothing between its square brackets about what it shows. Images on the web, and images written as code, are not checked
@@ -615,6 +629,7 @@ workdesk stop
 workdesk list [kind] [--all] [--fast] [--history] [--since <YYYY-MM-DD>]
 workdesk kinds
 workdesk show <kind> [id] [--step <N>]
+workdesk search <query> [--kind <kind>] [--archived]
 workdesk mark-verified <file> [commit]
 workdesk mark-verified <file> --clear
 workdesk mark-verified <file> --revision <revision>
@@ -652,6 +667,7 @@ workdesk help
 - `raw` prints the raw folder of each epic and tool, the ones that list this repository first, then `Raw` itself, with the files in each. It makes a folder that is not there yet, and first does what `tidy` does for the files that saved documents name.
 - `list` prints one line per document: its kind, its file, its title, and its checklist progress when it has checklists. A document of another project whose list of repositories names this one is listed too. After the line `For every project:` come the documents that belong to no project, the one that was changed last first. `--all` lists every project instead of the one you are in. `--since 2026-12-16` keeps only the documents saved on that day or later. A document that a newer one replaced is left out, unless `--history` is given: then its line ends with `(replaced by <id>)`. An archived document is left out in the same way, and its line ends with `(archived)`. A kind other than `handoff` has no listing until something of that kind is saved: `list` then answers with the kinds it does have.
 - `show` prints the file of this project's newest document of a kind, then its text. It passes over a document whose checklist is all ticked, unless every one is. With part of an id it prints that one, and it lists the matches when there are several. A whole id is also found in another project, when no document here matches. For a document that a newer one replaced, a `Replaced by: #<kind>:<id>` line follows the file, and for an archived one an `Archived: <time>` line does. With no id it never picks an archived document. An `Image: <path>` line follows for each screenshot in the document.
+- `search` matches saved documents across all kinds by body text, title, branch, project or repository, and prints one line per match (`#<kind>:<id>  <title>  — <snippet>`). Pass `--kind <kind>` to narrow to one kind and `--archived` to include archived documents.
 - `open` takes a saved file, or a path of the web app such as `/?kind=plan`. `serve` runs the web app in the terminal until you press Ctrl-C. `open` starts it in the background instead, and `stop` ends that one. `stop` only ends a process it can confirm is a workdesk web app.
 - `update` runs `claude plugin marketplace update` and `claude plugin update` for a copy installed by Claude Code, and `git pull --ff-only` for a copy run from a checkout of this repository. If the web app is running, it is restarted with the new copy, so reloading the page shows the new version. A Claude Code session that is already open keeps the old version until you restart it. When `loco` is on your PATH, `update` also updates loco's copy of the plugin and checks loco's record to confirm it matches the installed version.
 - `tidy` reads the plugin's layout files, and in every saved document of non-handoff kinds rewrites top-level list items in a checklist section as `- [ ] ` items (while indented `- ` detail bullets stay detail bullets and existing `  - [ ] ` subtasks stay subtasks), numbers the steps of a numbered checklist, normalises `*` and `+` bullets and extra blank lines outside code fences, and removes accidental backticks around `#<kind>:<id>` links. It changes nothing else: nested numbered items, bullets under an item with no checkbox, code blocks and front matter are left as they are. It lists each file it changed, and each file that still breaks its layout, which it leaves for you to fix. Handoffs are not touched. Before that, in the active documents of every kind, handoffs too, it copies in the files they name in another place and changes those paths.

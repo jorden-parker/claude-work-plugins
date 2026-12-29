@@ -50,7 +50,7 @@ Most of what you collected does not go in. Put each line to this test: without i
 
 What passes the test is mostly what exists only in this conversation: what the user said, what was found out by trying, and what was left half-finished. Leave out:
 
-- **What the next session is given anyway.** It loads the user's and the project's instruction files (`CLAUDE.md`, `AGENTS.md` and the like) itself, and it can read the code and `git log`. Point to a file or a commit in a few words instead of copying what it says.
+- **What the next session is given anyway.** It loads the user's and the project's instruction files (`CLAUDE.md`, `AGENTS.md` and the like) itself, and it can read the code and `git log`. Point to a file, a commit, or a saved codebase doc (`#doc:<id>`) in a few words instead of copying what it says or re-explaining architecture already documented there.
 - **The story of the session.** The order things happened in, requests that were carried out and leave nothing more to follow, problems that were fixed, and how a finished item was arrived at.
 - **Finished work the remaining steps do not touch**, except work that changed what a person sees and work the user wants evidence of. Those stay under Done, with the evidence.
 - **Files that were read for background** and that no next step opens.

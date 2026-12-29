@@ -110,6 +110,7 @@ const COMMAND_GUIDE = [
   { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics and tools (--all: every project, --since <day>, --history: replaced and archived ones too, --fast: skip refiling and change logs)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
   { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies)" },
+  { name: 'search', takes: '<query>', purpose: 'search saved documents by text, title, branch or repository (--kind <kind>, --archived)' },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'plan-draft', takes: '--in <folder>', purpose: 'allocate a private temporary plan file path for writing a plan once before saving' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
@@ -175,6 +176,13 @@ const SPEND_USAGE =
 const SHOW_OPTIONS = {
   step: { type: 'string' },
 }
+const SEARCH_OPTIONS = {
+  kind: { type: 'string', purpose: 'only search one kind of document' },
+  archived: { type: 'boolean', purpose: 'also search archived documents' },
+}
+const SEARCH_FLAGS = Object.keys(SEARCH_OPTIONS).map(optionName => `--${optionName}`)
+const SEARCH_USAGE = 'search takes a query, optional --kind <kind>, and optional --archived.\n'
+const SAFE_KIND_PATTERN = /^[a-z][a-z0-9-]*$/
 const MARK_VERIFIED_USAGE = 'mark-verified takes <file> and an optional [commit], --clear or --revision <revision>.\n'
 const MARK_VERIFIED_OPTIONS = { clear: { type: 'boolean' }, revision: { type: 'string' } }
 const BUILD_PACKET_USAGE = 'build-packet takes <plan file> --revision <revision> --baseline <full commit> and check-result JSON on standard input, or --fingerprint without check evidence.\n'
@@ -225,6 +233,12 @@ const COMPLETIONS_BY_SHELL = {
           type === 'string' ? ' -x' : ''
         } -d ${quoteForShell(purpose)}`,
     ),
+    ...Object.entries(SEARCH_OPTIONS).map(
+      ([optionName, { type, purpose }]) =>
+        `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] search')} -l ${optionName}${
+          type === 'string' ? ` -x -a '(${APP_NAME} kinds 2>/dev/null)'` : ''
+        } -d ${quoteForShell(purpose)}`,
+    ),
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['completions'])} -a ${quoteForShell(SHELLS.join(' '))}`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, COMMANDS_TAKING_FILES)} -F`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(3, ['check'])} -F`,
@@ -238,6 +252,10 @@ if (( CURRENT == 2 )); then
   _describe 'command' workdesk_commands
 elif [[ $words[2] == list && $words[CURRENT] == -* ]]; then
   compadd -- ${LIST_FLAGS.join(' ')}
+elif [[ $words[2] == search && $words[CURRENT] == -* ]]; then
+  compadd -- ${SEARCH_FLAGS.join(' ')}
+elif [[ $words[2] == search && $words[CURRENT-1] == --kind ]]; then
+  compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"}
 elif (( CURRENT == 3 )); then
   case $words[2] in
     ${COMMANDS_TAKING_A_KIND.join('|')}) compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"} ;;
@@ -261,6 +279,14 @@ fi`,
         *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
       esac ;;
     show) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
+    search)
+      if [ "$COMP_CWORD" -ge 3 ] && [ "\${COMP_WORDS[COMP_CWORD-1]}" = "--kind" ]; then
+        COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current"))
+      else
+        case "$current" in
+          -*) COMPREPLY=($(compgen -W ${quoteForShell(SEARCH_FLAGS.join(' '))} -- "$current")) ;;
+        esac
+      fi ;;
     completions) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W ${quoteForShell(SHELLS.join(' '))} -- "$current")) ;;
   esac
 }
@@ -684,6 +710,33 @@ const show = (...showArguments) => {
 
   process.stdout.write(
     `File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
+  )
+}
+
+const searchCommand = (...searchArguments) => {
+  const {
+    values: { kind, archived = false },
+    positionals,
+  } = readOptions(searchArguments, SEARCH_OPTIONS, SEARCH_USAGE)
+  const query = positionals.join(' ').trim()
+
+  if (query === '' || (kind !== undefined && !SAFE_KIND_PATTERN.test(kind))) {
+    exitWith(2, SEARCH_USAGE)
+  }
+
+  refile()
+
+  if (kind !== undefined && !isKind(kind)) {
+    process.stdout.write(`No documents match "${query}".\n`)
+    return
+  }
+
+  const { results } = searchDocuments(query, { includeArchived: archived, kind })
+
+  process.stdout.write(
+    results.length === 0
+      ? `No documents match "${query}".\n`
+      : results.map(result => `#${result.kind}:${result.id}  ${result.title}  — ${result.snippet}\n`).join(''),
   )
 }
 
@@ -1735,6 +1788,7 @@ const COMMANDS = {
   list,
   kinds: printKinds,
   show,
+  search: searchCommand,
   park,
   'collect-day': collectDayCommand,
   'digest-days': digestDaysCommand,

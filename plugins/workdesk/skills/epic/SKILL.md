@@ -14,7 +14,7 @@ What the user gave: $ARGUMENTS
 
 The one time to write the file yourself is when the `workdesk` command cannot run at all, because the shell cannot find it or it fails before it checks anything. Then do not stop: write the document to `~/Documents/Workdesk/Epics/Workdesk/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md`, and tell the user that it was saved without the layout check, and what the command said.
 
-This command only records context. It does not plan the epic, start its work or change a repository. For the steps of a piece of work, name `/workdesk:plan`.
+This command only records context. It does not plan the epic, start its work or change a repository. For the steps of a piece of work, name `/workdesk:plan`. For deep technical documentation of how an aspect of one or more codebases works, name `/workdesk:doc` and link the saved `#doc:<id>` under `## Documents`.
 
 ## 1. Find the saved epics and what waits for them
 
@@ -143,7 +143,7 @@ Rules the command checks:
 
 **Documents.** What to read, and what to read it for. One bullet each, starting with one of these:
 
-- `#<kind>:<id>` for a document saved in Workdesk, such as a plan of the epic. Write the whole id, in plain text and not in backticks. It may be saved in another repository.
+- `#<kind>:<id>` for a document saved in Workdesk, such as a plan of the epic or a codebase doc (`#doc:<id>`). Write the whole id, in plain text and not in backticks. It may be saved in another repository. Deep technical walkthroughs of how an aspect of one or more codebases works belong in `/workdesk:doc`, not in `## Background`.
 - the path in backticks, for a file a repository keeps, with the name of the repository when it is not this one
 - the link, for a page on the web
 

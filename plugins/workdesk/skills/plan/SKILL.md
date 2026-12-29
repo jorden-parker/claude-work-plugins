@@ -48,7 +48,7 @@ Read enough to name real files, commands and constraints:
 
 - the code, documents and tickets the work touches
 - how the project is built, run and tested
-- what was planned or done before: list this project's saved documents with `workdesk list`, and read any epic, tool, plan, work log or handoff that is about this work. What follows the line `For every project:` belongs to other work, unless its title says that it is about this work. An epic or a tool names the documents and repositories to look at
+- what was planned or done before: list this project's saved documents with `workdesk list`, and read any epic, tool, plan, work log or handoff that is about this work. Check relevant saved codebase docs (`doc`, linked under an epic or tool's `## Documents` or found with `workdesk search --kind doc`) as a map of where to read, while still proving decisive facts in today's code. What follows the line `For every project:` belongs to other work, unless its title says that it is about this work. An epic or a tool names the documents and repositories to look at
 
 ```bash
 workdesk list

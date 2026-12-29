@@ -276,7 +276,7 @@ const buildSnippet = (rawText, needle) => {
   return `${prefix}${collapsed.slice(start, end).trim()}${suffix}`
 }
 
-export const searchDocuments = (query, { includeArchived = false } = {}) => {
+export const searchDocuments = (query, { includeArchived = false, kind } = {}) => {
   const trimmed = typeof query === 'string' ? query.trim() : ''
 
   if (trimmed === '') {
@@ -286,7 +286,7 @@ export const searchDocuments = (query, { includeArchived = false } = {}) => {
   const needle = trimmed.toLowerCase()
   const results = []
 
-  for (const document of listDocuments()) {
+  for (const document of listDocuments({ kind })) {
     if (document.replacedBy !== undefined || (!includeArchived && document.isArchived)) {
       continue
     }
