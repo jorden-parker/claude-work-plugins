@@ -1173,7 +1173,7 @@ test('a build on Sonnet hands its hard step over and waits for it', async ($, on
   expect(started).toEqual({ background: false })
 })
 
-for (const type of ['workdesk:step-recovery', 'workdesk:hard-step', 'workdesk:build-verifier', 'workdesk:focused-verifier']) {
+for (const type of ['workdesk:hard-step', 'workdesk:build-verifier', 'workdesk:focused-verifier']) {
   test(`a build on Haiku starts ${type} in the foreground`, async ($, on) => {
     const { started, deny } = await spawnedFrom($, on, 'claude-haiku-5-5', type)
     expect(deny).toBeUndefined()
@@ -1181,13 +1181,16 @@ for (const type of ['workdesk:step-recovery', 'workdesk:hard-step', 'workdesk:bu
   })
 }
 
-for (const parentModel of ['claude-sonnet-5-6', 'claude-opus-5-6']) {
-  test(`a build on ${parentModel} recovers implementation here`, async ($, on) => {
+for (const parentModel of ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6']) {
+  test(`a build on ${parentModel} denies workdesk:step-recovery and directs to workdesk:hard-step`, async ($, on) => {
     const recovery = await spawnedFrom($, on, parentModel, 'workdesk:step-recovery')
     expect(recovery.started).toBeUndefined()
-    expect(recovery.deny).toContain('Do the bounded implementation recovery here')
+    expect(recovery.deny).toContain('Do not delegate code edits to Sonnet')
+    expect(recovery.deny).toContain('workdesk:hard-step')
   })
+}
 
+for (const parentModel of ['claude-sonnet-5-6', 'claude-opus-5-6']) {
   for (const type of ['workdesk:build-verifier', 'workdesk:focused-verifier']) {
     test(`a build on ${parentModel} still gets independent verification from ${type}`, async ($, on) => {
       const review = await spawnedFrom($, on, parentModel, type)
@@ -1667,8 +1670,8 @@ const doWorkCalls = async ($: Engine, count = 4) => {
   }
 }
 
-test('pit-stop pane opens when contextTokens >= 120k or totalUsd >= $3.00 after >= 4 work calls', async ($, on) => {
-  let spendPayload = spendJson({ contextTokens: 120_000, totalUsd: 1.25 })
+test('pit-stop pane opens when contextTokens >= 100k or totalUsd >= $2.00 after >= 4 work calls', async ($, on) => {
+  let spendPayload = spendJson({ contextTokens: 100_000, totalUsd: 1.25 })
   const openedPanes: unknown[] = []
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
   on('process.run', (_, e) =>
@@ -1691,22 +1694,22 @@ test('pit-stop pane opens when contextTokens >= 120k or totalUsd >= $3.00 after 
     focus: true,
     closeOnEscape: true,
     holdToasts: true,
-    rows: 7,
+    rows: 8,
     wait: true,
   })
 
-  // Also test triggering via totalUsd >= 3.00 alone in a fresh-like threshold setup via env override test below,
-  // and verify another session triggers on USD when tokens < 120k.
-  spendPayload = spendJson({ contextTokens: 50_000, totalUsd: 3.0 })
-  expect(spendPayload).toContain('3')
+  // Also test triggering via totalUsd >= 2.00 alone in a fresh-like threshold setup via env override test below,
+  // and verify another session triggers on USD when tokens < 100k.
+  spendPayload = spendJson({ contextTokens: 50_000, totalUsd: 2.0 })
+  expect(spendPayload).toContain('2')
 })
 
-test('pit-stop pane triggers on totalUsd >= $3.00 even when contextTokens < 120k', async ($, on) => {
+test('pit-stop pane triggers on totalUsd >= $2.00 even when contextTokens < 100k', async ($, on) => {
   const openedPanes: unknown[] = []
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
   on('process.run', (_, e) =>
     e.argv.slice(1).join(' ') === 'spend --current --json'
-      ? exitedWith(0, spendJson({ contextTokens: 50_000, totalUsd: 3.0 }))
+      ? exitedWith(0, spendJson({ contextTokens: 50_000, totalUsd: 2.0 }))
       : exitedWith(0, ''),
   )
   on('ui.open', (_, e) => {
@@ -1897,7 +1900,7 @@ test('pit-stop respects custom WORKDESK_PITSTOP_TOKENS and WORKDESK_PITSTOP_USD 
   on('prompt.submit', (_, e) => ({ text: e.text }))
 
   await doWorkCalls($, 4)
-  // Above default 120k, but below custom 200k and below $1.50 -> no trigger
+  // Above default 100k, but below custom 200k and below $1.50 -> no trigger
   await $.prompt.submit(typedPrompt('Under custom thresholds'))
   expect(openCount).toBe(0)
 
@@ -1970,7 +1973,7 @@ test('pit-stop ignores null, invalid JSON, or non-zero exit from spend --current
   }
 })
 
-test('pit-stop ui.render draws summary and all 3 buttons across surfaces and closes with each value', async ($, on) => {
+test('pit-stop ui.render draws Opus plan option and closes with each value across surfaces', async ($, on) => {
   const closedPanes: unknown[] = []
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
   on('process.run', (_, e) =>
@@ -1999,15 +2002,70 @@ test('pit-stop ui.render draws summary and all 3 buttons across surfaces and clo
     expect(texts.some(t => t.text?.includes('~128k tokens · est. $3.42 · 18 turns · us.anthropic.claude-opus-4-6-v1:0'))).toBe(
       true,
     )
-    expect(buttons.map(button => button.key)).toEqual(['handoff', 'snooze', 'silence'])
+    expect(buttons.map(button => button.key)).toEqual(['handoff', 'plan', 'snooze', 'silence'])
 
-    for (const key of ['handoff', 'snooze', 'silence'] as const) {
+    for (const key of ['handoff', 'plan', 'snooze', 'silence'] as const) {
       await ui.press({ key })
       expect(closedPanes.pop()).toEqual({ id: 'workdesk-pitstop', value: key })
     }
 
     await ui.unmount()
   }
+})
+
+test('pit-stop ui.render omits plan option for non-Opus models', async ($, on) => {
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json'
+      ? exitedWith(0, spendJson({ contextTokens: 128_400, totalUsd: 3.42, turns: 18, model: 'claude-sonnet-4-6', family: 'sonnet' }))
+      : exitedWith(0, ''),
+  )
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt('Trigger sonnet pitstop'))
+
+  const ui = await $.ui.mount({ ...pitStopPane(), surface: 'terminal' })
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.map(button => button.key)).toEqual(['handoff', 'snooze', 'silence'])
+  await ui.unmount()
+})
+
+test('pit-stop choice plan injects /workdesk:plan note with active handoff and silences further prompts', async ($, on) => {
+  let spendCalls = 0
+  let promptThatEntered: EnteredPrompt | undefined
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) => {
+    if (e.argv.slice(1).join(' ') === 'spend --current --json') {
+      spendCalls += 1
+      return exitedWith(0, spendJson({ contextTokens: 108_000, totalUsd: 2.4 }))
+    }
+    if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+      return exitedWith(0, ONE_HANDOFF_LISTED)
+    }
+    if (e.argv[1] === 'show' && e.argv[2] === 'handoff') {
+      return exitedWith(0, `File: ${HANDOFF_PATH}\n\n# Newer work\n`)
+    }
+    return exitedWith(0, '')
+  })
+  on('ui.open', () => ({
+    value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'plan' },
+  }))
+  on('prompt.submit', (_, e) => {
+    promptThatEntered = e
+    return { text: e.text }
+  })
+
+  await doWorkCalls($, 4)
+  await $.prompt.submit(typedPrompt(`Continue #handoff:${NEWER_ID}`))
+
+  expect(spendCalls).toBe(1)
+  expect(promptThatEntered?.context?.some(note => note.includes(`Immediately run /workdesk:plan #handoff:${NEWER_ID}`))).toBe(true)
+  expect(promptThatEntered?.context?.some(note => note.includes('Do NOT edit repository files'))).toBe(true)
+
+  await $.prompt.submit(typedPrompt('Another message'))
+  expect(spendCalls).toBe(1)
 })
 
 const HANDOFF_PATH = `/store/Handoffs/acme-api/${NEWER_ID}.md`
@@ -2574,7 +2632,7 @@ test('workdesk-baton ui.render shows build prefill label for pickup when linked 
   const linkedUi = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
   const linkedButtons = await linkedUi.findAll({ type: 'Button' })
   expect(linkedButtons.map(button => button.key)).toEqual(['pickup', 'clear', 'stay'])
-  expect(linkedButtons[0]?.text).toContain('Clear & prefill /workdesk:build (recommended)')
+  expect(linkedButtons[0]?.text).toContain('Clear & prefill /workdesk:build (Haiku, ~5x cheaper) (recommended)')
   await linkedUi.unmount()
 })
 
@@ -3067,11 +3125,29 @@ test('Opus routine-work toast is suppressed when fromPickup is true', async ($, 
 })
 
 for (const scenario of [
-  { name: 'Opus with no linked plan', model: 'claude-opus-4-6', linkedPlanId: undefined },
-  { name: 'Opus with linked plan', model: 'claude-opus-4-6', linkedPlanId: PLAN_ID },
-  { name: 'Sonnet with no linked plan', model: 'claude-sonnet-4-6', linkedPlanId: undefined },
+  {
+    name: 'Opus with no linked plan',
+    model: 'claude-opus-4-6',
+    linkedPlanId: undefined,
+    expectRows: 8,
+    expectButtons: ['plan', 'pickup', 'clear', 'stay'],
+  },
+  {
+    name: 'Opus with linked plan',
+    model: 'claude-opus-4-6',
+    linkedPlanId: PLAN_ID,
+    expectRows: 7,
+    expectButtons: ['pickup', 'clear', 'stay'],
+  },
+  {
+    name: 'Sonnet with no linked plan',
+    model: 'claude-sonnet-4-6',
+    linkedPlanId: undefined,
+    expectRows: 7,
+    expectButtons: ['pickup', 'clear', 'stay'],
+  },
 ] as const) {
-  test(`workdesk-baton omits /model sonnet tip for ${scenario.name}`, async ($, on) => {
+  test(`workdesk-baton offers Haiku plan pivot only for Opus non-plan handoffs (${scenario.name})`, async ($, on) => {
     let openedRows: number | undefined
     autoHandoffToolHandler(on)
     on('session.usage', () => liveUsage(52, 104_000, 200_000, 1.85))
@@ -3089,14 +3165,47 @@ for (const scenario of [
     await $.tool.call({ tool: 'Bash', command: saveHandoffCommand(scenario.linkedPlanId) })
     await $.session.state({ status: 'idle' })
 
-    expect(openedRows).toBe(7)
+    expect(openedRows).toBe(scenario.expectRows)
     const ui = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
     const texts = await ui.findAll({ type: 'Text' })
-    const hasTip = texts.some(t => t.text?.includes('/model sonnet'))
-    expect(hasTip).toBe(false)
+    const buttons = await ui.findAll({ type: 'Button' })
+    expect(buttons.map(button => button.key)).toEqual([...scenario.expectButtons])
+    expect(texts.some(t => t.text?.includes('/model sonnet'))).toBe(false)
     await ui.unmount()
   })
 }
+
+test('workdesk-baton plan button clears session and falls back to /workdesk:plan #handoff:<id> notice when harness skips session.load', async ($, on) => {
+  const toasts: string[] = []
+  const logs: string[] = []
+  let cleared = 0
+  autoHandoffToolHandler(on)
+  on('session.usage', () => liveUsage(52, 104_000, 200_000, 1.85))
+  on('session.model', () => ({ value: 'claude-opus-4-6' }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'plan' } }))
+  on('session.load', () => {
+    cleared += 1
+    return { skip: 'test harness has no core session.load' }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+    return { value: undefined }
+  })
+
+  await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+
+  const expected = `Saved #handoff:${NEWER_ID}. Run /clear then /workdesk:plan #handoff:${NEWER_ID} to continue in a fresh session.`
+  expect(cleared).toBe(1)
+  expect(toasts).toContain(expected)
+  expect(logs).toContain(expected)
+})
 
 test('loadAsReference keeps checklist ticking instructions on #handoff and stays compact on non-checklist docs', async ($, on) => {
   let promptThatEntered: EnteredPrompt | undefined
@@ -4141,4 +4250,118 @@ test('isHandoffSaveComplete detects completed handoffs and skips Baton Pass moda
   expect(openedPanes).toEqual([])
   expect(toasts).toContain(`Saved #handoff:${UPDATED_HANDOFF_ID} — all next steps complete.`)
   expect(logs).toContain(`Saved #handoff:${UPDATED_HANDOFF_ID} — all next steps complete.`)
+})
+
+const savePlanResult = (on: On) => {
+  on('process.run', () => exitedWith(0, ''))
+  on('session.usage', () => liveUsage(25, 50_000, 200_000, 0.9))
+  on('session.model', () => ({ value: 'claude-opus-4-6' }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash' && e.command.includes('workdesk save')) {
+      return {
+        result: `Saved plan: ${PLAN_PATH}\nPage: http://127.0.0.1:4747/doc/plan/acme-api/${PLAN_ID}\n`,
+        text: `Saved plan: ${PLAN_PATH}\nPage: http://127.0.0.1:4747/doc/plan/acme-api/${PLAN_ID}\n`,
+      } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+}
+
+test('plan saved pane offers 1-click Haiku build, calls session.load, and falls back with /workdesk:build <planId>', async ($, on) => {
+  const opened: Array<{ id: string; title: string | undefined; rows: number | undefined }> = []
+  const filled: Array<{ text: string; mode: string | undefined }> = []
+  const toasts: string[] = []
+  const logs: string[] = []
+  let cleared = 0
+  savePlanResult(on)
+  on('ui.open', (_, e) => {
+    opened.push({ id: e.id, title: e.title, rows: e.rows })
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'pickup' } }
+  })
+  on('session.load', () => {
+    cleared += 1
+    return { skip: 'test harness has no core session.load' }
+  })
+  on('prompt.fill', (_, e) => {
+    filled.push({ text: e.text, mode: e.mode })
+    return { isFilled: true }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+    return { value: undefined }
+  })
+
+  await $.tool.call({ tool: 'Bash', command: `workdesk save --in /repo --from-draft /tmp/draft.md layouts/plan.json` })
+  await $.session.state({ status: 'idle' })
+
+  expect(opened).toEqual([
+    { id: 'workdesk-baton', title: 'Plan saved — build on Haiku (~5x cheaper)?', rows: 6 },
+  ])
+  expect(cleared).toBe(1)
+  const expected = `Saved #plan:${PLAN_ID}. Run /clear then /workdesk:build ${PLAN_ID} to build on Haiku (~5x cheaper).`
+  expect(toasts).toContain(expected)
+  expect(logs).toContain(expected)
+
+  // Verify continueAfterBatonClear prefills /workdesk:build <planId> and shows Haiku toast directly.
+  await continueAfterBatonClear(
+    { prompt: $.prompt, ui: { toast: (text: string) => toasts.push(text) } } as never,
+    'pickup',
+    `/workdesk:build ${PLAN_ID}`,
+    PLAN_ID,
+  )
+  expect(filled).toEqual([{ text: `/workdesk:build ${PLAN_ID}`, mode: 'replace' }])
+  expect(toasts.some(text => text.includes(`/workdesk:build ${PLAN_ID}`) && text.includes('Haiku'))).toBe(true)
+
+  const ui = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.map(button => button.key)).toEqual(['pickup', 'stay'])
+  await ui.unmount()
+})
+
+test('plan saved pane stay does not clear or reopen on repeated idle events', async ($, on) => {
+  let openCount = 0
+  let cleared = 0
+  savePlanResult(on)
+  on('ui.open', () => {
+    openCount += 1
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'stay' } }
+  })
+  on('session.load', () => {
+    cleared += 1
+    return { id: 'fresh-session' }
+  })
+
+  await $.tool.call({ tool: 'Bash', command: `workdesk save --in /repo --from-draft /tmp/draft.md layouts/plan.json` })
+  await $.session.state({ status: 'idle' })
+  await $.session.state({ status: 'idle' })
+
+  expect(openCount).toBe(1)
+  expect(cleared).toBe(0)
+})
+
+test('plan saved pane falls back to toast and log when surface cannot place pane', async ($, on) => {
+  const toasts: string[] = []
+  const logs: string[] = []
+  savePlanResult(on)
+  on('ui.open', () => ({ value: { isPlaced: false as const, reason: 'no surface' } }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+    return { value: undefined }
+  })
+
+  await $.tool.call({ tool: 'Bash', command: `workdesk save --in /repo --from-draft /tmp/draft.md layouts/plan.json` })
+  await $.session.state({ status: 'idle' })
+
+  const expected = `Saved #plan:${PLAN_ID}. Run /clear then /workdesk:build ${PLAN_ID} to build on Haiku (~5x cheaper).`
+  expect(toasts).toContain(expected)
+  expect(logs).toContain(expected)
 })

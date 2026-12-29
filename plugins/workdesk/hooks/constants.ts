@@ -107,7 +107,7 @@ export const MAX_SCOUT_CHECKOUTS = 8
 export const DO_THE_HARD_STEP_HERE =
   'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
 export const DO_THE_RECOVERY_HERE =
-  'This session already runs on Sonnet or a stronger model. Do the bounded implementation recovery here, without another subagent.'
+  'Do not delegate code edits to Sonnet (workdesk:step-recovery). Escalate blocked build steps straight to workdesk:hard-step (Opus), or do the step here if already on Opus.'
 export const NO_PAID_BUILD_AGENT =
   'This is a local-model session. Do not start a paid subagent. Keep the changes, stop at any blocked step, and report independent verification as pending.'
 
@@ -151,8 +151,8 @@ export const LOW_EFFORT_COMMANDS = [
 ] as const
 
 export const PITSTOP_PANE = 'workdesk-pitstop'
-export const DEFAULT_PITSTOP_TOKENS = 120_000
-export const DEFAULT_PITSTOP_USD = 3.0
+export const DEFAULT_PITSTOP_TOKENS = 100_000
+export const DEFAULT_PITSTOP_USD = 2.0
 export const PITSTOP_SNOOZE_TOKENS = 40_000
 export const PITSTOP_SNOOZE_USD = 2.0
 export const PITSTOP_COLD_CACHE_TOKENS = 80_000

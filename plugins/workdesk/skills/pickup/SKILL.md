@@ -64,6 +64,7 @@ Before editing anything, summarize in a few lines:
 - for `epic`/`tool`: audience/install (tool), repos, and named docs (load only when needed)
 - for `doc`: epic/tool, repos, verified commits, and coverage
 - open questions listed
+- for a non-plan handoff with 3+ remaining coding steps, add one line: `Tip: /workdesk:plan #handoff:<id> turns these steps into a verified plan so /workdesk:build can run them on Haiku (~5x cheaper).`
 
 ## 4. Continue
 

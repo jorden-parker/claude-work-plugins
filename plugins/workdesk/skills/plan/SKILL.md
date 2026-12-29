@@ -1,7 +1,7 @@
 ---
 name: plan
 description: Plan work with goals, scope, approach, numbered steps, estimates, risks, and checks. Use to plan, break down, scope, or simplify a plan.
-argument-hint: "[the work to plan | simplify [plan id]]"
+argument-hint: "[the work to plan | #handoff:<id> | simplify [plan id]]"
 allowed-tools: Bash(workdesk *)
 ---
 
@@ -15,6 +15,7 @@ If `workdesk` cannot run at all before saving, write the document to `~/Document
 
 - To change or add to a saved plan: go to section 7.
 - To simplify, redo, or rebuild a saved plan (e.g. `simplify gateway`): go to section 8.
+- From a handoff (`#handoff:<id>`): carry over its `## Goal`, `## User instructions and constraints`, and `## Decisions and dead ends`, cite `#handoff:<id>` in `## Background`, and prove facts only for the remaining unticked steps so `/workdesk:build` can run them on Haiku.
 - With no argument, plan this session's work; if none, ask what to plan and stop.
 - Tick already-finished steps as `- [x] `.
 
@@ -33,7 +34,7 @@ Prove every fact before writing a step; guessed plans fail mid-build.
 
 ### Learn from earlier builds
 
-Read recent escalation and verification lessons before deciding changes:
+Keep Opus planning lean: batch `workdesk build-lessons` and `workdesk list` together, and search with `Grep`/`Glob` before reading large files. Read recent escalation and verification lessons before deciding changes:
 
 ```bash
 workdesk build-lessons

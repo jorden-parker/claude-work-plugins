@@ -226,7 +226,8 @@ test('the build skill runs on Haiku when typed, escalates blocked steps and requ
   assert.match(buildSkill, /^allowed-tools: Bash\(workdesk \*\)( |$)/m)
   assert.ok(buildSkill.includes('workdesk show plan'), 'it loads a saved plan')
   assert.ok(buildSkill.includes('`workdesk:hard-step`'), 'it names the subagent that does a hard step')
-  assert.ok(buildSkill.includes('`workdesk:step-recovery`'), 'Sonnet handles blocked implementation')
+  assert.ok(!buildSkill.includes('workdesk:step-recovery'), 'Sonnet code editing is removed')
+  assert.ok(buildSkill.includes('never delegate code edits to Sonnet'), 'blocked steps escalate straight to Opus')
   assert.ok(buildSkill.includes('`workdesk:focused-verifier`'), 'Sonnet independently reviews a focused packet by default')
   assert.ok(buildSkill.includes('`workdesk:build-verifier`'), 'Sonnet performs full independent review when needed')
   assert.ok(buildSkill.includes('workdesk build-lessons record'), 'escalations and material review findings become planning lessons')
@@ -308,24 +309,17 @@ test('the hard-step subagent runs on Opus and never touches the plan', () => {
   assert.ok(agent.includes('Never change the plan'))
 })
 
-test('Sonnet recovers a blocked implementation step and verifies the final work independently', () => {
-  const recovery = readFileSync(join(PLUGIN_DIR, 'agents', 'step-recovery.md'), 'utf8')
+test('step-recovery is removed and Sonnet remains read-only for independent verification', () => {
   const verifier = readFileSync(join(PLUGIN_DIR, 'agents', 'build-verifier.md'), 'utf8')
   const focused = readFileSync(join(PLUGIN_DIR, 'agents', 'focused-verifier.md'), 'utf8')
 
-  for (const agent of [recovery, verifier, focused]) assert.match(agent, /^model: sonnet$/m)
-  assert.match(recovery, /^disallowedTools: Agent$/m)
-  assert.match(recovery, /^maxTurns: 12$/m)
-  assert.ok(recovery.includes('needs judgement'))
-  assert.ok(recovery.includes('revert any broken speculative edits'))
+  assert.equal(existsSync(join(PLUGIN_DIR, 'agents', 'step-recovery.md')), false, 'step-recovery agent is deleted')
+  for (const agent of [verifier, focused]) assert.match(agent, /^model: sonnet$/m)
   assert.match(verifier, /^disallowedTools: Agent, Edit, Write, NotebookEdit$/m)
   assert.match(focused, /^tools: Read$/m, 'the focused verifier cannot execute tests or edit code')
   assert.match(focused, /^effort: low$/m, 'the focused verifier uses the benchmark effort setting')
   assert.match(focused, /^maxTurns: 2$/m, 'the focused verifier reads once and reports')
   assert.ok(focused.includes('Read that entire file once'))
-  assert.ok(recovery.includes('make one focused repair'))
-  assert.ok(recovery.includes('Preserve the work that is already correct'))
-  assert.ok(recovery.includes('**Lesson:**'))
   assert.ok(verifier.includes('Run each selected step'))
   assert.ok(verifier.includes('For the whole plan run every `## Checks` command'))
   assert.ok(verifier.includes('Do not record verification yourself'))
@@ -719,8 +713,13 @@ test('the verify skill and tightened prompts steer local loopback browser checks
   const checksSection = /\*\*Checks\.\*\*[\s\S]*?(?=\n\n)/.exec(planSkill)?.[0] ?? ''
   assert.ok(checksSection.includes('workdesk browser verify'), 'plan Checks mentions workdesk browser verify')
   assert.ok(checksSection.includes('Done when:'), 'plan Checks ties workdesk browser verify to Done when:')
+  assert.ok(planSkill.includes('From a handoff (`#handoff:<id>`)'), 'plan skill supports bridging from a handoff')
+  assert.ok(
+    readFileSync(PICKUP_SKILL_FILE, 'utf8').includes('/workdesk:plan #handoff:<id>'),
+    'pickup skill suggests converting 3+ step non-plan handoffs into a Haiku build plan',
+  )
 
-  for (const agentName of ['build-verifier', 'step-recovery', 'hard-step']) {
+  for (const agentName of ['build-verifier', 'hard-step']) {
     const agent = readFileSync(join(PLUGIN_DIR, 'agents', `${agentName}.md`), 'utf8')
     assert.ok(agent.includes('workdesk browser verify'), `${agentName} mentions workdesk browser verify`)
     assert.ok(agent.includes('external browser'), `${agentName} prefers workdesk browser over external browser tools`)

@@ -12,6 +12,7 @@ export type PitStopPrompt = {
 }
 export type AutoHandoffPhase = 'idle' | 'winding_down' | 'required' | 'saved' | 'done'
 export type BatonPassPrompt = {
+  mode?: 'handoff' | 'plan'
   handoffId?: string
   replacedHandoffId?: string
   linkedPlanId?: string
@@ -47,6 +48,7 @@ export type SessionActivity = {
   autoHandoffNextTokens?: number
   activeHandoffId?: string
   activePlanId?: string
+  pendingPlanBuildId?: string
   pendingPickupHandoff?: boolean
   newHandoffRequested?: boolean
   autoHandoffSavedId?: string

@@ -9,7 +9,7 @@ allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log
 
 # Carry out a saved plan
 
-Run a saved plan's unticked steps sequentially without stopping between steps. Do routine steps on Haiku (keeping successful edits), escalate blocked steps to Sonnet and judgement calls to Opus, then run an independent Sonnet review (focused packet by default, full review when needed). The finished plan is the user's review document.
+Run a saved plan's unticked steps sequentially in one Haiku turn without stopping between steps (plain follow-up messages revert to the session's default model). Do routine steps on Haiku (keeping successful edits), escalate blocked or judgement-heavy steps straight to Opus (`workdesk:hard-step`; never delegate code edits to Sonnet), then run an independent Sonnet review (focused packet by default, full review when needed). The finished plan is the user's review document.
 
 The user's arguments: $ARGUMENTS
 
@@ -69,16 +69,14 @@ Run steps one at a time from the top. A step with `Depends on:` starts only afte
 3. Make only the described change matching surrounding style.
 4. Run `Done when:`, keeping long output trimmed to the tail. Retry once if cause and fix are clear.
 
-**Blocked implementation step (Sonnet):** if Haiku stalls or fails twice on a narrow, mechanical single-file/local blocker while the step/expected result remain valid, call `workdesk:step-recovery` once with plan id, step number, existing edits, failure, and error. Inspect `git diff` and run the check yourself after it returns. If it fails or stays blocked, escalate directly to `workdesk:hard-step` (Opus) rather than retrying Sonnet. On Sonnet+ already, recover here. Never spawn a separate subagent for each routine step.
+**Blocked or hard step (Opus):** if Haiku stalls or fails twice on a step, OR for `Needs judgement:`, multi-file interactions, subtle logic/state bugs, unclear root causes, or any unavoidable in-scope design/safety choice, call `workdesk:hard-step` (Opus) directly with plan id, step number, existing edits, attempts, evidence, and remaining choices (never delegate code edits to Sonnet). On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns.
 
-**Step needing judgement (Opus):** for `Needs judgement:`, multi-file interactions, subtle logic/state bugs, unclear root causes, or any unavoidable in-scope design/safety choice, call `workdesk:hard-step` directly with plan id, step number, attempts, evidence, and remaining choices. On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns.
+For each escalation: call Agent with the named type (foreground, no model override, no extra worktree). Keep successful edits. At most once per tier per step (unless new evidence/user input arrives). Never spawn a separate subagent for each routine step. Never send the whole build to Opus.
 
-For each escalation: call Agent with the named type (foreground, no model override, no extra worktree). Keep successful edits. At most once per tier per step (unless new evidence/user input arrives). Stop if Sonnet stays blocked on implementation without unresolved judgement. Never send the whole build to Opus.
-
-**Record why a step escalates** before calling it (`haiku`, `sonnet`, `opus`, or `local` tiers):
+**Record why a step escalates** before calling it (`haiku`, `opus`, or `local` tiers):
 
 ```bash
-workdesk build-lessons record "<the plan's file>" <step-number> haiku sonnet <<'WORKDESK'
+workdesk build-lessons record "<the plan's file>" <step-number> haiku opus <<'WORKDESK'
 {"why":"The planned check failed on an empty input that the step did not cover.","lesson":"Name the empty-input behavior and include a test for it in the same step."}
 WORKDESK
 ```

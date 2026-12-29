@@ -66,6 +66,7 @@ import {
   READ_HEAVY_MIN_CALLS,
   REFERENCE_PATTERN,
   REFERENCE_TYPED_SO_FAR_PATTERN,
+  SAVED_PLAN_LINE_PATTERN,
   STEP_RECOVERY_AGENT,
   STRONG_MODEL_PATTERN,
 } from './constants'
@@ -90,6 +91,8 @@ import {
   manualHandoffUpdateHeader,
   nextCommandForBatonPass,
   pitStopHandoffNote,
+  pitStopPlanNote,
+  planCommandForBatonPass,
   readAutoHandoffThresholds,
   resolveActiveHandoffId,
   rewriteHandoffSaveWithReplaces,
@@ -395,10 +398,16 @@ export const register: Register = on => {
 
         const handoffUpdate = extractHandoffTrackingUpdate(call, answer.text ?? '', afterActivity)
         const planUpdate = extractPlanTrackingUpdate(call, answer.text ?? '')
+        const savedPlanId = SAVED_PLAN_LINE_PATTERN.exec(answer.text ?? '')?.[1]
+        const autoHandoffInProgress =
+          afterActivity.autoHandoffPhase === 'winding_down' ||
+          afterActivity.autoHandoffPhase === 'required' ||
+          afterActivity.autoHandoffPhase === 'saved'
         const trackingUpdate: Partial<SessionActivity> = {
           ...handoffUpdate,
           ...planUpdate,
           ...(savedHandoffId !== undefined ? { newHandoffRequested: false } : {}),
+          ...(savedPlanId !== undefined && !autoHandoffInProgress ? { pendingPlanBuildId: savedPlanId } : {}),
         }
         if (Object.keys(trackingUpdate).length > 0) {
           await update($, sessionActivity, current => ({ ...current, ...trackingUpdate }), {
@@ -771,13 +780,14 @@ export const register: Register = on => {
             }
             await update($, pitStopPrompt, () => promptState)
 
+            const isOpusPitStop = STRONG_MODEL_PATTERN.test(health.model)
             const pane = await $.ui.open({
               id: PITSTOP_PANE,
               title: 'Pit stop — save tokens?',
               focus: true,
               closeOnEscape: true,
               holdToasts: true,
-              rows: 7,
+              rows: isOpusPitStop ? 8 : 7,
               wait: true,
             })
 
@@ -804,6 +814,13 @@ export const register: Register = on => {
                     : {}),
                 }
                 notes.push(pitStopHandoffNote(health.contextTokens, health.totalUsd, existingHandoffId))
+              } else if (pane.value === 'plan') {
+                const existingHandoffId = await resolveActiveHandoffId($, effectiveActivity)
+                pitStopActivityUpdate = {
+                  pitStopSilenced: true,
+                  hasPlanned: true,
+                }
+                notes.push(pitStopPlanNote(health.contextTokens, health.totalUsd, existingHandoffId))
               } else if (pane.value === 'silence') {
                 pitStopActivityUpdate = { pitStopSilenced: true }
               } else {
@@ -1066,7 +1083,7 @@ export const register: Register = on => {
     if (e.subagentType === HARD_STEP_AGENT && STRONG_MODEL_PATTERN.test(e.parentModel)) {
       return { deny: DO_THE_HARD_STEP_HERE }
     }
-    if (e.subagentType === STEP_RECOVERY_AGENT && /sonnet|opus|fable/i.test(e.parentModel)) {
+    if (e.subagentType === STEP_RECOVERY_AGENT) {
       return { deny: DO_THE_RECOVERY_HERE }
     }
 
@@ -1112,6 +1129,7 @@ export const register: Register = on => {
       )
     }
 
+    const isOpus = STRONG_MODEL_PATTERN.test(prompt.model)
     const cacheNote =
       prompt.cacheTtl === undefined
         ? ''
@@ -1121,7 +1139,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Text dimColor>{summary}</Text>
-        <Text dimColor>Arrows move, Enter picks, 1-3 selects, Esc continues.</Text>
+        <Text dimColor>{`Arrows move, Enter picks, 1-${isOpus ? 4 : 3} selects, Esc continues.`}</Text>
         <Box flexDirection="column">
           <Button
             key="handoff"
@@ -1132,10 +1150,20 @@ export const register: Register = on => {
           >
             Save handoff now (recommended)
           </Button>
+          {isOpus ? (
+            <Button
+              key="plan"
+              plain
+              hotkey="2"
+              onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'plan' })}
+            >
+              {'Turn into /workdesk:plan for Haiku build (~5x cheaper)'}
+            </Button>
+          ) : null}
           <Button
             key="snooze"
             plain
-            hotkey="2"
+            hotkey={isOpus ? '3' : '2'}
             onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'snooze' })}
           >
             Continue (+40k / +$2)
@@ -1143,7 +1171,7 @@ export const register: Register = on => {
           <Button
             key="silence"
             plain
-            hotkey="3"
+            hotkey={isOpus ? '4' : '3'}
             onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'silence' })}
           >
             Silence for this session
@@ -1167,115 +1195,180 @@ export const register: Register = on => {
 
     const activity = await read($, sessionActivity)
 
-    if (activity.autoHandoffPhase !== 'saved') {
-      return answer
-    }
-
-    if (activity.autoHandoffComplete === true) {
-      await update(
-        $,
-        sessionActivity,
-        current => ({ ...current, autoHandoffPhase: 'done' as const, autoHandoffComplete: false }),
-        { lasts: 'transcript' },
-      )
-      const ref = activity.autoHandoffSavedId !== undefined ? `#handoff:${activity.autoHandoffSavedId}` : 'handoff'
-      const message =
-        activity.autoHandoffReplacedId !== undefined
-          ? `Updated #handoff:${activity.autoHandoffReplacedId} -> ${ref} — all next steps complete.`
-          : `Saved ${ref} — all next steps complete.`
-      $.ui.toast(message)
-      $.ui.log(message)
-      return answer
-    }
-
-    isBatonPassOpen = true
-    try {
-      const [live, model] = await Promise.all([readLiveUsage($), $.session.model().catch(() => '')])
-      const promptState: BatonPassPrompt = {
-        ...(activity.autoHandoffSavedId !== undefined ? { handoffId: activity.autoHandoffSavedId } : {}),
-        ...(activity.autoHandoffReplacedId !== undefined ? { replacedHandoffId: activity.autoHandoffReplacedId } : {}),
-        ...(activity.autoHandoffLinkedPlanId !== undefined ? { linkedPlanId: activity.autoHandoffLinkedPlanId } : {}),
-        contextPercent: live?.percent ?? activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT,
-        contextTokens: live?.tokens ?? 0,
-        contextWindow: live?.window ?? 0,
-        ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
-        ...(STRONG_MODEL_PATTERN.test(model) ? { isOpus: true } : {}),
-      }
-
-      await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'done' as const }), {
-        lasts: 'transcript',
-      })
-      await update($, batonPassPrompt, () => promptState)
-
-      const nextCommand = nextCommandForBatonPass(promptState.handoffId, promptState.linkedPlanId)
-
-      const pane = await $.ui.open({
-        id: BATON_PANE,
-        title:
-          promptState.replacedHandoffId !== undefined
-            ? 'Handoff updated — start fresh session?'
-            : 'Handoff saved — start fresh session?',
-        focus: true,
-        closeOnEscape: true,
-        holdToasts: true,
-        rows: 7,
-        wait: true,
-      })
-
-      const fallbackNotice = () => {
-        const ref = promptState.handoffId !== undefined ? `#handoff:${promptState.handoffId}` : 'handoff'
-        const lead =
-          promptState.replacedHandoffId !== undefined
-            ? `Updated #handoff:${promptState.replacedHandoffId} -> ${ref}.`
-            : `Saved ${ref}.`
-        const message = `${lead} Run /clear then ${nextCommand} to continue in a fresh session.`
+    if (activity.autoHandoffPhase === 'saved') {
+      if (activity.autoHandoffComplete === true) {
+        await update(
+          $,
+          sessionActivity,
+          current => ({ ...current, autoHandoffPhase: 'done' as const, autoHandoffComplete: false }),
+          { lasts: 'transcript' },
+        )
+        const ref = activity.autoHandoffSavedId !== undefined ? `#handoff:${activity.autoHandoffSavedId}` : 'handoff'
+        const message =
+          activity.autoHandoffReplacedId !== undefined
+            ? `Updated #handoff:${activity.autoHandoffReplacedId} -> ${ref} — all next steps complete.`
+            : `Saved ${ref} — all next steps complete.`
         $.ui.toast(message)
         $.ui.log(message)
-      }
-
-      if (!pane.isPlaced) {
-        fallbackNotice()
         return answer
       }
 
-      if (pane.value === 'pickup' || pane.value === 'clear') {
-        const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
-
-        if (loaded !== undefined && loaded.skip === undefined) {
-          await continueAfterBatonClear($, pane.value, nextCommand, promptState.linkedPlanId)
-        } else {
-          fallbackNotice()
+      isBatonPassOpen = true
+      try {
+        const [live, model] = await Promise.all([readLiveUsage($), $.session.model().catch(() => '')])
+        const promptState: BatonPassPrompt = {
+          mode: 'handoff',
+          ...(activity.autoHandoffSavedId !== undefined ? { handoffId: activity.autoHandoffSavedId } : {}),
+          ...(activity.autoHandoffReplacedId !== undefined ? { replacedHandoffId: activity.autoHandoffReplacedId } : {}),
+          ...(activity.autoHandoffLinkedPlanId !== undefined ? { linkedPlanId: activity.autoHandoffLinkedPlanId } : {}),
+          contextPercent: live?.percent ?? activity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT,
+          contextTokens: live?.tokens ?? 0,
+          contextWindow: live?.window ?? 0,
+          ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
+          ...(STRONG_MODEL_PATTERN.test(model) ? { isOpus: true } : {}),
         }
 
-        return answer
+        await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'done' as const }), {
+          lasts: 'transcript',
+        })
+        await update($, batonPassPrompt, () => promptState)
+
+        const nextCommand = nextCommandForBatonPass(promptState.handoffId, promptState.linkedPlanId)
+
+        const pane = await $.ui.open({
+          id: BATON_PANE,
+          title:
+            promptState.replacedHandoffId !== undefined
+              ? 'Handoff updated — start fresh session?'
+              : 'Handoff saved — start fresh session?',
+          focus: true,
+          closeOnEscape: true,
+          holdToasts: true,
+          rows: promptState.linkedPlanId === undefined && promptState.isOpus === true ? 8 : 7,
+          wait: true,
+        })
+
+        const fallbackNotice = (cmd = nextCommand) => {
+          const ref = promptState.handoffId !== undefined ? `#handoff:${promptState.handoffId}` : 'handoff'
+          const lead =
+            promptState.replacedHandoffId !== undefined
+              ? `Updated #handoff:${promptState.replacedHandoffId} -> ${ref}.`
+              : `Saved ${ref}.`
+          const message = `${lead} Run /clear then ${cmd} to continue in a fresh session.`
+          $.ui.toast(message)
+          $.ui.log(message)
+        }
+
+        if (!pane.isPlaced) {
+          fallbackNotice()
+          return answer
+        }
+
+        if (pane.value === 'plan') {
+          const planCommand = planCommandForBatonPass(promptState.handoffId)
+          const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
+
+          if (loaded !== undefined && loaded.skip === undefined) {
+            await $.prompt.submit({ text: planCommand }).catch(() => undefined)
+          } else {
+            fallbackNotice(planCommand)
+          }
+
+          return answer
+        }
+
+        if (pane.value === 'pickup' || pane.value === 'clear') {
+          const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
+
+          if (loaded !== undefined && loaded.skip === undefined) {
+            await continueAfterBatonClear($, pane.value, nextCommand, promptState.linkedPlanId)
+          } else {
+            fallbackNotice()
+          }
+
+          return answer
+        }
+
+        const snoozed = snoozeAutoHandoff(
+          await readAutoHandoffThresholds($, activity),
+          promptState.contextPercent,
+          promptState.contextTokens,
+        )
+
+        await update(
+          $,
+          sessionActivity,
+          current => ({
+            ...current,
+            autoHandoffPhase: 'idle' as const,
+            autoHandoffGraceCalls: 0,
+            ...snoozed,
+            ...(promptState.contextTokens > 0
+              ? {
+                  pitStopNextTokens:
+                    Math.max(current.pitStopNextTokens ?? DEFAULT_PITSTOP_TOKENS, promptState.contextTokens) +
+                    PITSTOP_SNOOZE_TOKENS,
+                }
+              : {}),
+          }),
+          { lasts: 'transcript' },
+        )
+      } finally {
+        isBatonPassOpen = false
       }
+    } else if (activity.pendingPlanBuildId !== undefined) {
+      const planId = activity.pendingPlanBuildId
+      isBatonPassOpen = true
+      try {
+        await update($, sessionActivity, current => ({ ...current, pendingPlanBuildId: undefined }), {
+          lasts: 'transcript',
+        })
+        const [live, model] = await Promise.all([readLiveUsage($), $.session.model().catch(() => '')])
+        const promptState: BatonPassPrompt = {
+          mode: 'plan',
+          linkedPlanId: planId,
+          contextPercent: live?.percent ?? 0,
+          contextTokens: live?.tokens ?? 0,
+          contextWindow: live?.window ?? 0,
+          ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
+          ...(STRONG_MODEL_PATTERN.test(model) ? { isOpus: true } : {}),
+        }
+        await update($, batonPassPrompt, () => promptState)
 
-      const snoozed = snoozeAutoHandoff(
-        await readAutoHandoffThresholds($, activity),
-        promptState.contextPercent,
-        promptState.contextTokens,
-      )
+        const buildCommand = nextCommandForBatonPass(undefined, planId)
+        const pane = await $.ui.open({
+          id: BATON_PANE,
+          title: 'Plan saved — build on Haiku (~5x cheaper)?',
+          focus: true,
+          closeOnEscape: true,
+          holdToasts: true,
+          rows: 6,
+          wait: true,
+        })
 
-      await update(
-        $,
-        sessionActivity,
-        current => ({
-          ...current,
-          autoHandoffPhase: 'idle' as const,
-          autoHandoffGraceCalls: 0,
-          ...snoozed,
-          ...(promptState.contextTokens > 0
-            ? {
-                pitStopNextTokens:
-                  Math.max(current.pitStopNextTokens ?? DEFAULT_PITSTOP_TOKENS, promptState.contextTokens) +
-                  PITSTOP_SNOOZE_TOKENS,
-              }
-            : {}),
-        }),
-        { lasts: 'transcript' },
-      )
-    } finally {
-      isBatonPassOpen = false
+        const fallbackNotice = () => {
+          const message = `Saved #plan:${planId}. Run /clear then ${buildCommand} to build on Haiku (~5x cheaper).`
+          $.ui.toast(message)
+          $.ui.log(message)
+        }
+
+        if (!pane.isPlaced) {
+          fallbackNotice()
+          return answer
+        }
+
+        if (pane.value === 'pickup') {
+          const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
+
+          if (loaded !== undefined && loaded.skip === undefined) {
+            await continueAfterBatonClear($, 'pickup', buildCommand, planId)
+          } else {
+            fallbackNotice()
+          }
+        }
+      } finally {
+        isBatonPassOpen = false
+      }
     }
 
     return answer
@@ -1298,33 +1391,77 @@ export const register: Register = on => {
         ? ` (~${Math.round(prompt.contextTokens / 1000)}k/${Math.round(prompt.contextWindow / 1000)}k)`
         : ''
     const usdNote = prompt.totalUsd !== undefined ? ` · est. $${prompt.totalUsd.toFixed(2)}` : ''
+
+    if (prompt.mode === 'plan' && prompt.linkedPlanId !== undefined) {
+      const summary = `#plan:${prompt.linkedPlanId}${tokenNote}${usdNote}`
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>{summary}</Text>
+          <Text dimColor>Arrows move, Enter picks, 1-2 selects, Esc stays here.</Text>
+          <Box flexDirection="column">
+            <Button
+              key="pickup"
+              plain
+              autoFocus
+              hotkey="1"
+              onPress={() => $.ui.close({ id: BATON_PANE, value: 'pickup' })}
+            >
+              {'Clear & prefill /workdesk:build (Haiku, ~5x cheaper) (recommended)'}
+            </Button>
+            <Button
+              key="stay"
+              plain
+              hotkey="2"
+              onPress={() => $.ui.close({ id: BATON_PANE, value: 'stay' })}
+            >
+              Stay here to refine the plan
+            </Button>
+          </Box>
+        </Box>
+      )
+    }
+
     const handoffNote = prompt.handoffId
       ? prompt.replacedHandoffId !== undefined
         ? ` · #handoff:${prompt.handoffId} (replaces #handoff:${prompt.replacedHandoffId})`
         : ` · #handoff:${prompt.handoffId}`
       : ''
     const summary = `Context ${Math.round(prompt.contextPercent)}%${tokenNote}${usdNote}${handoffNote}`
+    const offerPlan = prompt.linkedPlanId === undefined && prompt.isOpus === true
 
     return (
       <Box flexDirection="column">
         <Text dimColor>{summary}</Text>
-        <Text dimColor>Arrows move, Enter picks, 1-3 selects, Esc stays here.</Text>
+        <Text dimColor>{`Arrows move, Enter picks, 1-${offerPlan ? 4 : 3} selects, Esc stays here.`}</Text>
         <Box flexDirection="column">
+          {offerPlan ? (
+            <Button
+              key="plan"
+              plain
+              autoFocus
+              hotkey="1"
+              onPress={() => $.ui.close({ id: BATON_PANE, value: 'plan' })}
+            >
+              {'Clear & plan for Haiku build (~5x cheaper) (recommended)'}
+            </Button>
+          ) : null}
           <Button
             key="pickup"
             plain
-            autoFocus
-            hotkey="1"
+            {...(offerPlan ? {} : { autoFocus: true as const })}
+            hotkey={offerPlan ? '2' : '1'}
             onPress={() => $.ui.close({ id: BATON_PANE, value: 'pickup' })}
           >
-            {prompt.linkedPlanId !== undefined
-              ? 'Clear & prefill /workdesk:build (recommended)'
-              : 'Clear & pick up in fresh session (recommended)'}
+            {offerPlan
+              ? 'Clear & pick up directly on current model'
+              : prompt.linkedPlanId !== undefined
+                ? 'Clear & prefill /workdesk:build (Haiku, ~5x cheaper) (recommended)'
+                : 'Clear & pick up in fresh session (recommended)'}
           </Button>
           <Button
             key="clear"
             plain
-            hotkey="2"
+            hotkey={offerPlan ? '3' : '2'}
             onPress={() => $.ui.close({ id: BATON_PANE, value: 'clear' })}
           >
             {'Clear & prefill next command'}
@@ -1332,7 +1469,7 @@ export const register: Register = on => {
           <Button
             key="stay"
             plain
-            hotkey="3"
+            hotkey={offerPlan ? '4' : '3'}
             onPress={() => $.ui.close({ id: BATON_PANE, value: 'stay' })}
           >
             Stay here (+50k tokens or +15%)

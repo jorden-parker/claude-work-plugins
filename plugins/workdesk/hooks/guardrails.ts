@@ -151,6 +151,18 @@ export const pitStopHandoffNote = (
   return `The user chose 'Save handoff now' from the Workdesk Pit-Stop guardrail (~${Math.round(contextTokens / 1000)}k tokens, est. $${totalUsd.toFixed(2)}). Do NOT start new work from their message yet. Immediately run /workdesk:handoff ${target}, include their message as the first unticked item under ## Next steps so nothing is lost, and tell them to run /clear and /workdesk:pickup.`
 }
 
+export const pitStopPlanNote = (
+  contextTokens: number,
+  totalUsd: number,
+  existingHandoffId?: string,
+): string => {
+  const target = existingHandoffId === undefined ? '' : ` #handoff:${existingHandoffId}`
+  return `The user chose 'Turn into /workdesk:plan for Haiku build (~5x cheaper)' from the Workdesk Pit-Stop guardrail (~${Math.round(contextTokens / 1000)}k tokens, est. $${totalUsd.toFixed(2)}). Do NOT edit repository files. Immediately run /workdesk:plan${target} to turn the remaining work into a verified plan (including the user's message so nothing is lost), so /workdesk:build can run it on Haiku.`
+}
+
+export const planCommandForBatonPass = (handoffId?: string): string =>
+  handoffId !== undefined ? `/workdesk:plan #handoff:${handoffId}` : '/workdesk:plan'
+
 type ParsedHeredoc = {
   commandPrefix: string
   heredocTail: string
