@@ -26,6 +26,7 @@ export type BatonPassPrompt = {
   cacheWarm?: boolean
   openItems?: number
   haikuReadyItems?: number
+  canPickupHaiku?: boolean
 }
 export type SessionActivity = {
   workCalls: number

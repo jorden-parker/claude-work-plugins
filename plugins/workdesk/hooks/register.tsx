@@ -1257,37 +1257,36 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: PICKUP_HAIKU_COMMAND }, async ($, e, next) => {
-    const [modelEnv, workerEnv, forcedModel, subagentModel, useBedrock, sessionModel, live] = await Promise.all([
+    const refuse = async (text: string) => {
+      await update($, sessionActivity, current => ({ ...current, awaitingBuildPin: false }), { lasts: 'transcript' })
+      return { text, isTextDisplayOnly: true as const }
+    }
+    const [modelEnv, workerEnv, useBedrock, sessionModel, live] = await Promise.all([
       readModelEnv($),
       $.env.get('WORKDESK_HAIKU_WORKER').catch(() => undefined),
-      $.env.get('CLAUDE_CODE_SUBAGENT_MODEL_FORCE').catch(() => undefined),
-      $.env.get('CLAUDE_CODE_SUBAGENT_MODEL').catch(() => undefined),
       $.env.get('CLAUDE_CODE_USE_BEDROCK').catch(() => undefined),
       $.session.model().catch(() => ''),
       readLiveUsage($),
     ])
+    // pickup-haiku runs in the main session (follows ANTHROPIC_DEFAULT_HAIKU_MODEL, NOT CLAUDE_CODE_SUBAGENT_MODEL)
     const gate = evaluateHaiku55Gate({
       workerEnv,
-      forcedModel,
-      subagentModel,
       useBedrock,
       parentModel: lastLoopModel.get('main') ?? sessionModel,
       modelEnv,
     })
     if (gate === 'disabled') {
-      return { text: STEP_WORKER_DISABLED_DENY, isTextDisplayOnly: true }
+      return refuse(STEP_WORKER_DISABLED_DENY)
     }
     if (gate === 'unconfirmed') {
-      return {
-        text: 'Refused /workdesk:pickup-haiku because Haiku 5.5 is not confirmed (pin ANTHROPIC_DEFAULT_HAIKU_MODEL to Claude Haiku 5.5, or set WORKDESK_HAIKU_WORKER=1 for an opaque Bedrock ARN). Run /workdesk:pickup on Opus instead.',
-        isTextDisplayOnly: true,
-      }
+      return refuse(
+        'Refused /workdesk:pickup-haiku because Haiku 5.5 is not confirmed (pin ANTHROPIC_DEFAULT_HAIKU_MODEL to Claude Haiku 5.5, or set WORKDESK_HAIKU_WORKER=1 for an opaque Bedrock ARN). Run /workdesk:pickup on Opus instead.',
+      )
     }
     if (live !== undefined && live.hasTokens && live.tokens > PICKUP_HAIKU_MAX_CONTEXT_TOKENS) {
-      return {
-        text: `Context is ~${Math.round(live.tokens / 1000)}k tokens (limit ${Math.round(PICKUP_HAIKU_MAX_CONTEXT_TOKENS / 1000)}k for /workdesk:pickup-haiku). Type /clear first, then run /workdesk:pickup-haiku${e.args.trim() ? ` ${e.args.trim()}` : ''}.`,
-        isTextDisplayOnly: true,
-      }
+      return refuse(
+        `Context is ~${Math.round(live.tokens / 1000)}k tokens (limit ${Math.round(PICKUP_HAIKU_MAX_CONTEXT_TOKENS / 1000)}k for /workdesk:pickup-haiku). Type /clear first, then run /workdesk:pickup-haiku${e.args.trim() ? ` ${e.args.trim()}` : ''}.`,
+      )
     }
 
     const trimmedArgs = e.args.trim()
@@ -1298,34 +1297,28 @@ export const register: Register = on => {
           })
         : 'nothing to pick'
     if (picked === 'nothing picked') {
-      return { text: NOTHING_PICKED_TEXT, isTextDisplayOnly: true }
+      return refuse(NOTHING_PICKED_TEXT)
     }
-    const targetArg = picked === 'nothing to pick' ? trimmedArgs : picked.id
-    const showArgs = targetArg === '' ? ['show', 'handoff'] : ['show', 'handoff', targetArg]
+    const rawTarget = picked === 'nothing to pick' ? trimmedArgs : picked.id
+    const lookupId = (rawTarget.split(/\s+/)[0] ?? '').replace(/^#handoff:/i, '')
+    const showArgs = lookupId === '' ? ['show', 'handoff'] : ['show', 'handoff', lookupId]
     const shown = await $.process.run([`${$.plugin.root}/bin/workdesk`, ...showArgs]).catch(() => undefined)
     if (shown === undefined || shown.exitCode !== 0) {
-      return {
-        text: (shown?.stderr || shown?.stdout || 'Could not load handoff.').trim(),
-        isTextDisplayOnly: true,
-      }
+      return refuse((shown?.stderr || shown?.stdout || 'Could not load handoff.').trim())
     }
     const continuedPlan = CONTINUED_BY_PLAN_LINE_PATTERN.exec(shown.stdout)?.[1]
     if (continuedPlan !== undefined) {
-      return {
-        text: `This handoff is continued by #plan:${continuedPlan}. Run /workdesk:build ${continuedPlan} instead.`,
-        isTextDisplayOnly: true,
-      }
+      return refuse(`This handoff is continued by #plan:${continuedPlan}. Run /workdesk:build ${continuedPlan} instead.`)
     }
     const readyCounts = extractHandoffReadyCounts(shown.stdout)
     if (readyCounts === undefined || readyCounts.open === 0 || readyCounts.ready < readyCounts.open) {
       const summary = readyCounts === undefined ? '0/0' : `${readyCounts.ready}/${readyCounts.open}`
-      return {
-        text: `Refused /workdesk:pickup-haiku: not all open items are Haiku-ready (Haiku-ready: ${summary}). Run /workdesk:pickup${targetArg ? ` ${targetArg}` : ''} on Opus instead — Opus will delegate ready items to Haiku.`,
-        isTextDisplayOnly: true,
-      }
+      return refuse(
+        `Refused /workdesk:pickup-haiku: not all open items are Haiku-ready (Haiku-ready: ${summary}). Run /workdesk:pickup${lookupId ? ` ${lookupId}` : ''} on Opus instead — Opus will delegate ready items to Haiku.`,
+      )
     }
     const shownPath = SHOWN_FILE_LINE_PATTERN.exec(shown.stdout)?.[1]?.trim() ?? ''
-    const resolvedId = DOCUMENT_FILE_ID_PATTERN.exec(shownPath)?.[1] ?? (targetArg !== '' ? targetArg : undefined)
+    const resolvedId = DOCUMENT_FILE_ID_PATTERN.exec(shownPath)?.[1] ?? (lookupId !== '' ? lookupId : undefined)
 
     await update(
       $,
@@ -1344,7 +1337,11 @@ export const register: Register = on => {
       { lasts: 'transcript' },
     )
 
-    return targetArg === '' ? next(e) : next({ ...e, args: targetArg })
+    const rewrittenArgs =
+      picked !== 'nothing to pick'
+        ? picked.id
+        : rawTarget.replace(/^#handoff:/i, '')
+    return rewrittenArgs === e.args ? next(e) : next({ ...e, args: rewrittenArgs })
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'model' }, async ($, e, next) => {
@@ -1782,11 +1779,21 @@ export const register: Register = on => {
 
       isBatonPassOpen = true
       try {
-        const [live, model, modelEnv] = await Promise.all([
+        const [live, model, modelEnv, workerEnv, useBedrock] = await Promise.all([
           readLiveUsage($),
           $.session.model().catch(() => ''),
           readModelEnv($),
+          $.env.get('WORKDESK_HAIKU_WORKER').catch(() => undefined),
+          $.env.get('CLAUDE_CODE_USE_BEDROCK').catch(() => undefined),
         ])
+        const effectiveModel = lastLoopModel.get('main') ?? model
+        const canPickupHaiku =
+          evaluateHaiku55Gate({
+            workerEnv,
+            useBedrock,
+            parentModel: effectiveModel,
+            modelEnv,
+          }) === 'ok'
         const promptState: BatonPassPrompt = {
           mode: 'handoff',
           ...(activity.autoHandoffSavedId !== undefined ? { handoffId: activity.autoHandoffSavedId } : {}),
@@ -1796,10 +1803,11 @@ export const register: Register = on => {
           contextTokens: live?.tokens ?? 0,
           contextWindow: live?.window ?? 0,
           ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
-          ...(modelFamily(lastLoopModel.get('main') ?? model, modelEnv) === 'opus' ? { isOpus: true } : {}),
+          ...(modelFamily(effectiveModel, modelEnv) === 'opus' ? { isOpus: true } : {}),
           ...(live?.promptCache?.isWarm !== undefined ? { cacheWarm: live.promptCache.isWarm } : {}),
           ...(activity.autoHandoffOpenItems !== undefined ? { openItems: activity.autoHandoffOpenItems } : {}),
           ...(activity.autoHandoffReadyItems !== undefined ? { haikuReadyItems: activity.autoHandoffReadyItems } : {}),
+          ...(canPickupHaiku ? { canPickupHaiku: true } : {}),
         }
 
         await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'done' as const }), {
@@ -1812,6 +1820,7 @@ export const register: Register = on => {
         const allReadyForHaiku =
           promptState.linkedPlanId === undefined &&
           promptState.isOpus === true &&
+          promptState.canPickupHaiku === true &&
           (promptState.openItems ?? 0) > 0 &&
           (promptState.openItems ?? 0) < BATON_PLAN_DEFAULT_MIN_OPEN_ITEMS &&
           promptState.haikuReadyItems === promptState.openItems
@@ -2112,6 +2121,7 @@ export const register: Register = on => {
     const allReadyForHaiku =
       offerPlan &&
       !recommendPlan &&
+      prompt.canPickupHaiku === true &&
       (prompt.openItems ?? 0) > 0 &&
       prompt.haikuReadyItems === prompt.openItems
     const readySuffix =

@@ -328,6 +328,14 @@ const assign = async (...assignArguments) => {
 const HANDOFF_CHECK_COMMAND_PATTERN = /\bCheck:\s*`[^`\n]+`/i;
 const HANDOFF_NEEDS_OPUS_PATTERN = /\bNeeds Opus:/i;
 const HANDOFF_LINKED_PLAN_PATTERN = /#plan:\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+/;
+const KNOWN_SLASHLESS_FILE_EXTS = new Set([
+    'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'mts', 'cts',
+    'json', 'jsonc', 'md', 'mdx', 'yml', 'yaml', 'toml',
+    'sh', 'bash', 'zsh', 'fish', 'py', 'rb', 'go', 'rs',
+    'java', 'kt', 'swift', 'c', 'cc', 'cpp', 'h', 'hpp',
+    'cs', 'php', 'sql', 'html', 'css', 'scss', 'less',
+    'xml', 'svg', 'txt', 'env', 'ini', 'cfg', 'conf', 'lock',
+]);
 const hasBacktickedFilePath = (textWithoutCheck) => {
     for (const match of textWithoutCheck.matchAll(/`([^`\n\s]+)`/g)) {
         const token = match[1] ?? '';
@@ -337,7 +345,11 @@ const hasBacktickedFilePath = (textWithoutCheck) => {
             /^v?\d+(?:\.\d+)+$/i.test(token)) {
             continue;
         }
-        if (/[/\\]/.test(token) || /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(token)) {
+        if (/[/\\]/.test(token)) {
+            return true;
+        }
+        const extMatch = /\.([A-Za-z][A-Za-z0-9]{0,7})$/.exec(token);
+        if (extMatch?.[1] !== undefined && KNOWN_SLASHLESS_FILE_EXTS.has(extMatch[1].toLowerCase())) {
             return true;
         }
     }

@@ -5286,9 +5286,19 @@ test('tool.call enforces step-worker boundaries (isolation, docs, CLI, git) and 
     'workdesk park "idea"',
     'git commit -m "wip"',
     'git -C . push origin main',
+    'git pull --rebase',
+    'git merge other',
+    'git cherry-pick abc123',
+    'git revert HEAD',
     'git reset --hard HEAD',
     'git checkout -- src/app.ts',
     'git stash',
+    'env FOO=1 git commit -m "wrapped"',
+    'command git push',
+    'timeout 60 git reset --hard',
+    'if true; then git commit -m "if"; fi',
+    'echo $(git checkout -- .)',
+    `bash <<'SH'\ngit commit -m "heredoc-bash"\nSH`,
   ]) {
     const res = await $.tool.call({ agentId: 'sw-1', tool: 'Bash', command: cmd })
     expect(res.deny).toBeDefined()
@@ -5377,9 +5387,24 @@ test('workdesk:pickup-haiku enforces Haiku 5.5, <=40k context, and all-ready han
     return { text: 'pickup-haiku ran' }
   })
 
-  // 1. Refused on unpinned Bedrock (Haiku 4.5 default)
+  // 1. Refused on unpinned Bedrock (even if CLAUDE_CODE_SUBAGENT_MODEL is Haiku 5.5) and on Haiku 4.5 pin
   const deniedUnpinned = await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))
   expect(deniedUnpinned.text).toContain('Haiku 5.5 is not confirmed')
+  expect(skillRanCount).toBe(0)
+
+  envMap = {
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    CLAUDE_CODE_SUBAGENT_MODEL: 'global.anthropic.claude-haiku-5-5',
+  }
+  expect((await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))).text).toContain('Haiku 5.5 is not confirmed')
+  expect(skillRanCount).toBe(0)
+
+  envMap = {
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-4-5',
+    CLAUDE_CODE_SUBAGENT_MODEL: 'global.anthropic.claude-haiku-5-5',
+  }
+  expect((await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))).text).toContain('Haiku 5.5 is not confirmed')
   expect(skillRanCount).toBe(0)
 
   // 2. Refused above 40k context
@@ -5402,27 +5427,53 @@ test('workdesk:pickup-haiku enforces Haiku 5.5, <=40k context, and all-ready han
   expect(deniedPlanned.text).toContain(`/workdesk:build ${PLAN_ID}`)
   expect(skillRanCount).toBe(0)
 
-  // 5. Succeeds when Haiku 5.5 confirmed, <=40k context, and all open items ready
+  // 5. Succeeds when Haiku 5.5 pinned (even if CLAUDE_CODE_SUBAGENT_MODEL=opus), and handles #handoff:<id> + extra words
+  envMap = {
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5',
+    CLAUDE_CODE_SUBAGENT_MODEL: 'opus',
+  }
   showStdout = `File: ${HANDOFF_PATH}\nHaiku-ready: 4/4\n\n# All ready\n`
-  const ok = await $.command.run(typedCommand('workdesk:pickup-haiku', NEWER_ID))
+  const ok = await $.command.run(typedCommand('workdesk:pickup-haiku', `#handoff:${NEWER_ID} focus on step 1`))
   expect(ok.text).toBe('pickup-haiku ran')
   expect(skillRanCount).toBe(1)
 })
 
-test('workdesk-baton recommends Clear & prefill /workdesk:pickup-haiku when all <10 open items are Haiku-ready', async ($, on) => {
+test('workdesk-baton recommends Clear & prefill /workdesk:pickup-haiku only when Haiku 5.5 is confirmed and all <10 open items are ready', async ($, on) => {
+  let haikuPin: string | undefined
+  let pct = 52
+  on('env.get', (_, e) => ({
+    value: e.name === 'ANTHROPIC_DEFAULT_HAIKU_MODEL' ? haikuPin : e.name === 'CLAUDE_CODE_USE_BEDROCK' ? '1' : undefined,
+  }))
   on('process.run', () => exitedWith(0, ONE_HANDOFF_LISTED))
   on('ui.toast', () => ({ value: undefined }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
   on('tool.call', (_, e) => {
     const command = e.tool === 'Bash' ? e.command : ''
     const text = command.startsWith('workdesk save ') ? `Saved handoff: ${HANDOFF_PATH}\nHaiku-ready: 4/4\n` : 'ok'
     return { result: text, text } as never
   })
-  on('session.usage', () => liveUsage(52, 104_000, 200_000, 1.85))
+  on('session.usage', () => liveUsage(pct, Math.round(pct * 2000), 200_000, 1.85))
   on('session.model', () => ({ value: 'global.anthropic.claude-opus-5-5' }))
   on('session.state', (_, e) => ({ status: e.status }))
   on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
 
+  // Unpinned Bedrock must NOT offer pickup_haiku (it would be refused after clearing!)
   await doWorkCalls($, 4)
+  await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
+  await $.session.state({ status: 'idle' })
+  const uiUnpinned = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
+  const unpinnedButtons = await uiUnpinned.findAll({ type: 'Button' })
+  expect(unpinnedButtons.map(b => b.key)).toEqual(['pickup', 'plan', 'clear', 'stay', 'silence'])
+  await uiUnpinned.unmount()
+
+  // With Haiku 5.5 pinned, Baton Pass recommends Clear & prefill /workdesk:pickup-haiku
+  haikuPin = 'global.anthropic.claude-haiku-5-5'
+  pct = 72
+  await $.prompt.submit(typedPrompt('continue'))
+  for (let i = 0; i < 4; i += 1) {
+    await $.tool.call(EDIT_CODE)
+  }
   await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })
   await $.session.state({ status: 'idle' })
 

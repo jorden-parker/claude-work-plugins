@@ -761,6 +761,10 @@ const STEP_WORKER_ALLOWED_WORKDESK_SUBCOMMANDS = new Set(['show', 'list', 'brows
 const STEP_WORKER_DISALLOWED_GIT_SUBCOMMANDS = new Set([
   'commit',
   'push',
+  'pull',
+  'merge',
+  'cherry-pick',
+  'revert',
   'reset',
   'checkout',
   'switch',
@@ -770,6 +774,8 @@ const STEP_WORKER_DISALLOWED_GIT_SUBCOMMANDS = new Set([
   'rebase',
   'worktree',
 ])
+const SHELL_LEADING_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', 'time'])
+const SHELL_WRAPPERS_NO_ARG = new Set(['command', 'builtin', 'exec', 'nohup'])
 const WORKDESK_DOC_BASH_PATH_PATTERN =
   /(?:[/\\]Documents[/\\]Workdesk[/\\]|[/\\](?:Handoffs|Plans|Work Logs|Tickets|Reviews|PR Guides|Day Records|Goals|Progress Reports|Codebase Docs|Context Documents|Voice Profiles|Drafts)[/\\][^'"\s;&|]*?\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+\.md\b)/i
 
@@ -782,16 +788,125 @@ export const extractHandoffReadyCounts = (output: string): { ready: number; open
   return { ready, open }
 }
 
+const extractCommandSubstitutions = (text: string): string[] => {
+  const found: string[] = []
+  let quote: "'" | '"' | null = null
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? ''
+    const next = text[i + 1] ?? ''
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      continue
+    }
+    if (ch === '\\' && next !== '') {
+      i += 1
+      continue
+    }
+    if (quote === null && ch === "'") {
+      quote = "'"
+      continue
+    }
+    if (ch === '"') {
+      quote = quote === '"' ? null : '"'
+      continue
+    }
+    if (ch === '$' && next === '(') {
+      let depth = 1
+      let j = i + 2
+      while (j < text.length && depth > 0) {
+        if (text[j] === '\\' && j + 1 < text.length) {
+          j += 2
+          continue
+        }
+        if (text[j] === '$' && text[j + 1] === '(') {
+          depth += 1
+          j += 2
+          continue
+        }
+        if (text[j] === ')') depth -= 1
+        j += 1
+      }
+      found.push(text.slice(i + 2, depth === 0 ? j - 1 : j))
+      i = j - 1
+      continue
+    }
+    if (ch === '`') {
+      let j = i + 1
+      while (j < text.length && text[j] !== '`') {
+        if (text[j] === '\\' && j + 1 < text.length) j += 2
+        else j += 1
+      }
+      found.push(text.slice(i + 1, j))
+      i = j
+    }
+  }
+  return found
+}
+
+const stripShellWrappers = (tokens: string[]): { cmd: string; args: string[] } => {
+  let idx = 0
+  while (idx < tokens.length) {
+    const tok = tokens[idx] ?? ''
+    if (SHELL_LEADING_KEYWORDS.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      idx += 1
+      continue
+    }
+    const base = tok.split('/').at(-1) ?? ''
+    if (SHELL_WRAPPERS_NO_ARG.has(base)) {
+      idx += 1
+      while (idx < tokens.length && (tokens[idx] ?? '').startsWith('-')) idx += 1
+      continue
+    }
+    if (base === 'env') {
+      idx += 1
+      while (idx < tokens.length) {
+        const arg = tokens[idx] ?? ''
+        if (arg === '-u' || arg === '-C' || arg === '-S') {
+          idx += 2
+        } else if (arg.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) {
+          idx += 1
+        } else {
+          break
+        }
+      }
+      continue
+    }
+    if (base === 'timeout' || base === 'nice') {
+      idx += 1
+      while (idx < tokens.length && (tokens[idx] ?? '').startsWith('-')) {
+        const flag = tokens[idx] ?? ''
+        idx += flag === '-k' || flag === '-s' || flag === '-n' ? 2 : 1
+      }
+      if (base === 'timeout' && idx < tokens.length) idx += 1 // duration arg
+      continue
+    }
+    break
+  }
+  let cmd = (tokens[idx] ?? '').split('/').at(-1) ?? ''
+  let args = tokens.slice(idx + 1)
+  if (cmd === 'node' && (args[0] ?? '').split('/').at(-1) === 'workdesk.mjs') {
+    cmd = 'workdesk.mjs'
+    args = args.slice(1)
+  }
+  return { cmd, args }
+}
+
 export const isStepWorkerDisallowedBash = (
   command: string,
   depth = 0,
 ): { reason: 'doc' | 'cli' | 'git' } | undefined => {
   const heredoc = splitHandoffHeredoc(command)
-  if (heredoc !== undefined && heredoc.valid && heredoc.hasExtraAfterClosing && depth < 3) {
+  if (heredoc !== undefined && heredoc.valid && heredoc.hasExtraAfterClosing) {
+    if (depth >= 3) return { reason: 'git' }
     const trailing = isStepWorkerDisallowedBash(heredoc.afterClosing, depth + 1)
     if (trailing !== undefined) return trailing
   }
   const head = heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
+  for (const sub of extractCommandSubstitutions(head)) {
+    if (depth >= 3) return { reason: 'git' }
+    const inner = isStepWorkerDisallowedBash(sub, depth + 1)
+    if (inner !== undefined) return inner
+  }
   const scanned = scanShellCommand(head)
 
   if (scanned.unsafeRedirects.some(target => WORKDESK_DOC_BASH_PATH_PATTERN.test(target))) {
@@ -801,21 +916,18 @@ export const isStepWorkerDisallowedBash = (
   for (const { text } of scanned.segments) {
     const unwrapped = text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
     const tokens = tokenizeSegmentArgs(unwrapped)
-    let idx = 0
-    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx] ?? '')) {
-      idx += 1
-    }
-    let cmd = (tokens[idx] ?? '').split('/').at(-1) ?? ''
-    let args = tokens.slice(idx + 1)
-    if (cmd === 'node' && (args[0] ?? '').split('/').at(-1) === 'workdesk.mjs') {
-      cmd = 'workdesk.mjs'
-      args = args.slice(1)
-    }
-    if ((cmd === 'sh' || cmd === 'bash' || cmd === 'zsh') && depth < 3) {
+    const { cmd, args } = stripShellWrappers(tokens)
+    if (cmd === 'sh' || cmd === 'bash' || cmd === 'zsh') {
       const cIdx = args.findIndex(arg => /^-[a-zA-Z]*c$/.test(arg))
       const innerScript = cIdx !== -1 ? args[cIdx + 1] : undefined
       if (innerScript !== undefined) {
+        if (depth >= 3) return { reason: 'git' }
         const inner = isStepWorkerDisallowedBash(innerScript, depth + 1)
+        if (inner !== undefined) return inner
+      }
+      if (heredoc !== undefined && heredoc.valid && heredoc.body.trim() !== '') {
+        if (depth >= 3) return { reason: 'git' }
+        const inner = isStepWorkerDisallowedBash(heredoc.body, depth + 1)
         if (inner !== undefined) return inner
       }
     }

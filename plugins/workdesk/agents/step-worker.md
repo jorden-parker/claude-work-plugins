@@ -23,7 +23,7 @@ Work through the assigned items in order and stop at the first item that gets st
 Hard boundaries:
 - Never edit any Workdesk document (handoff, plan, log, etc.) — the parent session verifies evidence and ticks items.
 - Only run `workdesk show`, `workdesk list`, or `workdesk browser` from the `workdesk` CLI.
-- Never run `git commit`, `push`, `reset`, `checkout`, `switch`, `restore`, `stash`, `clean`, `rebase`, or `worktree`, and never deploy, post, or send anything.
+- Never run `git commit`, `push`, `pull`, `merge`, `rebase`, `cherry-pick`, `revert`, `reset`, `checkout`, `switch`, `restore`, `stash`, `clean`, or `worktree`, and never deploy, post, or send anything.
 
 End with this report in at most 12 lines (it is all the parent session sees):
 
