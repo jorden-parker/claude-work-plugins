@@ -4809,3 +4809,75 @@ test('the verify skill and tightened prompts steer local loopback browser checks
     assert.doesNotMatch(agent, /agent[-_ ]browser/i, `${agentName} avoids naming a third-party browser CLI`)
   }
 })
+
+test('hand-editing # Title shows the updated title in list immediately without changing front matter', () => {
+  const file = savedFileOf(save('plan', VALID_PLAN))
+  writeFileSync(file, readFileSync(file, 'utf8').replace('# Move sign-in to the gateway\n', '# Migrate `acme-api` sign-in\n'))
+
+  const listed = runWorkdesk(['list', 'plan'])
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.match(listed.stdout, / {2}Migrate `acme-api` sign-in {2}\[0\/2\]\n$/)
+})
+
+test('tidy backticks bare or capitalised hyphenated project names in active non-handoff titles idempotently', () => {
+  const planFile = savedFileOf(save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Sign-in migration for Acme-api')))
+  const epicFile = savedFileOf(
+    save(
+      'epic',
+      VALID_EPIC.replace('# Faster Checkout', '# Rollout for `checkout-web` and Billing').replace(
+        '- `billing`: takes the payment.',
+        '- `billing`: takes the payment.\n- `checkout-web`: shows the checkout.',
+      ),
+    ),
+  )
+  const docDir = join(sandbox.storeDir, 'Codebase Docs', 'Workdesk')
+  mkdirSync(docDir, { recursive: true })
+  const docFile = join(docDir, '2026-01-04-090000-checkout-web.md')
+  writeFileSync(
+    docFile,
+    `---\ntitle: "Checkout-web Retry Flow"\nproject: Workdesk\n---\n\n${VALID_DOC.replace('# Payment Retry Flow', '# Checkout-web Retry Flow')}`,
+  )
+  const billingFile = writeSavedFile('Plans', '2026-01-02-090000-billing.md', VALID_PLAN.replace('# Move sign-in to the gateway', '# Update billing hooks'))
+  const oldPlanFile = savedFileOf(save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Old Acme-api plan')))
+  const oldPlanId = basename(oldPlanFile, '.md')
+  const replacementPlanFile = savedFileOf(
+    runWorkdesk(['save', '--no-open', '--replaces', oldPlanId, LAYOUT_FILES.plan], {
+      input: VALID_PLAN.replace('# Move sign-in to the gateway', '# New Acme-api plan'),
+    }),
+  )
+  const archivedPlanFile = savedFileOf(save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Archived Acme-api plan')))
+  writeFileSync(
+    archivedPlanFile,
+    readFileSync(archivedPlanFile, 'utf8').replace(/^---\n/, '---\narchived: 2026-12-20T00:00:00Z\n'),
+  )
+  const singleProjectDocDir = join(sandbox.storeDir, 'Plans', 'billing')
+  mkdirSync(singleProjectDocDir, { recursive: true })
+  const singleProjectFile = join(singleProjectDocDir, '2026-01-03-090000-billing-plan.md')
+  writeFileSync(singleProjectFile, `---\ntitle: "Billing retry"\nproject: billing\n---\n\n${VALID_PLAN.replace('# Move sign-in to the gateway', '# Billing retry')}`)
+
+  const firstRun = runWorkdesk(['tidy'])
+  assert.equal(firstRun.status, 0, firstRun.stderr)
+
+  assert.match(readFileSync(planFile, 'utf8'), /^title: "Sign-in migration for `acme-api`"$/m)
+  assert.match(readFileSync(planFile, 'utf8'), /^# Sign-in migration for `acme-api`$/m)
+  assert.match(readFileSync(docFile, 'utf8'), /^title: "`checkout-web` Retry Flow"$/m)
+  assert.match(readFileSync(docFile, 'utf8'), /^# `checkout-web` Retry Flow$/m)
+  assert.match(readFileSync(replacementPlanFile, 'utf8'), /^# New `acme-api` plan$/m)
+  assert.match(readFileSync(epicFile, 'utf8'), /^# Rollout for `checkout-web` and Billing$/m)
+  assert.match(readFileSync(billingFile, 'utf8'), /^# Update billing hooks$/m)
+  assert.match(readFileSync(singleProjectFile, 'utf8'), /^# Billing retry$/m)
+  assert.match(readFileSync(oldPlanFile, 'utf8'), /^# Old Acme-api plan$/m)
+  assert.match(readFileSync(archivedPlanFile, 'utf8'), /^# Archived Acme-api plan$/m)
+
+  const secondRun = runWorkdesk(['tidy'])
+  assert.equal(secondRun.status, 0, secondRun.stderr)
+  assert.equal(secondRun.stdout, 'Every document already follows its layout.\n')
+})
+
+test('workdesk search matches backticked project names in titles when queried without backticks', () => {
+  save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Migrate `acme-api` to v2'))
+
+  const found = runWorkdesk(['search', 'migrate acme-api'])
+  assert.equal(found.status, 0, found.stderr)
+  assert.match(found.stdout, /Migrate `acme-api` to v2/)
+})

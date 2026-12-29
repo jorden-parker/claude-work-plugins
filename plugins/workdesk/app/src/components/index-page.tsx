@@ -26,8 +26,9 @@ import {
   type IndexData,
 } from '@/lib/api'
 import { describeDay, describeSavedAt } from '@/lib/dates'
+import { InlineTitle, plainTitleOf } from '@/lib/inline-title'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
-import { projectNameOf } from '@/lib/project-name'
+import { isProjectFolder, matchesProjectQuery, projectNameOf } from '@/lib/project-name'
 import { formatWeeklySpend, weeklySpendTooltip } from '@/lib/spend'
 import { formatShortTimeLeft } from '@/lib/time-left'
 import { NAV_FORWARD } from '@/lib/transitions'
@@ -256,7 +257,7 @@ const DocumentRow = ({ document, index, isTicked, snippet, canPin = false, onTic
   return (
     <li data-tone={kindInfo?.tone} className={cn('pal-perch flex items-start transition-colors', isTicked && 'bg-accent/50')}>
       <Checkbox
-        aria-label={`Select ${document.title}`}
+        aria-label={`Select ${plainTitleOf(document.title)}`}
         checked={isTicked}
         onCheckedChange={isChecked => onTick(isChecked === true)}
         className="row-checkbox mt-6 ml-4 after:-inset-x-4 after:-inset-y-6"
@@ -274,9 +275,11 @@ const DocumentRow = ({ document, index, isTicked, snippet, canPin = false, onTic
           </span>
         </ViewTransition>
         <div className="grid min-w-0 grid-cols-1 gap-0.5">
-          <span className="font-medium">{document.title}</span>
+          <span className="font-medium"><InlineTitle text={document.title} /></span>
           <span className="text-muted-foreground">
-            {projectNameOf(document.project)}
+            <span className={cn(isProjectFolder(document.project) && 'font-mono text-xs')}>
+              {projectNameOf(document.project)}
+            </span>
             {document.branch === undefined ? null : <span className="font-mono text-xs"> · {document.branch}</span>}
           </span>
           {snippet === undefined || snippet === '' ? null : (
@@ -306,7 +309,7 @@ const DocumentRow = ({ document, index, isTicked, snippet, canPin = false, onTic
           variant="ghost"
           size="icon-xs"
           aria-pressed={false}
-          aria-label={`Pin ${document.title}`}
+          aria-label={`Pin ${plainTitleOf(document.title)}`}
           title="Pin to top of Up next"
           onClick={() => onPin(address)}
           className="mt-4.5 mr-3 shrink-0 text-muted-foreground"
@@ -364,7 +367,7 @@ const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }: UpNext
                       onFocus={() => fetchDocumentAhead(document)}
                       className="font-medium underline-offset-4 hover:underline"
                     >
-                      {document.title}
+                      <InlineTitle text={document.title} />
                     </Link>
                     {pairedDocument === undefined ? null : (
                       <Badge variant="outline" asChild className="bg-card">
@@ -376,7 +379,7 @@ const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }: UpNext
                         >
                           <ToneDot tone={index.kinds[pairedDocument.kind]?.tone} />
                           <span>
-                            Paired {index.kinds[pairedDocument.kind]?.label.toLowerCase() ?? pairedDocument.kind}: {pairedDocument.title}
+                            Paired {index.kinds[pairedDocument.kind]?.label.toLowerCase() ?? pairedDocument.kind}: <InlineTitle text={pairedDocument.title} />
                           </span>
                         </Link>
                       </Badge>
@@ -403,7 +406,7 @@ const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }: UpNext
                   variant={isPinned ? 'secondary' : 'ghost'}
                   size="sm"
                   aria-pressed={isPinned}
-                  aria-label={`${isPinned ? 'Pinned' : 'Pin'} ${document.title}`}
+                  aria-label={`${isPinned ? 'Pinned' : 'Pin'} ${plainTitleOf(document.title)}`}
                   title={isPinned ? 'Unpin from Up next' : 'Pin to top of Up next'}
                   onClick={() => onTogglePin(address)}
                 >
@@ -413,7 +416,7 @@ const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }: UpNext
                 <CopyButton
                   text={resumeCommand}
                   label="Resume"
-                  spokenLabel={`Copy resume command for ${document.title}`}
+                  spokenLabel={`Copy resume command for ${plainTitleOf(document.title)}`}
                 />
               </div>
             </li>
@@ -427,7 +430,7 @@ const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }: UpNext
 const EmptyState = ({ index, selection }: { index: IndexData; selection: Selection }) => {
   const { kind, project } = selection
   const what = kind === undefined ? 'Nothing is' : `No ${index.kinds[kind].pluralLabel.toLowerCase()} are`
-  const where = project === undefined ? '' : ` for ${projectNameOf(project)}`
+  const where = project === undefined ? '' : ` for ${isProjectFolder(project) ? `\`${projectNameOf(project)}\`` : projectNameOf(project)}`
   const kindsWithCommand = Object.entries(index.kinds).filter(
     ([listedKind, kindInfo]) => (kind === undefined || listedKind === kind) && kindInfo.command !== undefined,
   )
@@ -437,7 +440,7 @@ const EmptyState = ({ index, selection }: { index: IndexData; selection: Selecti
       <CardContent className="grid grid-cols-1 gap-4 py-4 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-6">
         <PaperPal seed="empty" mood="asleep" className="h-20 sm:row-span-2" />
         <p className="self-end text-lg font-semibold tracking-tight">
-          {what} saved{where} yet.
+          <InlineTitle text={`${what} saved${where} yet.`} />
         </p>
         {kindsWithCommand.length === 0 ? null : (
           <div className="grid gap-2 text-sm">
@@ -466,7 +469,7 @@ const PalsOnDesk = ({ documents, index }: { documents: DocumentSummary[]; index:
         tabIndex={-1}
         transitionTypes={NAV_FORWARD}
         onPointerEnter={() => fetchDocumentAhead(document)}
-        data-caption={document.title}
+        data-caption={plainTitleOf(document.title)}
         className="pal-caption pal-climb relative block"
         style={{ animationDelay: `${position * 45}ms` }}
       >
@@ -487,7 +490,11 @@ const projectsOf = ({ project, repositories = [] }: DocumentSummary) => [project
 const describeSelection = ({ kind, project }: Selection, index: IndexData) => {
   const what = kind === undefined ? 'Everything' : index.kinds[kind].pluralLabel
 
-  return project === undefined ? (kind === undefined ? 'Everything saved' : what) : `${what} in ${projectNameOf(project)}`
+  return project === undefined
+    ? kind === undefined
+      ? 'Everything saved'
+      : what
+    : `${what} in ${isProjectFolder(project) ? `\`${projectNameOf(project)}\`` : projectNameOf(project)}`
 }
 
 type IndexPageProps = { index: IndexData; selection: Selection; now: Date }
@@ -700,9 +707,8 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     }
     const matchesClient =
       document.title.toLowerCase().includes(normalizedSearch) ||
-      projectsOf(document).some(
-        name => name.toLowerCase().includes(normalizedSearch) || projectNameOf(name).toLowerCase().includes(normalizedSearch),
-      ) ||
+      plainTitleOf(document.title).toLowerCase().includes(normalizedSearch) ||
+      projectsOf(document).some(name => matchesProjectQuery(name, normalizedSearch)) ||
       (document.branch ?? '').toLowerCase().includes(normalizedSearch)
 
     return matchesClient || activeSnippets.has(documentAddress(document))
@@ -759,7 +765,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     if (failures.length > 0) {
       setFailure({
         title: `${failures.length} of ${documents.length} not ${isArchived ? 'archived' : 'restored'}`,
-        reasons: failures.map(({ document, reason }) => `${document.title}: ${reason}`),
+        reasons: failures.map(({ document, reason }) => `${plainTitleOf(document.title)}: ${reason}`),
       })
     }
   }
@@ -773,7 +779,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     if (failures.length > 0) {
       setFailure({
         title: `${failures.length} of ${action.docs.length} not ${!action.isArchived ? 'archived' : 'restored'}`,
-        reasons: failures.map(({ document, reason }) => `${document.title}: ${reason}`),
+        reasons: failures.map(({ document, reason }) => `${plainTitleOf(document.title)}: ${reason}`),
       })
     }
   }
@@ -811,7 +817,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
       <Desk className="flex flex-col gap-x-10 gap-y-10 pt-10 sm:pt-14 md:flex-row md:items-end md:justify-between">
         <div className="grid max-w-xl min-w-0 gap-2.5 md:pb-10">
           <h1 className="flex min-w-0 flex-wrap items-baseline gap-x-4 font-display text-[min(2.25rem,11vw)] leading-none text-balance sm:text-5xl">
-            <span className="min-w-0">{title}</span>
+            <span className="min-w-0"><InlineTitle text={title} /></span>
             <span className="text-muted-foreground">{visible.length}</span>
           </h1>
           {showSpendPill ? (
@@ -875,7 +881,11 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
               { href: filterHref({ kind }, filterState), label: 'All projects', count: ofKind.length, isCurrent: project === undefined },
               ...projects.map(listedProject => ({
                 href: filterHref({ kind, project: listedProject }, filterState),
-                label: projectNameOf(listedProject),
+                label: isProjectFolder(listedProject) ? (
+                  <span className="font-mono text-xs">{projectNameOf(listedProject)}</span>
+                ) : (
+                  projectNameOf(listedProject)
+                ),
                 count: ofKind.filter(document => projectsOf(document).includes(listedProject)).length,
                 isCurrent: project === listedProject,
               })),

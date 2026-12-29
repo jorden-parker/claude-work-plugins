@@ -1127,7 +1127,41 @@ const stripBacktickedReferences = (line, project) =>
       )
     : line
 
-const tidyFile = (layout, filePath) => {
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+export const knownMultiSegmentProjectNames = (documents = listDocuments()) =>
+  [
+    ...new Set(
+      documents.flatMap(document => [
+        ...(document.project !== undefined && document.project !== 'Workdesk' ? [document.project] : []),
+        ...document.repositories,
+      ]),
+    ),
+  ]
+    .filter(name => /[-_]/.test(name))
+    .sort((a, b) => b.length - a.length)
+
+const backtickProjectNamesInTitle = (title, projectNames) => {
+  if (projectNames.length === 0) {
+    return title
+  }
+  const canonicalByLower = new Map(projectNames.map(name => [name.toLowerCase(), name]))
+  const pattern = new RegExp(
+    `(?<![A-Za-z0-9_\`-])(${projectNames.map(escapeRegExp).join('|')})(?![A-Za-z0-9_\`-])`,
+    'gi',
+  )
+
+  return title
+    .split(/(`[^`]*`)/)
+    .map((part, position) =>
+      position % 2 === 1
+        ? part
+        : part.replace(pattern, match => `\`${canonicalByLower.get(match.toLowerCase()) ?? match}\``),
+    )
+    .join('')
+}
+
+const tidyFile = (layout, filePath, { projectNames = [], isActiveFile = true } = {}) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
   const { fields, body } = splitFrontMatter(fileText)
   const prefix = fileText.slice(0, fileText.length - body.length)
@@ -1135,6 +1169,9 @@ const tidyFile = (layout, filePath) => {
   const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name)
   const fences = createFenceTracker()
   let isInChecklist = false
+  let hasSeenSection = false
+  let hasSeenTitle = false
+  let newTitle
   const tidiedLines = body.split('\n').map(line => {
     const { isFenceLine, isInFence } = fences.step(line)
 
@@ -1145,8 +1182,24 @@ const tidyFile = (layout, filePath) => {
     const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
 
     if (sectionName !== undefined) {
+      hasSeenSection = true
       isInChecklist = checklistNames.includes(sectionName)
       return line
+    }
+
+    if (!hasSeenSection && !hasSeenTitle && isActiveFile && projectNames.length > 0) {
+      const titleMatch = TITLE_LINE_PATTERN.exec(line)
+
+      if (titleMatch !== null) {
+        hasSeenTitle = true
+        const rawTitle = titleMatch[1].trim()
+        const rewrittenTitle = backtickProjectNamesInTitle(rawTitle, projectNames)
+
+        if (rewrittenTitle !== rawTitle) {
+          newTitle = rewrittenTitle
+          return `# ${rewrittenTitle}`
+        }
+      }
     }
 
     const withChecklist = isInChecklist ? toChecklistItem(line) : line
@@ -1156,23 +1209,30 @@ const tidyFile = (layout, filePath) => {
   const normalizedBody = numberSteps(layout, normalizeMarkdown(tidiedLines.join('\n')))
   const leadingGap = prefix === '' ? '' : prefix.endsWith('\n') ? '\n' : '\n\n'
   const tidiedBody = `${leadingGap}${normalizedBody}`
-  const isChanged = tidiedBody !== body
+  const nextPrefix =
+    newTitle !== undefined && fields.title !== undefined
+      ? prefix.replace(/^title: .*$/m, () => `title: ${JSON.stringify(newTitle)}`)
+      : prefix
+  const isChanged = tidiedBody !== body || nextPrefix !== prefix
 
   if (isChanged) {
-    writeFileSync(filePath, prefix + tidiedBody)
+    writeFileSync(filePath, nextPrefix + tidiedBody)
     invalidateDocumentCache(filePath)
   }
 
   return { isChanged, problems: findLayoutProblems(layout, parseDocument(tidiedBody)) }
 }
 
-export const tidyDocuments = layout => {
+export const tidyDocuments = (layout, options = {}) => {
   const kindDir = kindDirFor(layout)
+  const projectNames = options.projectNames ?? knownMultiSegmentProjectNames()
+  const activePaths =
+    options.activePaths ?? new Set(listDocuments({ kind: layout.kind }).filter(isActive).map(document => document.path))
 
   return listFolderNames(kindDir)
     .flatMap(project => listDocumentIds(join(kindDir, project)).map(id => join(kindDir, project, `${id}.md`)))
     .sort((earlier, later) => basename(later).localeCompare(basename(earlier)))
-    .map(path => ({ path, ...tidyFile(layout, path) }))
+    .map(path => ({ path, ...tidyFile(layout, path, { projectNames, isActiveFile: activePaths.has(path) }) }))
 }
 
 export const tasksOf = body => {
@@ -1485,7 +1545,7 @@ export const readDocument = (kind, project, id, kinds = allKinds()) => {
     path,
     fields,
     bodyRevision: bodyRevisionOf(body),
-    title: fields.title ?? parsed.title ?? id,
+    title: parsed.title ?? fields.title ?? id,
     replaces: canReplace(fields.replaces, id) ? fields.replaces : undefined,
     isArchived: fields.archived !== undefined,
     sections: parsed.sections,

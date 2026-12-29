@@ -52,8 +52,8 @@ test('a document of several repositories is listed under each of them', async ()
   const { rerender } = render(<IndexPage index={withEpic} selection={{ project: 'shop-web' }} now={now} />)
 
   expect(screen.getByRole('link', { name: /Faster Checkout/ })).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: /Shop Web\s*1/ })).toHaveAttribute('href', '/?project=shop-web')
-  expect(screen.getByRole('link', { name: /Billing\s*2/ })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /shop-web\s*1/ })).toHaveAttribute('href', '/?project=shop-web')
+  expect(screen.getByRole('link', { name: /billing\s*2/ })).toBeInTheDocument()
 
   rerender(<IndexPage index={withEpic} selection={{}} now={now} />)
   await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), 'shop web')
@@ -61,11 +61,13 @@ test('a document of several repositories is listed under each of them', async ()
   expect(screen.queryByRole('link', { name: /Move sign-in/ })).not.toBeInTheDocument()
 })
 
-test('a project is named in title case, keeps its address, and is found by either name', async () => {
+test('a project is named verbatim, keeps its address, and is found by exact or space-separated name', async () => {
   render(<IndexPage index={index} selection={{ project: 'acme-api' }} now={now} />)
 
-  expect(screen.getByRole('heading', { name: /Everything in Acme API/ })).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: /^Acme API\s*1/ })).toHaveAttribute('href', '/?project=acme-api')
+  const heading = screen.getByRole('heading', { name: /Everything in acme-api/ })
+  expect(heading).toBeInTheDocument()
+  expect(heading.querySelector('code')).toHaveTextContent('acme-api')
+  expect(screen.getByRole('link', { name: /^acme-api\s*1/ })).toHaveAttribute('href', '/?project=acme-api')
   for (const typed of ['acme api', 'acme-api']) {
     await userEvent.clear(screen.getByRole('searchbox', { name: 'Filter documents' }))
     await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), typed)
@@ -76,7 +78,9 @@ test('a project is named in title case, keeps its address, and is found by eithe
 test('an empty list names the command that writes each kind', () => {
   render(<IndexPage index={index} selection={{ project: 'nowhere' }} now={now} />)
 
-  expect(screen.getByText('Nothing is saved for Nowhere yet.')).toBeInTheDocument()
+  const emptyMessage = screen.getByText((_, element) => element?.tagName === 'P' && element.textContent === 'Nothing is saved for nowhere yet.')
+  expect(emptyMessage).toBeInTheDocument()
+  expect(emptyMessage.querySelector('code')).toHaveTextContent('nowhere')
   expect(screen.getByText('/workdesk:plan')).toBeInTheDocument()
   expect(screen.getByText('/workdesk:handoff')).toBeInTheDocument()
 })
@@ -523,11 +527,11 @@ test('weekly spend changes with the project filter and late responses stay under
   rerender(page('acme-api'))
   await waitFor(() => expect(pending.has(apiRequest)).toBe(true))
   await act(async () => pending.get(apiRequest)?.(response(3.25, 0.95, 5000)))
-  const apiLabel = 'Acme API · 7d est: $3.25 · 95% cache · + 5k unpriced'
+  const apiLabel = 'acme-api · 7d est: $3.25 · 95% cache · + 5k unpriced'
   expect(await screen.findByText(apiLabel)).toBeInTheDocument()
 
   await act(async () => pending.get(billingRequest)?.(response(0.72, 0.2)))
-  const billingLabel = 'Billing · 7d est: $0.72 · 20% cache'
+  const billingLabel = 'billing · 7d est: $0.72 · 20% cache'
   expect(screen.getByText(apiLabel)).toBeInTheDocument()
   expect(screen.queryByText(billingLabel)).not.toBeInTheDocument()
 
@@ -569,7 +573,7 @@ test('projects with Claude usage and no saved documents remain selectable and sh
     </SWRConfig>
   )
   const { rerender } = render(page())
-  const projectLink = await screen.findByRole('link', { name: /^New Project\s*0$/ })
+  const projectLink = await screen.findByRole('link', { name: /^new-project\s*0$/ })
   expect(projectLink).toHaveAttribute('href', '/?project=new-project')
   const total = await screen.findByText(/All projects · 7d est: \$4\.20/)
   expect(total).toHaveAttribute('title', expect.stringContaining('Window:'))
@@ -580,9 +584,11 @@ test('projects with Claude usage and no saved documents remain selectable and sh
   expect(screen.getByText(/Workdesk estimate since then: \$5\.62/)).toHaveTextContent('Earlier hours account for $1.42')
 
   rerender(page('new-project'))
-  expect(await screen.findByText(/New Project · 7d est: \$0\.88/)).toBeInTheDocument()
-  expect(screen.getByText('Nothing is saved for New Project yet.')).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: /^New Project\s*0$/ })).toHaveAttribute('aria-current', 'true')
+  expect(await screen.findByText(/new-project · 7d est: \$0\.88/)).toBeInTheDocument()
+  const emptyMessage = screen.getByText((_, element) => element?.tagName === 'P' && element.textContent === 'Nothing is saved for new-project yet.')
+  expect(emptyMessage).toBeInTheDocument()
+  expect(emptyMessage.querySelector('code')).toHaveTextContent('new-project')
+  expect(screen.getByRole('link', { name: /^new-project\s*0$/ })).toHaveAttribute('aria-current', 'true')
 })
 
 test('parking-lot documents are excluded from Up next even when most recently updated', () => {
@@ -791,4 +797,38 @@ test('filter links preserve active query params and popstate restores URL filter
     expect(screen.getByRole('searchbox', { name: 'Filter documents' })).toHaveValue('billing')
     expect(screen.getByRole('button', { name: 'Hide all done' })).toBeInTheDocument()
   })
+})
+
+test('backticked titles render inline code in list rows and Up next and match search without backticks', async () => {
+  const withBackticks: IndexData = {
+    kinds: {
+      plan: { label: 'Plan', pluralLabel: 'Plans', tone: 'violet', titleLabel: 'title', attributesLabel: 'Fields' },
+    },
+    documents: [
+      {
+        kind: 'plan',
+        project: 'acme-api',
+        id: '2026-12-16-090000-migrate-acme-api',
+        title: 'Migrate `acme-api` to v2',
+        progress: { done: 0, total: 2 },
+        updatedAt: '2026-12-16T09:00:00Z',
+      },
+    ],
+  }
+
+  const { container } = render(<IndexPage index={withBackticks} selection={{}} now={now} />)
+  const upNext = screen.getByRole('region', { name: 'Up next' })
+  const upNextLink = within(upNext).getByRole('link', { name: /Migrate acme-api to v2/ })
+  expect(upNextLink.textContent).not.toContain('`')
+  expect(upNextLink.querySelector('code')).toHaveTextContent('acme-api')
+
+  const dayLink = within(dayCardsOf(container)).getByRole('link', { name: /Migrate acme-api to v2/ })
+  expect(dayLink.textContent).not.toContain('`')
+  expect(dayLink.querySelector('code')).toHaveTextContent('acme-api')
+
+  const selectBox = screen.getByRole('checkbox', { name: 'Select Migrate acme-api to v2' })
+  expect(selectBox).toBeInTheDocument()
+
+  await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), 'migrate acme-api')
+  expect(within(dayCardsOf(container)).getByRole('link', { name: /Migrate acme-api to v2/ })).toBeInTheDocument()
 })

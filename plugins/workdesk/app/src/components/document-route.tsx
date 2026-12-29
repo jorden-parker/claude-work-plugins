@@ -9,6 +9,7 @@ import { PageSkeleton } from '@/components/page-skeleton'
 import { PageTransition } from '@/components/page-transition'
 import { readDocumentIdentity } from '@/lib/addresses'
 import { useDocument } from '@/lib/api'
+import { plainTitleOf } from '@/lib/inline-title'
 import { usePageTitle } from '@/lib/page-title'
 import { cn } from '@/lib/utils'
 
@@ -18,7 +19,7 @@ export const DocumentRoute = () => {
   const [hadToLoad] = useState(document === undefined)
   const isMissing = identity === undefined || (document === undefined && error !== undefined)
 
-  usePageTitle(isMissing ? 'Not found · Workdesk' : document && `${document.title} · Workdesk`)
+  usePageTitle(isMissing ? 'Not found · Workdesk' : document && `${plainTitleOf(document.title)} · Workdesk`)
 
   if (isMissing) {
     return <NotFoundPage />

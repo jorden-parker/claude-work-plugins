@@ -303,6 +303,7 @@ export const searchDocuments = (query, { includeArchived = false, kind } = {}) =
     if (snippet === undefined) {
       const fallbacks = [
         document.title,
+        document.title.replace(/`([^`]+)`/g, '$1'),
         document.fields.branch === 'none' ? undefined : document.fields.branch,
         document.project,
         document.repositories.length === 0 ? undefined : document.repositories.join(', '),

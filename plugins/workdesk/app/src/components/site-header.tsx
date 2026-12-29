@@ -11,7 +11,7 @@ import { TextSizeControls } from '@/components/text-size-controls'
 import { Button } from '@/components/ui/button'
 import { indexAddress, readDocumentIdentity } from '@/lib/addresses'
 import { fetchIndexAhead, parkThought, reasonOf, useDocument } from '@/lib/api'
-import { projectNameOf } from '@/lib/project-name'
+import { isProjectFolder, projectNameOf } from '@/lib/project-name'
 import { NAV_BACK } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
@@ -33,8 +33,8 @@ const DocumentCrumbs = () => {
 
   const { kind, project, kindInfo } = document
   const crumbs = [
-    { href: indexAddress({ kind }), label: kindInfo.pluralLabel },
-    { href: indexAddress({ kind, project }), label: projectNameOf(project) },
+    { href: indexAddress({ kind }), label: kindInfo.pluralLabel, isCode: false },
+    { href: indexAddress({ kind, project }), label: projectNameOf(project), isCode: isProjectFolder(project) },
   ]
 
   return (
@@ -49,7 +49,7 @@ const DocumentCrumbs = () => {
             transitionTypes={NAV_BACK}
             onPointerEnter={fetchIndexAhead}
             onFocus={fetchIndexAhead}
-            className="min-w-0 rounded-sm py-1 transition-colors hover:text-foreground"
+            className={cn('min-w-0 rounded-sm py-1 transition-colors hover:text-foreground', crumb.isCode && 'font-mono text-xs')}
           >
             {crumb.label}
           </Link>

@@ -135,7 +135,7 @@ Every codebase doc follows this layout. The command rejects anything else.
 
 Rules the command checks:
 
-- The first line is the title: `# ` and the aspect in title case, at most 100 characters, such as `# Payment Retry Flow`. Put a name that is always written in lower case in backticks.
+- The first line is the title: `# ` and the aspect in title case, at most 100 characters, such as `# Payment Retry Flow`. Put a project or repository name (or any name always written in lower case) in backticks, such as `checkout-web`.
 - The eight sections appear once each, with these exact names, in this order. No other `#` or `##` headings, and no text between the title and `## Epic or tool`. Use `###` for a heading inside a section.
 - No section is empty. A section with nothing to record contains only the line `None.`
 - Each top-level item of `## Repositories` starts with the name of the repository's main folder in backticks, or the section is `None.`
@@ -184,10 +184,11 @@ How to write it:
 Nothing in a saved document may look untidy. The user often types fast or speaks, so what they gave can hold typing errors and misheard words.
 
 - **Correct the spelling, grammar, punctuation and capital letters** of everything you write down, also of what the user gave you. Keep the meaning and every exact value. Ask about a name only when you cannot tell how it is written.
-- **Write the name of a project or an epic in title case,** in titles and in sentences: Checkout Web, Faster Checkout. Write the same name the same way everywhere.
+- **Write the name of an epic in title case,** in titles and in sentences: Faster Checkout. Write the same name the same way everywhere.
+- **Keep project and repository names exactly as written, in backticks,** in titles and in sentences: `checkout-web`. Never capitalise or title-case them.
 - Write products and companies as they write themselves, such as GitHub, iOS or npm.
 - **Leave out the name of every person,** and their email address and user name. Write what they do instead, such as the designer, a reviewer or the payments team. This also holds where a section asks who someone is, and for what the user gave you, except in sections whose layout keeps names (a draft's Text, and a ticket's Owners, Requester and Followers).
-- Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `checkout-web`.
+- Leave a folder, a branch, a path, a command, code and a quoted error message exactly as they are, in backticks: `src/checkout`, `feat/retry`.
 - Make headings and list items of one list alike: the same form, the same capital letters, and a full stop after all of them or after none.
 - Read the whole document once more before you save it, and correct what is left.
 

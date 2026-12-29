@@ -12,6 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { LinkDetail } from '@/lib/api'
+import { InlineTitle } from '@/lib/inline-title'
 import { isAllDone, moodOf, type Mood } from '@/lib/paper-pal'
 import { readTaskLines, stepAnchor } from '@/lib/task-lines'
 import { NAV_FORWARD } from '@/lib/transitions'
@@ -109,7 +110,7 @@ const DocumentChip = ({ reference, detail }: { reference: string; detail: LinkDe
     className="pal-perch inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 align-middle text-[0.8125rem] text-foreground no-underline transition-colors hover:bg-accent"
   >
     <PaperPal seed={detail.href} tone={detail.tone} mood={moodOf(detail)} className="h-5" />
-    <span className="min-w-[min(100%,8ch)] flex-1 font-medium">{detail.title}</span>
+    <span className="min-w-[min(100%,8ch)] flex-1 font-medium"><InlineTitle text={detail.title} /></span>
     {detail.progress === undefined ? null : (
       <span
         className={cn(

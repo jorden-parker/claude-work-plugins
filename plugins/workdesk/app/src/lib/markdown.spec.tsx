@@ -430,3 +430,26 @@ test('checklist labels bind htmlFor to their checkbox and ignore clicks when tex
 
   getSelectionSpy.mockRestore()
 })
+
+test('DocumentChip renders inline backticked code in detail.title as code elements', () => {
+  const planHref = '/doc?kind=plan&project=acme-api&id=2026-12-21-090000-gateway'
+
+  render(
+    <Markdown
+      text="See #plan:2026-12-21-090000-gateway."
+      linkDetails={{
+        '#plan:2026-12-21-090000-gateway': {
+          href: planHref,
+          kind: 'plan',
+          label: 'Plan',
+          tone: 'violet',
+          title: 'Migrate `acme-api` gateway',
+        },
+      }}
+    />,
+  )
+
+  const chip = screen.getByRole('link', { name: /Migrate acme-api gateway/ })
+  expect(chip.textContent).not.toContain('`')
+  expect(chip.querySelector('code')).toHaveTextContent('acme-api')
+})

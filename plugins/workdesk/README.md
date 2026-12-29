@@ -344,7 +344,7 @@ Documents say what someone does, such as the designer or a reviewer, and never w
 You can type fast or dictate. Claude corrects the spelling, grammar and capital letters of what it saves, and keeps every exact value.
 
 - **The names of epics, tools, codebase docs and context documents are in title case**, such as Faster Checkout. `save` and `check` refuse one that is not. The titles of other documents say what the work is, so they are written as sentences, such as "Move sign-in to the gateway".
-- **The web app shows a project in title case**, so the folder `checkout-web` reads Checkout Web, and `acme-api` reads Acme API. The folder, the address and the files keep their own name, and the filter finds a project by either.
+- **Project and repository names stay exactly as written, in backticks**, in titles, sentences, and across the web app (for example `` `checkout-web` `` and `` `acme-api` ``), and the web app renders backticked spans in titles as inline code. Editing a file's `# Title` line takes effect immediately on refresh (run `workdesk check` to validate and sync front matter `title:`). The filter finds a project by either exact name or with spaces instead of dashes.
 - Folders, branches, paths, commands and code stay exactly as they are.
 - `/workdesk:tidy all` corrects the handoffs and plans you saved before.
 

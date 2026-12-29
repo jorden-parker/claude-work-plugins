@@ -39,7 +39,7 @@ When a part has been selected, check the command and only the relevant saved doc
 - In this conversation, call `AskUserQuestion` if a choice is necessary, with short questions and clickable options based on evidence. Put a justified recommendation first, when there is one. Use `multiSelect: true` only for independent selections, and single-select for alternatives. Allow Skip and custom answers through the tool's Other option.
 - If the tool is unavailable or fails, ask the essential question in a short chat message and wait. A cancellation is a request to stop, not permission to choose for the user or repeat the question.
 - **At most three questions at once,** each short and in plain words. Every part can be skipped. Never offer a made-up goal, epic, tool, person or date.
-- Take answers as they come: half a sentence, a pasted page or a list of files. Correct spelling and grammar yourself, and write project, epic and tool names in title case. Ask again only when the meaning is unclear and it matters.
+- Take answers as they come: half a sentence, a pasted page or a list of files. Correct spelling and grammar yourself, and write epic and tool names in title case, and keep project and repository names exact in backticks (such as `checkout-web`). Ask again only when the meaning is unclear and it matters.
 - **Save each part before you ask about the next,** so that nothing is lost when the user stops halfway.
 - Wait for the answers. Never answer a question for the user.
 

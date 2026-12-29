@@ -28,6 +28,7 @@ import {
   findSavedImage,
   isActive,
   isKind,
+  knownMultiSegmentProjectNames,
   listDocuments,
   listSavedImages,
   projectDocumentStep,
@@ -540,7 +541,10 @@ const tidy = () => {
   refile()
   keepFilesOfSaved()
 
-  const results = findLayoutsToTidy().flatMap(tidyDocuments)
+  const allDocs = listDocuments()
+  const projectNames = knownMultiSegmentProjectNames(allDocs)
+  const activePaths = new Set(allDocs.filter(isActive).map(document => document.path))
+  const results = findLayoutsToTidy().flatMap(layout => tidyDocuments(layout, { projectNames, activePaths }))
   const changed = results.filter(result => result.isChanged)
   const broken = results.filter(result => result.problems.length > 0)
 

@@ -43,6 +43,7 @@ import {
   type VersionSummary,
 } from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
+import { InlineTitle, plainTitleOf } from '@/lib/inline-title'
 import { Markdown, linkClass } from '@/lib/markdown'
 import { isAllDone, moodOf, palTransitionName } from '@/lib/paper-pal'
 import { pairShortSections } from '@/lib/sheet-layout'
@@ -460,7 +461,7 @@ const VersionLink = ({ document, version }: { document: DocumentData; version: V
           {savedAt.day} {savedAt.time}{' '}
         </span>
       )}
-      {version.title}
+      <InlineTitle text={version.title} />
     </Link>
   )
 }
@@ -523,7 +524,7 @@ const LinkedDocumentRow = ({
   >
     <span className="flex min-w-[min(100%,9rem)] flex-1 items-center gap-2.5">
       <PaperPal seed={href} tone={tone} mood={moodOf({ progress })} className="h-9" />
-      <span className="min-w-0 font-medium">{title}</span>
+      <span className="min-w-0 font-medium"><InlineTitle text={title} /></span>
     </span>
     <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
   </Link>
@@ -825,7 +826,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             <div className="grid grid-cols-1 justify-items-start gap-3">
               <KindBadge tone={kindInfo.tone} label={kindInfo.label} />
               <h1 className="max-w-3xl text-4xl leading-[1.08] font-heading font-semibold tracking-(--title-tracking) text-balance sm:text-5xl">
-                {title}
+                <InlineTitle text={title} />
               </h1>
             </div>
             <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
@@ -834,7 +835,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
               <MetaEntry term="Commit" value={fields.commit} isCode />
             </dl>
             <div className="flex flex-wrap gap-2">
-              <CopyButton text={title} label={`Copy ${kindInfo.titleLabel}`} />
+              <CopyButton text={plainTitleOf(title)} label={`Copy ${kindInfo.titleLabel}`} />
               <CopyButton text={document.copyAll} label="Copy all" spokenLabel="Copy all sections as markdown" />
               <CopyButton text={reference} label="Copy #ref" spokenLabel={`Copy reference ${reference}`} />
               {canResume ? (

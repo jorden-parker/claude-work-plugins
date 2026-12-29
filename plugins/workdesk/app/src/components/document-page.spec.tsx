@@ -984,3 +984,53 @@ test('archiving shows a 5-second Undo toast that restores the document in one cl
     expect.objectContaining({ method: 'PUT', body: JSON.stringify({ isArchived: false }) }),
   )
 })
+
+test('backticked project names in titles render as inline code and Copy title strips backticks', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+  const doc = plan('- [ ] Update config.', 0)
+  doc.title = 'Migrate `acme-api` to v2'
+  doc.earlierVersions = [{ id: '2026-12-15-090000-old-plan', title: 'Audit `acme-api` routes' }]
+  doc.sections[0].linkDetails = {
+    '#plan:2026-12-15-090000-related': {
+      href: '/doc?kind=plan&project=acme-api&id=2026-12-15-090000-related',
+      kind: 'plan',
+      label: 'Plan',
+      tone: 'violet',
+      title: 'Check `checkout-web` links',
+    },
+  }
+  doc.backlinks = [
+    {
+      kind: 'handoff',
+      label: 'Handoff',
+      tone: 'amber',
+      project: 'acme-api',
+      id: '2026-12-14-090000-handoff',
+      title: 'Wrap up `acme-api` prep',
+    },
+  ]
+
+  render(<DocumentPage initialDocument={doc} />)
+
+  const heading = screen.getByRole('heading', { level: 1 })
+  expect(heading).toHaveTextContent('Migrate acme-api to v2')
+  expect(heading.textContent).not.toContain('`')
+  expect(heading.querySelector('code')).toHaveTextContent('acme-api')
+
+  const relatedLink = screen.getByRole('link', { name: /Check checkout-web links.*Plan/ })
+  expect(relatedLink.textContent).not.toContain('`')
+  expect(relatedLink.querySelector('code')).toHaveTextContent('checkout-web')
+
+  const backlink = screen.getByRole('link', { name: /Wrap up acme-api prep.*Handoff/ })
+  expect(backlink.textContent).not.toContain('`')
+  expect(backlink.querySelector('code')).toHaveTextContent('acme-api')
+
+  const earlierLink = screen.getByRole('link', { name: /Audit acme-api routes/ })
+  expect(earlierLink.textContent).not.toContain('`')
+  expect(earlierLink.querySelector('code')).toHaveTextContent('acme-api')
+
+  await userEvent.click(screen.getByRole('button', { name: 'Copy title' }))
+  expect(writeText).toHaveBeenCalledWith('Migrate acme-api to v2')
+})
