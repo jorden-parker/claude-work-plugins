@@ -962,10 +962,11 @@ test('prices Bedrock -v1 (no :0), [1m], apac/us-gov/jp, inference-profile ARNs, 
   // opus: 0.75 * 3 = 2.25; sonnet: 0.45; haiku: 0.06 -> total 2.76
   assert.equal(summary.totalUsd, 2.76)
 
-  // WORKDESK_BEDROCK_REGIONAL=1 applies 1.1x multiplier (2.76 * 1.1 = 3.036)
+  // WORKDESK_BEDROCK_REGIONAL=1 applies 1.1x to regional 4.5+ models ONLY (not global.* or legacy models):
+  // regional (2.70) * 1.1 = 2.97 + global haiku 5.5 (0.06) = 3.03
   process.env.WORKDESK_BEDROCK_REGIONAL = '1'
   try {
-    assert.equal(summarizeSpend({ days: 7 }).totalUsd, 3.036)
+    assert.equal(summarizeSpend({ days: 7 }).totalUsd, 3.03)
   } finally {
     delete process.env.WORKDESK_BEDROCK_REGIONAL
   }

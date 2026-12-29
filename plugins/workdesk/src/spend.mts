@@ -134,6 +134,7 @@ interface ModelPricing {
   premiumContextUntil?: number
   highPromptTokens?: number
   highPromptMultiplier?: number
+  supportsRegionalPremium?: boolean
 }
 
 interface SessionFileRef {
@@ -240,9 +241,9 @@ interface RawBucketTotals {
 // https://platform.claude.com/docs/en/release-notes/overview#march-13-2026
 const LONG_CONTEXT_4_6_STANDARD_FROM = Date.parse('2026-03-13T00:00:00Z')
 const PRICING_PER_MTOK: Record<string, ModelPricing> = {
-  opus5_5: { family: 'opus', input: 4, output: 20, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2, fastMultiplier: 2 },
-  opus4_5: { family: 'opus', input: 5, output: 25, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5 },
-  opus5: { family: 'opus', input: 5, output: 25, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5, fastMultiplier: 2 },
+  opus5_5: { family: 'opus', input: 4, output: 20, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2, fastMultiplier: 2, supportsRegionalPremium: true },
+  opus4_5: { family: 'opus', input: 5, output: 25, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5, supportsRegionalPremium: true },
+  opus5: { family: 'opus', input: 5, output: 25, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5, fastMultiplier: 2, supportsRegionalPremium: true },
   opus4_6: {
     family: 'opus',
     input: 5,
@@ -251,10 +252,11 @@ const PRICING_PER_MTOK: Record<string, ModelPricing> = {
     cacheWrite1h: 10,
     cacheRead: 0.5,
     premiumContextUntil: LONG_CONTEXT_4_6_STANDARD_FROM,
+    supportsRegionalPremium: true,
   },
   opusLegacy: { family: 'opus', input: 15, output: 75, cacheWrite5m: 18.75, cacheWrite1h: 30, cacheRead: 1.5 },
-  sonnet5_5: { family: 'sonnet', input: 2, output: 10, cacheWrite5m: 2.5, cacheWrite1h: 4, cacheRead: 0.1 },
-  sonnet5: { family: 'sonnet', input: 2, output: 10, cacheWrite5m: 2.5, cacheWrite1h: 4, cacheRead: 0.2 },
+  sonnet5_5: { family: 'sonnet', input: 2, output: 10, cacheWrite5m: 2.5, cacheWrite1h: 4, cacheRead: 0.1, supportsRegionalPremium: true },
+  sonnet5: { family: 'sonnet', input: 2, output: 10, cacheWrite5m: 2.5, cacheWrite1h: 4, cacheRead: 0.2, supportsRegionalPremium: true },
   sonnetLegacy: { family: 'sonnet', input: 3, output: 15, cacheWrite5m: 3.75, cacheWrite1h: 6, cacheRead: 0.3 },
   sonnet4_6: {
     family: 'sonnet',
@@ -264,6 +266,7 @@ const PRICING_PER_MTOK: Record<string, ModelPricing> = {
     cacheWrite1h: 6,
     cacheRead: 0.3,
     premiumContextUntil: LONG_CONTEXT_4_6_STANDARD_FROM,
+    supportsRegionalPremium: true,
   },
   sonnet4_5: {
     family: 'sonnet',
@@ -274,6 +277,7 @@ const PRICING_PER_MTOK: Record<string, ModelPricing> = {
     cacheRead: 0.3,
     // A successful >200k request recorded for the legacy model used its premium context tier.
     premiumContextUntil: Infinity,
+    supportsRegionalPremium: true,
   },
   haiku5_5: {
     family: 'haiku',
@@ -284,8 +288,9 @@ const PRICING_PER_MTOK: Record<string, ModelPricing> = {
     cacheRead: 0.01,
     highPromptTokens: 100_000,
     highPromptMultiplier: 5,
+    supportsRegionalPremium: true,
   },
-  haiku4_5: { family: 'haiku', input: 1, output: 5, cacheWrite5m: 1.25, cacheWrite1h: 2, cacheRead: 0.1 },
+  haiku4_5: { family: 'haiku', input: 1, output: 5, cacheWrite5m: 1.25, cacheWrite1h: 2, cacheRead: 0.1, supportsRegionalPremium: true },
   haiku3_5: { family: 'haiku', input: 0.8, output: 4, cacheWrite5m: 1, cacheWrite1h: 1.6, cacheRead: 0.08 },
   haiku3: { family: 'haiku', input: 0.25, output: 1.25, cacheWrite5m: 0.3125, cacheWrite1h: 0.5, cacheRead: 0.025 },
 }
@@ -904,7 +909,10 @@ const computeEventCost = (event: TranscriptEvent): EventCost => {
       ? pricing.highPromptMultiplier
       : 1
   const fastMultiplier = event.speed === 'fast' ? (pricing.fastMultiplier ?? 1) : 1
-  const geoMultiplier = event.inferenceGeo === 'us' || process.env.WORKDESK_BEDROCK_REGIONAL === '1' ? 1.1 : 1
+  const isGlobalBedrockModel = event.model !== null && /(?:^|\/)global\.anthropic\./i.test(event.model)
+  const applyBedrockRegional =
+    process.env.WORKDESK_BEDROCK_REGIONAL === '1' && pricing.supportsRegionalPremium === true && !isGlobalBedrockModel
+  const geoMultiplier = event.inferenceGeo === 'us' || applyBedrockRegional ? 1.1 : 1
   const inputMultiplier = (usesLegacyPremium ? 2 : highPromptMultiplier) * fastMultiplier * geoMultiplier
   const outputMultiplier = (usesLegacyPremium ? 1.5 : highPromptMultiplier) * fastMultiplier * geoMultiplier
 

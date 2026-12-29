@@ -31,8 +31,6 @@ import {
   NO_DOCUMENTS_SAVED_PATTERN,
   OTHER_LAYOUT_ARG_PATTERN,
   PICKUP_NON_HANDOFF_WORDS,
-  PLAN_DIR_PATTERN,
-  PLAN_FRONT_MATTER_KIND_PATTERN,
   REPLACED_HANDOFF_LINE_PATTERN,
   REPLACES_FLAG_PATTERN,
   REPLACES_FLAG_VALUE_PATTERN,
@@ -45,7 +43,6 @@ import {
   SCOUT_UNSAFE_PATTERN,
   SEARCH_HANDOFF_LINE_PATTERN,
   SHOW_HANDOFF_COMMAND_PATTERN,
-  SHOW_PLAN_COMMAND_PATTERN,
   SHOWN_FILE_LINE_PATTERN,
   SHOWN_INACTIVE_OR_FOREIGN_PATTERN,
   WORKDESK_SAVE_SEGMENT_PATTERN,
@@ -111,14 +108,17 @@ export const isCacheSafeEffortModel = (modelId: string | undefined): boolean => 
     return false
   }
   const normalized = normalizeModelId(modelId)
-  return /^claude-(?:opus|sonnet|haiku)-(?:5-[5-9]|[6-9](?:-\d+)*)$/.test(normalized)
+  // Per-message effort without cache busting on Bedrock runtime is supported on Opus 5.5/5.6 and Sonnet 5.6
+  // (not Haiku 5.5 or Sonnet 5.5). Use this conservative allowlist across providers.
+  return /^claude-(?:opus-(?:5-[5-9]|[6-9](?:-\d+)*)|sonnet-(?:5-[6-9]|[6-9](?:-\d+)*))$/.test(normalized)
 }
 
 export const isHaiku45OrOlder = (modelId: string | undefined, env?: ModelEnv): boolean => {
   if (modelFamily(modelId, env) !== 'haiku') {
     return false
   }
-  return !isCacheSafeEffortModel(modelId)
+  const normalized = typeof modelId === 'string' ? normalizeModelId(modelId) : ''
+  return !/^claude-haiku-(?:5-[5-9]|[6-9](?:-\d+)*)$/.test(normalized)
 }
 
 export const isEngineVersionAtLeast = (
@@ -320,31 +320,248 @@ const splitHandoffHeredoc = (command: string): ParsedHeredoc | undefined => {
   return { commandPrefix, heredocTail, body, hasExtraAfterClosing, valid: true }
 }
 
-const isHandoffSafeSegments = (text: string): boolean => {
-  if (/\$\(|`|(?<!&)&(?!&)|>/.test(text)) {
-    return false
+type ParsedShellSegment = { text: string; nextOp: string | undefined }
+
+type ShellScanResult = {
+  segments: ParsedShellSegment[]
+  hasCommandSubstitution: boolean
+  hasBackgroundOp: boolean
+  unsafeRedirects: string[]
+}
+
+const SAFE_NULL_REDIRECT_TARGET = /^(?:\/dev\/null)$/
+const SAFE_TEMP_REDIRECT_TARGET = /^(?:\/tmp\/|\/private\/tmp\/|\$\{?TMPDIR\b)/
+
+const scanShellCommand = (text: string): ShellScanResult => {
+  const normalized = text.replace(/\\\r?\n/g, ' ')
+  const segments: ParsedShellSegment[] = []
+  const unsafeRedirects: string[] = []
+  let hasCommandSubstitution = false
+  let hasBackgroundOp = false
+  let current = ''
+  let quote: "'" | '"' | null = null
+
+  const pushSegment = (nextOp: string | undefined) => {
+    const trimmed = current.trim()
+    if (trimmed !== '') {
+      segments.push({ text: trimmed, nextOp })
+    }
+    current = ''
   }
 
-  const parts = text.replace(/\\\r?\n/g, ' ').split(/(&&|\|\||;|\||\r?\n)/)
-  const segments: Array<{ text: string; nextOp: string | undefined }> = []
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i] ?? ''
+    const next = normalized[i + 1] ?? ''
 
-  for (let i = 0; i < parts.length; i += 2) {
-    const segment = (parts[i] ?? '').trim()
-    if (segment === '') {
+    if (quote === "'") {
+      current += ch
+      if (ch === "'") quote = null
       continue
     }
-    segments.push({ text: segment, nextOp: parts[i + 1] })
-  }
 
-  if (segments.length === 0) {
+    if (quote === '"') {
+      if (ch === '\\' && next !== '') {
+        current += ch + next
+        i += 1
+        continue
+      }
+      if (ch === '`' || (ch === '$' && next === '(')) {
+        hasCommandSubstitution = true
+      }
+      current += ch
+      if (ch === '"') quote = null
+      continue
+    }
+
+    // Unquoted context
+    if (ch === '\\' && next !== '') {
+      current += ch + next
+      i += 1
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      current += ch
+      continue
+    }
+    if (ch === '`' || (ch === '$' && next === '(')) {
+      hasCommandSubstitution = true
+      current += ch
+      continue
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      pushSegment(ch + next)
+      i += 1
+      continue
+    }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+      if (ch === '\r' && next === '\n') i += 1
+      pushSegment(ch === '\r' ? '\n' : ch)
+      continue
+    }
+    if (ch === '&') {
+      hasBackgroundOp = true
+      current += ch
+      continue
+    }
+    if (ch === '>') {
+      // Check optional leading fd digit at end of current (e.g. `2>&1` or `2>/dev/null`)
+      const fdMatch = /(?:^|\s)([0-9]+)$/.exec(current)
+      const fd = fdMatch?.[1] ?? ''
+      let j = i + 1
+      let op = '>'
+      if (normalized[j] === '>' || normalized[j] === '|') {
+        op += normalized[j]
+        j += 1
+      } else if (normalized[j] === '&') {
+        op += '&'
+        j += 1
+      }
+      while (j < normalized.length && (normalized[j] === ' ' || normalized[j] === '\t')) {
+        j += 1
+      }
+      let target = ''
+      let targetQuote: "'" | '"' | null = null
+      while (j < normalized.length) {
+        const tc = normalized[j] ?? ''
+        if (targetQuote !== null) {
+          if (tc === targetQuote) targetQuote = null
+          else target += tc
+          j += 1
+          continue
+        }
+        if (tc === "'" || tc === '"') {
+          targetQuote = tc
+          j += 1
+          continue
+        }
+        if (/[\s;|&<>]/.test(tc)) break
+        target += tc
+        j += 1
+      }
+
+      const isSafeFdDup = op === '>&' && (target === '1' || target === '2') && (fd === '' || fd === '1' || fd === '2')
+      const isSafeNull = (op === '>' || op === '>>' || op === '>|') && SAFE_NULL_REDIRECT_TARGET.test(target)
+      if (isSafeFdDup || isSafeNull) {
+        if (fd !== '') {
+          current = current.slice(0, current.length - fd.length)
+        }
+        i = j - 1
+        continue
+      }
+      unsafeRedirects.push(target || op)
+      i = j - 1
+      continue
+    }
+    current += ch
+  }
+  pushSegment(undefined)
+  return { segments, hasCommandSubstitution, hasBackgroundOp, unsafeRedirects }
+}
+
+const READ_ONLY_GIT_BRANCH_FLAGS = new Set([
+  '-a',
+  '--all',
+  '-r',
+  '--remotes',
+  '-l',
+  '--list',
+  '-v',
+  '-vv',
+  '--verbose',
+  '--show-current',
+  '--merged',
+  '--no-merged',
+  '--contains',
+  '--no-contains',
+  '--points-at',
+  '--color',
+  '--no-color',
+  '--no-abbrev',
+  '--column',
+  '--no-column',
+  '-q',
+  '--quiet',
+  '-i',
+  '--ignore-case',
+])
+
+const tokenizeSegmentArgs = (segment: string): string[] => {
+  const tokens: string[] = []
+  let cur = ''
+  let quote: "'" | '"' | null = null
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i] ?? ''
+    if (quote !== null) {
+      if (ch === quote) quote = null
+      else cur += ch
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (cur !== '') {
+        tokens.push(cur)
+        cur = ''
+      }
+      continue
+    }
+    cur += ch
+  }
+  if (cur !== '') tokens.push(cur)
+  return tokens
+}
+
+const isReadOnlyGitSegment = (segment: string): boolean => {
+  const tokens = tokenizeSegmentArgs(segment)
+  if (tokens[0] !== 'git') return true
+  const sub = tokens[1]
+  const rest = tokens.slice(2)
+  if (rest.some(arg => arg === '--output' || arg.startsWith('--output='))) {
+    return false
+  }
+  if (sub === 'branch') {
+    let expectsValue = false
+    for (const arg of rest) {
+      if (expectsValue) {
+        expectsValue = false
+        continue
+      }
+      if (arg === '--contains' || arg === '--no-contains' || arg === '--points-at' || arg === '--merged' || arg === '--no-merged' || arg === '--format' || arg === '--sort' || arg === '--color') {
+        expectsValue = true
+        continue
+      }
+      if (
+        READ_ONLY_GIT_BRANCH_FLAGS.has(arg) ||
+        /^--(?:format|sort|color|abbrev|contains|no-contains|points-at|merged|no-merged)=/.test(arg)
+      ) {
+        continue
+      }
+      return false
+    }
+    return true
+  }
+  return true
+}
+
+const isHandoffSafeSegments = (text: string): boolean => {
+  const scanned = scanShellCommand(text)
+  if (
+    scanned.hasCommandSubstitution ||
+    scanned.hasBackgroundOp ||
+    scanned.unsafeRedirects.length > 0 ||
+    scanned.segments.length === 0
+  ) {
     return false
   }
 
-  return segments.every((segment, index) => {
-    if (HANDOFF_SAFE_BASH_SEGMENT_PATTERN.test(segment.text)) {
+  return scanned.segments.every((segment, index) => {
+    if (HANDOFF_SAFE_BASH_SEGMENT_PATTERN.test(segment.text) && isReadOnlyGitSegment(segment.text)) {
       return true
     }
-    const nextSegment = segments[index + 1]
+    const nextSegment = scanned.segments[index + 1]
     return (
       /^\s*cat\s*$/.test(segment.text) &&
       segment.nextOp === '|' &&
@@ -352,6 +569,70 @@ const isHandoffSafeSegments = (text: string): boolean => {
       WORKDESK_SAVE_SEGMENT_PATTERN.test(nextSegment.text)
     )
   })
+}
+
+export const isBashRepoMutating = (command: string): boolean => {
+  const heredoc = splitHandoffHeredoc(command)
+  const head = heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
+  const scanned = scanShellCommand(head)
+  if (scanned.unsafeRedirects.some(target => !SAFE_TEMP_REDIRECT_TARGET.test(target))) {
+    return true
+  }
+  for (const { text } of scanned.segments) {
+    const tokens = tokenizeSegmentArgs(text)
+    // Skip leading env assignments (FOO=bar)
+    let idx = 0
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx] ?? '')) {
+      idx += 1
+    }
+    const cmd = (tokens[idx] ?? '').split('/').at(-1) ?? ''
+    const args = tokens.slice(idx + 1)
+    if (cmd === 'workdesk' || cmd === 'workdesk.mjs') continue
+    if (cmd === 'sed' && args.some(arg => arg.startsWith('-i') || arg === '--in-place' || arg.startsWith('--in-place='))) {
+      return true
+    }
+    if (cmd === 'perl' && args.some(arg => /^-[a-zA-Z]*i/.test(arg))) {
+      return true
+    }
+    if (cmd === 'patch') {
+      return true
+    }
+    if (cmd === 'git' && (args[0] === 'apply' || args.some(arg => arg === '--output' || arg.startsWith('--output=')))) {
+      return true
+    }
+    if (cmd === 'tee') {
+      const targets = args.filter(arg => !arg.startsWith('-'))
+      if (targets.some(t => !SAFE_NULL_REDIRECT_TARGET.test(t) && !SAFE_TEMP_REDIRECT_TARGET.test(t))) {
+        return true
+      }
+    }
+    if ((cmd === 'mv' || cmd === 'cp') && args.length >= 2) {
+      const dest = args.filter(arg => !arg.startsWith('-')).at(-1) ?? ''
+      if (dest !== '' && !SAFE_TEMP_REDIRECT_TARGET.test(dest)) {
+        return true
+      }
+    }
+    if (
+      (cmd === 'node' || cmd === 'python' || cmd === 'python3' || cmd === 'ruby') &&
+      /(?:writeFileSync|writeFile|open\([^)]*['"][wa])/.test(text)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+export const isPathInsideRoot = (filePath: string, root: string): boolean => {
+  if (filePath.trim() === '' || root.trim() === '') {
+    return false
+  }
+  const cleanRoot = root.replace(/[\\/]+$/, '')
+  const cleanPath = filePath.replace(/[\\/]+$/, '')
+  if (!/^(?:\/|[A-Za-z]:[\\/])/.test(cleanPath)) {
+    // Relative paths resolve against cwd/repo
+    return true
+  }
+  return cleanPath === cleanRoot || cleanPath.startsWith(`${cleanRoot}/`) || cleanPath.startsWith(`${cleanRoot}\\`)
 }
 
 const isHandoffSafeBash = (command: string): boolean => {
@@ -537,38 +818,12 @@ export const extractBuildPlanUpdate = (
 }
 
 export const extractPlanTrackingUpdate = (
-  e: ToolCallInput,
+  _e: ToolCallInput,
   output: string,
 ): Partial<SessionActivity> | undefined => {
   const savedPlanId = SAVED_PLAN_LINE_PATTERN.exec(output)?.[1]
   if (savedPlanId !== undefined) {
     return { activePlanId: savedPlanId }
-  }
-  if ((e.tool === 'Edit' || e.tool === 'Read' || e.tool === 'Write') && PLAN_DIR_PATTERN.test(e.file_path)) {
-    const id = extractDocumentIdFromPath(e.file_path)
-    if (id !== undefined) {
-      return { activePlanId: id }
-    }
-  }
-  if (e.tool === 'Bash') {
-    const head = e.command.split('<<')[0] ?? ''
-    if (WORKDESK_SHOW_COMMAND_PATTERN.test(head)) {
-      const fileStart = /^File:\s*/m.exec(output)
-      if (fileStart !== null) {
-        const { header, body } = shownParts(output.slice(fileStart.index))
-        const filePath = SHOWN_FILE_LINE_PATTERN.exec(header)?.[1]?.trim()
-        const id = filePath === undefined ? undefined : extractDocumentIdFromPath(filePath)
-        const isPlan =
-          id !== undefined &&
-          filePath !== undefined &&
-          (PLAN_DIR_PATTERN.test(filePath) ||
-            PLAN_FRONT_MATTER_KIND_PATTERN.test(frontMatterOf(body)) ||
-            SHOW_PLAN_COMMAND_PATTERN.test(head))
-        if (isPlan && id !== undefined) {
-          return { activePlanId: id }
-        }
-      }
-    }
   }
   return undefined
 }
@@ -584,7 +839,7 @@ export const extractHandoffTrackingUpdate = (
   }
   if (e.tool === 'Edit' && HANDOFF_DIR_PATTERN.test(e.file_path)) {
     const id = extractDocumentIdFromPath(e.file_path)
-    if (id !== undefined) {
+    if (id !== undefined && current.activeHandoffId === undefined) {
       return { activeHandoffId: id, pendingPickupHandoff: false }
     }
   }

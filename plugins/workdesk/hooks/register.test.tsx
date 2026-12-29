@@ -2927,6 +2927,7 @@ test('turn.step lowers effort only when cache-safe for bookkeeping commands and 
   on('session.usage', () => liveUsage(50, 100_000, 200_000))
   on('session.version', () => ({ value: { version: engineVersion, base: engineVersion } }))
   on('command.run', () => ({ text: 'skill ran' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
   on('env.get', (_, e) => ({
     value:
       e.name === 'WORKDESK_LOW_EFFORT_BOOKKEEPING'
@@ -2983,8 +2984,14 @@ test('turn.step lowers effort only when cache-safe for bookkeeping commands and 
   await runStep({ effort: 'high' })
   expect(seenEfforts.pop()).toBe('high')
 
+  // Forked commands (/workdesk:goals, /workdesk:tidy) do not raise prompt.submit and must never leak low effort
+  await $.command.run(typedCommand('workdesk:goals', ''))
+  await $.command.run(typedCommand('workdesk:tidy', ''))
+  await runStep({ effort: 'high', model: 'global.anthropic.claude-opus-5-6', messageCount: 20 })
+  expect(seenEfforts.pop()).toBe('high')
+
   // Warm Opus 4.6 session must NOT change effort (avoids cache bust on Bedrock/older models)
-  await $.command.run(typedCommand('workdesk:handoff', ''))
+  await $.prompt.submit({ ...typedPrompt('/workdesk:handoff'), command: { name: 'workdesk:handoff', source: 'plugin' } as never })
   await runStep({ effort: 'high', model: 'us.anthropic.claude-opus-4-6-v1', messageCount: 20 })
   expect(seenEfforts.pop()).toBe('high')
 
@@ -2996,16 +3003,20 @@ test('turn.step lowers effort only when cache-safe for bookkeeping commands and 
   await runStep({ effort: 'high', model: 'global.anthropic.claude-opus-5-6', messageCount: 20, agentId: 'sub-1' })
   expect(seenEfforts.pop()).toBe('high')
 
-  // Older CC version (< 2.1.347) skips effort change on warm cache
+  // Older CC version (< 2.1.347) skips effort change even on Opus 5.6
   engineVersion = '2.1.300'
   await runStep({ effort: 'high', model: 'global.anthropic.claude-opus-5-6', messageCount: 20 })
   expect(seenEfforts.pop()).toBe('high')
-  // Fresh session (messageCount <= 2) has no warm cache to bust, so low effort applies
+  // Opus 4.6 is never lowered regardless of messageCount
   await runStep({ effort: 'high', model: 'us.anthropic.claude-opus-4-6-v1', messageCount: 1 })
-  expect(seenEfforts.pop()).toBe('low')
+  expect(seenEfforts.pop()).toBe('high')
   engineVersion = '2.1.350'
 
-  // Haiku 4.5 (no effort levels) and CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 skip lowering
+  // Haiku 5.5, Sonnet 5.5, Haiku 4.5, and CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 skip lowering
+  await runStep({ effort: 'high', model: 'global.anthropic.claude-haiku-5-5', messageCount: 12 })
+  expect(seenEfforts.pop()).toBe('high')
+  await runStep({ effort: 'high', model: 'global.anthropic.claude-sonnet-5-5', messageCount: 12 })
+  expect(seenEfforts.pop()).toBe('high')
   await runStep({ effort: 'high', model: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', messageCount: 1 })
   expect(seenEfforts.pop()).toBe('high')
   disableBetas = '1'
@@ -3024,7 +3035,7 @@ test('turn.step lowers effort only when cache-safe for bookkeeping commands and 
   expect(seenEfforts.pop()).toBe('high')
 
   // /workdesk:log sets lowEffortTurn, kill-switch disables lowering
-  await $.command.run(typedCommand('workdesk:log', ''))
+  await $.prompt.submit({ ...typedPrompt('/workdesk:log'), command: { name: 'workdesk:log', source: 'plugin' } as never })
   envValue = '0'
   await runStep({ effort: 'high' })
   expect(seenEfforts.pop()).toBe('high')
@@ -4550,7 +4561,10 @@ test('Bedrock model IDs, ARNs, opaque env pins, and cache-safe effort checks cla
   expect(modelFamily(opaqueOpusArn)).toBe('unknown')
 
   expect(isCacheSafeEffortModel('global.anthropic.claude-opus-5-6')).toBe(true)
-  expect(isCacheSafeEffortModel('us.anthropic.claude-haiku-5-5-v1')).toBe(true)
+  expect(isCacheSafeEffortModel('global.anthropic.claude-opus-5-5')).toBe(true)
+  expect(isCacheSafeEffortModel('global.anthropic.claude-sonnet-5-6')).toBe(true)
+  expect(isCacheSafeEffortModel('us.anthropic.claude-haiku-5-5-v1')).toBe(false)
+  expect(isCacheSafeEffortModel('global.anthropic.claude-sonnet-5-5')).toBe(false)
   expect(isCacheSafeEffortModel('us.anthropic.claude-opus-4-6-v1')).toBe(false)
   expect(isCacheSafeEffortModel('us.anthropic.claude-haiku-4-5-20251001-v1:0')).toBe(false)
   expect(isEngineVersionAtLeast('2.1.347', 2, 1, 347)).toBe(true)
@@ -4566,6 +4580,7 @@ test('workdesk:build pins Haiku across follow-up turns, feeds effective parent t
   on('command.run', () => ({ text: 'skill ran' }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.complete', () => ({ text: 'ok' }))
+  on('classic.PostModelSwitch', () => ({}))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
     return { value: undefined }
@@ -4587,10 +4602,14 @@ test('workdesk:build pins Haiku across follow-up turns, feeds effective parent t
     }
   }
 
-  // Start /workdesk:build on Haiku 5.5 -> records pin
+  // Start /workdesk:build on Haiku 5.5 -> command.run + prompt.submit arms pin, step 0 records it
   await $.command.run(typedBuild(PLAN_ID))
+  await $.prompt.submit({ ...typedPrompt(`/workdesk:build ${PLAN_ID}`), command: { name: 'workdesk:build', source: 'plugin' } as never })
   await runStep('t1', 0, 'global.anthropic.claude-haiku-5-5')
   expect(seenModels.pop()).toBe('global.anthropic.claude-haiku-5-5')
+
+  // /workdesk:log mid-build preserves the Haiku build pin
+  await $.prompt.submit({ ...typedPrompt('/workdesk:log'), command: { name: 'workdesk:log', source: 'plugin' } as never })
 
   // Plain follow-up turn arrives as Opus -> pinned back to exact Haiku ID for every step of the turn
   await $.prompt.submit(typedPrompt('continue with step 2'))
@@ -4613,18 +4632,62 @@ test('workdesk:build pins Haiku across follow-up turns, feeds effective parent t
   expect(spawned.deny).toBeUndefined()
   expect(spawnParents).toHaveLength(1)
 
-  // /model clears the build pin
-  await $.prompt.submit(typedPrompt('/model opus'))
+  // Mid-turn engine fallback to another model is NOT overridden at index > 0
+  await runStep('t2', 2, 'us.anthropic.claude-opus-4-6-v1')
+  expect(seenModels.pop()).toBe('us.anthropic.claude-opus-4-6-v1')
+
+  // Real /model command fires command.run({ command: 'model' }) and clears the build pin
+  await $.command.run(typedCommand('model', 'opus'))
   await runStep('t3', 0, 'global.anthropic.claude-opus-5-6')
+  expect(seenModels.pop()).toBe('global.anthropic.claude-opus-5-6')
+
+  // Re-arm build pin, then verify classic.PostModelSwitch (picker) clears it while source='auto' keeps it
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.prompt.submit({ ...typedPrompt(`/workdesk:build ${PLAN_ID}`), command: { name: 'workdesk:build', source: 'plugin' } as never })
+  await runStep('t3b', 0, 'global.anthropic.claude-haiku-5-5')
+  await ($.classic as unknown as { PostModelSwitch: (e: Record<string, unknown>) => Promise<unknown> }).PostModelSwitch({
+    hook_event_name: 'PostModelSwitch',
+    session_id: 's1',
+    transcript_path: '/tmp/t.jsonl',
+    cwd: '/repo',
+    from_model: 'global.anthropic.claude-haiku-5-5',
+    to_model: 'global.anthropic.claude-opus-5-6',
+    requested_model: null,
+    source: 'auto',
+    context_tokens: 1000,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0,
+    pricing: 'catalog',
+  })
+  await runStep('t3c', 0, 'global.anthropic.claude-opus-5-6')
+  expect(seenModels.pop()).toBe('global.anthropic.claude-haiku-5-5')
+  await ($.classic as unknown as { PostModelSwitch: (e: Record<string, unknown>) => Promise<unknown> }).PostModelSwitch({
+    hook_event_name: 'PostModelSwitch',
+    session_id: 's1',
+    transcript_path: '/tmp/t.jsonl',
+    cwd: '/repo',
+    from_model: 'global.anthropic.claude-haiku-5-5',
+    to_model: 'global.anthropic.claude-opus-5-6',
+    requested_model: 'opus',
+    source: 'picker',
+    context_tokens: 1000,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0,
+    pricing: 'catalog',
+  })
+  await runStep('t3d', 0, 'global.anthropic.claude-opus-5-6')
   expect(seenModels.pop()).toBe('global.anthropic.claude-opus-5-6')
 
   // Starting /workdesk:build when skill model was ignored (runs on Opus) warns via toast and does not pin
   await $.command.run(typedBuild(PLAN_ID))
+  await $.prompt.submit({ ...typedPrompt(`/workdesk:build ${PLAN_ID}`), command: { name: 'workdesk:build', source: 'plugin' } as never })
   await runStep('t4', 0, 'global.anthropic.claude-opus-5-6')
   expect(toasts.some(text => text.includes('/workdesk:build is running on global.anthropic.claude-opus-5-6 instead of Haiku'))).toBe(true)
 })
 
-test('tool.call blocks repository code edits on Sonnet, allows Workdesk docs and opt-in override', async ($, on) => {
+test('tool.call blocks repository code edits and mutating Bash on Sonnet, allows paths outside repo and Workdesk docs', async ($, on) => {
   let allowOverride: string | undefined
   let currentModel = 'us.anthropic.claude-sonnet-4-6-v1'
   const opaqueSonnetArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/sonnet-prod'
@@ -4637,16 +4700,35 @@ test('tool.call blocks repository code edits on Sonnet, allows Workdesk docs and
           : undefined,
   }))
   on('session.model', () => ({ value: currentModel }))
+  on('session.cwd', () => ({ value: '/repo' }))
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
 
-  // Repository Edit/Write denied on Sonnet
+  // Repository Edit/Write and mutating Bash denied on Sonnet
   const deniedEdit = await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
   expect(deniedEdit.deny).toContain('blocks repository code edits on Sonnet')
 
   const deniedWrite = await $.tool.call({ tool: 'Write', file_path: '/repo/src/new.ts', content: 'export const x = 1\n' })
   expect(deniedWrite.deny).toContain('blocks repository code edits on Sonnet')
 
-  // Workdesk document edits and plan drafts are still allowed on Sonnet
+  for (const cmd of [
+    'sed -i "" "s/a/b/" src/app.ts',
+    'git apply fix.patch',
+    'echo "x" > src/app.ts',
+    'cat foo | tee src/app.ts',
+  ]) {
+    const deniedBash = await $.tool.call({ tool: 'Bash', command: cmd })
+    expect(deniedBash.deny).toContain('blocks repository code edits on Sonnet')
+  }
+
+  // Read-only Bash, Workdesk CLI, /tmp files, memory files, Raw/, and Workdesk docs are allowed on Sonnet
+  for (const cmd of ['git status --short', 'npm test', 'workdesk list plan', 'git diff 2>/dev/null', 'echo ok > /tmp/check.log']) {
+    const allowedBash = await $.tool.call({ tool: 'Bash', command: cmd })
+    expect(allowedBash.deny).toBeUndefined()
+  }
+  const allowedOutside = await $.tool.call({ tool: 'Write', file_path: '/tmp/scratch.txt', content: 'ok\n' })
+  expect(allowedOutside.deny).toBeUndefined()
+  const allowedMemory = await $.tool.call({ tool: 'Write', file_path: '/Users/dev/.claude/memory/note.md', content: 'ok\n' })
+  expect(allowedMemory.deny).toBeUndefined()
   const allowedDoc = await $.tool.call({ tool: 'Edit', file_path: HANDOFF_PATH, old_string: '- [ ]', new_string: '- [x]' })
   expect(allowedDoc.deny).toBeUndefined()
 
@@ -4657,7 +4739,7 @@ test('tool.call blocks repository code edits on Sonnet, allows Workdesk docs and
   })
   expect(allowedDraft.deny).toBeUndefined()
 
-  // Opaque Bedrock Sonnet ARN is also blocked
+  // Opaque Bedrock Sonnet ARN is also blocked inside repo
   currentModel = opaqueSonnetArn
   const deniedArn = await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
   expect(deniedArn.deny).toContain('blocks repository code edits on Sonnet')
@@ -4668,10 +4750,21 @@ test('tool.call blocks repository code edits on Sonnet, allows Workdesk docs and
   expect(allowedOverride.deny).toBeUndefined()
 })
 
-test('agent.spawn routes built-in Explore from Opus to Haiku and respects overrides', async ($, on) => {
+test('agent.spawn routes built-in Explore from Opus to Haiku, respects CLAUDE_CODE_SUBAGENT_MODEL, and blocks Sonnet hard-step', async ($, on) => {
   const seenSpawns: Array<{ model?: string }> = []
   let exploreEnv: string | undefined
-  on('env.get', (_, e) => ({ value: e.name === 'WORKDESK_HAIKU_EXPLORE' ? exploreEnv : undefined }))
+  let subagentModelEnv: string | undefined
+  let forcedSubagentEnv: string | undefined
+  on('env.get', (_, e) => ({
+    value:
+      e.name === 'WORKDESK_HAIKU_EXPLORE'
+        ? exploreEnv
+        : e.name === 'CLAUDE_CODE_SUBAGENT_MODEL'
+          ? subagentModelEnv
+          : e.name === 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE'
+            ? forcedSubagentEnv
+            : undefined,
+  }))
   on('agent.spawn', (_, e) => {
     seenSpawns.push({ model: e.model })
     return { model: e.model ?? e.parentModel, agentId: 'exp-1' }
@@ -4698,6 +4791,12 @@ test('agent.spawn routes built-in Explore from Opus to Haiku and respects overri
   await spawnExplore({ model: 'inherit' })
   expect(seenSpawns.pop()?.model).toBe('haiku')
 
+  // Explicit CLAUDE_CODE_SUBAGENT_MODEL is respected (not overridden)
+  subagentModelEnv = 'sonnet'
+  await spawnExplore()
+  expect(seenSpawns.pop()?.model).toBeUndefined()
+  subagentModelEnv = undefined
+
   // Explicit model preserved
   await spawnExplore({ model: 'opus' })
   expect(seenSpawns.pop()?.model).toBe('opus')
@@ -4710,14 +4809,69 @@ test('agent.spawn routes built-in Explore from Opus to Haiku and respects overri
   exploreEnv = '0'
   await spawnExplore()
   expect(seenSpawns.pop()?.model).toBeUndefined()
+
+  // workdesk:hard-step forced to Sonnet is denied BEFORE spawning
+  forcedSubagentEnv = 'claude-sonnet-4-6'
+  const deniedHardStep = await $.agent.spawn({
+    tool_use_id: 'tu-hs',
+    prompt: 'Hard step',
+    description: 'Hard step',
+    subagentType: 'workdesk:hard-step',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  expect(deniedHardStep.deny).toContain('resolve to Sonnet')
 })
 
-test('isHandoffSafeTool allows workdesk park/assign/search and rejects backgrounding & or output redirects >', $ => {
+test('isHandoffSafeTool handles quoted symbols, safe redirects, and blocks destructive git branch/diff --output', $ => {
   const call = (command: string) => ({ tool: 'Bash' as const, tool_use_id: 't1', command })
-  expect(isHandoffSafeTool($ as never, call('workdesk park "follow up later"'))).toBe(true)
+  expect(isHandoffSafeTool($ as never, call('workdesk park "fix a > b"'))).toBe(true)
+  expect(isHandoffSafeTool($ as never, call('workdesk search "a -> b"'))).toBe(true)
+  expect(isHandoffSafeTool($ as never, call('workdesk park "R&D follow up"'))).toBe(true)
   expect(isHandoffSafeTool($ as never, call('workdesk assign handoff 2026-03-05-101500-newer-work #epic:2026-01-01-000000-e'))).toBe(true)
-  expect(isHandoffSafeTool($ as never, call('workdesk search --kind handoff #plan:2026-03-05-101500-newer-work'))).toBe(true)
+  expect(isHandoffSafeTool($ as never, call('git status 2>/dev/null && git branch --show-current 2>&1'))).toBe(true)
   expect(isHandoffSafeTool($ as never, call('git status & npm run build'))).toBe(false)
   expect(isHandoffSafeTool($ as never, call('git diff > src/a.ts'))).toBe(false)
   expect(isHandoffSafeTool($ as never, call('git status >> /tmp/out.txt'))).toBe(false)
+  expect(isHandoffSafeTool($ as never, call('git branch -D main'))).toBe(false)
+  expect(isHandoffSafeTool($ as never, call('git branch main -f HEAD~3'))).toBe(false)
+  expect(isHandoffSafeTool($ as never, call('git diff --output=src/app.ts'))).toBe(false)
+  expect(isHandoffSafeTool($ as never, call('workdesk park "$(rm -rf /)"'))).toBe(false)
+})
+
+test('reading an unrelated plan or editing handoff B while owning A does not hijack handoff ownership', async ($, on) => {
+  const seenCommands: string[] = []
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list' && e.argv.includes('handoff')) {
+      return exitedWith(0, TWO_HANDOFFS_LISTED)
+    }
+    if (e.argv[1] === 'search') {
+      return exitedWith(0, `#handoff:${OLDER_ID}  Older work\n`)
+    }
+    return exitedWith(0, '')
+  })
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: NEWER_ID } }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') {
+      seenCommands.push(e.command)
+      if (e.command.includes('workdesk save')) {
+        return { result: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n`, text: `Saved handoff: ${UPDATED_HANDOFF_PATH}\n` } as never
+      }
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  // Reading a plan alone must NOT claim its linked handoff
+  await $.tool.call({ tool: 'Read', file_path: `/store/Plans/acme-api/${PLAN_ID}.md` })
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).not.toContain(`--replaces ${OLDER_ID}`)
+
+  // Pick up NEWER_ID, then Edit OLDER_ID -> ownership stays on NEWER_ID
+  await $.command.run(typedPickup(''))
+  await $.tool.call({ tool: 'Edit', file_path: OLDER_HANDOFF_PATH, old_string: '- [ ]', new_string: '- [x]' })
+  await $.tool.call({ tool: 'Bash', command: saveHandoffLayoutCommand() })
+  expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${NEWER_ID} `)
 })
