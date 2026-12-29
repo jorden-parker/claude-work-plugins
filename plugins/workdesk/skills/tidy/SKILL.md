@@ -9,7 +9,7 @@ allowed-tools: Bash(workdesk *)
 
 # Tidy the saved documents
 
-Bring saved documents up to date without losing history or work. The `workdesk` command first runs a mechanical formatting pass across non-handoff documents. You then tidy selected plans and handoffs into the current scannable structure, and link a saved plan to a handoff that names none. Save each updated document with `--replaces` so its original is kept intact as an earlier version. Last, take the names of people out of every saved document.
+Bring saved documents up to date without losing history or work. The `workdesk` command first runs a mechanical formatting pass across the active documents of every kind. You then tidy selected plans and handoffs into the current scannable structure, and link a saved plan to a handoff that names none. Save each updated document with `--replaces` so its original is kept intact as an earlier version. Last, take the names of people out of every saved document.
 
 The user's arguments: $ARGUMENTS
 
@@ -21,17 +21,17 @@ This skill changes saved documents only. A handoff or plan is a record: do not c
 workdesk tidy
 ```
 
-This runs a mechanical pass across non-handoff documents:
+This runs a mechanical pass across the active documents of every kind, handoffs too, and checks each against its layout. It leaves replaced and archived documents as they are:
 
 - Converts top-level list items in checklist sections to `- [ ] ` items without turning indented detail bullets into checkboxes (existing nested `- [ ]` subtasks stay as they are).
-- Numbers the steps of a plan and the items of a work log from the top: `- [ ] 1. `, `- [ ] 2. `.
+- Numbers the steps of a plan and the items of a handoff and a work log from the top: `- [ ] 1. `, `- [ ] 2. `.
 - Normalises `*` and `+` bullets to `-` and removes extra blank lines outside code fences.
 - Removes accidental backticks around existing `#<kind>:<id>` links.
 - Wraps bare or capitalised hyphenated/underscored project names anywhere in active document titles in backticks (and updates front matter `title:` to match). It knows the projects with saved documents, the repositories that documents list, and the git repositories in the same folder as one a document was saved from.
 
 In the active documents of every kind, handoffs too, it also copies into Workdesk each document they name in another place, such as the Downloads folder, and changes the path to the copy. It prints a `Kept in Workdesk:` line for each. The first time, it also puts back the raw files of epics, tools and context documents whose links were taken out before. When it did, tell the user that `/workdesk:epic` takes in those of epics, and `/workdesk:tool` those of tools.
 
-Tell the user in a line or two what it printed. When it lists documents that do not follow their layout yet, show the user that list and carry on. Do not rewrite those other kinds unless the user asks.
+Tell the user in a line or two what it printed. When it lists documents that do not follow their layout yet, show the user that list and carry on. The plans and handoffs you select in step 2 are corrected in steps 3 and 4. Do not rewrite the others unless the user asks.
 
 When the `workdesk` command cannot run at all, say what it answered and carry on with step 2, reading the files in `~/Documents/Workdesk/Handoffs/<project>/` and `~/Documents/Workdesk/Plans/<project>/` yourself, where `<project>` is the name of the repository's main folder.
 
@@ -123,7 +123,7 @@ workdesk save --no-open --replaces <handoff-id> "${CLAUDE_PLUGIN_ROOT}/layouts/h
 WORKDESK
 ```
 
-Never edit a saved handoff in place when tidying — always save with `--replaces <handoff-id>` so history is preserved. The one exception is a person's name, in step 5.
+Never edit a saved handoff in place yourself when tidying — always save with `--replaces <handoff-id>` so history is preserved. The exceptions are the formatting `workdesk tidy` does in step 1 and a person's name, in step 5.
 
 When one or more documents were saved, open the newest tidied document's page once at the end (`workdesk open "<file>"`), or omit `--no-open` on the final `workdesk save`.
 

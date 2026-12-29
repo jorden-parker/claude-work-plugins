@@ -1179,7 +1179,7 @@ const backtickProjectNamesInTitle = (title, projectNames) => {
     .join('')
 }
 
-const tidyFile = (layout, filePath, { projectNames = [], isActiveFile = true } = {}) => {
+const tidyFile = (layout, filePath, { projectNames = [] } = {}) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
   const { fields, body } = splitFrontMatter(fileText)
   const prefix = fileText.slice(0, fileText.length - body.length)
@@ -1205,7 +1205,7 @@ const tidyFile = (layout, filePath, { projectNames = [], isActiveFile = true } =
       return line
     }
 
-    if (!hasSeenSection && !hasSeenTitle && isActiveFile && projectNames.length > 0) {
+    if (!hasSeenSection && !hasSeenTitle && projectNames.length > 0) {
       const titleMatch = TITLE_LINE_PATTERN.exec(line)
 
       if (titleMatch !== null) {
@@ -1241,6 +1241,7 @@ const tidyFile = (layout, filePath, { projectNames = [], isActiveFile = true } =
   return { isChanged, problems: findLayoutProblems(layout, parseDocument(tidiedBody)) }
 }
 
+// A replaced or archived document is a record, and stays as it was.
 export const tidyDocuments = (layout, options = {}) => {
   const kindDir = kindDirFor(layout)
   const projectNames = options.projectNames ?? knownMultiSegmentProjectNames()
@@ -1249,8 +1250,9 @@ export const tidyDocuments = (layout, options = {}) => {
 
   return listFolderNames(kindDir)
     .flatMap(project => listDocumentIds(join(kindDir, project)).map(id => join(kindDir, project, `${id}.md`)))
+    .filter(path => activePaths.has(path))
     .sort((earlier, later) => basename(later).localeCompare(basename(earlier)))
-    .map(path => ({ path, ...tidyFile(layout, path, { projectNames, isActiveFile: activePaths.has(path) }) }))
+    .map(path => ({ path, ...tidyFile(layout, path, { projectNames }) }))
 }
 
 export const tasksOf = body => {

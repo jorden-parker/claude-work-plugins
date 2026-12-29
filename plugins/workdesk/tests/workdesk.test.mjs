@@ -3151,15 +3151,79 @@ test('a handoff whose next steps are not a checklist is rejected', () => {
   assert.ok(!existsSync(sandbox.handoffsDir), 'nothing was saved')
 })
 
-test('tidy leaves handoffs as they were saved', () => {
-  saveHandoff('acme-api', '2026-03-05-101500-login-work', 'Login work')
-  const handoffFile = join(sandbox.handoffsDir, 'acme-api', '2026-03-05-101500-login-work.md')
-  const handoffBefore = readFileSync(handoffFile, 'utf8')
+const writeHandoffFile = (id, frontMatter, body) => {
+  const projectDir = join(sandbox.handoffsDir, 'acme-api')
+  mkdirSync(projectDir, { recursive: true })
+  writeFileSync(join(projectDir, `${id}.md`), `---\ntitle: "Old"\nproject: acme-api\n${frontMatter}---\n\n${body}`)
+
+  return join(projectDir, `${id}.md`)
+}
+
+test('tidy brings handoffs up to date and reports the ones that break their layout', () => {
+  const messy = VALID_HANDOFF.replace('# Fix login redirect loop', '# Fix the Acme-api login')
+    .replace('- The build passes.', '\n\n* The build passes.')
+    .replace('- [ ] Tell the team.', '2. Tell the team.')
+  const messyFile = writeHandoffFile('2026-03-05-101500-messy', '', messy)
+  const brokenFile = writeHandoffFile('2026-03-06-101500-broken', '', VALID_HANDOFF.replace('## Goal\n', '## Aim\n'))
+
+  const tidied = runWorkdesk(['tidy'])
+  const text = readFileSync(messyFile, 'utf8')
+
+  assert.equal(tidied.status, 1)
+  assert.ok(tidied.stderr.includes(`${brokenFile}\n  - `), tidied.stderr)
+  assert.ok(!tidied.stderr.includes(messyFile), tidied.stderr)
+  assert.match(text, /^title: "Fix the `acme-api` login"$/m)
+  assert.match(text, /^# Fix the `acme-api` login$/m)
+  assert.match(text, /^- The build passes\.$/m)
+  assert.match(text, /^- \[ \] 2\. Tell the team\.$/m)
+  assert.equal(runWorkdesk(['check', '--no-open', LAYOUT_FILES.handoff, messyFile]).status, 0)
+
+  rmSync(brokenFile)
+  assert.equal(runWorkdesk(['tidy']).stdout, 'Every document already follows its layout.\n')
+})
+
+test('tidy leaves replaced and archived documents as they were, and does not report them', () => {
+  const broken = VALID_HANDOFF.replace('## Goal\n', '## Aim\n').replace('- The build passes.', '* The build passes.')
+  const earlierId = '2026-03-05-101500-earlier'
+  const files = [
+    writeHandoffFile(earlierId, '', broken),
+    writeHandoffFile('2026-03-07-101500-archived', 'archived: 2026-12-20T00:00:00Z\n', broken),
+  ]
+  const before = files.map(file => readFileSync(file, 'utf8'))
+  const newer = runWorkdesk(['save', '--no-open', '--replaces', earlierId, LAYOUT_FILES.handoff], { input: VALID_HANDOFF })
+  assert.equal(newer.status, 0, newer.stderr)
 
   const tidied = runWorkdesk(['tidy'])
 
   assert.equal(tidied.status, 0, tidied.stderr)
-  assert.equal(readFileSync(handoffFile, 'utf8'), handoffBefore)
+  assert.deepEqual(files.map(file => readFileSync(file, 'utf8')), before)
+})
+
+test('tidy covers every kind of document, and a kind that came from another plugin', () => {
+  const layout = JSON.parse(readFileSync(LAYOUT_FILES.plan, 'utf8'))
+  const otherDir = join(sandbox.storeDir, 'Runbooks')
+  const layouts = [
+    ...Object.values(LAYOUT_FILES).map(file => JSON.parse(readFileSync(file, 'utf8'))),
+    { ...layout, kind: 'runbook', label: 'Runbook', pluralLabel: 'Runbooks' },
+  ]
+  mkdirSync(otherDir, { recursive: true })
+  writeFileSync(join(otherDir, 'layout.json'), JSON.stringify(layouts.at(-1)))
+  const files = layouts.map(({ kind, filedUnder = 'acme-api' }) => {
+    const rootDir = kind === 'handoff' ? sandbox.handoffsDir : join(sandbox.storeDir, FOLDER_OF_KIND[kind] ?? 'Runbooks')
+    mkdirSync(join(rootDir, filedUnder), { recursive: true })
+    const file = join(rootDir, filedUnder, '2026-01-01-090000-broken.md')
+    writeFileSync(file, `---\ntitle: "Broken"\nproject: ${filedUnder}\n---\n\n# Broken\n\n## Unknown\n\n* A bullet.\n`)
+
+    return file
+  })
+
+  const tidied = runWorkdesk(['tidy'])
+
+  assert.equal(tidied.status, 1)
+  for (const file of files) {
+    assert.match(readFileSync(file, 'utf8'), /^- A bullet\.$/m, file)
+    assert.ok(tidied.stderr.includes(`${file}\n  - `), `${file} is checked`)
+  }
 })
 
 test('show prints the newest document of a kind in this project, or the one an id names', () => {
@@ -4819,7 +4883,7 @@ test('hand-editing # Title shows the updated title in list immediately without c
   assert.match(listed.stdout, / {2}Migrate `acme-api` sign-in {2}\[0\/2\]\n$/)
 })
 
-test('tidy backticks bare or capitalised hyphenated project names in active non-handoff titles idempotently', () => {
+test('tidy backticks bare or capitalised hyphenated project names in active titles idempotently', () => {
   const planFile = savedFileOf(save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Sign-in migration for Acme-api')))
   const epicFile = savedFileOf(
     save(

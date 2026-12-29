@@ -489,10 +489,16 @@ const check = (...checkArguments) => {
 const listFilesIn = (folderDir, isWanted = () => true) =>
   existsSync(folderDir) ? readdirSync(folderDir).filter(isWanted).map(name => join(folderDir, name)) : []
 
-const HANDOFF_KIND = 'handoff'
+// The plugin's own layouts, and those that another plugin's documents were saved with.
+const findLayoutsToTidy = () => {
+  const pluginLayouts = readPluginLayouts()
+  const pluginKinds = new Set(pluginLayouts.map(layout => layout.kind))
+  const otherLayouts = Object.entries(allKinds())
+    .filter(([kind, layout]) => !pluginKinds.has(kind) && layout.sections !== undefined)
+    .map(([, layout]) => layout)
 
-const findLayoutsToTidy = () =>
-  readPluginLayouts().filter(layout => layout.kind !== HANDOFF_KIND)
+  return [...pluginLayouts, ...otherLayouts]
+}
 
 const keepFilesOfSaved = () => {
   const layouts = readPluginLayouts()
