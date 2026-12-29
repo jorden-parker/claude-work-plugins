@@ -346,7 +346,47 @@ type ShellScanResult = {
 }
 
 const SAFE_NULL_REDIRECT_TARGET = /^(?:\/dev\/null)$/
-const SAFE_TEMP_REDIRECT_TARGET = /^(?:\/tmp\/|\/private\/tmp\/|\$\{?TMPDIR\b)/
+const SAFE_TEMP_REDIRECT_TARGET =
+  /^(?:\/tmp\/|\/private\/tmp\/|\/var\/folders\/|\/private\/var\/folders\/|\$\{?TMPDIR\b)/
+const SAFE_LOG_VAR_TARGET = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/
+const SCRIPT_WRITER_PATTERN =
+  /(?:writeFileSync|writeFile|appendFileSync|appendFile|write_text|write_bytes|\bopen\([^)]*(?:,|mode\s*=)[^)]*['"][wa+x]|File\.write\b|File\.open\([^)]*['"][wa+])/
+
+const isSafeSonnetRedirectTarget = (target: string, rawCommand: string): boolean => {
+  if (SAFE_NULL_REDIRECT_TARGET.test(target) || SAFE_TEMP_REDIRECT_TARGET.test(target)) {
+    return true
+  }
+  const varMatch = SAFE_LOG_VAR_TARGET.exec(target)
+  if (varMatch?.[1] === undefined) {
+    return false
+  }
+  const varName = varMatch[1]
+  // If assigned in this command, check whether the assignment is a temp/mktemp path
+  const assignPattern = new RegExp(`(?:^|[\\s;&|(])${varName}=(?:"([^"]*)"|'([^']*)'|([^\\s;&|)]+))`)
+  const assigned = assignPattern.exec(rawCommand)
+  if (assigned !== null) {
+    const val = assigned[1] ?? assigned[2] ?? assigned[3] ?? ''
+    return /^\$\(mktemp\b|^`mktemp\b/.test(val) || SAFE_TEMP_REDIRECT_TARGET.test(val)
+  }
+  return /(?:log|tmp|temp)/i.test(varName)
+}
+
+const gitSubcommandOf = (args: string[]): { subcommand: string; rest: string[] } => {
+  let i = 0
+  while (i < args.length) {
+    const arg = args[i] ?? ''
+    if (arg === '-C' || arg === '-c' || arg === '--git-dir' || arg === '--work-tree' || arg === '--namespace') {
+      i += 2
+      continue
+    }
+    if (arg.startsWith('-')) {
+      i += 1
+      continue
+    }
+    return { subcommand: arg, rest: args.slice(i + 1) }
+  }
+  return { subcommand: '', rest: [] }
+}
 
 const scanShellCommand = (text: string): ShellScanResult => {
   const normalized = text.replace(/\\\r?\n/g, ' ')
@@ -587,15 +627,16 @@ const isHandoffSafeSegments = (text: string): boolean => {
   })
 }
 
-export const isBashRepoMutating = (command: string): boolean => {
+export const isBashRepoMutating = (command: string, depth = 0): boolean => {
   const heredoc = splitHandoffHeredoc(command)
   const head = heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
   const scanned = scanShellCommand(head)
-  if (scanned.unsafeRedirects.some(target => !SAFE_TEMP_REDIRECT_TARGET.test(target))) {
+  if (scanned.unsafeRedirects.some(target => !isSafeSonnetRedirectTarget(target, command))) {
     return true
   }
   for (const { text } of scanned.segments) {
-    const tokens = tokenizeSegmentArgs(text)
+    const unwrapped = text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+    const tokens = tokenizeSegmentArgs(unwrapped)
     // Skip leading env assignments (FOO=bar)
     let idx = 0
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx] ?? '')) {
@@ -604,6 +645,13 @@ export const isBashRepoMutating = (command: string): boolean => {
     const cmd = (tokens[idx] ?? '').split('/').at(-1) ?? ''
     const args = tokens.slice(idx + 1)
     if (cmd === 'workdesk' || cmd === 'workdesk.mjs') continue
+    if ((cmd === 'sh' || cmd === 'bash' || cmd === 'zsh') && depth < 3) {
+      const cIdx = args.findIndex(arg => /^-[a-zA-Z]*c$/.test(arg))
+      const innerScript = cIdx !== -1 ? args[cIdx + 1] : undefined
+      if (innerScript !== undefined && isBashRepoMutating(innerScript, depth + 1)) {
+        return true
+      }
+    }
     if (cmd === 'sed' && args.some(arg => arg.startsWith('-i') || arg === '--in-place' || arg.startsWith('--in-place='))) {
       return true
     }
@@ -613,26 +661,42 @@ export const isBashRepoMutating = (command: string): boolean => {
     if (cmd === 'patch') {
       return true
     }
-    if (cmd === 'git' && (args[0] === 'apply' || args.some(arg => arg === '--output' || arg.startsWith('--output=')))) {
-      return true
+    if (cmd === 'git') {
+      const { subcommand, rest } = gitSubcommandOf(args)
+      if (
+        subcommand === 'apply' ||
+        subcommand === 'restore' ||
+        subcommand === 'clean' ||
+        (subcommand === 'checkout' && rest.includes('--')) ||
+        (subcommand === 'reset' && rest.includes('--hard')) ||
+        args.some(arg => arg === '--output' || arg.startsWith('--output='))
+      ) {
+        return true
+      }
+    }
+    if (cmd === 'rm') {
+      const targets = args.filter(arg => !arg.startsWith('-'))
+      if (targets.some(t => !isSafeSonnetRedirectTarget(t, command))) {
+        return true
+      }
     }
     if (cmd === 'tee') {
       const targets = args.filter(arg => !arg.startsWith('-'))
-      if (targets.some(t => !SAFE_NULL_REDIRECT_TARGET.test(t) && !SAFE_TEMP_REDIRECT_TARGET.test(t))) {
+      if (targets.some(t => !isSafeSonnetRedirectTarget(t, command))) {
         return true
       }
     }
     if ((cmd === 'mv' || cmd === 'cp') && args.length >= 2) {
       const dest = args.filter(arg => !arg.startsWith('-')).at(-1) ?? ''
-      if (dest !== '' && !SAFE_TEMP_REDIRECT_TARGET.test(dest)) {
+      if (dest !== '' && !isSafeSonnetRedirectTarget(dest, command)) {
         return true
       }
     }
-    if (
-      (cmd === 'node' || cmd === 'python' || cmd === 'python3' || cmd === 'ruby') &&
-      /(?:writeFileSync|writeFile|open\([^)]*['"][wa])/.test(text)
-    ) {
-      return true
+    if (cmd === 'node' || cmd === 'python' || cmd === 'python3' || cmd === 'ruby') {
+      const payload = heredoc !== undefined && heredoc.valid ? `${unwrapped}\n${heredoc.body}` : unwrapped
+      if (SCRIPT_WRITER_PATTERN.test(payload)) {
+        return true
+      }
     }
   }
   return false

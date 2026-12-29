@@ -761,4 +761,18 @@ test('saving a plan citing #handoff:<id> records continued_by pointer and show f
     shownAfterReplace.stdout,
     new RegExp(`^Continued by: #plan:${newerPlanId} \\(run /workdesk:build ${newerPlanId}\\)$`, 'm'),
   )
+
+  // Replacing the handoff via --replaces preserves its continued_by pointer
+  const updatedHandoffSaved = runWorkdesk(
+    ['save', '--no-open', '--replaces', handoffId, LAYOUT_FILES.handoff],
+    { input: VALID_HANDOFF.replace('Tell the team.', 'Tell the team after build.') },
+  )
+  assert.equal(updatedHandoffSaved.status, 0, updatedHandoffSaved.stderr)
+  const updatedHandoffId = basename(savedFileOf(updatedHandoffSaved), '.md')
+  const shownUpdatedHandoff = runWorkdesk(['show', 'handoff', updatedHandoffId])
+  assert.equal(shownUpdatedHandoff.status, 0, shownUpdatedHandoff.stderr)
+  assert.match(
+    shownUpdatedHandoff.stdout,
+    new RegExp(`^Continued by: #plan:${newerPlanId} \\(run /workdesk:build ${newerPlanId}\\)$`, 'm'),
+  )
 })

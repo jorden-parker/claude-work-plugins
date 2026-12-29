@@ -393,7 +393,15 @@ const save = async (...saveArguments) => {
             if (saved.replacedPath !== undefined) {
                 movesMod.settleDocument(savedDocument);
                 if (savedDocument.replaces !== undefined) {
-                    saved.replacedPath = documentsMod.readDocument(layout.kind, saved.project, savedDocument.replaces)?.path ?? saved.replacedPath;
+                    const previousDocument = documentsMod.readDocument(layout.kind, saved.project, savedDocument.replaces);
+                    saved.replacedPath = previousDocument?.path ?? saved.replacedPath;
+                    if (layout.kind === 'handoff' &&
+                        previousDocument !== undefined &&
+                        typeof previousDocument.fields.continued_by === 'string' &&
+                        previousDocument.fields.continued_by.trim() !== '' &&
+                        (savedDocument.fields.continued_by ?? '').trim() === '') {
+                        documentsMod.setFrontMatterField(savedDocument.path, 'continued_by', previousDocument.fields.continued_by.trim());
+                    }
                 }
             }
             if (layout.kind === 'plan') {

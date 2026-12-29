@@ -4583,7 +4583,8 @@ test('workdesk:build pins Haiku across follow-up turns, feeds effective parent t
   const seenModels: string[] = []
   const toasts: string[] = []
   const spawnParents: Array<{ type: string; deny?: string }> = []
-  on('command.run', () => ({ text: 'skill ran' }))
+  let modelReply = 'Set model to opus'
+  on('command.run', (_, e) => ({ text: e.command === 'model' ? modelReply : 'skill ran' }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.complete', () => ({ text: 'ok' }))
   on('classic.PostModelSwitch', () => ({}))
@@ -4642,7 +4643,14 @@ test('workdesk:build pins Haiku across follow-up turns, feeds effective parent t
   await runStep('t2', 2, 'us.anthropic.claude-opus-4-6-v1')
   expect(seenModels.pop()).toBe('us.anthropic.claude-opus-4-6-v1')
 
-  // Real /model command fires command.run({ command: 'model' }) and clears the build pin
+  // Cancelling /model picker ("Kept model") preserves the Haiku build pin
+  modelReply = 'Kept model as opus'
+  await $.command.run(typedCommand('model', ''))
+  await runStep('t2b', 0, 'global.anthropic.claude-opus-5-6')
+  expect(seenModels.pop()).toBe('global.anthropic.claude-haiku-5-5')
+
+  // Real /model command switch clears the build pin
+  modelReply = 'Set model to opus'
   await $.command.run(typedCommand('model', 'opus'))
   await runStep('t3', 0, 'global.anthropic.claude-opus-5-6')
   expect(seenModels.pop()).toBe('global.anthropic.claude-opus-5-6')
@@ -4718,16 +4726,34 @@ test('tool.call blocks repository code edits and mutating Bash on Sonnet, allows
 
   for (const cmd of [
     'sed -i "" "s/a/b/" src/app.ts',
+    '(sed -i "" "s/a/b/" src/app.ts)',
+    'bash -c "sed -i s/a/b/ src/app.ts"',
     'git apply fix.patch',
+    'git -C . apply fix.patch',
+    'git checkout -- src/app.ts',
+    'rm src/app.ts',
     'echo "x" > src/app.ts',
     'cat foo | tee src/app.ts',
+    `python3 - <<'PY'\nopen('a.txt', 'w').write('x')\nPY`,
+    `python3 - <<'PY'\nfrom pathlib import Path\nPath('a.txt').write_text('x')\nPY`,
+    `node - <<'JS'\nrequire('fs').writeFileSync('a.txt', 'x')\nJS`,
   ]) {
     const deniedBash = await $.tool.call({ tool: 'Bash', command: cmd })
     expect(deniedBash.deny).toContain('blocks repository code edits on Sonnet')
   }
 
-  // Read-only Bash, Workdesk CLI, /tmp files, memory files, Raw/, and Workdesk docs are allowed on Sonnet
-  for (const cmd of ['git status --short', 'npm test', 'workdesk list plan', 'git diff 2>/dev/null', 'echo ok > /tmp/check.log']) {
+  // Read-only Bash, Workdesk CLI, /tmp & macOS /var/folders logs, "$log", open('a.txt') reads, memory files, Raw/, and Workdesk docs are allowed on Sonnet
+  for (const cmd of [
+    'git status --short',
+    'npm test',
+    'workdesk list plan',
+    'git diff 2>/dev/null',
+    'echo ok > /tmp/check.log',
+    'node --test > /var/folders/ab/cd/T/check-1.log 2>&1',
+    'node --test > "$log" 2>&1',
+    `python3 -c "print(open('a.txt').read())"`,
+    'rm -f /tmp/check.log',
+  ]) {
     const allowedBash = await $.tool.call({ tool: 'Bash', command: cmd })
     expect(allowedBash.deny).toBeUndefined()
   }
@@ -4882,12 +4908,19 @@ test('reading an unrelated plan or editing handoff B while owning A does not hij
   expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${NEWER_ID} `)
 })
 
-test('workdesk:plan exempts planning from Auto-Handoff below 75% and clears exemption on save', async ($, on) => {
+test('workdesk:plan exempts planning from Auto-Handoff below 75% and saving a plan does not force a handoff on Stop', async ($, on) => {
   let pct = 60
   let tokens = 160_000
   on('command.run', () => ({ text: 'skill ran' }))
   on('session.usage', () => liveUsage(pct, tokens, 200_000))
-  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const } } }))
+  on('classic.Stop', () => ({}))
+  on('tool.call', (_, e) => {
+    const command = e.tool === 'Bash' ? e.command : ''
+    const text = command.startsWith('workdesk save plan') ? `Saved plan: ${PLAN_PATH}\n` : 'ok'
+    return { result: text, text } as never
+  })
 
   await $.command.run(typedPlan('Plan new feature'))
   for (let i = 0; i < 4; i += 1) {
@@ -4895,14 +4928,27 @@ test('workdesk:plan exempts planning from Auto-Handoff below 75% and clears exem
     expect(res.context ?? []).toEqual([])
   }
 
-  // At 75%, safety ceiling triggers Auto-Handoff even during planning
+  // Saving the plan sets pendingPlanBuildId so Stop does not demand a redundant handoff before the "Plan saved" pane opens
+  await $.tool.call({ tool: 'Bash', command: 'workdesk save plan "Gateway plan"' })
+  const stoppedAfterSave = await ($.classic as unknown as { Stop: (e: Record<string, unknown>) => Promise<{ block?: string }> }).Stop({
+    hook_event_name: 'Stop',
+    session_id: 's1',
+    transcript_path: '/tmp/t.jsonl',
+    cwd: '/repo',
+    stop_hook_active: false,
+  })
+  expect(stoppedAfterSave.block).toBeUndefined()
+
+  // New planning turn at 75% still hits the safety ceiling during planning
+  await $.session.state({ status: 'idle' })
+  await $.command.run(typedPlan('Another plan'))
   pct = 75
   tokens = 150_000
   const atCeiling = await $.tool.call(EDIT_CODE)
   expect(atCeiling.context?.[0]).toContain('Workdesk Auto-Handoff')
 })
 
-test('workdesk:build triggers clean Build Reset (no handoff doc) at 90k on Haiku 5.5 and opens reset pane on idle', async ($, on) => {
+test('workdesk:build triggers clean Build Reset at 90k on Haiku 5.5 and Stay here snoozes by +40k', async ($, on) => {
   const opened: Array<{ id: string; title?: string }> = []
   let tokens = 85_000
   on('command.run', () => ({ text: 'skill ran' }))
@@ -4913,7 +4959,7 @@ test('workdesk:build triggers clean Build Reset (no handoff doc) at 90k on Haiku
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
   on('ui.open', (_, e) => {
     opened.push({ id: e.id, title: e.title })
-    return { value: { isPlaced: true as const, origin: { kind: 'person' as const } } }
+    return { value: { isPlaced: true as const, origin: { kind: 'person' as const }, value: 'stay' } }
   })
 
   await $.command.run(typedBuild(PLAN_ID))
@@ -4930,9 +4976,15 @@ test('workdesk:build triggers clean Build Reset (no handoff doc) at 90k on Haiku
   expect(reset.context?.[0]).toContain('Do NOT save a handoff document')
   expect(reset.context?.[0]).toContain(`/workdesk:build ${PLAN_ID}`)
 
-  // Idle opens the Build paused pane
+  // Idle opens the Build paused pane; dismissing ("stay") snoozes threshold to 92k + 40k = 132k
   await $.session.state({ status: 'idle' })
   expect(opened).toEqual([{ id: 'workdesk-baton', title: 'Build paused — clear & continue on Haiku?' }])
+
+  tokens = 120_000
+  expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
+
+  tokens = 135_000
+  expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('Workdesk Build Reset')
 })
 
 test('Baton Pass warm-cache plan stays in warm session without calling session.load', async ($, on) => {
@@ -5020,9 +5072,16 @@ test('Baton Pass silence suppresses Auto-Handoff below 85% emergency ceiling', a
   expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('Workdesk Auto-Handoff')
 })
 
-test('Pit-Stop cold-cache with current document offers clear_pickup button', async ($, on) => {
+test('Pit-Stop cold-cache requires an active doc for clear_pickup and drops cleanly without session.load', async ($, on) => {
+  let choice: 'snooze' | 'clear_pickup' = 'snooze'
+  let sessionLoadCalls = 0
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', () => exitedWith(0, ONE_HANDOFF_LISTED))
   on('session.model', () => ({ value: 'claude-opus-4-6' }))
+  on('session.load', () => {
+    sessionLoadCalls += 1
+    return { skip: 'test-skip' }
+  })
   on('session.usage', () => ({
     value: {
       startedAt: 1000,
@@ -5031,13 +5090,26 @@ test('Pit-Stop cold-cache with current document offers clear_pickup button', asy
       promptCache: { isWarm: false, ttl: '5m' as const, recacheTokens: 90_000 },
     },
   }))
-  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: choice } }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
 
+  // Read-only session with no active handoff/plan (callsSinceCheckpoint === 0) must NOT offer clear_pickup
+  for (let i = 0; i < 12; i += 1) {
+    await $.tool.call(READ_CODE)
+  }
+  await $.prompt.submit(typedPrompt('Read-only next'))
+  const uiReadOnly = await $.ui.mount({ ...pitStopPane(), surface: 'terminal' })
+  const readOnlyButtons = await uiReadOnly.findAll({ type: 'Button' })
+  expect(readOnlyButtons.some(b => b.key === 'clear_pickup')).toBe(false)
+  await uiReadOnly.unmount()
+
+  // Editing an active handoff doc makes it current -> clear_pickup appears and drops prompt cleanly without calling session.load
   await doWorkCalls($, 4)
-  // Editing a Workdesk doc resets callsSinceCheckpoint to 0
   await $.tool.call({ tool: 'Edit', file_path: HANDOFF_PATH, old_string: '- [ ]', new_string: '- [x]' })
-  await $.prompt.submit(typedPrompt('Next'))
+  choice = 'clear_pickup'
+  const dropped = await $.prompt.submit(typedPrompt('Next after doc edit'))
+  expect(sessionLoadCalls).toBe(0)
+  expect(dropped.drop).toContain(`/clear, then /workdesk:pickup handoff ${NEWER_ID}`)
 
   const ui = await $.ui.mount({ ...pitStopPane(), surface: 'terminal' })
   const buttons = await ui.findAll({ type: 'Button' })
@@ -5046,7 +5118,7 @@ test('Pit-Stop cold-cache with current document offers clear_pickup button', asy
   await ui.unmount()
 })
 
-test('session.start with isInteractive=false prevents Auto-Handoff tool denials and Stop blocks', async ($, on) => {
+test('session.start toggles isNonInteractive cleanly on resume', async ($, on) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.usage', () => liveUsage(55, 110_000, 200_000))
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
@@ -5069,4 +5141,13 @@ test('session.start with isInteractive=false prevents Auto-Handoff tool denials 
     stop_hook_active: false,
   })
   expect(stopped.block).toBeUndefined()
+
+  // Resuming interactively restores Auto-Handoff tool denials
+  await ($.session as unknown as { start: (e: Record<string, unknown>) => Promise<unknown> }).start({
+    cwd: '/repo',
+    surface: 'terminal',
+    isInteractive: true,
+  })
+  const deniedAfterResume = await $.tool.call(EDIT_CODE)
+  expect(deniedAfterResume.deny).toContain('Workdesk Auto-Handoff')
 })

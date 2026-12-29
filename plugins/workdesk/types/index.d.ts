@@ -57,6 +57,7 @@ export type SessionActivity = {
   buildPinnedModel?: string
   awaitingBuildPin?: boolean
   buildResetTriggered?: boolean
+  buildResetNextTokens?: number
   pendingPlanBuildId?: string
   pendingPickupHandoff?: boolean
   newHandoffRequested?: boolean

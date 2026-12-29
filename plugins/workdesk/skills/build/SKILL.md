@@ -9,7 +9,7 @@ allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log
 
 # Carry out a saved plan
 
-Run a saved plan's unticked steps sequentially in one Haiku turn without stopping between steps (plain follow-up messages revert to the session's default model). Do routine steps on Haiku (keeping successful edits), escalate blocked or judgement-heavy steps straight to Opus (`workdesk:hard-step`; never delegate code edits to Sonnet), then run an independent Sonnet review (focused packet by default, full review when needed). The finished plan is the user's review document.
+Run a saved plan's unticked steps sequentially in one Haiku turn without stopping between steps (plain follow-up messages revert to the session's default model; avoid `/compact` during a build because compaction runs on the session's default model — use Workdesk's Build Reset or `/clear` + `/workdesk:build <id>` instead). Do routine steps on Haiku (keeping successful edits), escalate blocked or judgement-heavy steps straight to Opus (`workdesk:hard-step`; never delegate code edits to Sonnet), then run an independent Sonnet review (focused packet by default, full review when needed). The finished plan is the user's review document.
 
 The user's arguments: $ARGUMENTS
 

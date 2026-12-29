@@ -24,6 +24,7 @@ import {
   BUILD_COMMAND,
   BUILD_COMMAND_TEXT_PATTERN,
   BUILD_PRESERVING_COMMANDS,
+  BUILD_RESET_SNOOZE_TOKENS,
   CACHE_COOLING_IDLE_1H_MS,
   CACHE_COOLING_IDLE_MS,
   CACHE_COOLING_MIN_RECACHE_TOKENS,
@@ -231,9 +232,10 @@ export const register: Register = on => {
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
 
   on('session.start', async ($, e, next) => {
-    if (e.isInteractive === false) {
-      await update($, sessionActivity, current => ({ ...current, isNonInteractive: true }), { lasts: 'transcript' })
-    }
+    const nonInteractive = e.isInteractive === false
+    await update($, sessionActivity, current => ({ ...current, isNonInteractive: nonInteractive }), {
+      lasts: 'transcript',
+    })
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -502,7 +504,7 @@ export const register: Register = on => {
               $.session.model().catch(() => ''),
             ])
             const activeModel = lastLoopModel.get('main') ?? afterActivity.buildPinnedModel ?? sessionModel
-            const limit = buildResetThresholdFor(activeModel, modelEnv)
+            const limit = Math.max(buildResetThresholdFor(activeModel, modelEnv), afterActivity.buildResetNextTokens ?? 0)
             if (usage !== undefined && usage.hasTokens && usage.tokens >= limit) {
               await update($, sessionActivity, current => ({ ...current, buildResetTriggered: true }), {
                 lasts: 'transcript',
@@ -549,7 +551,9 @@ export const register: Register = on => {
           if (usage !== undefined) {
             const silencedBypass =
               afterActivity.autoHandoffSilenced === true && usage.percent < SILENCED_AUTO_HANDOFF_CEILING_PCT
-            const planBypass = afterActivity.isPlanActive === true && usage.percent < PLAN_AUTO_HANDOFF_CEILING_PCT
+            const planBypass =
+              afterActivity.pendingPlanBuildId !== undefined ||
+              (afterActivity.isPlanActive === true && usage.percent < PLAN_AUTO_HANDOFF_CEILING_PCT)
             const thresholds = await readAutoHandoffThresholds($, afterActivity)
 
             if (!silencedBypass && !planBypass && shouldTriggerAutoHandoff(usage, thresholds)) {
@@ -758,7 +762,9 @@ export const register: Register = on => {
         const usage = await readLiveUsage($)
         const silencedBypass =
           activity.autoHandoffSilenced === true && (usage?.percent ?? 0) < SILENCED_AUTO_HANDOFF_CEILING_PCT
-        const planBypass = activity.isPlanActive === true && (usage?.percent ?? 0) < PLAN_AUTO_HANDOFF_CEILING_PCT
+        const planBypass =
+          activity.pendingPlanBuildId !== undefined ||
+          (activity.isPlanActive === true && (usage?.percent ?? 0) < PLAN_AUTO_HANDOFF_CEILING_PCT)
 
         if (
           usage !== undefined &&
@@ -975,7 +981,9 @@ export const register: Register = on => {
 
           if (hitTokens || hitUsd || hitColdCache) {
             const isOpusPitStop = modelFamily(health.model, await readModelEnv($)) === 'opus'
-            const isDocCurrent = activity.callsSinceCheckpoint === 0 && live?.promptCache?.isWarm === false
+            const hasActiveDoc =
+              effectiveActivity.activeHandoffId !== undefined || effectiveActivity.activePlanId !== undefined
+            const isDocCurrent = hasActiveDoc && activity.callsSinceCheckpoint === 0 && live?.promptCache?.isWarm === false
             const promptState: PitStopPrompt = {
               contextTokens: health.contextTokens,
               totalUsd: health.totalUsd,
@@ -1014,15 +1022,7 @@ export const register: Register = on => {
               if (pane.value === 'clear_pickup') {
                 const existingHandoffId = await resolveActiveHandoffId($, effectiveActivity)
                 const nextCommand = nextCommandForBatonPass(existingHandoffId, effectiveActivity.activePlanId)
-                const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
-                if (loaded !== undefined && loaded.skip === undefined) {
-                  await continueAfterBatonClear($, 'pickup', nextCommand, effectiveActivity.activePlanId)
-                  return { drop: 'Cleared cold-cache session for fresh pickup.' }
-                }
-                pitStopActivityUpdate = { pitStopSilenced: true }
-                notes.push(
-                  `Note: Prompt cache is already cold and your document is current. Tell the user to run \`/clear\` then \`${nextCommand}\` to avoid paying a cold cache rewrite.`,
-                )
+                return { drop: `Cache is cold and your doc is current. Run /clear, then ${nextCommand}` }
               } else if (pane.value === 'handoff') {
                 const existingHandoffId = await resolveActiveHandoffId($, effectiveActivity)
                 pitStopActivityUpdate = {
@@ -1041,6 +1041,7 @@ export const register: Register = on => {
                 pitStopActivityUpdate = {
                   pitStopSilenced: true,
                   hasPlanned: true,
+                  isPlanActive: true,
                 }
                 notes.push(pitStopPlanNote(health.contextTokens, health.totalUsd, existingHandoffId))
               } else if (pane.value === 'silence') {
@@ -1077,11 +1078,19 @@ export const register: Register = on => {
           ? { detectedCacheTtl: effectiveCacheTtl }
           : {}),
         ...(referencedHandoffId !== undefined ? { referencedHandoffId } : {}),
-        ...(isBuildSubmission ? { awaitingBuildPin: true, buildResetTriggered: false } : {}),
+        ...(isBuildSubmission
+          ? { awaitingBuildPin: true, buildResetTriggered: false, buildResetNextTokens: undefined }
+          : {}),
         ...(isPlanSubmission ? { isPlanActive: true } : clearsPlanActive ? { isPlanActive: false } : {}),
         ...(isLowEffortSubmission ? { lowEffortTurn: true } : {}),
         ...(clearsBuildPin
-          ? { isBuildActive: false, awaitingBuildPin: false, buildPinnedModel: undefined, buildResetTriggered: false }
+          ? {
+              isBuildActive: false,
+              awaitingBuildPin: false,
+              buildPinnedModel: undefined,
+              buildResetTriggered: false,
+              buildResetNextTokens: undefined,
+            }
           : {}),
         ...resetAutoHandoffFromDone,
         ...pitStopActivityUpdate,
@@ -1188,14 +1197,17 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'model' }, async ($, e, next) => {
-    lastLoopModel.delete('main')
-    await update(
-      $,
-      sessionActivity,
-      current => ({ ...current, isBuildActive: false, awaitingBuildPin: false, buildPinnedModel: undefined }),
-      { lasts: 'transcript' },
-    )
-    return next(e)
+    const answer = await next(e)
+    if (!/\bkept model\b/i.test(answer.text ?? '')) {
+      lastLoopModel.delete('main')
+      await update(
+        $,
+        sessionActivity,
+        current => ({ ...current, isBuildActive: false, awaitingBuildPin: false, buildPinnedModel: undefined }),
+        { lasts: 'transcript' },
+      )
+    }
+    return answer
   }).catch(($, e, next) => next(e))
 
   on('classic.PostModelSwitch', async ($, e, next) => {
@@ -1765,6 +1777,13 @@ export const register: Register = on => {
           } else {
             fallbackNotice()
           }
+        } else if (isBuildReset) {
+          const activeModel = lastLoopModel.get('main') ?? activity.buildPinnedModel ?? model
+          const baseLimit = buildResetThresholdFor(activeModel, modelEnv)
+          const snoozedLimit = Math.max(baseLimit, promptState.contextTokens) + BUILD_RESET_SNOOZE_TOKENS
+          await update($, sessionActivity, current => ({ ...current, buildResetNextTokens: snoozedLimit }), {
+            lasts: 'transcript',
+          })
         }
       } finally {
         isBatonPassOpen = false
