@@ -346,3 +346,25 @@ test('focused packets allow linked document IDs, assumptions-only open questions
     rmSync(join(root, path))
   }
 })
+
+test('focused review accepts persistent per-plan check log directories, scans risky diff lines, and allows benign prose words', t => {
+  const { root, put, save, packet, revision } = fixture(t)
+  const persistentDir = join(tmpdir(), `workdesk-build-checks-0123456789abcdef`)
+  mkdirSync(persistentDir, { recursive: true, mode: 0o700 })
+  t.after(() => rmSync(persistentDir, { recursive: true, force: true }))
+  const persistentLog = join(persistentDir, 'check-1.log')
+  writeFileSync(persistentLog, nodeResult(), { mode: 0o600 })
+
+  // Benign prose mentioning "permissions" or "deployment" stays focused when diff is clean
+  const benignFile = save({
+    steps: `- [ ] 1. Update \`src/source.mjs\` docs about deployment notes and permissions UI label (about 5 minutes)\n  - Done when: \`${COMMAND}\` passes.`,
+  })
+  put('src/source.mjs', 'export const result = 2\n')
+  const ok = packet(benignFile, [{ command: COMMAND, exitCode: 0, outputFile: persistentLog }], { rev: revision(benignFile) })
+  assert.match(ok.output, /^Mode: focused/m, ok.output)
+
+  // Added risky code in diff (DROP TABLE / rejectUnauthorized: false) forces full review even with benign prose
+  put('src/source.mjs', 'export const tls = { rejectUnauthorized: false }\n')
+  const riskyDiff = packet(benignFile, [{ command: COMMAND, exitCode: 0, outputFile: persistentLog }], { rev: revision(benignFile) })
+  assert.match(riskyDiff.output, /^Mode: full[\s\S]*high-risk/m, riskyDiff.output)
+})

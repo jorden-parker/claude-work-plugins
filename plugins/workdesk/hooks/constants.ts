@@ -163,17 +163,23 @@ export const BUILD_PRESERVING_COMMANDS = [
 
 export const PITSTOP_PANE = 'workdesk-pitstop'
 export const DEFAULT_PITSTOP_TOKENS = 100_000
-export const DEFAULT_PITSTOP_USD = 2.0
+export const DEFAULT_PITSTOP_1M_TOKENS = 150_000
+export const LARGE_WINDOW_THRESHOLD = 500_000
+export const DEFAULT_PITSTOP_USD = 0
 export const PITSTOP_SNOOZE_TOKENS = 40_000
 export const PITSTOP_SNOOZE_USD = 2.0
 export const PITSTOP_COLD_CACHE_TOKENS = 80_000
 export const PITSTOP_MIN_WORK_CALLS = 4
-export const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|park)|clear|compact)(?:\s|$)/i
+export const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|plan|park)|clear|compact)(?:\s|$)/i
 
 export const BATON_PANE = 'workdesk-baton'
 // The same values as CLAUDE_SETTINGS in scripts/claude-settings.mjs.
 export const DEFAULT_AUTO_HANDOFF_PCT = 50
 export const DEFAULT_AUTO_HANDOFF_TOKENS = 150_000
+export const PLAN_AUTO_HANDOFF_CEILING_PCT = 75
+export const SILENCED_AUTO_HANDOFF_CEILING_PCT = 85
+export const BUILD_RESET_HAIKU_5_5_TOKENS = 90_000
+export const BUILD_RESET_DEFAULT_TOKENS = 120_000
 export const AUTO_HANDOFF_MIN_WORK_CALLS = 4
 export const AUTO_HANDOFF_GRACE_WORK_CALLS = 3
 export const AUTO_HANDOFF_HARD_HEADROOM_PCT = 3

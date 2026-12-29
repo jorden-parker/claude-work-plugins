@@ -33,6 +33,7 @@ For `#<kind>:<id>` references in a handoff:
 
 Header lines under `File:`:
 - `Replaced by:`: earlier version kept as history; note in step 3 and ask which to use before changing anything.
+- `Continued by:`: remaining work is planned under `#plan:<id>`; point the user to `/workdesk:build <id>` in step 3/4 unless they asked for a non-plan handoff item.
 - `Misplaced:`: wrong folder; note in step 3 that `/workdesk:organise` moves it, then continue without moving it.
 - line `Archived:`: put away in the web app; note in step 3 and ask whether to work from it before changing anything.
 - `Image:`: full paths of screenshots; open needed ones with Read (brackets in the doc describe each).
@@ -64,7 +65,7 @@ Before editing anything, summarize in a few lines:
 - for `epic`/`tool`: audience/install (tool), repos, and named docs (load only when needed)
 - for `doc`: epic/tool, repos, verified commits, and coverage
 - open questions listed
-- for a non-plan handoff with 3+ remaining coding steps, add one line: `Tip: /workdesk:plan #handoff:<id> turns these steps into a verified plan so /workdesk:build can run them on Haiku (~5x cheaper).`
+- for a non-plan handoff with 3+ remaining coding steps (and no `Continued by:` line), add one line: `Tip: /workdesk:plan #handoff:<id> turns these steps into a verified plan so /workdesk:build can run them on Haiku at lower cost.`
 
 ## 4. Continue
 

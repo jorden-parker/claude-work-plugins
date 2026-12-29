@@ -11,6 +11,8 @@ import {
   AUTO_HANDOFF_SNOOZE_PCT,
   AUTO_HANDOFF_SNOOZE_TOKENS,
   BASH_HANDOFF_PATH_PATTERN,
+  BUILD_RESET_DEFAULT_TOKENS,
+  BUILD_RESET_HAIKU_5_5_TOKENS,
   DEFAULT_AUTO_HANDOFF_PCT,
   DEFAULT_AUTO_HANDOFF_TOKENS,
   DOCUMENT_FILE_ID_PATTERN,
@@ -113,13 +115,27 @@ export const isCacheSafeEffortModel = (modelId: string | undefined): boolean => 
   return /^claude-(?:opus-(?:5-[5-9]|[6-9](?:-\d+)*)|sonnet-(?:5-[6-9]|[6-9](?:-\d+)*))$/.test(normalized)
 }
 
+export const isHaiku55OrNewer = (modelId: string | undefined): boolean => {
+  if (typeof modelId !== 'string' || modelId.trim() === '') {
+    return false
+  }
+  return /^claude-haiku-(?:5-[5-9]|[6-9](?:-\d+)*)$/.test(normalizeModelId(modelId))
+}
+
 export const isHaiku45OrOlder = (modelId: string | undefined, env?: ModelEnv): boolean => {
   if (modelFamily(modelId, env) !== 'haiku') {
     return false
   }
-  const normalized = typeof modelId === 'string' ? normalizeModelId(modelId) : ''
-  return !/^claude-haiku-(?:5-[5-9]|[6-9](?:-\d+)*)$/.test(normalized)
+  return !isHaiku55OrNewer(modelId)
 }
+
+export const buildResetThresholdFor = (modelId: string | undefined, env?: ModelEnv): number =>
+  modelFamily(modelId, env) === 'haiku' && isHaiku55OrNewer(modelId)
+    ? BUILD_RESET_HAIKU_5_5_TOKENS
+    : BUILD_RESET_DEFAULT_TOKENS
+
+export const buildResetNote = (tokens: number, limit: number, planId: string): string =>
+  `Workdesk Build Reset: Context reached ~${Math.round(tokens / 1000)}k tokens (limit ${Math.round(limit / 1000)}k for this model). Do NOT save a handoff document — the ticked plan is the handoff. Finish only the current step, run its Done when check, tick it in the plan file, and stop cleanly so the user can /clear and run /workdesk:build ${planId} (focused review stays eligible across resets using the plan's original commit baseline).`
 
 export const isEngineVersionAtLeast = (
   version: string | undefined,
@@ -258,7 +274,7 @@ export const pitStopPlanNote = (
   existingHandoffId?: string,
 ): string => {
   const target = existingHandoffId === undefined ? '' : ` #handoff:${existingHandoffId}`
-  return `The user chose 'Turn into /workdesk:plan for Haiku build (~5x cheaper)' from the Workdesk Pit-Stop guardrail (~${Math.round(contextTokens / 1000)}k tokens, est. $${totalUsd.toFixed(2)}). Do NOT edit repository files. Immediately run /workdesk:plan${target} to turn the remaining work into a verified plan (including the user's message so nothing is lost), so /workdesk:build can run it on Haiku.`
+  return `The user chose 'Turn into /workdesk:plan for Haiku build (lower cost)' from the Workdesk Pit-Stop guardrail (~${Math.round(contextTokens / 1000)}k tokens, est. $${totalUsd.toFixed(2)}). Do NOT edit repository files. Immediately run /workdesk:plan${target} to turn the remaining work into a verified plan (including the user's message so nothing is lost), so /workdesk:build can run it on Haiku.`
 }
 
 export const planCommandForBatonPass = (handoffId?: string): string =>
@@ -1077,14 +1093,29 @@ export const nextCommandForBatonPass = (handoffId?: string, linkedPlanId?: strin
       ? `/workdesk:pickup handoff ${handoffId}`
       : '/workdesk:pickup'
 
+export const parseSlashCommand = (text: string): { command: string; args: string } | undefined => {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('/')) return undefined
+  const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed)
+  if (match === null || match[1] === undefined) return undefined
+  return { command: match[1], args: (match[2] ?? '').trim() }
+}
+
 export async function continueAfterBatonClear(
-  $: Pick<EngineInterface, 'prompt' | 'ui'>,
+  $: Pick<EngineInterface, 'prompt' | 'ui' | 'command'>,
   action: 'pickup' | 'clear',
   nextCommand: string,
   linkedPlanId?: string,
 ): Promise<void> {
   if (action === 'pickup' && linkedPlanId === undefined) {
-    await $.prompt.submit({ text: nextCommand }).catch(() => undefined)
+    const parsed = parseSlashCommand(nextCommand)
+    const ran =
+      parsed !== undefined
+        ? await $.command.run({ command: parsed.command, args: parsed.args }).catch(() => undefined)
+        : undefined
+    if (ran === undefined) {
+      await $.prompt.fill({ text: nextCommand, mode: 'replace' }).catch(() => undefined)
+    }
   } else {
     await $.prompt.fill({ text: nextCommand, mode: 'replace' }).catch(() => undefined)
     if (action === 'pickup' && linkedPlanId !== undefined) {

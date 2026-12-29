@@ -6,6 +6,7 @@ export type PitStopPrompt = {
   turns: number
   model: string
   isOpus?: boolean
+  isDocCurrent?: boolean
   tokenThreshold: number
   usdThreshold: number
   cacheTtl?: '5m' | '1h'
@@ -13,7 +14,7 @@ export type PitStopPrompt = {
 }
 export type AutoHandoffPhase = 'idle' | 'winding_down' | 'required' | 'saved' | 'done'
 export type BatonPassPrompt = {
-  mode?: 'handoff' | 'plan'
+  mode?: 'handoff' | 'plan' | 'build-reset'
   handoffId?: string
   replacedHandoffId?: string
   linkedPlanId?: string
@@ -22,6 +23,7 @@ export type BatonPassPrompt = {
   contextWindow: number
   totalUsd?: number
   isOpus?: boolean
+  cacheWarm?: boolean
 }
 export type SessionActivity = {
   workCalls: number
@@ -50,8 +52,11 @@ export type SessionActivity = {
   activeHandoffId?: string
   referencedHandoffId?: string
   activePlanId?: string
+  isPlanActive?: boolean
+  isNonInteractive?: boolean
   buildPinnedModel?: string
   awaitingBuildPin?: boolean
+  buildResetTriggered?: boolean
   pendingPlanBuildId?: string
   pendingPickupHandoff?: boolean
   newHandoffRequested?: boolean

@@ -25,7 +25,7 @@ workdesk list epic
 
 This prints every saved epic, whatever folder you are in. The epics that list this repository come first, and the others follow the line `For every project:`. In both groups the one that was changed last comes first. When it answers `list takes one of`, no epic has been saved yet. That is not a failure.
 
-Avoid running `workdesk raw` on read-only epic questions or quick one-line notes. Run `workdesk raw` only when taking in or checking raw files (step 7 or when the user asks about raw files).
+Avoid running `workdesk raw` on read-only epic questions or quick one-line notes. Run `workdesk raw` only when taking in or checking raw files (step 7 or when the user asks about raw files). For broad multi-file codebase discovery, delegate scanning to `Explore` (routed to Haiku by Workdesk on Opus sessions) and verify decisive facts directly.
 
 **Start with what the user is asking for.** A name, full reference, explicit request to start something new, or supplied path takes precedence over the only saved epic, the current folder and recency.
 

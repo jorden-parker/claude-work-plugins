@@ -335,8 +335,8 @@ test('the build skill keeps focused reviews bound to the plan revision, evidence
 
   assert.ok(skill.includes('### Focused review (the default)'))
   assert.ok(skill.includes('`full review` asks for the full Sonnet review'))
-  assert.ok(skill.includes('the checkout is clean at the plan\'s saved commit'))
-  assert.ok(skill.includes('a partial or resumed build, unrelated changes, a missing or different baseline'))
+  assert.ok(skill.includes("plan's original `commit:` baseline"))
+  assert.ok(skill.includes('a partial build, unrelated changes, a missing or different baseline'))
   assert.ok(skill.includes('**before the first step**, using a separate Bash call'))
   assert.ok(skill.includes('mktemp "<the directory>/check-1.XXXXXX"'))
   assert.ok(skill.includes('its own Bash exit code and absolute log path'))
@@ -725,4 +725,40 @@ test('the verify skill and tightened prompts steer local loopback browser checks
     assert.ok(agent.includes('external browser'), `${agentName} prefers workdesk browser over external browser tools`)
     assert.doesNotMatch(agent, /agent[-_ ]browser/i, `${agentName} avoids naming a third-party browser CLI`)
   }
+})
+
+test('saving a plan citing #handoff:<id> records continued_by pointer and show follows replaced plans', () => {
+  const handoffSaved = save('handoff', VALID_HANDOFF)
+  assert.equal(handoffSaved.status, 0, handoffSaved.stderr)
+  const handoffId = basename(savedFileOf(handoffSaved), '.md')
+
+  const planBody = VALID_PLAN.replace(
+    '## Background\n\n',
+    `## Background\n\n- Continues #handoff:${handoffId}.\n\n`,
+  )
+  const planSaved = save('plan', planBody)
+  assert.equal(planSaved.status, 0, planSaved.stderr)
+  const planId = basename(savedFileOf(planSaved), '.md')
+
+  // Handoff stays active (pointer, not archived) and show prints Continued by:
+  const shown = runWorkdesk(['show', 'handoff', handoffId])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, new RegExp(`^Continued by: #plan:${planId} \\(run /workdesk:build ${planId}\\)$`, 'm'))
+  assert.doesNotMatch(shown.stdout, /^Archived:/m)
+
+  // Simplifying/replacing the plan makes show follow the replacement chain automatically
+  const replacedSaved = runWorkdesk(
+    ['save', '--no-open', '--replaces', planId, LAYOUT_FILES.plan],
+    { input: planBody.replace('Move sign-in to the gateway', 'Move sign-in cleanly') },
+  )
+  assert.equal(replacedSaved.status, 0, replacedSaved.stderr)
+  const newerPlanId = basename(savedFileOf(replacedSaved), '.md')
+  assert.notEqual(newerPlanId, planId)
+
+  const shownAfterReplace = runWorkdesk(['show', 'handoff', handoffId])
+  assert.equal(shownAfterReplace.status, 0, shownAfterReplace.stderr)
+  assert.match(
+    shownAfterReplace.stdout,
+    new RegExp(`^Continued by: #plan:${newerPlanId} \\(run /workdesk:build ${newerPlanId}\\)$`, 'm'),
+  )
 })

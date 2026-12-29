@@ -396,6 +396,26 @@ const save = async (...saveArguments) => {
                     saved.replacedPath = documentsMod.readDocument(layout.kind, saved.project, savedDocument.replaces)?.path ?? saved.replacedPath;
                 }
             }
+            if (layout.kind === 'plan') {
+                const referencedHandoffs = [
+                    ...new Set(Array.from(savedDocument.body.matchAll(/#handoff:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)/g), match => match[1])),
+                ];
+                if (referencedHandoffs.length > 0) {
+                    const allHandoffs = documentsMod.listDocuments({ kind: 'handoff' });
+                    for (const handoffId of referencedHandoffs) {
+                        const target = allHandoffs.find(doc => doc.id === handoffId && documentsMod.isActive(doc));
+                        if (target === undefined)
+                            continue;
+                        const existing = (target.fields.continued_by ?? '')
+                            .split(',')
+                            .map(part => part.trim())
+                            .filter(Boolean);
+                        if (!existing.includes(savedDocument.id)) {
+                            documentsMod.setFrontMatterField(target.path, 'continued_by', [...existing, savedDocument.id].join(', '));
+                        }
+                    }
+                }
+            }
         }
         draft?.complete(saved);
         return { saved, details: `${describeBelonging(savedDocument)}${describeKeptFiles(keptFiles)}${rawFolderOutput}` };
@@ -745,7 +765,26 @@ const show = async (...showArguments) => {
             : 'Verification: pending\n'
         : '';
     const revisionLine = kind === 'plan' ? `Revision: ${createHash('sha256').update(fileText).digest('hex').slice(0, 16)}\n` : '';
-    process.stdout.write(`File: ${path}\n${misplacedLine}${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`);
+    let continuedByLine = '';
+    if (kind === 'handoff' && typeof fields.continued_by === 'string' && fields.continued_by.trim() !== '') {
+        const planById = new Map(everywhere.filter(doc => doc.kind === 'plan').map(doc => [doc.id, doc]));
+        const resolvedPlans = [];
+        for (const rawId of fields.continued_by.split(',').map(part => part.trim()).filter(Boolean)) {
+            let current = planById.get(rawId);
+            const visited = new Set();
+            while (current !== undefined && current.replacedBy !== undefined && !visited.has(current.id)) {
+                visited.add(current.id);
+                current = planById.get(current.replacedBy);
+            }
+            if (current !== undefined && !current.isArchived && current.replacedBy === undefined && !resolvedPlans.includes(current.id)) {
+                resolvedPlans.push(current.id);
+            }
+        }
+        if (resolvedPlans.length > 0) {
+            continuedByLine = `Continued by: ${resolvedPlans.map(id => `#plan:${id}`).join(', ')} (run /workdesk:build ${resolvedPlans[0]})\n`;
+        }
+    }
+    process.stdout.write(`File: ${path}\n${misplacedLine}${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${continuedByLine}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`);
 };
 const searchCommand = async (...searchArguments) => {
     const { values: { kind, archived = false }, positionals, } = readOptions(searchArguments, SEARCH_OPTIONS, SEARCH_USAGE);

@@ -11,7 +11,7 @@ import type { DocumentRecord, ParsedSection } from './types.mjs'
 
 const MAX_PACKET_BYTES = 56 * 1024
 const MAX_PACKET_LINES = 1600
-const MAX_PLAN_BYTES = 12 * 1024
+const MAX_PLAN_BYTES = 20 * 1024
 const MAX_LOG_BYTES = 8 * 1024
 const MAX_INPUT_BYTES = 32 * 1024
 const MAX_CODE_BYTES = 512 * 1024
@@ -22,7 +22,8 @@ const SECRET_TEXT = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{12
 const SECRET_ASSIGNMENT = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*['"][^'"\s]{8,}['"]/i
 const SAFE_CODE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|sh|fish|zsh|sql|md|txt|html|css|scss|json|toml|ya?ml)$/i
 const RISKY_PATH = /(?:^|[/._ -])(?:auth(?:entication|orization)?|security|secrets?|credentials?|passwords?|(?:auth|access|refresh|session|api)[._ -]?tokens?|permissions?|crypto(?:graphy)?|migrations?|deploy(?:ment)?|infra(?:structure)?|payments?|billing|lockfiles?)(?:$|[/._ -])|(?:^|\/)(?:package-lock\.json|Cargo\.lock|go\.sum|Dockerfile|Makefile)$/i
-const RISKY_CHANGE = /\b(?:needs judgement|deploy(?:ment)?|production database|permissions?|authentication|authorization|encryption|credentials?|passwords?|secrets?|payment processing|schema migration|delete (?:data|records)|send (?:email|messages)|post (?:messages|publicly))\b/i
+const RISKY_CHANGE = /\b(?:needs judgement|production database|authentication|authorization|encryption|credentials?|passwords?|secrets?|payment processing|schema migration|delete (?:data|records)|send (?:email|messages)|post (?:messages|publicly))\b/i
+const RISKY_DIFF_LINE = /^\+(?!\+\+).*(?:\b(?:DROP|ALTER|TRUNCATE)\s+TABLE\b|\bDELETE\s+FROM\b|\brejectUnauthorized\s*:\s*false\b|\bdangerouslySetInnerHTML\b|\bcreateCipher\b|\bbypassPermissions\b)/i
 const RISKY_INSTRUCTION = /!\[|\bNo screenshot:/i
 const COMMAND_PATTERN = /^(?:node|npm|npx|pnpm|yarn|bun|deno|python3?|uv|pytest|poetry|pipenv|go|cargo|rustc|make|cmake|ctest|meson|ninja|swift|xcodebuild|dotnet|mvn|gradle|ruby|bundle|rake|rspec|php|composer|dart|flutter|bash|sh|zsh|fish|shellcheck|git|rg|grep|test|find|jq|vitest|jest|ruff|eslint|tsc|mypy|tox|nox|workdesk|\.\/[\w./-]+)(?:\s|$)/
 
@@ -276,6 +277,10 @@ const candidateSnapshot = (root: string, base: string, instructions: string[]): 
   requireFocused(safeText(diff) && intermediate.every(entry => safeText(entry.diff)) &&
     ![diff, ...intermediate.map(entry => entry.diff)].some(text => /^Binary files /m.test(text)),
     'A diff contains binary or potentially sensitive data.')
+  requireFocused(
+    ![diff, ...intermediate.map(entry => entry.diff)].some(text => text.split('\n').some(line => RISKY_DIFF_LINE.test(line))),
+    'A diff adds high-risk database, security, or permission-bypass code.',
+  )
   const fingerprint = hash(JSON.stringify([root, base, head, status, diff, intermediate]))
   return { names, head, status, diff, intermediate, fingerprint }
 }
@@ -323,7 +328,7 @@ const checkOutput = (entry: CheckEntryInput): string => {
   const directoryStats = lstatSync(directory, { throwIfNoEntry: false })
   const fileStats = lstatSync(entry.outputFile, { throwIfNoEntry: false })
   const privateDirectory = directoryStats !== undefined && directoryStats.isDirectory() && (directoryStats.mode & 0o077) === 0 &&
-    realpathSync(dirname(directory)) === realpathSync(tmpdir()) && /^workdesk-build-checks\.[A-Za-z0-9]+$/.test(basename(directory))
+    realpathSync(dirname(directory)) === realpathSync(tmpdir()) && /^workdesk-build-checks(?:\.[A-Za-z0-9]+|-[a-f0-9]{12,64})$/.test(basename(directory))
   requireFocused(privateDirectory && fileStats?.isFile() && fileStats.nlink === 1 && (fileStats.mode & 0o077) === 0 &&
     (process.getuid === undefined || (directoryStats.uid === process.getuid() && fileStats.uid === process.getuid())),
     'A check output file is not in a private, regular temporary log.')

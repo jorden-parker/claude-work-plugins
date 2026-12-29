@@ -30,6 +30,8 @@ For a topic, symbol, file or subsystem lookup, search saved docs:
 workdesk search --kind doc "<terms>"
 ```
 
+For broad multi-file codebase discovery across large repositories, delegate scanning to the `Explore` subagent (which Workdesk routes to Haiku on Opus sessions) and verify decisive files directly.
+
 Use `workdesk search "<terms>"` without `--kind` when the answer might live in an epic, tool, context document, plan or handoff instead.
 
 **Start with what the user is asking for.** A name, full reference, explicit `refresh` request, or supplied repository scope takes precedence over recency or the current folder.

@@ -3,7 +3,7 @@ name: organise
 description: Move saved Workdesk documents to where they belong, sort files without details, or bring in documents from another folder. Use when asked to organise, sort, move or clean up Workdesk files.
 argument-hint: "[a kind such as handoff or plan | a folder outside Workdesk | undo]"
 disable-model-invocation: true
-model: sonnet
+model: haiku
 allowed-tools: Bash(workdesk organise) Bash(workdesk organise --full) Bash(workdesk organise set *) Bash(workdesk organise asked *) Bash(workdesk list *) Bash(workdesk show *) AskUserQuestion Read
 ---
 

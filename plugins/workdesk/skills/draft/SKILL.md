@@ -3,7 +3,6 @@ name: draft
 description: Draft a message, email, comment, PR description, or update in the user's own voice. Use when asked to draft, reword, or humanise outgoing text (not tickets or reviews).
 argument-hint: "[what to write, for whom, and what it must say]"
 disable-model-invocation: true
-model: sonnet
 allowed-tools: Bash(workdesk *) Bash(git log *) Bash(git diff *) Bash(gh pr view *)
 ---
 

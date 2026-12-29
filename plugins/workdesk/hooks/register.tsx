@@ -31,6 +31,7 @@ import {
   CHECKPOINT_NUDGE_WORK_CALLS,
   COMMANDS_THAT_PICK,
   DEFAULT_AUTO_HANDOFF_PCT,
+  DEFAULT_PITSTOP_1M_TOKENS,
   DEFAULT_PITSTOP_TOKENS,
   DEFAULT_PITSTOP_USD,
   DIRTY_SESSION_WORK_CALLS,
@@ -46,6 +47,7 @@ import {
   HARD_STEP_SONNET_DENY,
   HOTKEYS,
   KIND_PICKED_WITH_NO_ARGUMENTS,
+  LARGE_WINDOW_THRESHOLD,
   LOCAL_MODEL_PATTERN,
   LOW_EFFORT_COMMANDS,
   NEW_HANDOFF_ARG_PATTERN,
@@ -66,12 +68,14 @@ import {
   PITSTOP_PANE,
   PITSTOP_SNOOZE_TOKENS,
   PITSTOP_SNOOZE_USD,
+  PLAN_AUTO_HANDOFF_CEILING_PCT,
   PLAN_DRAFT_PATH_PATTERN,
   PLAN_SCOUT_AGENT,
   READ_HEAVY_MIN_CALLS,
   REFERENCE_PATTERN,
   REFERENCE_TYPED_SO_FAR_PATTERN,
   SAVED_PLAN_LINE_PATTERN,
+  SILENCED_AUTO_HANDOFF_CEILING_PCT,
   SONNET_CODE_EDIT_DENY,
   STEP_RECOVERY_AGENT,
 } from './constants'
@@ -80,6 +84,8 @@ import {
   autoHandoffGraceEndedNote,
   autoHandoffStopBlockMessage,
   autoHandoffWindingDownNote,
+  buildResetNote,
+  buildResetThresholdFor,
   compactHandoffSkillPrompt,
   continueAfterBatonClear,
   extractBuildPlanUpdate,
@@ -224,6 +230,13 @@ export const register: Register = on => {
   const lastLoopModel = new Map<string, string>()
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
 
+  on('session.start', async ($, e, next) => {
+    if (e.isInteractive === false) {
+      await update($, sessionActivity, current => ({ ...current, isNonInteractive: true }), { lasts: 'transcript' })
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('tool.call', async ($, e, next) => {
     const activity = e.agentId === undefined ? undefined : await read($, sessionActivity)
     const knownScout = e.agentId !== undefined && e.agentId === activity?.planScoutAgentId
@@ -252,21 +265,23 @@ export const register: Register = on => {
     }
     if (e.agentId === undefined) {
       const mainActivity = await read($, sessionActivity)
-      if (mainActivity.autoHandoffPhase === 'saved' && !isHandoffSafeTool($, call)) {
-        return { deny: AUTO_HANDOFF_ALREADY_SAVED_DENY }
-      }
-      if (mainActivity.autoHandoffPhase === 'required' && !isHandoffSafeTool($, call)) {
-        const existingHandoffId = await resolveAndSyncActiveHandoff($, mainActivity)
-        return { deny: autoHandoffDenyMessage(existingHandoffId) }
-      }
-      if (mainActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
-        const usage = await readLiveUsage($)
-        if (isGraceExpired(mainActivity, usage)) {
-          await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
-            lasts: 'transcript',
-          })
+      if (!mainActivity.isNonInteractive) {
+        if (mainActivity.autoHandoffPhase === 'saved' && !isHandoffSafeTool($, call)) {
+          return { deny: AUTO_HANDOFF_ALREADY_SAVED_DENY }
+        }
+        if (mainActivity.autoHandoffPhase === 'required' && !isHandoffSafeTool($, call)) {
           const existingHandoffId = await resolveAndSyncActiveHandoff($, mainActivity)
           return { deny: autoHandoffDenyMessage(existingHandoffId) }
+        }
+        if (mainActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
+          const usage = await readLiveUsage($)
+          if (isGraceExpired(mainActivity, usage)) {
+            await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
+              lasts: 'transcript',
+            })
+            const existingHandoffId = await resolveAndSyncActiveHandoff($, mainActivity)
+            return { deny: autoHandoffDenyMessage(existingHandoffId) }
+          }
         }
       }
       if (
@@ -461,7 +476,12 @@ export const register: Register = on => {
           ...handoffUpdate,
           ...planUpdate,
           ...(savedHandoffId !== undefined ? { newHandoffRequested: false } : {}),
-          ...(savedPlanId !== undefined && !autoHandoffInProgress ? { pendingPlanBuildId: savedPlanId } : {}),
+          ...(savedPlanId !== undefined
+            ? {
+                isPlanActive: false,
+                ...(!autoHandoffInProgress ? { pendingPlanBuildId: savedPlanId } : {}),
+              }
+            : {}),
         }
         if (Object.keys(trackingUpdate).length > 0) {
           await update($, sessionActivity, current => ({ ...current, ...trackingUpdate }), {
@@ -470,7 +490,30 @@ export const register: Register = on => {
           afterActivity = { ...afterActivity, ...trackingUpdate }
         }
 
-        if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
+        if (afterActivity.isBuildActive && afterActivity.activePlanId !== undefined) {
+          if (
+            !afterActivity.buildResetTriggered &&
+            hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
+            (workCall || (afterActivity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS)
+          ) {
+            const [usage, modelEnv, sessionModel] = await Promise.all([
+              readLiveUsage($),
+              readModelEnv($),
+              $.session.model().catch(() => ''),
+            ])
+            const activeModel = lastLoopModel.get('main') ?? afterActivity.buildPinnedModel ?? sessionModel
+            const limit = buildResetThresholdFor(activeModel, modelEnv)
+            if (usage !== undefined && usage.hasTokens && usage.tokens >= limit) {
+              await update($, sessionActivity, current => ({ ...current, buildResetTriggered: true }), {
+                lasts: 'transcript',
+              })
+              return {
+                ...answer,
+                context: [...(answer.context ?? []), buildResetNote(usage.tokens, limit, afterActivity.activePlanId)],
+              }
+            }
+          }
+        } else if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
           const nextGrace = (afterActivity.autoHandoffGraceCalls ?? 0) + 1
           const usage = await readLiveUsage($)
 
@@ -496,17 +539,20 @@ export const register: Register = on => {
             lasts: 'transcript',
           })
         } else if (
+          savedPlanId === undefined &&
           (afterActivity.autoHandoffPhase ?? 'idle') === 'idle' &&
-          !afterActivity.autoHandoffSilenced &&
           hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
           (workCall || (afterActivity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS)
         ) {
           const usage = await readLiveUsage($)
 
           if (usage !== undefined) {
+            const silencedBypass =
+              afterActivity.autoHandoffSilenced === true && usage.percent < SILENCED_AUTO_HANDOFF_CEILING_PCT
+            const planBypass = afterActivity.isPlanActive === true && usage.percent < PLAN_AUTO_HANDOFF_CEILING_PCT
             const thresholds = await readAutoHandoffThresholds($, afterActivity)
 
-            if (shouldTriggerAutoHandoff(usage, thresholds)) {
+            if (!silencedBypass && !planBypass && shouldTriggerAutoHandoff(usage, thresholds)) {
               await update(
                 $,
                 sessionActivity,
@@ -692,36 +738,45 @@ export const register: Register = on => {
 
     const activity = await read($, sessionActivity)
 
-    if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
-      if (!e.stop_hook_active) {
-        await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
-          lasts: 'transcript',
-        })
-        const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
-        return {
-          ...answer,
-          block: autoHandoffStopBlockMessage('existing', undefined, existingHandoffId),
+    if (!activity.isNonInteractive && !activity.isBuildActive) {
+      if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
+        if (!e.stop_hook_active) {
+          await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
+            lasts: 'transcript',
+          })
+          const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
+          return {
+            ...answer,
+            block: autoHandoffStopBlockMessage('existing', undefined, existingHandoffId),
+          }
         }
-      }
-    } else if (
-      (activity.autoHandoffPhase ?? 'idle') === 'idle' &&
-      !activity.autoHandoffSilenced &&
-      hasEnoughActivity(activity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
-      !e.stop_hook_active
-    ) {
-      const usage = await readLiveUsage($)
+      } else if (
+        (activity.autoHandoffPhase ?? 'idle') === 'idle' &&
+        hasEnoughActivity(activity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
+        !e.stop_hook_active
+      ) {
+        const usage = await readLiveUsage($)
+        const silencedBypass =
+          activity.autoHandoffSilenced === true && (usage?.percent ?? 0) < SILENCED_AUTO_HANDOFF_CEILING_PCT
+        const planBypass = activity.isPlanActive === true && (usage?.percent ?? 0) < PLAN_AUTO_HANDOFF_CEILING_PCT
 
-      if (usage !== undefined && shouldTriggerAutoHandoff(usage, await readAutoHandoffThresholds($, activity))) {
-        await update(
-          $,
-          sessionActivity,
-          current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffTriggerPct: usage.percent }),
-          { lasts: 'transcript' },
-        )
-        const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
-        return {
-          ...answer,
-          block: autoHandoffStopBlockMessage('fresh', usage.percent, existingHandoffId),
+        if (
+          usage !== undefined &&
+          !silencedBypass &&
+          !planBypass &&
+          shouldTriggerAutoHandoff(usage, await readAutoHandoffThresholds($, activity))
+        ) {
+          await update(
+            $,
+            sessionActivity,
+            current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffTriggerPct: usage.percent }),
+            { lasts: 'transcript' },
+          )
+          const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
+          return {
+            ...answer,
+            block: autoHandoffStopBlockMessage('fresh', usage.percent, existingHandoffId),
+          }
         }
       }
     }
@@ -793,10 +848,12 @@ export const register: Register = on => {
     const trimmedText = e.text.trim()
     const commandName = e.command?.name
     const isBuildSubmission = commandName === BUILD_COMMAND
+    const isPlanSubmission = commandName === 'workdesk:plan'
     const isLowEffortSubmission =
       commandName !== undefined && (LOW_EFFORT_COMMANDS as readonly string[]).includes(commandName)
     const clearsBuildPin =
       commandName !== undefined && !(BUILD_PRESERVING_COMMANDS as readonly string[]).includes(commandName)
+    const clearsPlanActive = commandName !== undefined && !isPlanSubmission
     const notes: string[] = []
 
     if (
@@ -877,6 +934,8 @@ export const register: Register = on => {
 
     if (
       !autoHandoffActive &&
+      !activity.isNonInteractive &&
+      !activity.isBuildActive &&
       !activity.pitStopSilenced &&
       hasEnoughActivity(activity, PITSTOP_MIN_WORK_CALLS) &&
       !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)
@@ -885,7 +944,9 @@ export const register: Register = on => {
         $.env.get('WORKDESK_PITSTOP_TOKENS').catch(() => undefined),
         $.env.get('WORKDESK_PITSTOP_USD').catch(() => undefined),
       ])
-      const envTokens = parsePositiveNumber(rawTokens, DEFAULT_PITSTOP_TOKENS)
+      const defaultTokens =
+        live !== undefined && live.window >= LARGE_WINDOW_THRESHOLD ? DEFAULT_PITSTOP_1M_TOKENS : DEFAULT_PITSTOP_TOKENS
+      const envTokens = parsePositiveNumber(rawTokens, defaultTokens)
       const envUsd = parsePositiveNumber(rawUsd, DEFAULT_PITSTOP_USD)
       const tokenThreshold = activity.pitStopNextTokens ?? envTokens
       const usdThreshold = activity.pitStopNextUsd ?? envUsd
@@ -914,12 +975,14 @@ export const register: Register = on => {
 
           if (hitTokens || hitUsd || hitColdCache) {
             const isOpusPitStop = modelFamily(health.model, await readModelEnv($)) === 'opus'
+            const isDocCurrent = activity.callsSinceCheckpoint === 0 && live?.promptCache?.isWarm === false
             const promptState: PitStopPrompt = {
               contextTokens: health.contextTokens,
               totalUsd: health.totalUsd,
               turns: health.turns,
               model: health.model,
               ...(isOpusPitStop ? { isOpus: true } : {}),
+              ...(isDocCurrent ? { isDocCurrent: true } : {}),
               tokenThreshold,
               usdThreshold,
               ...(effectiveCacheTtl !== undefined ? { cacheTtl: effectiveCacheTtl } : {}),
@@ -933,7 +996,7 @@ export const register: Register = on => {
               focus: true,
               closeOnEscape: true,
               holdToasts: true,
-              rows: isOpusPitStop ? 8 : 7,
+              rows: 7 + (isOpusPitStop ? 1 : 0) + (isDocCurrent ? 1 : 0),
               wait: true,
             })
 
@@ -948,7 +1011,19 @@ export const register: Register = on => {
 
             if (pane.isPlaced) {
               pitStopHandledColdCache = true
-              if (pane.value === 'handoff') {
+              if (pane.value === 'clear_pickup') {
+                const existingHandoffId = await resolveActiveHandoffId($, effectiveActivity)
+                const nextCommand = nextCommandForBatonPass(existingHandoffId, effectiveActivity.activePlanId)
+                const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
+                if (loaded !== undefined && loaded.skip === undefined) {
+                  await continueAfterBatonClear($, 'pickup', nextCommand, effectiveActivity.activePlanId)
+                  return { drop: 'Cleared cold-cache session for fresh pickup.' }
+                }
+                pitStopActivityUpdate = { pitStopSilenced: true }
+                notes.push(
+                  `Note: Prompt cache is already cold and your document is current. Tell the user to run \`/clear\` then \`${nextCommand}\` to avoid paying a cold cache rewrite.`,
+                )
+              } else if (pane.value === 'handoff') {
                 const existingHandoffId = await resolveActiveHandoffId($, effectiveActivity)
                 pitStopActivityUpdate = {
                   pitStopSilenced: true,
@@ -1002,10 +1077,11 @@ export const register: Register = on => {
           ? { detectedCacheTtl: effectiveCacheTtl }
           : {}),
         ...(referencedHandoffId !== undefined ? { referencedHandoffId } : {}),
-        ...(isBuildSubmission ? { awaitingBuildPin: true } : {}),
+        ...(isBuildSubmission ? { awaitingBuildPin: true, buildResetTriggered: false } : {}),
+        ...(isPlanSubmission ? { isPlanActive: true } : clearsPlanActive ? { isPlanActive: false } : {}),
         ...(isLowEffortSubmission ? { lowEffortTurn: true } : {}),
         ...(clearsBuildPin
-          ? { isBuildActive: false, awaitingBuildPin: false, buildPinnedModel: undefined }
+          ? { isBuildActive: false, awaitingBuildPin: false, buildPinnedModel: undefined, buildResetTriggered: false }
           : {}),
         ...resetAutoHandoffFromDone,
         ...pitStopActivityUpdate,
@@ -1172,8 +1248,10 @@ export const register: Register = on => {
       const buildPlanUpdate = command === BUILD_COMMAND ? extractBuildPlanUpdate(e.args, picked) : undefined
       const buildPinUpdate: Partial<SessionActivity> =
         command === 'workdesk:plan'
-          ? { awaitingBuildPin: false, buildPinnedModel: undefined }
-          : {}
+          ? { awaitingBuildPin: false, buildPinnedModel: undefined, isPlanActive: true }
+          : command === BUILD_COMMAND
+            ? { isPlanActive: false, buildResetTriggered: false }
+            : {}
       await update(
         $,
         sessionActivity,
@@ -1376,22 +1454,37 @@ export const register: Register = on => {
     }
 
     const isOpus = prompt.isOpus === true || modelFamily(prompt.model) === 'opus'
+    const isDocCurrent = prompt.isDocCurrent === true
     const cacheNote =
       prompt.cacheTtl === undefined
         ? ''
         : ` · ${prompt.cacheTtl} cache${prompt.cacheWarm === undefined ? '' : prompt.cacheWarm ? ' (warm)' : ' (cold)'}`
     const summary = `~${Math.round(prompt.contextTokens / 1000)}k tokens · est. $${prompt.totalUsd.toFixed(2)} · ${prompt.turns} turns${prompt.model ? ` · ${prompt.model}` : ''}${cacheNote}`
+    let nextHotkey = 1
+    const takeHotkey = () => String(nextHotkey++)
+    const totalOptions = 3 + (isOpus ? 1 : 0) + (isDocCurrent ? 1 : 0)
 
     return (
       <Box flexDirection="column">
         <Text dimColor>{summary}</Text>
-        <Text dimColor>{`Arrows move, Enter picks, 1-${isOpus ? 4 : 3} selects, Esc continues.`}</Text>
+        <Text dimColor>{`Arrows move, Enter picks, 1-${totalOptions} selects, Esc continues.`}</Text>
         <Box flexDirection="column">
+          {isDocCurrent ? (
+            <Button
+              key="clear_pickup"
+              plain
+              autoFocus
+              hotkey={takeHotkey()}
+              onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'clear_pickup' })}
+            >
+              {'Clear & pick up directly (cache cold, doc current)'}
+            </Button>
+          ) : null}
           <Button
             key="handoff"
             plain
-            autoFocus
-            hotkey="1"
+            {...(isDocCurrent ? {} : { autoFocus: true as const })}
+            hotkey={takeHotkey()}
             onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'handoff' })}
           >
             Save handoff now (recommended)
@@ -1400,24 +1493,24 @@ export const register: Register = on => {
             <Button
               key="plan"
               plain
-              hotkey="2"
+              hotkey={takeHotkey()}
               onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'plan' })}
             >
-              {'Turn into /workdesk:plan for Haiku build (~5x cheaper)'}
+              {'Turn into /workdesk:plan for Haiku build (lower cost)'}
             </Button>
           ) : null}
           <Button
             key="snooze"
             plain
-            hotkey={isOpus ? '3' : '2'}
+            hotkey={takeHotkey()}
             onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'snooze' })}
           >
-            Continue (+40k / +$2)
+            Continue (+40k tokens)
           </Button>
           <Button
             key="silence"
             plain
-            hotkey={isOpus ? '4' : '3'}
+            hotkey={takeHotkey()}
             onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'silence' })}
           >
             Silence for this session
@@ -1478,6 +1571,7 @@ export const register: Register = on => {
           contextWindow: live?.window ?? 0,
           ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
           ...(modelFamily(lastLoopModel.get('main') ?? model, modelEnv) === 'opus' ? { isOpus: true } : {}),
+          ...(live?.promptCache?.isWarm !== undefined ? { cacheWarm: live.promptCache.isWarm } : {}),
         }
 
         await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'done' as const }), {
@@ -1496,7 +1590,7 @@ export const register: Register = on => {
           focus: true,
           closeOnEscape: true,
           holdToasts: true,
-          rows: promptState.linkedPlanId === undefined && promptState.isOpus === true ? 8 : 7,
+          rows: promptState.linkedPlanId === undefined && promptState.isOpus === true ? 9 : 8,
           wait: true,
         })
 
@@ -1518,14 +1612,54 @@ export const register: Register = on => {
 
         if (pane.value === 'plan') {
           const planCommand = planCommandForBatonPass(promptState.handoffId)
-          const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
-
-          if (loaded !== undefined && loaded.skip === undefined) {
-            await $.prompt.submit({ text: planCommand }).catch(() => undefined)
+          const planArgs = promptState.handoffId !== undefined ? `#handoff:${promptState.handoffId}` : ''
+          if (promptState.cacheWarm === true) {
+            await update(
+              $,
+              sessionActivity,
+              current => ({
+                ...current,
+                autoHandoffPhase: 'idle' as const,
+                isPlanActive: true,
+                hasPlanned: true,
+                pitStopSilenced: true,
+              }),
+              { lasts: 'transcript' },
+            )
+            const ran = await $.command.run({ command: 'workdesk:plan', args: planArgs }).catch(() => undefined)
+            if (ran === undefined) {
+              await $.prompt.fill({ text: planCommand, mode: 'replace' }).catch(() => undefined)
+              fallbackNotice(planCommand)
+            }
           } else {
-            fallbackNotice(planCommand)
+            const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
+
+            if (loaded !== undefined && loaded.skip === undefined) {
+              const ran = await $.command.run({ command: 'workdesk:plan', args: planArgs }).catch(() => undefined)
+              if (ran === undefined) {
+                await $.prompt.fill({ text: planCommand, mode: 'replace' }).catch(() => undefined)
+                fallbackNotice(planCommand)
+              }
+            } else {
+              fallbackNotice(planCommand)
+            }
           }
 
+          return answer
+        }
+
+        if (pane.value === 'silence') {
+          await update(
+            $,
+            sessionActivity,
+            current => ({
+              ...current,
+              autoHandoffPhase: 'idle' as const,
+              autoHandoffGraceCalls: 0,
+              autoHandoffSilenced: true,
+            }),
+            { lasts: 'transcript' },
+          )
           return answer
         }
 
@@ -1568,20 +1702,28 @@ export const register: Register = on => {
       } finally {
         isBatonPassOpen = false
       }
-    } else if (activity.pendingPlanBuildId !== undefined) {
-      const planId = activity.pendingPlanBuildId
+    } else if (activity.pendingPlanBuildId !== undefined || (activity.buildResetTriggered === true && activity.activePlanId !== undefined)) {
+      const isBuildReset = activity.pendingPlanBuildId === undefined
+      const planId = activity.pendingPlanBuildId ?? activity.activePlanId!
       isBatonPassOpen = true
       try {
-        await update($, sessionActivity, current => ({ ...current, pendingPlanBuildId: undefined }), {
-          lasts: 'transcript',
-        })
+        await update(
+          $,
+          sessionActivity,
+          current => ({
+            ...current,
+            pendingPlanBuildId: undefined,
+            ...(isBuildReset ? { buildResetTriggered: false } : {}),
+          }),
+          { lasts: 'transcript' },
+        )
         const [live, model, modelEnv] = await Promise.all([
           readLiveUsage($),
           $.session.model().catch(() => ''),
           readModelEnv($),
         ])
         const promptState: BatonPassPrompt = {
-          mode: 'plan',
+          mode: isBuildReset ? 'build-reset' : 'plan',
           linkedPlanId: planId,
           contextPercent: live?.percent ?? 0,
           contextTokens: live?.tokens ?? 0,
@@ -1594,7 +1736,7 @@ export const register: Register = on => {
         const buildCommand = nextCommandForBatonPass(undefined, planId)
         const pane = await $.ui.open({
           id: BATON_PANE,
-          title: 'Plan saved — build on Haiku (~5x cheaper)?',
+          title: isBuildReset ? 'Build paused — clear & continue on Haiku?' : 'Plan saved — build on Haiku?',
           focus: true,
           closeOnEscape: true,
           holdToasts: true,
@@ -1603,7 +1745,9 @@ export const register: Register = on => {
         })
 
         const fallbackNotice = () => {
-          const message = `Saved #plan:${planId}. Run /clear then ${buildCommand} to build on Haiku (~5x cheaper).`
+          const message = isBuildReset
+            ? `Build paused at #plan:${planId}. Run /clear then ${buildCommand} to continue on Haiku.`
+            : `Saved #plan:${planId}. Run /clear then ${buildCommand} to build on Haiku (lower cost).`
           $.ui.toast(message)
           $.ui.log(message)
         }
@@ -1648,7 +1792,7 @@ export const register: Register = on => {
         : ''
     const usdNote = prompt.totalUsd !== undefined ? ` · est. $${prompt.totalUsd.toFixed(2)}` : ''
 
-    if (prompt.mode === 'plan' && prompt.linkedPlanId !== undefined) {
+    if ((prompt.mode === 'plan' || prompt.mode === 'build-reset') && prompt.linkedPlanId !== undefined) {
       const summary = `#plan:${prompt.linkedPlanId}${tokenNote}${usdNote}`
       return (
         <Box flexDirection="column">
@@ -1662,7 +1806,9 @@ export const register: Register = on => {
               hotkey="1"
               onPress={() => $.ui.close({ id: BATON_PANE, value: 'pickup' })}
             >
-              {'Clear & prefill /workdesk:build (Haiku, ~5x cheaper) (recommended)'}
+              {prompt.mode === 'build-reset'
+                ? 'Clear & prefill /workdesk:build to continue on Haiku (recommended)'
+                : 'Clear & prefill /workdesk:build (Haiku, lower cost) (recommended)'}
             </Button>
             <Button
               key="stay"
@@ -1670,7 +1816,7 @@ export const register: Register = on => {
               hotkey="2"
               onPress={() => $.ui.close({ id: BATON_PANE, value: 'stay' })}
             >
-              Stay here to refine the plan
+              {prompt.mode === 'build-reset' ? 'Stay here' : 'Stay here to refine the plan'}
             </Button>
           </Box>
         </Box>
@@ -1684,11 +1830,12 @@ export const register: Register = on => {
       : ''
     const summary = `Context ${Math.round(prompt.contextPercent)}%${tokenNote}${usdNote}${handoffNote}`
     const offerPlan = prompt.linkedPlanId === undefined && prompt.isOpus === true
+    const totalOptions = offerPlan ? 5 : 4
 
     return (
       <Box flexDirection="column">
         <Text dimColor>{summary}</Text>
-        <Text dimColor>{`Arrows move, Enter picks, 1-${offerPlan ? 4 : 3} selects, Esc stays here.`}</Text>
+        <Text dimColor>{`Arrows move, Enter picks, 1-${totalOptions} selects, Esc stays here.`}</Text>
         <Box flexDirection="column">
           {offerPlan ? (
             <Button
@@ -1698,7 +1845,9 @@ export const register: Register = on => {
               hotkey="1"
               onPress={() => $.ui.close({ id: BATON_PANE, value: 'plan' })}
             >
-              {'Clear & plan for Haiku build (~5x cheaper) (recommended)'}
+              {prompt.cacheWarm === true
+                ? 'Plan in warm session for Haiku build (lower cost) (recommended)'
+                : 'Clear & plan for Haiku build (lower cost) (recommended)'}
             </Button>
           ) : null}
           <Button
@@ -1711,7 +1860,7 @@ export const register: Register = on => {
             {offerPlan
               ? 'Clear & pick up directly on current model'
               : prompt.linkedPlanId !== undefined
-                ? 'Clear & prefill /workdesk:build (Haiku, ~5x cheaper) (recommended)'
+                ? 'Clear & prefill /workdesk:build (Haiku, lower cost) (recommended)'
                 : 'Clear & pick up in fresh session (recommended)'}
           </Button>
           <Button
@@ -1729,6 +1878,14 @@ export const register: Register = on => {
             onPress={() => $.ui.close({ id: BATON_PANE, value: 'stay' })}
           >
             Stay here (+50k tokens or +15%)
+          </Button>
+          <Button
+            key="silence"
+            plain
+            hotkey={offerPlan ? '5' : '4'}
+            onPress={() => $.ui.close({ id: BATON_PANE, value: 'silence' })}
+          >
+            Silence auto-handoff for this session
           </Button>
         </Box>
       </Box>

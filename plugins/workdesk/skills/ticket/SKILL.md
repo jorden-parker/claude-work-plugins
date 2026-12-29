@@ -3,7 +3,6 @@ name: ticket
 description: Draft a Shortcut story locally for copy-paste without creating it in Shortcut. Use when asked to draft or prepare a Shortcut ticket, or turn a bug or plan into stories.
 argument-hint: "[what the ticket is for]"
 disable-model-invocation: true
-model: sonnet
 allowed-tools: Bash(workdesk *)
 ---
 

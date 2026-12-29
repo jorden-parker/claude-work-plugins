@@ -35,10 +35,10 @@ Prior handoff `## User instructions and constraints` and dead ends loaded in thi
 Run `git status --short --branch` and `git log -1 --format=%H`. Work in the selected checkout/worktree throughout (including subagents). Note any `branch:` mismatch; a deleted branch/worktree after merge is normal (say whether the saved commit is in HEAD). Record the starting commit and pre-existing diff. If unrelated uncommitted changes touch the same files or an open question blocks the next step, ask before editing. Never create, switch, reset, or delete branches/worktrees for escalation or verification.
 
 Choose review mode:
-- **Focused review (default):** ordinary whole-plan build, every step unticked at start, the checkout is clean at the plan's saved commit, and a packet can prove all checks.
-- **Full review:** a partial or resumed build, unrelated changes, a missing or different baseline, `Needs judgement:`, security/sensitive data/migrations/irreversible effects, visual/manual checks, or user request. Reassess if work changes. In local-only sessions, verification stays pending without paid agents.
+- **Focused review (default):** ordinary whole-plan build (including builds resumed after a `/clear` reset when the plan's original `commit:` baseline is still an ancestor of `HEAD` and all steps are ticked at review time), no unrelated changes, and a packet can prove all checks. Always pass the plan's original `commit:` as `--baseline` (never `HEAD` at resume).
+- **Full review:** a partial build, unrelated changes, a missing or different baseline, `Needs judgement:`, security/sensitive data/migrations/irreversible effects, visual/manual checks, or user request. Reassess if work changes. In local-only sessions, verification stays pending without paid agents.
 
-For focused review, create a private log directory **before the first step**, using a separate Bash call:
+For focused review, create a private log directory **before the first step**, using a separate Bash call (or reuse a persistent private per-plan directory `"${TMPDIR:-/tmp}/workdesk-build-checks-<16-hex-plan-hash>"` with mode `0700` so earlier red-test logs survive `/clear` build resets until verification finishes):
 
 ```bash
 mktemp -d "${TMPDIR:-/tmp}/workdesk-build-checks.XXXXXX"
