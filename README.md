@@ -60,6 +60,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:plan`      | A plan for a piece of work, in small steps that rest on checked facts     |
 | `/workdesk:build`     | Carries out a saved plan on Haiku, escalates blocked steps, has Sonnet verify the result from focused evidence or a full review, and puts screenshots in the plan |
 | `/workdesk:verify`    | Verifies, screenshots or interactively tests a local loopback web app with `workdesk browser` instead of third-party browser tools |
+| `/workdesk:redesign`  | Redesigns or visually upgrades any web UI using real `workdesk browser` baselines, an anti-slop Design Contract, and an independent read-only Sonnet visual critic (`workdesk:ui-critic`) |
 | `/workdesk:ticket`    | A Shortcut ticket draft. Nothing is sent to Shortcut                      |
 | `/workdesk:review`    | A pull request review in Conventional Comments, forked onto Sonnet. Nothing is posted |
 | `/workdesk:pr-guide`  | A guide that explains a pull request and the order to read it in          |

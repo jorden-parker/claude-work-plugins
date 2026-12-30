@@ -108,6 +108,7 @@ import {
   STEP_WORKER_HAIKU_5_5_DENY,
   STEP_WORKER_ISOLATION_DENY,
   STEP_WORKER_REQUIRES_OPUS,
+  UI_CRITIC_AGENT,
 } from './constants'
 import {
   autoHandoffDenyMessage,
@@ -2237,7 +2238,10 @@ export const register: Register = on => {
       }
     }
 
-    const isVerifier = e.subagentType === BUILD_VERIFIER_AGENT || e.subagentType === FOCUSED_VERIFIER_AGENT
+    const isVerifier =
+      e.subagentType === BUILD_VERIFIER_AGENT ||
+      e.subagentType === FOCUSED_VERIFIER_AGENT ||
+      e.subagentType === UI_CRITIC_AGENT
     const spawnRequest =
       isVerifier && (e.model === undefined || modelFamily(e.model, modelEnv) !== 'sonnet')
         ? { ...e, model: 'sonnet', background: false }

@@ -361,6 +361,29 @@ test('step-recovery is removed and Sonnet remains read-only for independent veri
   assert.ok(focused.includes('return NEEDS_CONTEXT and name the exact evidence missing'))
 })
 
+test('the redesign skill and ui-critic agent enforce browser baselines, anti-slop craft, and read-only Sonnet visual review', () => {
+  const skill = readFileSync(join(PLUGIN_DIR, 'skills', 'redesign', 'SKILL.md'), 'utf8')
+  const critic = readFileSync(join(PLUGIN_DIR, 'agents', 'ui-critic.md'), 'utf8')
+
+  assert.match(skill, /^name: redesign$/m)
+  assert.match(skill, /^disable-model-invocation: true$/m)
+  assert.ok(skill.includes('workdesk browser verify'))
+  assert.ok(skill.includes('1280x800') && skill.includes('390x844'))
+  assert.ok(skill.includes('Anti-Slop'))
+  assert.ok(skill.includes('Design Contract'))
+  assert.ok(skill.includes('workdesk:ui-critic'))
+  assert.ok(skill.includes('/workdesk:plan'))
+
+  assert.match(critic, /^name: ui-critic$/m)
+  assert.match(critic, /^model: sonnet$/m)
+  assert.match(critic, /^effort: low$/m)
+  assert.match(critic, /^maxTurns: 3$/m)
+  assert.match(critic, /^tools: Read$/m)
+  assert.match(critic, /^omitClaudeMd: true$/m)
+  assert.ok(critic.includes('SHIP') && critic.includes('POLISH') && critic.includes('REWORK'))
+  assert.ok(critic.includes('Anti-Slop'))
+})
+
 test('the build skill keeps focused reviews bound to the plan revision, evidence and implementation', () => {
   const skill = readFileSync(join(PLUGIN_DIR, 'skills', 'build', 'SKILL.md'), 'utf8')
   const pickupHaikuSkill = readFileSync(join(PLUGIN_DIR, 'skills', 'pickup-haiku', 'SKILL.md'), 'utf8')

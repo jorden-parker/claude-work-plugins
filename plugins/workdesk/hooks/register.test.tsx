@@ -915,7 +915,7 @@ test('a turn that did no work on an opened plan ends as it is', async ($, on) =>
 
 for (const [type, isWork] of [
   ['workdesk:plan-reader', false], ['workdesk:plan-scout', false], ['workdesk:build-verifier', false],
-  ['workdesk:focused-verifier', false],
+  ['workdesk:focused-verifier', false], ['workdesk:ui-critic', false],
   ['workdesk:step-recovery', true], ['workdesk:hard-step', true],
 ] as const) {
   test(`what the ${type} subagent runs ${isWork ? 'counts' : 'does not count'} as work on the plan`, async ($, on) => {
@@ -1204,6 +1204,54 @@ test('a build on Sonnet hands its hard step over and waits for it', async ($, on
 
   expect(deny).toBeUndefined()
   expect(started?.background).toBe(false)
+})
+
+test('workdesk:ui-critic always runs foreground on Sonnet and rejects worktree isolation', async ($, on) => {
+  let started: { background: boolean; model?: string } | undefined
+  on('agent.spawn', (_, e) => {
+    started = { background: e.background, model: e.model }
+    return { model: e.model ?? 'claude-sonnet-5-5' }
+  })
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  const agent = $.agent as unknown as { spawn: (e: AgentSpawnInput) => Promise<AgentSpawnResult> }
+  const res = await agent.spawn({
+    tool_use_id: 'critic-1',
+    prompt: 'Inspect before/after screenshots.',
+    description: 'UI critique',
+    subagentType: 'workdesk:ui-critic',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'claude-opus-5-5',
+    background: true,
+    fork: false,
+  })
+  expect(res.deny).toBeUndefined()
+  expect(started?.background).toBe(false)
+  expect(started?.model).toBe('sonnet')
+
+  expect(
+    (
+      await $.tool.call({
+        tool: 'Agent',
+        prompt: 'Inspect screenshots',
+        description: 'UI critique',
+        subagent_type: 'workdesk:ui-critic',
+        isolation: 'worktree',
+      })
+    ).deny,
+  ).toContain('never with worktree isolation')
+
+  const localRes = await agent.spawn({
+    tool_use_id: 'critic-2',
+    prompt: 'Inspect screenshots.',
+    description: 'UI critique',
+    subagentType: 'workdesk:ui-critic',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'qwen-local',
+    background: false,
+    fork: false,
+  })
+  expect(localRes.deny).toContain('local-model session')
 })
 
 for (const type of ['workdesk:hard-step', 'workdesk:build-verifier', 'workdesk:focused-verifier']) {

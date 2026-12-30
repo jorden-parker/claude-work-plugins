@@ -30,6 +30,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 | Do one step of a plan                             | `/workdesk:build only step 3`                    |
 | Have Sonnet do a full review of a build            | `/workdesk:build full review`                    |
 | Verify or screenshot a local web app              | `/workdesk:verify http://localhost:3000`         |
+| Redesign or visually upgrade a web UI             | `/workdesk:redesign http://localhost:3000`       |
 | Write down what this session did                  | `/workdesk:log`                                  |
 | Keep the notes and context of an epic             | `/workdesk:epic faster checkout`                 |
 | Take in the documents I dropped in the raw folder | `/workdesk:epic`                                 |
@@ -131,6 +132,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:plan simplify [id]` | Make a saved plan again in simple steps, with every fact proven anew. The earlier version is kept |
 | `/workdesk:build [id] [only step 3] [full review]` | Carry out a saved plan on Haiku, with stronger models for blocked steps, focused or full Sonnet verification and screenshots of the result in the plan |
 | `/workdesk:verify [url or what to verify]` | Verify, screenshot, or interactively test a local loopback web app with `workdesk browser` |
+| `/workdesk:redesign [url, page, or what to redesign]` | Redesign or visually upgrade any web UI with real browser baselines, an anti-slop Design Contract, and an independent read-only Sonnet `workdesk:ui-critic` review |
 | `/workdesk:ticket <what>`      | Draft a Shortcut story with every field. Nothing is sent to Shortcut                           |
 | `/workdesk:review [pr]`        | Draft a pull request review in [Conventional Comments](https://conventionalcomments.org/), forked onto Sonnet. Nothing is posted |
 | `/workdesk:pr-guide [pr]`      | Explain a pull request and the order to read it in. Nothing is posted                          |

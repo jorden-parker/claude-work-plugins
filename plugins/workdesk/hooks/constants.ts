@@ -89,6 +89,7 @@ export const PLAN_SCOUT_AGENT = 'workdesk:plan-scout'
 export const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
 export const BUILD_VERIFIER_AGENT = 'workdesk:build-verifier'
 export const FOCUSED_VERIFIER_AGENT = 'workdesk:focused-verifier'
+export const UI_CRITIC_AGENT = 'workdesk:ui-critic'
 export const EXPLORE_AGENT = 'Explore'
 export const BUILD_AGENTS = [
   HARD_STEP_AGENT,
@@ -96,6 +97,7 @@ export const BUILD_AGENTS = [
   STEP_RECOVERY_AGENT,
   BUILD_VERIFIER_AGENT,
   FOCUSED_VERIFIER_AGENT,
+  UI_CRITIC_AGENT,
 ]
 
 export const STRONG_MODEL_PATTERN = /opus|fable/i

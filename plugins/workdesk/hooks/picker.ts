@@ -19,6 +19,7 @@ import {
   PLAN_READER_AGENT,
   PLAN_SCOUT_AGENT,
   PLAN_UPDATER_AGENT,
+  UI_CRITIC_AGENT,
   RECORD_KEEPING_COMMAND_PATTERN,
   SAVING_COMMAND_PATTERN,
   TICKING_COMMAND_PATTERN,
@@ -98,6 +99,7 @@ const READ_ONLY_SUBAGENT_TYPES = new Set([
   PLAN_SCOUT_AGENT,
   BUILD_VERIFIER_AGENT,
   FOCUSED_VERIFIER_AGENT,
+  UI_CRITIC_AGENT,
   PLAN_UPDATER_AGENT,
   EXPLORE_AGENT,
 ])
@@ -126,7 +128,8 @@ export async function isReadOnlyPlanAgent($: EngineInterface, agentId: string | 
         (type === PLAN_READER_AGENT ||
           type === PLAN_SCOUT_AGENT ||
           type === BUILD_VERIFIER_AGENT ||
-          type === FOCUSED_VERIFIER_AGENT),
+          type === FOCUSED_VERIFIER_AGENT ||
+          type === UI_CRITIC_AGENT),
     )
   )
 }

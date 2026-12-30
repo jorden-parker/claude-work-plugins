@@ -163,7 +163,7 @@ test('skills and subagents declare explicit model, effort, and turn limits', () 
   assert.match(reviewFm, /^model:\s*sonnet$/m)
   assert.match(organiseFm, /^model:\s*haiku$/m)
 
-  for (const agent of ['plan-reader.md', 'plan-scout.md', 'focused-verifier.md']) {
+  for (const agent of ['plan-reader.md', 'plan-scout.md', 'focused-verifier.md', 'ui-critic.md']) {
     const agentFm = frontMatterOf(readFileSync(join(PLUGIN_DIR, 'agents', agent), 'utf8'))
     assert.match(agentFm, /^effort:\s*low$/m, `${agent} must declare effort: low`)
     assert.match(agentFm, /^maxTurns:\s*\d+$/m, `${agent} must declare maxTurns`)
