@@ -271,11 +271,17 @@ test('the plan skill proves its facts before it writes a step, and has a small m
     assert.ok(planSkill.split(section)[1].split(/\n## /)[0].includes('workdesk build-lessons'), 'existing plans consult their own lessons')
   }
   assert.ok(planSkill.includes('**Change nothing else.**'), 'a change leaves the other steps as the user knows them')
+  assert.ok(planSkill.includes('Never append a chat-only `New risk:` line'), 'plan amendments keep risks inside the plan')
+  assert.ok(planSkill.includes('Grade every `Anchor:`, `Test:`, and `Gap/Guess:` line'), 'warm Opus grades Haiku Teach-Back')
   assert.ok(buildSkill.includes('**When a fact the plan rests on is wrong,**'), 'a build does not patch a plan that is wrong')
+  assert.ok(buildSkill.includes('workdesk stuck-packet'), 'build assembles a stuck-packet before escalating to hard-step')
+  assert.ok(buildSkill.includes('**1 per cold build run**'), 'cold builds cap unplanned hard-step escalations at 1')
   assert.match(reader, /^name: plan-reader$/m)
   assert.match(reader, /^model: haiku$/m)
+  assert.match(reader, /^maxTurns: 16$/m)
   assert.match(reader, /^disallowedTools: Agent, Edit, Write, NotebookEdit$/m)
   assert.ok(reader.includes('`workdesk show plan <id>`'))
+  assert.ok(reader.includes('Step <N> Anchor:') && reader.includes('Step <N> Test:') && reader.includes('Step <N> Gap/Guess:'))
 })
 
 test('the plan optionally delegates only broad cross-checkout discovery and keeps decisions and checks in the planning session', () => {
@@ -306,6 +312,8 @@ test('the hard-step subagent runs on Opus and never touches the plan', () => {
   assert.match(agent, /^model: opus$/m)
   assert.match(agent, /^disallowedTools: Agent$/m)
   assert.ok(agent.includes('`workdesk show plan <id>`'), 'the plan is outside the repository, where the Read tool may be refused')
+  assert.ok(agent.includes('`workdesk stuck-packet`'), 'hard-step reads a supplied stuck-packet first')
+  assert.ok(agent.includes('**Plan fix:**'), 'hard-step can report exact plan replacement wording')
   assert.ok(agent.includes('Never change the plan'))
 })
 

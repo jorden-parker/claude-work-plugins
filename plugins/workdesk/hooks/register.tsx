@@ -26,6 +26,8 @@ import {
   BUILD_COMMAND_TEXT_PATTERN,
   BUILD_PRESERVING_COMMANDS,
   BUILD_RESET_SNOOZE_TOKENS,
+  BUILD_THRASH_EDITS_WITHOUT_PROGRESS,
+  BUILD_THRASH_FAILED_BASH,
   CACHE_COOLING_IDLE_1H_MS,
   CACHE_COOLING_IDLE_MS,
   CACHE_COOLING_MIN_RECACHE_TOKENS,
@@ -102,6 +104,7 @@ import {
   autoHandoffWindingDownNote,
   buildResetNote,
   buildResetThresholdFor,
+  buildThrashAdvisoryNote,
   compactHandoffSkillPrompt,
   continueAfterBatonClear,
   evaluateHaiku55Gate,
@@ -138,6 +141,9 @@ import {
   scoutRootsFor,
   shouldTriggerAutoHandoff,
   snoozeAutoHandoff,
+  stepWorkerWatchdogNote,
+  stepWorkerWatchdogStage,
+  type StepWorkerWatch,
 } from './guardrails'
 import {
   askToTick,
@@ -250,6 +256,21 @@ export const register: Register = on => {
   const lastLoopModel = new Map<string, string>()
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
   const stepWorkerAgentIds = new Set<string>()
+  const stepWorkerWatches = new Map<string, StepWorkerWatch>()
+  let buildThrash = {
+    editedSinceLastBash: false,
+    postEditFailedBash: 0,
+    editsSinceProgress: 0,
+    hasNudged: false,
+  }
+  const resetBuildThrash = () => {
+    buildThrash = {
+      editedSinceLastBash: false,
+      postEditFailedBash: 0,
+      editsSinceProgress: 0,
+      hasNudged: false,
+    }
+  }
 
   on('session.start', async ($, e, next) => {
     const nonInteractive = e.isInteractive === false
@@ -421,6 +442,9 @@ export const register: Register = on => {
       }
 
       if (documentEdited || saveCommand) {
+        if (e.agentId === undefined) {
+          resetBuildThrash()
+        }
         await update(
           $,
           sessionActivity,
@@ -599,6 +623,55 @@ export const register: Register = on => {
               }
             }
           }
+        }
+        if (afterActivity.isBuildActive) {
+          if (call.tool === 'Agent') {
+            resetBuildThrash()
+          } else {
+            const knownBuildModel = lastLoopModel.get('main') ?? afterActivity.buildPinnedModel
+            const [activeBuildModel, modelEnv] = await Promise.all([
+              knownBuildModel !== undefined ? Promise.resolve(knownBuildModel) : $.session.model().catch(() => ''),
+              readModelEnv($),
+            ])
+            if (modelFamily(activeBuildModel, modelEnv) === 'haiku') {
+              if (isCandidateFileEdit) {
+                buildThrash.editsSinceProgress += 1
+                buildThrash.editedSinceLastBash = true
+              } else if (call.tool === 'Bash' && workCall) {
+                if (answer.isError === true) {
+                  if (buildThrash.editedSinceLastBash) {
+                    buildThrash.postEditFailedBash += 1
+                    buildThrash.editedSinceLastBash = false
+                  }
+                } else {
+                  buildThrash.postEditFailedBash = 0
+                  buildThrash.editedSinceLastBash = false
+                }
+              }
+              if (!buildThrash.hasNudged) {
+                if (buildThrash.postEditFailedBash >= BUILD_THRASH_FAILED_BASH) {
+                  buildThrash.hasNudged = true
+                  return {
+                    ...answer,
+                    context: [
+                      ...(answer.context ?? []),
+                      buildThrashAdvisoryNote('failed_checks', buildThrash.postEditFailedBash),
+                    ],
+                  }
+                }
+                if (buildThrash.editsSinceProgress >= BUILD_THRASH_EDITS_WITHOUT_PROGRESS) {
+                  buildThrash.hasNudged = true
+                  return {
+                    ...answer,
+                    context: [
+                      ...(answer.context ?? []),
+                      buildThrashAdvisoryNote('edits', buildThrash.editsSinceProgress),
+                    ],
+                  }
+                }
+              }
+            }
+          }
         } else if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
           const nextGrace = (afterActivity.autoHandoffGraceCalls ?? 0) + 1
           const usage = await readLiveUsage($)
@@ -656,6 +729,21 @@ export const register: Register = on => {
               const note = autoHandoffWindingDownNote(usage, thresholds, existingHandoffId)
               return { ...answer, context: [...(answer.context ?? []), note] }
             }
+          }
+        }
+      } else if (isStepWorkerCall && e.agentId !== undefined) {
+        const now = await nowMs($)
+        let watch = stepWorkerWatches.get(e.agentId)
+        if (watch === undefined) {
+          watch = { startedAt: now, cacheTtl: '5m', stage: 0 }
+          stepWorkerWatches.set(e.agentId, watch)
+        }
+        const nextStage = stepWorkerWatchdogStage(watch, now)
+        if (nextStage !== 0 && nextStage > watch.stage) {
+          watch.stage = nextStage
+          return {
+            ...answer,
+            context: [...(answer.context ?? []), stepWorkerWatchdogNote(nextStage)],
           }
         }
       }
@@ -809,10 +897,16 @@ export const register: Register = on => {
           { lasts: 'transcript' },
         )
       }
-    } else if (activity.planScoutAgentId === e.agentId) {
-      await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
-        lasts: 'transcript',
-      })
+    } else {
+      if (e.agentId !== undefined) {
+        stepWorkerWatches.delete(e.agentId)
+        stepWorkerAgentIds.delete(e.agentId)
+      }
+      if (activity.planScoutAgentId === e.agentId) {
+        await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
+          lasts: 'transcript',
+        })
+      }
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -1344,6 +1438,7 @@ export const register: Register = on => {
     const shownPath = SHOWN_FILE_LINE_PATTERN.exec(shown.stdout)?.[1]?.trim() ?? ''
     const resolvedId = DOCUMENT_FILE_ID_PATTERN.exec(shownPath)?.[1] ?? (lookupId !== '' ? lookupId : undefined)
 
+    resetBuildThrash()
     await update(
       $,
       sessionActivity,
@@ -1436,6 +1531,9 @@ export const register: Register = on => {
           : command === BUILD_COMMAND
             ? { isPlanActive: false, buildResetTriggered: false }
             : {}
+      if (command === BUILD_COMMAND) {
+        resetBuildThrash()
+      }
       await update(
         $,
         sessionActivity,
@@ -1567,6 +1665,14 @@ export const register: Register = on => {
       if (started.deny === undefined) {
         if (started.agentId !== undefined) {
           stepWorkerAgentIds.add(started.agentId)
+          const [live, now] = await Promise.all([readLiveUsage($), nowMs($)])
+          const cacheTtl = live?.promptCache?.ttl ?? activity.detectedCacheTtl ?? '5m'
+          stepWorkerWatches.set(started.agentId, {
+            startedAt: now,
+            ...(live?.promptCache?.expiresAt !== undefined ? { cacheExpiresAt: live.promptCache.expiresAt } : {}),
+            cacheTtl,
+            stage: 0,
+          })
         }
         if (
           started.model !== undefined &&
@@ -1771,6 +1877,8 @@ export const register: Register = on => {
     lastLoopModel.clear()
     turnPinnedModel.clear()
     stepWorkerAgentIds.clear()
+    stepWorkerWatches.clear()
+    resetBuildThrash()
     return next(e)
   }).catch(($, e, next) => next(e))
 

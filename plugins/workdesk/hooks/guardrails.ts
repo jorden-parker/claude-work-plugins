@@ -51,6 +51,10 @@ import {
   SHOW_HANDOFF_COMMAND_PATTERN,
   SHOWN_FILE_LINE_PATTERN,
   SHOWN_INACTIVE_OR_FOREIGN_PATTERN,
+  STEP_WORKER_URGENT_ELAPSED_MS,
+  STEP_WORKER_URGENT_REMAINING_MS,
+  STEP_WORKER_WARN_ELAPSED_MS,
+  STEP_WORKER_WARN_REMAINING_MS,
   WORKDESK_SAVE_SEGMENT_PATTERN,
   WORKDESK_SHOW_COMMAND_PATTERN,
 } from './constants'
@@ -1519,3 +1523,36 @@ export const extractArchivedDocument = (
   }
   return { kind: match[1], id: match[2] }
 }
+
+export const buildThrashAdvisoryNote = (reason: 'failed_checks' | 'edits', count: number): string =>
+  reason === 'failed_checks'
+    ? `Workdesk build thrash check: ${count} post-edit check runs have failed without ticking a step. Pause and classify the failure (code bug vs check/plan bug vs env/tool blocker vs flaky). After two genuine failures, run \`workdesk stuck-packet\` and escalate to \`workdesk:hard-step\` (within the 1-unplanned-escalation cap) — or stop for \`/workdesk:plan\` if a plan fact is wrong.`
+    : `Workdesk build thrash check: ${count} repo file edits since the last checklist tick. Run the current step's \`Done when:\` check now and tick it if passing, or use \`workdesk stuck-packet\` + \`workdesk:hard-step\` (or stop for \`/workdesk:plan\`) if blocked.`
+
+export type StepWorkerWatch = {
+  startedAt: number
+  cacheExpiresAt?: number
+  cacheTtl: '5m' | '1h'
+  stage: 0 | 1 | 2
+}
+
+export const stepWorkerWatchdogStage = (watch: StepWorkerWatch, now: number): 0 | 1 | 2 => {
+  if (watch.cacheTtl === '1h') {
+    return 0
+  }
+  if (watch.cacheExpiresAt !== undefined) {
+    const remainingMs = watch.cacheExpiresAt - now
+    if (remainingMs <= STEP_WORKER_URGENT_REMAINING_MS) return 2
+    if (remainingMs <= STEP_WORKER_WARN_REMAINING_MS) return 1
+    return 0
+  }
+  const elapsedMs = now - watch.startedAt
+  if (elapsedMs >= STEP_WORKER_URGENT_ELAPSED_MS) return 2
+  if (elapsedMs >= STEP_WORKER_WARN_ELAPSED_MS) return 1
+  return 0
+}
+
+export const stepWorkerWatchdogNote = (stage: 1 | 2): string =>
+  stage === 2
+    ? 'Workdesk cache watchdog (urgent): Parent Opus 5m prompt cache is about to expire — finish only the current check and return your report immediately so the parent session stays warm.'
+    : 'Workdesk cache watchdog: Parent Opus 5m prompt cache expires soon — finish the current item and its check, then return your report now rather than starting another item in this batch.'

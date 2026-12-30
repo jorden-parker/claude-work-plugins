@@ -204,7 +204,7 @@ A plan goes wrong when it rests on a guess, or when its steps are too vague to f
 - **It asks you only what is yours to decide.** Each question comes with what it found, two or three answers with what each costs, and a recommendation. It waits for your answer, and never saves a plan with a guess in its place.
 - **What only the work can show becomes step 1.** The plan then ends where the answer starts to matter.
 - **Each step is one small change** that a small model such as Haiku could make without deciding or looking for anything. It says what changes and how to tell that it is done. Three to seven steps is usual, and above ten the plan covers only the first useful part.
-- **Haiku reads the plan before you do.** The subagent `workdesk:plan-reader` sees only the plan and the repository, and reports each step it could not do without guessing. Claude looks at each finding and corrects the plan.
+- **Haiku proves comprehension before you see the plan.** The subagent `workdesk:plan-reader` sees only the plan and the repository, and returns a 3-line Teach-Back per unticked step (`Anchor:`, `Test:`, `Gap/Guess:`) from actual files. Warm Opus grades every claim against the code, tightens blind spots, and records verified test/mock harnesses in `## Background`.
 - **The plan is written once.** Workdesk allocates a private draft, Claude writes the Markdown using its file tool, and a short `workdesk save` command validates and saves it. If the save is denied or validation fails, the draft can be corrected or retried without generating the whole plan again. The same workflow is used when simplifying a plan.
 - **The planner reads build lessons first.** It runs on your selected session model, including Opus when you select it. It uses earlier escalations and verification findings from the repository to spot assumptions, missing cases and underspecified steps, and checks those observations against the current code. When refining a plan, it also reads the lessons from that plan and its earlier versions.
 - **Steps are in the order to do them,** and `save` refuses a plan where they are not.
@@ -241,7 +241,7 @@ In one synthetic multi-repository planning comparison, the scout lowered estimat
 `/workdesk:build` works through a saved plan's unticked steps from the top. A step that depends on another waits until that one is ticked. You type it once: it does not wait for you between steps.
 
 - **It runs on Haiku** by default. Your own model is back with your next message.
-- **A blocked step goes to Sonnet** for bounded recovery. A step that needs judgement goes to Opus. `/workdesk:plan` marks such choices `Needs judgement:`. The build preserves work already done, waits for each helper, and checks its result.
+- **A blocked step or review repair goes straight to Opus with a bounded packet.** Steps needing judgement (`Needs judgement:`) or stuck after two genuine Haiku failures escalate to `workdesk:hard-step` on Opus with a `<=48 KB` diagnostic packet from `workdesk stuck-packet` (diff, raw log tail, and `±40`-line stack-trace slices). Cold builds cap unplanned escalations at 1 per run (exempting `Needs judgement:` steps). Sonnet stays strictly read-only for independent verification.
 - **The build records why a step escalated**, and what would have made it easier to carry out. A substantive Sonnet verification finding also becomes a planning lesson.
 - **Every step is checked** before it is ticked. After escalation the build runs the step's `Done when:` again.
 - **The plan becomes the document to review.** Under each step that changed something you can see, it puts a screenshot of the result. When the plan's Background has a picture from before the work, the two show the same page at the same width.
@@ -484,6 +484,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk mark-verified <file> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
 | `workdesk build-lessons [plan file]` | Show recent planning lessons from this repository, prioritizing a named plan and its earlier versions |
 | `workdesk build-packet <plan file>` | Prepare evidence for a focused independent review, with the plan revision, Git baseline and actual check logs |
+| `workdesk stuck-packet <plan file>` | Prepare a bounded `<=48 KB` cold-safe diagnostic packet (`--step <N>` or `--review`) with diff, redacted log excerpt, and `±40`-line stack-trace slices for `workdesk:hard-step` |
 | `workdesk browser <verify\|start\|...>` | Verify or interactively drive a local loopback web app in a sandboxed Chromium browser (`--remote-debugging-pipe`, no TCP port) |
 | `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |

@@ -5560,3 +5560,147 @@ test('workdesk archive clears active handoff tracking, open checklists, autocomp
   })
   expect(seenCommands.at(-1)).not.toContain(`--replaces ${OLDER_ID}`)
 })
+
+test('soft build thrash guardrail nudges Haiku builds without denying, stays TDD-safe, and resets on tick/Agent/Opus', async ($, on) => {
+  let currentModel = 'global.anthropic.claude-haiku-5-5'
+  let failBash = true
+
+  on('session.model', () => ({ value: currentModel }))
+  on('command.run', () => ({ text: 'build ran' }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash' && failBash) {
+      return { isError: true as const, result: 'fail', text: 'AssertionError' } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+
+  // Healthy TDD step: red test (fail #1) + 1 typo (fail #2) must NOT trigger
+  await $.tool.call(EDIT_CODE)
+  const redRun = await $.tool.call({ tool: 'Bash', command: 'node --test' })
+  expect(redRun.deny).toBeUndefined()
+  expect(redRun.context ?? []).toEqual([])
+
+  await $.tool.call(EDIT_CODE)
+  const typoRun = await $.tool.call({ tool: 'Bash', command: 'node --test' })
+  expect(typoRun.deny).toBeUndefined()
+  expect(typoRun.context ?? []).toEqual([])
+
+  // 3rd post-edit failing Bash triggers advisory context nudge (never deny)
+  await $.tool.call(EDIT_CODE)
+  const thirdFail = await $.tool.call({ tool: 'Bash', command: 'node --test' })
+  expect(thirdFail.deny).toBeUndefined()
+  expect((thirdFail.context ?? []).some(note => note.includes('Workdesk build thrash check'))).toBe(true)
+  expect((thirdFail.context ?? []).some(note => note.includes('workdesk stuck-packet'))).toBe(true)
+
+  // Latched once per step until progress (tick or escalation)
+  await $.tool.call(EDIT_CODE)
+  const fourthFail = await $.tool.call({ tool: 'Bash', command: 'node --test' })
+  expect((fourthFail.context ?? []).some(note => note.includes('Workdesk build thrash check'))).toBe(false)
+
+  // Ticking the plan resets counters and latch
+  await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: '- [ ] 1.', new_string: '- [x] 1.' })
+
+  // 10 repo edits without ticking triggers edits nudge once
+  for (let i = 0; i < 9; i += 1) {
+    const res = await $.tool.call(EDIT_CODE)
+    expect((res.context ?? []).some(note => note.includes('Workdesk build thrash check'))).toBe(false)
+  }
+  const tenthEdit = await $.tool.call(EDIT_CODE)
+  expect(tenthEdit.deny).toBeUndefined()
+  expect((tenthEdit.context ?? []).some(note => note.includes('10 repo file edits'))).toBe(true)
+
+  // Spawning Agent resets counters and latch; passing Bash clears failure counter
+  await $.tool.call({ tool: 'Agent', description: 'hard step', prompt: 'help', subagent_type: 'workdesk:hard-step' })
+  failBash = false
+  await $.tool.call(EDIT_CODE)
+  await $.tool.call({ tool: 'Bash', command: 'node --test' })
+  failBash = true
+  await $.tool.call(EDIT_CODE)
+  const afterPassFail = await $.tool.call({ tool: 'Bash', command: 'node --test' })
+  expect((afterPassFail.context ?? []).some(note => note.includes('Workdesk build thrash check'))).toBe(false)
+
+  // Never triggers on Opus builds
+  currentModel = 'global.anthropic.claude-opus-5-5'
+  await $.command.run(typedBuild(PLAN_ID))
+  for (let i = 0; i < 12; i += 1) {
+    const res = await $.tool.call(EDIT_CODE)
+    expect((res.context ?? []).some(note => note.includes('Workdesk build thrash check'))).toBe(false)
+  }
+})
+
+test('step-worker cache watchdog nudges via promptCache.expiresAt and 3m/4m fallback on 5m TTL, skipping 1h TTL', async ($, on) => {
+  let now = 1_000_000
+  let cacheConfig: { isWarm: boolean; ttl: '5m' | '1h'; expiresAt?: number } = {
+    isWarm: true,
+    ttl: '5m',
+    expiresAt: now + 300_000,
+  }
+  let nextWorkerId = 'sw-exp'
+
+  on('clock.now', () => ({ value: now }))
+  on('env.get', (_, e) => ({
+    value:
+      e.name === 'CLAUDE_CODE_USE_BEDROCK'
+        ? '1'
+        : e.name === 'ANTHROPIC_DEFAULT_HAIKU_MODEL'
+          ? 'global.anthropic.claude-haiku-5-5'
+          : undefined,
+  }))
+  on('session.usage', () => liveUsageWithCache(25, 50_000, 200_000, cacheConfig))
+  on('agent.list', () => ({ value: [] }))
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-haiku-5-5', agentId: nextWorkerId }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('turn.complete', () => ({ text: 'done' }))
+
+  const spawnWorker = () =>
+    $.agent.spawn({
+      description: 'batch',
+      prompt: 'do step 1',
+      subagentType: 'workdesk:step-worker',
+      parentModel: 'global.anthropic.claude-opus-5-5',
+      background: false,
+      fork: false,
+      provider: { plugin: 'workdesk', tier: 'user' },
+    } as never)
+
+  // 1. expiresAt-based 5m watchdog: silent early, stage 1 at <=90s left, stage 2 at <=30s left
+  await spawnWorker()
+  const early = await $.tool.call({ agentId: 'sw-exp', tool: 'Bash', command: 'npm test' })
+  expect(early.deny).toBeUndefined()
+  expect(early.context ?? []).toEqual([])
+
+  now += 220_000 // 80s remaining
+  const warn = await $.tool.call({ agentId: 'sw-exp', tool: 'Bash', command: 'npm test' })
+  expect(warn.deny).toBeUndefined()
+  expect((warn.context ?? []).some(note => note.includes('Workdesk cache watchdog:'))).toBe(true)
+
+  // Does not repeat stage 1 on next call
+  const warnAgain = await $.tool.call({ agentId: 'sw-exp', tool: 'Bash', command: 'npm test' })
+  expect((warnAgain.context ?? []).some(note => note.includes('Workdesk cache watchdog'))).toBe(false)
+
+  now += 55_000 // 25s remaining
+  const urgent = await $.tool.call({ agentId: 'sw-exp', tool: 'Bash', command: 'npm test' })
+  expect(urgent.deny).toBeUndefined()
+  expect((urgent.context ?? []).some(note => note.includes('Workdesk cache watchdog (urgent)'))).toBe(true)
+
+  // Cleanup on turn.complete
+  await $.turn.complete({ agentId: 'sw-exp', turnId: 't-sw-1', reason: 'answer', answer: 'done', durationMs: 1000, isAborted: false } as never)
+
+  // 2. Fallback to 3m/4m elapsed when expiresAt is absent
+  nextWorkerId = 'sw-elapsed'
+  cacheConfig = { isWarm: true, ttl: '5m' }
+  await spawnWorker()
+  now += 185_000 // >3m elapsed
+  const elapsedWarn = await $.tool.call({ agentId: 'sw-elapsed', tool: 'Bash', command: 'npm test' })
+  expect((elapsedWarn.context ?? []).some(note => note.includes('Workdesk cache watchdog:'))).toBe(true)
+
+  // 3. Silent when parent prompt cache TTL is 1h
+  nextWorkerId = 'sw-1h'
+  cacheConfig = { isWarm: true, ttl: '1h', expiresAt: now + 60_000 }
+  await spawnWorker()
+  now += 300_000
+  const quiet1h = await $.tool.call({ agentId: 'sw-1h', tool: 'Bash', command: 'npm test' })
+  expect((quiet1h.context ?? []).some(note => note.includes('Workdesk cache watchdog'))).toBe(false)
+})

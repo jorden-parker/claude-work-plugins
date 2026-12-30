@@ -125,7 +125,7 @@ Checked rules:
 
 **Goal.** What is wanted, why, and the concrete check for done.
 
-**Background.** Current state plus each fact/constraint with its source (file, command, or role).
+**Background.** Current state plus each fact/constraint with its source (file, command, or role). Include a concise verified test/mock/check harness note (existing test file, helper/fixture `file:line`, mock ordering constraints, and local server/env setup) so Haiku builds and any recovery step do not rediscover them.
 
 **Scope.** Use `### In scope` and `### Out of scope` when both exist, naming items a reader might expect inside.
 
@@ -139,7 +139,7 @@ Checked rules:
 - Put details in indented `- ` bullets (no `- [ ] ` subtasks in a new plan):
   - `Change:` signature, names, input/output example, what to leave alone (describe—no raw code; omit if step line suffices).
   - `Done when:` exact command + expected line, or observable check (required on every step).
-  - Optional: `Read:` (existing file + function/lines), `Test:` (test to write first + what it proves), `Depends on:` (step numbers that must be ticked first, e.g. `Depends on: steps 1 and 3`).
+  - Optional: `Read:` (existing file + function/lines; when a step includes `Test:`, also name the reference test/helper file showing the repo's fixture and mock pattern), `Test:` (test to write first + what it proves), `Depends on:` (step numbers that must be ticked first, e.g. `Depends on: steps 1 and 3`).
 - **Do the hard thinking now, not in a step.** Settle design choices in `## Approach`/`Change:`, find root causes now, and break repeating work into pattern-following steps.
 - Add `Needs judgement:` only for decisions impossible before an earlier step runs (or safety/data choices contingent on runtime evidence).
 
@@ -252,13 +252,13 @@ When a new plan supersedes an earlier saved plan, pass `--replaces <id>` to `wor
 
 ### Test the plan before you show it
 
-Run once for a new plan, and again after adding or rewriting steps:
+Run once for a new plan, and again after adding or rewriting steps (including section 7 changes):
 
-1. Call Agent with `workdesk:plan-reader` (no model override), passing only the plan id (filename minus `.md`), and wait.
-2. Open the file/lines for each finding (claims, not proof).
-3. Fix valid findings and anything sharing the same wrong fact together in the saved plan, then run `workdesk check` (section 7).
+1. Call Agent with `workdesk:plan-reader` (no model override), passing only the plan id (filename minus `.md`), and wait for its Teach-Back report.
+2. Grade every `Anchor:`, `Test:`, and `Gap/Guess:` line against today's code — not only reported gaps. Open the file/lines for any mismatch, wrong symbol/line, wrong mock/helper/ordering assumption, or `Missing:` caller.
+3. Fix every valid finding and anything sharing the same wrong fact together in the saved plan, then run `workdesk check` (section 7). If a step's wiring or test-mock complexity still leaves Haiku guessing after tightening the wording, tag that step with `Needs judgement:` explicitly while context is warm.
 
-If the subagent cannot start, verify every step yourself: open every cited file, run read-only `Done when:` commands, and check for guesswork.
+If the subagent cannot start, verify every step yourself: open every cited source and test/helper file, run read-only `Done when:` commands, and check for guesswork.
 
 ### Tell the user
 
@@ -277,8 +277,9 @@ Find the file with `workdesk list` and edit it in place, keeping the layout:
 
 - Run `workdesk build-lessons "<the plan's file>"` first and apply relevant findings as section 1 describes.
 - Prove the new fact first (and re-verify facts from the same source if the old plan was wrong), then update every affected step in one pass.
-- **Change nothing else.** Other steps keep their wording and position. If most steps change, rebuild via section 8 instead.
-- Insert new steps using "The order of the steps". Report which step numbers changed, why, and any material lesson applied.
+- **Change nothing else.** Other steps keep their wording and position, while keeping `## Risks`, `## Checks`, `## Scope`, `## Approach`, and the estimate total synced with the amended steps. If most steps change, rebuild via section 8 instead.
+- Mitigate any newly introduced risk directly in the plan (updated step, check, and `## Risks` row) — or ask per section 2 if it requires a user decision. Never append a chat-only `New risk:` line after editing the plan.
+- Insert new steps using "The order of the steps".
 
 Check and reopen the page:
 
@@ -286,7 +287,9 @@ Check and reopen the page:
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<file>"
 ```
 
-Fix any listed problems and re-run `workdesk check`.
+Fix any listed problems and re-run `workdesk check`. If any steps were added or rewritten, run "Test the plan before you show it" and apply any valid fixes before finishing.
+
+Report which step numbers changed, why, and any material lesson applied, then end with the standard "Tell the user" closing (plan changes vs `/clear` then `/workdesk:build`) and stop.
 
 ## 8. Simplify a saved plan
 

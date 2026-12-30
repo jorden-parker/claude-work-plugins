@@ -632,7 +632,7 @@ test('a hidden folder, or one named like a built-in kind, is not a kind, and an 
 test('bash completes the commands, the kinds and the shells', () => {
   save('plan', VALID_PLAN)
   assert.deepEqual(completeInBash('workdesk', '').sort(), [...COMMAND_NAMES, 'help', 'version'].sort())
-  assert.deepEqual(completeInBash('workdesk', 'st'), ['stop'])
+  assert.deepEqual(completeInBash('workdesk', 'st').sort(), ['stop', 'stuck-packet'])
   assert.deepEqual(completeInBash('workdesk', 'save', LAYOUT_FILES.plan.slice(0, -3)), [LAYOUT_FILES.plan])
   assert.deepEqual(completeInBash('workdesk', 'list', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'show', ''), ['handoff', 'plan'])
@@ -658,7 +658,7 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
       .split('\n')
       .map(completion => completion.split('\t')[0])
 
-  assert.deepEqual(completeInFish('workdesk st'), ['stop'])
+  assert.deepEqual(completeInFish('workdesk st').sort(), ['stop', 'stuck-packet'])
   assert.deepEqual(completeInFish('workdesk ').sort(), [...COMMAND_NAMES, 'help', 'version'].sort())
   assert.deepEqual(completeInFish('workdesk list '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk show '), ['handoff', 'plan'])

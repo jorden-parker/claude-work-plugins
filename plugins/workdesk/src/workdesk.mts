@@ -63,6 +63,7 @@ const COMMAND_GUIDE: CommandGuideEntry[] = [
   { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
   { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
   { name: 'build-packet', takes: '<plan file>', purpose: 'prepare bounded independent review evidence from a saved plan and Git (--revision <revision>, --baseline <commit>, check results as JSON on standard input, --fingerprint: compare the review state without writing a packet)' },
+  { name: 'stuck-packet', takes: '<plan file>', purpose: 'prepare a bounded <=48 KB cold-safe diagnostic packet for a stuck step or review repair (--step <N> | --review, --baseline <commit>, --command <cmd>, --exit-code <n>, --log <file>, --finding <text>)' },
   { name: 'browser', takes: '<verify|start|...>', purpose: 'verify or interactively drive a local loopback web app in a sandboxed headless browser' },
   { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
@@ -138,6 +139,16 @@ const MARK_VERIFIED_USAGE = 'mark-verified takes <file> and an optional [commit]
 const MARK_VERIFIED_OPTIONS = { clear: { type: 'boolean' }, revision: { type: 'string' } } as const
 const BUILD_PACKET_USAGE = 'build-packet takes <plan file> --revision <revision> --baseline <full commit> and check-result JSON on standard input, or --fingerprint without check evidence.\n'
 const BUILD_PACKET_OPTIONS = { revision: { type: 'string' }, baseline: { type: 'string' }, fingerprint: { type: 'boolean' } } as const
+const STUCK_PACKET_USAGE = 'stuck-packet takes <plan file> and either --step <N> or --review, plus optional --baseline <commit>, --command <cmd>, --exit-code <n>, --log <file>, and --finding <text>.\n'
+const STUCK_PACKET_OPTIONS = {
+  step: { type: 'string' },
+  review: { type: 'boolean' },
+  baseline: { type: 'string' },
+  command: { type: 'string' },
+  'exit-code': { type: 'string' },
+  log: { type: 'string' },
+  finding: { type: 'string' },
+} as const
 const BUILD_LESSONS_USAGE = 'build-lessons takes an optional plan file, or record <plan file> <step number or review> <from> <to> with why/lesson JSON on standard input.\n'
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/
 const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic and tool.\n'
@@ -1754,6 +1765,53 @@ const buildPacketCommand = async (...args: string[]): Promise<void> => {
     : `Mode: focused\n${result.path === undefined ? '' : `Packet: ${result.path}\n`}Fingerprint: ${result.fingerprint}\n`)
 }
 
+const stuckPacketCommand = async (...args: string[]): Promise<void> => {
+  const {
+    values: { step: stepRaw, review = false, baseline, command, 'exit-code': exitCodeRaw, log: logFile, finding },
+    positionals: [file, ...extra],
+  } = readOptions(args, STUCK_PACKET_OPTIONS, STUCK_PACKET_USAGE)
+
+  if (file === undefined || extra.length > 0 || (stepRaw === undefined && !review) || (stepRaw !== undefined && review)) {
+    exitWith(2, STUCK_PACKET_USAGE)
+  }
+  let step: number | undefined
+  if (stepRaw !== undefined) {
+    if (!POSITIVE_INT_PATTERN.test(stepRaw.trim())) {
+      exitWith(2, STUCK_PACKET_USAGE)
+    }
+    step = Number(stepRaw.trim())
+  }
+  let exitCode: number | undefined
+  if (exitCodeRaw !== undefined) {
+    if (!/^\d+$/.test(exitCodeRaw.trim())) {
+      exitWith(2, STUCK_PACKET_USAGE)
+    }
+    const parsedExit = Number(exitCodeRaw.trim())
+    if (parsedExit < 0 || parsedExit > 255) {
+      exitWith(2, STUCK_PACKET_USAGE)
+    }
+    exitCode = parsedExit
+  }
+
+  try {
+    const { createStuckPacket } = await import('./stuck-packet.mjs')
+    const result = createStuckPacket({
+      file,
+      step,
+      review,
+      baseline,
+      command,
+      exitCode,
+      logFile,
+      finding,
+      pluginDir: PLUGIN_DIR,
+    })
+    process.stdout.write(`Packet: ${result.path}\nBytes: ${result.bytes}\nLines: ${result.lines}\n`)
+  } catch (error) {
+    exitWith(1, `${errorMessageOf(error)}\n`)
+  }
+}
+
 const serve = async (): Promise<void> => {
   const { startServer } = await import('./server.mjs')
   startServer({
@@ -2132,7 +2190,7 @@ const OPTIONS_THAT_NAME_A_PROJECT: Record<string, string[]> = {
 }
 
 const stopWithoutProject = (commandName: string, commandArguments: string[], { folder, mainFolder }: LeftRemovedFolder): void => {
-  if (commandName === 'build-packet') {
+  if (commandName === 'build-packet' || commandName === 'stuck-packet') {
     exitWith(1, `${folder} was removed, so it has no changes to review. Run this in a checkout that is there.\n`)
   }
 
@@ -2156,6 +2214,7 @@ const COMMANDS: Record<string, (...args: string[]) => void | Promise<void>> = {
   'mark-verified': markVerified,
   'build-lessons': buildLessonsCommand,
   'build-packet': buildPacketCommand,
+  'stuck-packet': stuckPacketCommand,
   browser: async (...args: string[]) => (await import('./browser.mjs')).browserCommand(...args),
   list,
   kinds: printKinds,

@@ -994,6 +994,7 @@ export const COMMAND_NAMES = [
   'mark-verified',
   'build-lessons',
   'build-packet',
+  'stuck-packet',
   'browser',
   'install',
   'update',

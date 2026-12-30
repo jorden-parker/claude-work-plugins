@@ -64,14 +64,24 @@ Tell the user in two lines: plan name, steps left, steps needing judgement, and 
 Run steps one at a time from the top. A step with `Depends on:` starts only after every named step is ticked. Keep the same checkout and edits across handoffs. If a user-selected step depends on an unticked step, ask before doing either.
 
 **Routine step (yours):**
-1. Read only what the step names.
+1. Read only what the step names (and any verified harness/mock reference in `## Background`).
 2. Write the named test first and watch it fail for the right reason (when resuming existing edits, inspect them rather than undoing work).
 3. Make only the described change matching surrounding style.
-4. Run `Done when:`, keeping long output trimmed to the tail. Retry once if cause and fix are clear.
+4. Run `Done when:`, keeping long output trimmed to the tail. When a check fails, classify it before editing again:
+   - **Code bug:** implementation or test mistake — retry once if cause and fix are clear, then escalate.
+   - **Check/plan bug:** wrong command, wrong expected output, or stale repository fact — do not thrash code; stop and report plan claim vs evidence for `/workdesk:plan`.
+   - **Environment/tool blocker:** stopped local server, busy port, missing binary, or permission error — resolve once if safe and in scope, else stop and ask the user.
+   - **Flaky/transient:** re-run once to confirm reproducibility before editing code.
 
-**Blocked or hard step (Opus):** escalate immediately to `workdesk:hard-step` (Opus) only for `Needs judgement:`, security or data-loss risk, or an unavoidable in-scope design choice. For all other steps (including concrete multi-file edits), attempt the step on Haiku first and escalate to `workdesk:hard-step` after two failed checks (never delegate code edits to Sonnet). Pass plan id, step number, existing edits, attempts, evidence, and remaining choices. On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns; treat any turn-capped or partial result as `stuck`.
+**Blocked or hard step (Opus):** escalate immediately to `workdesk:hard-step` (Opus) only for `Needs judgement:`, security or data-loss risk, or an unavoidable in-scope design choice. For all other steps (including concrete multi-file edits), attempt the step on Haiku first and escalate to `workdesk:hard-step` after two genuine failed checks (never delegate code edits to Sonnet). Before calling `workdesk:hard-step` on a failed step, assemble a bounded diagnostic packet so Opus starts with exact diff, raw log tail, and stack-trace slices instead of re-reading blind:
 
-For each escalation: call Agent with the named type (foreground, no model override, no extra worktree). Keep successful edits. At most once per tier per step (unless new evidence/user input arrives). Never spawn a separate subagent for each routine step. Never send the whole build to Opus.
+```bash
+workdesk stuck-packet "<the plan's file>" --step <step-number> --command "<failing command>" --exit-code <exit-code> --log "<log file>"
+```
+
+Pass the printed `Packet:` path along with plan id, step number, existing edits, attempts, and remaining choices. On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns; treat any turn-capped or partial result as `stuck`. If `hard-step` returns a `Plan fix:`, stop and report it for `/workdesk:plan` without editing the plan yourself.
+
+For each escalation: call Agent with the named type (foreground, no model override, no extra worktree). Keep successful edits. At most once per tier per step (unless new evidence/user input arrives). Cap **unplanned** `hard-step` escalations at **1 per cold build run** (planned `Needs judgement:` steps do not count toward this cap): if a second unplanned step or verification failure gets stuck, keep finished edits, leave it unticked with `  - [ ] ` subtasks, record the lesson, and stop — point the user to `/workdesk:plan` (to tighten the remaining steps) or resuming in an Opus session. Never spawn a separate subagent for each routine step. Never send the whole build to Opus.
 
 **Record why a step escalates** before calling it (`haiku`, `opus`, or `local` tiers):
 
@@ -151,7 +161,7 @@ Use `workdesk:build-verifier` when focused review is ineligible, insufficient, o
 
 - Pass requires explicit Sonnet verifier pass + every required check's expected output (whole-plan = all `## Checks`; scoped = selected `Done when:` + runnable checks, noting deferred ones). If the tool reports a different or unavailable model or the verdict is invalid, verification stays pending. A turn-capped or partial review stays pending too.
 - On defects, log `workdesk build-lessons record` (step number or `review`, build model -> `sonnet`, stating what the plan/check missed).
-- On rejection: untick any step it found unfinished, repair within the plan using the same escalation rules, re-run affected checks and screenshots, re-check layout + revision, and re-review once more, using a fresh packet and final check evidence if still eligible. If still failing/unavailable, stop with verification pending. Do not claim Sonnet verified the work or mark the plan verified without an explicit pass.
+- On rejection or failing Section 3 `## Checks`: classify the failure (code vs check/plan vs env vs flaky), untick any step it found unfinished, repair within the plan using the same escalation rules (and 1-unplanned-escalation cap). For non-trivial or cross-step `## Checks` or Sonnet `FAIL` findings that need `workdesk:hard-step`, prepare a review stuck packet first (`workdesk stuck-packet "<the plan's file>" --review --baseline <starting commit> --command "<failing command>" --exit-code <exit-code> --log "<log file>" --finding "<verifier findings>"`) and pass its `Packet:` path to `workdesk:hard-step`. Re-run affected checks and screenshots, re-check layout + revision, and re-review once more, using a fresh packet and final check evidence if still eligible. If still failing/unavailable, or if `hard-step` reports a `Plan fix:`, stop with verification pending. Do not claim Sonnet verified the work or mark the plan verified without an explicit pass.
 - Whole-plan pass only: if anything affecting the review changes afterward (even via commit hook), re-review first.
 
 Only after the whole plan passes the independent review, checks, layout check, and unchanged reviewed state:
