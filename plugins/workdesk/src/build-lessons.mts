@@ -278,19 +278,61 @@ const familyOf = ({ plan, plans }: Pick<SavedPlanResult, 'plan' | 'plans'>): ((e
   return entry => entry.project === plan.project && ids.has(entry.plan)
 }
 
+const deduplicateLatest = (entries: BuildLessonEntry[]): BuildLessonEntry[] => {
+  const sorted = [...entries].sort((earlier, later) => later.recorded_at.localeCompare(earlier.recorded_at))
+  const latestByKey = new Map<string, BuildLessonEntry>()
+  for (const entry of sorted) {
+    const key = entryKey(entry)
+    if (!latestByKey.has(key)) latestByKey.set(key, entry)
+  }
+  return [...latestByKey.values()]
+}
+
+export const readAllBuildLessons = (): BuildLessonEntry[] => {
+  const lessonsRoot = join(workdeskRootDir(), '.build-lessons')
+  let dirNames: string[]
+  try {
+    if (lstatSync(lessonsRoot, { throwIfNoEntry: false })?.isDirectory() !== true) return []
+    dirNames = readdirSync(lessonsRoot)
+  } catch {
+    return []
+  }
+
+  const entries: BuildLessonEntry[] = []
+  for (const dirName of dirNames) {
+    const historyDir = join(lessonsRoot, dirName)
+    try {
+      if (lstatSync(historyDir, { throwIfNoEntry: false })?.isDirectory() !== true) continue
+      for (const fileName of readdirSync(historyDir)) {
+        const entry = readEntry(historyDir, fileName)
+        if (entry !== undefined) entries.push(entry)
+      }
+    } catch {
+      // Skip unreadable directories so one damaged folder does not hide other lessons.
+    }
+  }
+  return deduplicateLatest(entries)
+}
+
+export const buildLessonsForDocument = (document: DocumentRecord, allPlans: DocumentRecord[]): BuildLessonEntry[] => {
+  if (document.kind !== 'plan') return []
+  const matchesFamily = familyOf({ plan: document, plans: allPlans })
+  return readAllBuildLessons().filter(matchesFamily)
+}
+
+export const buildLessonsForProject = (project?: string, limit = 50): BuildLessonEntry[] => {
+  const entries = readAllBuildLessons()
+  const filtered = project === undefined ? entries : entries.filter(entry => entry.project === project)
+  return limit <= 0 ? [] : filtered.slice(0, limit)
+}
+
 export const listBuildLessons = (file?: string): string => {
   const repository = currentRepository()
   const preferred = file === undefined ? (): boolean => false : familyOf(planInRepository(file, repository))
   const { historyDir } = repository
   const entries = historyDirectory(historyDir)
     ? readdirSync(historyDir).flatMap(name => readEntry(historyDir, name) ?? []) : []
-  entries.sort((earlier, later) => later.recorded_at.localeCompare(earlier.recorded_at))
-  const latestByKey = new Map<string, BuildLessonEntry>()
-  for (const entry of entries) {
-    const key = entryKey(entry)
-    if (!latestByKey.has(key)) latestByKey.set(key, entry)
-  }
-  const latest = [...latestByKey.values()]
+  const latest = deduplicateLatest(entries)
   const shown = [...latest.filter(preferred), ...latest.filter(entry => !preferred(entry))].slice(0, MAX_RECENT)
   const lines = [
     '# Build lessons', `History folder: ${historyDir}`,

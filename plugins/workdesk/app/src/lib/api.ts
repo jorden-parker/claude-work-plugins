@@ -141,6 +141,22 @@ export type VersionSummary = { id: string; title: string }
 
 export type ChangeLogEntry = { at: string; changes: string[] }
 
+export type BuildLessonSummary = {
+  project: string
+  plan: string
+  planTitle?: string
+  context: string
+  from: string
+  to: string
+  why: string
+  lesson: string
+  recordedAt: string
+}
+
+export type BuildLessonsResponse = {
+  lessons: BuildLessonSummary[]
+}
+
 export type DocumentData = {
   kind: string
   project: string
@@ -154,6 +170,7 @@ export type DocumentData = {
   isArchived?: boolean
   isMisplaced?: boolean
   changeLog?: ChangeLogEntry[]
+  buildLessons?: BuildLessonSummary[]
   earlierVersions?: VersionSummary[]
   replacedBy?: VersionSummary
   backlinks?: BacklinkSummary[]
@@ -290,4 +307,32 @@ export const useSpend = (days = 7, project?: string) => {
     refreshInterval: 60_000,
     keepPreviousData: false,
   })
+}
+
+const fetchBuildLessons = async (address: string): Promise<BuildLessonsResponse | undefined> => {
+  try {
+    const data = await fetchJson<Partial<BuildLessonsResponse>>(address)
+
+    return Array.isArray(data?.lessons) ? { lessons: data.lessons } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export const useBuildLessons = (project?: string) => {
+  const params = new URLSearchParams()
+  if (project !== undefined) {
+    params.set('project', project)
+  }
+  const query = params.toString()
+
+  return useSWR<BuildLessonsResponse | undefined>(
+    query === '' ? '/api/build-lessons' : `/api/build-lessons?${query}`,
+    fetchBuildLessons,
+    {
+      shouldRetryOnError: false,
+      revalidateOnFocus: true,
+      keepPreviousData: false,
+    },
+  )
 }

@@ -9,7 +9,7 @@ allowed-tools: Bash(workdesk *) Bash(git status *) Bash(git diff *) Bash(git log
 
 # Carry out a saved plan
 
-Run a saved plan's unticked steps sequentially in one Haiku turn without stopping between steps (plain follow-up messages revert to the session's default model; avoid `/compact` during a build because compaction runs on the session's default model — use Workdesk's Build Reset or `/clear` + `/workdesk:build <id>` instead). Do routine steps on Haiku (keeping successful edits), escalate blocked or judgement-heavy steps straight to Opus (`workdesk:hard-step`; never delegate code edits to Sonnet), then run an independent Sonnet review (focused packet by default, full review when needed). The finished plan is the user's review document.
+Run a saved plan's unticked steps sequentially in one Haiku turn without stopping between steps (plain follow-up messages revert to the session's default model; avoid `/compact` during a build because compaction runs on the session's default model — use Workdesk's Build Reset or `/clear` + `/workdesk:build <id>` instead). Do routine steps on Haiku (keeping successful edits), escalate `Needs judgement:` or security/data-loss steps to `workdesk:hard-step` (Opus) and stuck routine steps to `workdesk:plan-updater` (Opus) to update the plan (never delegate code edits to Sonnet), then run an independent Sonnet review (focused packet by default, full review when needed). The finished plan is the user's review document.
 
 The user's arguments: $ARGUMENTS
 
@@ -24,7 +24,7 @@ workdesk show plan <part of the id>
 - `only step 3` / `the first two steps` scopes execution to those steps only.
 - `full review` asks for the full Sonnet review of the requested work.
 - Any other text is an instruction or answer to the last prompt.
-- Nothing saved -> point to `/workdesk:plan` and stop. Never make a plan here, and never add, reword, reorder, or remove steps.
+- Nothing saved -> point to `/workdesk:plan` and stop. Never make a plan here, and never add, reword, reorder, or remove steps yourself (only `workdesk:plan-updater` may update the plan mid-build).
 - `Repo mismatch:` -> stop and name the plan's repository before editing files.
 - line `Archived:` -> say so and ask whether to build it before changing anything.
 - `Replaced by:` -> name the newer plan id and ask whether to build it instead.
@@ -67,24 +67,32 @@ Run steps one at a time from the top. A step with `Depends on:` starts only afte
 1. Read only what the step names (and any verified harness/mock reference in `## Background`).
 2. Write the named test first and watch it fail for the right reason (when resuming existing edits, inspect them rather than undoing work).
 3. Make only the described change matching surrounding style.
-4. Run `Done when:`, keeping long output trimmed to the tail. When a check fails, classify it before editing again:
-   - **Code bug:** implementation or test mistake — retry once if cause and fix are clear, then escalate.
-   - **Check/plan bug:** wrong command, wrong expected output, or stale repository fact — do not thrash code; stop and report plan claim vs evidence for `/workdesk:plan`.
-   - **Environment/tool blocker:** stopped local server, busy port, missing binary, or permission error — resolve once if safe and in scope, else stop and ask the user.
+4. Run `Done when:`, keeping long output trimmed to the tail. When a check fails:
+   - If a cited file, symbol, or command is missing, assemble a `workdesk stuck-packet` and escalate immediately to `workdesk:plan-updater` (do not thrash code or guess whether it is a code bug vs. plan bug).
+   - **Environment/tool blocker:** stopped local server, busy port, missing binary, or permission error — resolve once if safe and in scope, else escalate or stop and ask the user.
    - **Flaky/transient:** re-run once to confirm reproducibility before editing code.
+   - Otherwise, retry once if the cause and fix are clear. After two genuine failed checks on a routine step, escalate to `workdesk:plan-updater` with a `workdesk stuck-packet`.
 5. When `Done when:` passes: add an after screenshot (below) if visible UI changed, then immediately tick the step via `workdesk tick "<the plan's file>" <step-number>` (or `Read` + `Edit` if adding a screenshot or subtask) before starting the next step.
 
-**Blocked or hard step (Opus):** escalate immediately to `workdesk:hard-step` (Opus) only for `Needs judgement:`, security or data-loss risk, or an unavoidable in-scope design choice. For all other steps (including concrete multi-file edits), attempt the step on Haiku first and escalate to `workdesk:hard-step` after two genuine failed checks (never delegate code edits to Sonnet). Before calling `workdesk:hard-step` on a failed step, assemble a bounded diagnostic packet so Opus starts with exact diff, raw log tail, and stack-trace slices instead of re-reading blind:
+**Escalation on Opus (no code-vs-plan guessing on Haiku):**
+- **`Needs judgement:` step (or security/data-loss risk, or unavoidable in-scope design choice)** → escalate immediately to `workdesk:hard-step` (Opus writes code).
+- **Stuck routine step** (after two genuine failed checks, or immediately if a cited file, symbol, or command is missing) → assemble a bounded diagnostic packet first so Opus starts with exact diff, raw log tail, and stack-trace slices instead of re-reading blind:
 
 ```bash
 workdesk stuck-packet "<the plan's file>" --step <step-number> --command "<failing command>" --exit-code <exit-code> --log "<log file>"
 ```
 
-Pass the printed `Packet:` path along with plan id, step number, existing edits, attempts, and remaining choices. On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after it returns; treat any turn-capped or partial result as `stuck`. If `hard-step` returns a `Plan fix:`, stop and report it for `/workdesk:plan` without editing the plan yourself.
+Pass the printed `Packet:` path along with plan id, step number, existing edits, and attempts to `workdesk:plan-updater` (foreground, no model override, no extra worktree; never delegate code edits to Sonnet).
+- Cap replanning at **1 replan per step** and **2 per cold build run**.
+- **`plan-updater` records the build lesson itself before editing**; only if `plan-updater` fails to run or fails to save a lesson should Haiku record it as fallback (`workdesk build-lessons record "<the plan's file>" <step-number> haiku opus`).
+- On `Result: updated`: follow Opus's `Partial edits:` note (keep or revert working-tree edits), re-read the updated plan/step (`workdesk show plan <id>` or `workdesk show plan <id> --step <N>`), and continue from `Next step:` (if Opus tagged it `Needs judgement:`, call `workdesk:hard-step`). If Haiku still fails the newly tightened step twice, fall back once to `workdesk:hard-step` (within the 1-unplanned-`hard-step` cap) or stop cleanly.
+- On `Result: needs-user`: keep finished edits, leave `- [ ]` with `  - [ ] ` subtasks, report Opus's diagnosis, options, and recommendation, and stop (Baton Pass will offer 1-click `/workdesk:plan`).
 
-For each escalation: call Agent with the named type (foreground, no model override, no extra worktree). Keep successful edits. At most once per tier per step (unless new evidence/user input arrives). Cap **unplanned** `hard-step` escalations at **1 per cold build run** (planned `Needs judgement:` steps do not count toward this cap): if a second unplanned step or verification failure gets stuck, keep finished edits, leave it unticked with `  - [ ] ` subtasks, record the lesson, and stop — point the user to `/workdesk:plan` (to tighten the remaining steps) or resuming in an Opus session. Never spawn a separate subagent for each routine step. Never send the whole build to Opus.
+For `workdesk:hard-step` (on `Needs judgement:`, security/data-loss, fallback after replan, or Section 3 review repair), pass the `Packet:` path (for failed steps/checks), plan id, step number, existing edits, attempts, and remaining choices, and call Agent in the foreground with no model override and no extra worktree. On Opus or a stronger model, you do it here (also if Workdesk declines due to strong session model). Run the check yourself after `hard-step` returns; treat any turn-capped or partial result as `stuck`. If `hard-step` returns a `Plan fix:`, stop and report it for `/workdesk:plan` without editing the plan yourself.
 
-**Record why a step escalates** before calling it (`haiku`, `opus`, or `local` tiers):
+Keep successful edits on every escalation. At most once per tier per step (unless new evidence/user input arrives). Cap **unplanned** `hard-step` escalations at **1 per cold build run** (planned `Needs judgement:` steps do not count toward this cap): if a second unplanned step or verification failure gets stuck, keep finished edits, leave it unticked with `  - [ ] ` subtasks, ensure the lesson is recorded, and stop — point the user to `/workdesk:plan` (to tighten the remaining steps) or resuming in an Opus session. Never spawn a separate subagent for each routine step. Never send the whole build to Opus.
+
+**Record why a step escalates to `hard-step`** before calling it (`haiku`, `opus`, or `local` tiers — `plan-updater` already records its own lesson before editing):
 
 ```bash
 workdesk build-lessons record "<the plan's file>" <step-number> haiku opus <<'WORKDESK'
@@ -92,11 +100,11 @@ workdesk build-lessons record "<the plan's file>" <step-number> haiku opus <<'WO
 WORKDESK
 ```
 
-Update the lesson if the helper pinpoints a better cause (concrete files/functions/checks; paraphrase errors only—no raw logs, code, secrets, or personal data). If saving fails, note it in the final summary.
+Update the lesson if `hard-step` pinpoints a better cause (concrete files/functions/checks; paraphrase errors only—no raw logs, code, secrets, or personal data). If saving fails, note it in the final summary.
 
 - **Check passes:** take after screenshot (below) if visible UI changed, then tick the step via `workdesk tick "<the plan's file>" <step-number>` (or change `- [ ]` to `- [x]` when editing screenshots/subtasks) before the next step.
 - **Step stuck / escalation unavailable:** keep edits, leave `- [ ]`, add `  - [ ] ` subtasks, record blocker/lesson, and stop implementation (never substitute an unrelated model or start paid subagents in local-only mode). Review completed steps if the verifier is available.
-- **When a fact the plan rests on is wrong,** or steps must change: stop, report plan claim vs truth/evidence and affected steps, log a lesson to `opus` noting a new plan is needed (state explicitly if Opus was not called), point to `/workdesk:plan <what is true>`, and keep finished work.
+- **When `plan-updater` returns `needs-user`, the replan cap is reached, or `hard-step` reports a `Plan fix:`:** stop, report diagnosis/evidence and affected steps, ensure a lesson is logged to `opus` (state explicitly if Opus was not called), point to `/workdesk:plan <what is true>`, and keep finished work.
 - **Side effects:** stop and ask before deploying, sending, posting, deleting data, or involving others unless pre-approved. For commit/deploy steps, review implementation first, then execute and review the result. Ask the user to answer with `/workdesk:build <answer>`.
 
 ### The after screenshots
@@ -190,4 +198,4 @@ Ask it to inspect the full diff, read changed/untracked source and test files an
 
 If this session loaded a handoff naming this plan, correct that handoff's `## Current state` to match the plan's ticks (including on early stop); tick its plan item once the whole plan passes verification.
 
-Summarize concisely: what works, each check + result, independent verification result/scope/mode (plus reason if full), escalations + models used, lessons saved or failed, choices made, and remaining work. Note the plan page is open with screenshots; if steps remain, name the next one and `/workdesk:build`.
+Summarize concisely: what works, each check + result, independent verification result/scope/mode (plus reason if full), escalations + models used, **Plan updated:** (if `plan-updater` ran, summarize any sections, steps, or checks Opus updated mid-build and why), lessons saved or failed, choices made, and remaining work. Note the plan page is open with screenshots; if steps remain, name the next one and `/workdesk:build`.

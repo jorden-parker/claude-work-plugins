@@ -6,6 +6,9 @@ import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { buildLessonsForDocument, buildLessonsForProject, readAllBuildLessons } from '../scripts/build-lessons.mjs'
+import { listDocuments } from '../scripts/documents.mjs'
+
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..')
 const CLI = join(PLUGIN, 'scripts', 'workdesk.mjs')
 const PLAN = join(PLUGIN, 'layouts', 'plan.json')
@@ -265,4 +268,103 @@ test('mark-verified expands leading ~/ and accepts #plan:<id> and exact plan ID 
   init(other)
   assert.notEqual(run(other, ['mark-verified', `#plan:${id}`]).status, 0)
   assert.notEqual(run(root, ['mark-verified', '#plan:2026-01-01-000000-missing']).status, 0)
+})
+
+const withStoreEnv = (store, fn) => {
+  const prevWorkdesk = process.env.CLAUDE_WORKDESK_DIR
+  const prevHandoffs = process.env.CLAUDE_HANDOFFS_DIR
+  process.env.CLAUDE_WORKDESK_DIR = store
+  process.env.CLAUDE_HANDOFFS_DIR = join(store, 'Handoffs')
+  try {
+    return fn()
+  } finally {
+    if (prevWorkdesk === undefined) delete process.env.CLAUDE_WORKDESK_DIR
+    else process.env.CLAUDE_WORKDESK_DIR = prevWorkdesk
+    if (prevHandoffs === undefined) delete process.env.CLAUDE_HANDOFFS_DIR
+    else process.env.CLAUDE_HANDOFFS_DIR = prevHandoffs
+  }
+}
+
+test('readAllBuildLessons and buildLessonsForProject read safely without git, deduplicate, sort newest-first, and filter', t => {
+  const { root, store, init, ok, save, recordArgs, history } = fixture(t)
+  const repoA = join(root, 'alpha')
+  const repoB = join(root, 'beta')
+  init(repoA)
+  init(repoB)
+
+  // Missing .build-lessons directory returns empty without throwing.
+  assert.deepEqual(withStoreEnv(store, () => readAllBuildLessons()), [])
+
+  const planA = save(repoA)
+  ok(repoA, recordArgs(planA, '1', 'haiku', 'sonnet'), DETAILS)
+  const folderA = history(repoA)
+  const refined = JSON.stringify({ why: 'Refined reason.', lesson: 'Refined planning lesson.' })
+  ok(repoA, recordArgs(planA, '1', 'haiku', 'sonnet'), refined)
+
+  const planB = save(repoB)
+  const betaDetails = JSON.stringify({ why: 'Beta reason.', lesson: 'Beta planning lesson.' })
+  ok(repoB, recordArgs(planB, 'review', 'sonnet', 'opus'), betaDetails)
+
+  // Add malformed file, symlinked file, and symlinked directory inside .build-lessons.
+  const lessonsRoot = join(store, '.build-lessons')
+  writeFileSync(join(folderA, 'not-a-valid-lesson.md'), 'Injected text\n')
+  const firstValid = readdirSync(folderA).find(name => name.endsWith('.md') && name !== 'not-a-valid-lesson.md')
+  symlinkSync(join(folderA, firstValid), join(folderA, `${'a'.repeat(64)}-${'b'.repeat(64)}.md`))
+  const outsideDir = join(root, 'outside')
+  mkdirSync(outsideDir)
+  writeFileSync(join(outsideDir, firstValid), readFileSync(join(folderA, firstValid)))
+  symlinkSync(outsideDir, join(lessonsRoot, 'linked-dir'))
+
+  const all = withStoreEnv(store, () => readAllBuildLessons())
+  assert.equal(all.length, 2, 'deduplicates shared key and ignores malformed/symlinked entries')
+  assert.equal(all[0].project, 'beta')
+  assert.equal(all[0].lesson, 'Beta planning lesson.')
+  assert.equal(all[1].project, 'alpha')
+  assert.equal(all[1].lesson, 'Refined planning lesson.')
+
+  const alphaOnly = withStoreEnv(store, () => buildLessonsForProject('alpha'))
+  assert.equal(alphaOnly.length, 1)
+  assert.equal(alphaOnly[0].project, 'alpha')
+
+  const limited = withStoreEnv(store, () => buildLessonsForProject(undefined, 1))
+  assert.equal(limited.length, 1)
+  assert.equal(limited[0].project, 'beta')
+  assert.deepEqual(withStoreEnv(store, () => buildLessonsForProject(undefined, 0)), [])
+})
+
+test('buildLessonsForDocument resolves --replaces version chain and ignores non-plans and malformed files', t => {
+  const { root, store, init, ok, save, recordArgs, history } = fixture(t)
+  const repo = join(root, 'gamma')
+  init(repo)
+
+  const earlierPath = save(repo)
+  const earlierId = basename(earlierPath, '.md')
+  ok(repo, recordArgs(earlierPath, '1', 'haiku', 'sonnet'), DETAILS)
+
+  const laterPath = save(repo, undefined, ['--replaces', earlierId])
+  const laterId = basename(laterPath, '.md')
+  const laterDetails = JSON.stringify({ why: 'Later review reason.', lesson: 'Later review lesson.' })
+  ok(repo, recordArgs(laterPath, 'review', 'sonnet', 'opus'), laterDetails)
+
+  const unrelatedPath = save(repo)
+  ok(repo, recordArgs(unrelatedPath, '1', 'haiku', 'opus'), JSON.stringify({ why: 'Other.', lesson: 'Unrelated lesson.' }))
+
+  // Corrupt one extra file in history folder to confirm it is ignored.
+  writeFileSync(join(history(repo), 'bad.md'), 'corrupt')
+
+  const { allPlans, laterDoc } = withStoreEnv(store, () => {
+    const plans = listDocuments({ kind: 'plan' })
+    return { allPlans: plans, laterDoc: plans.find(doc => doc.id === laterId) }
+  })
+  assert.ok(laterDoc)
+
+  const lessons = withStoreEnv(store, () => buildLessonsForDocument(laterDoc, allPlans))
+  assert.equal(lessons.length, 2)
+  assert.equal(lessons[0].plan, laterId)
+  assert.equal(lessons[0].context, 'review')
+  assert.equal(lessons[1].plan, earlierId)
+  assert.equal(lessons[1].context, '1')
+
+  const nonPlanLessons = withStoreEnv(store, () => buildLessonsForDocument({ ...laterDoc, kind: 'handoff' }, allPlans))
+  assert.deepEqual(nonPlanLessons, [])
 })

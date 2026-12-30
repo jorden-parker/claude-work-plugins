@@ -1,6 +1,11 @@
 import { statSync } from 'node:fs'
 import { basename, dirname, relative } from 'node:path'
 
+import {
+  buildLessonsForDocument,
+  buildLessonsForProject,
+  type BuildLessonEntry,
+} from './build-lessons.mjs'
 import { recordChanges } from './changes.mjs'
 import {
   NOTHING_TO_RECORD,
@@ -158,6 +163,22 @@ export interface DocumentSectionDescription {
   images?: Record<string, string>
 }
 
+export interface BuildLessonSummary {
+  project: string
+  plan: string
+  planTitle?: string
+  context: string
+  from: string
+  to: string
+  why: string
+  lesson: string
+  recordedAt: string
+}
+
+export interface BuildLessonsDescription {
+  lessons: BuildLessonSummary[]
+}
+
 export interface DocumentDescription {
   kind: string
   project: string
@@ -175,6 +196,7 @@ export interface DocumentDescription {
   earlierVersions: VersionSummary[] | undefined
   replacedBy: VersionSummary | undefined
   spend?: ReturnType<typeof summarizeSpend>
+  buildLessons?: BuildLessonSummary[]
   kindInfo: KindDescription
   copyAll: string
   backlinks: BacklinkEntry[] | undefined
@@ -717,6 +739,35 @@ const describeVersions = ({
   }
 }
 
+const planTitleMapOf = (plans: DocumentRecord[]): Map<string, string> =>
+  new Map(plans.map(plan => [`${plan.project}/${plan.id}`, plan.title]))
+
+const summarizeBuildLesson = (
+  entry: BuildLessonEntry,
+  planTitles: Map<string, string>,
+): BuildLessonSummary => {
+  const planTitle = planTitles.get(`${entry.project}/${entry.plan}`)
+
+  return {
+    project: entry.project,
+    plan: entry.plan,
+    ...(planTitle === undefined ? {} : { planTitle }),
+    context: entry.context,
+    from: entry.from,
+    to: entry.to,
+    why: entry.why,
+    lesson: entry.lesson,
+    recordedAt: entry.recorded_at,
+  }
+}
+
+export const describeBuildLessons = (project?: string): BuildLessonsDescription => {
+  const planTitles = planTitleMapOf(listDocuments({ kind: 'plan' }))
+  const lessons = buildLessonsForProject(project).map(entry => summarizeBuildLesson(entry, planTitles))
+
+  return { lessons }
+}
+
 export const describeDocument = (document: DocumentRecord): DocumentDescription => {
   const { kind, project, id, path, title, fields, isArchived, sections } = document
   const kinds = allKinds()
@@ -728,6 +779,15 @@ export const describeDocument = (document: DocumentRecord): DocumentDescription 
   const everyDocument = listDocuments()
   const owner = createOwnerLookup(everyDocument).ownerOf(document)
   const listed = everyDocument.find(other => other.path === path)
+  const allPlans = kind === 'plan' ? everyDocument.filter(other => other.kind === 'plan') : []
+  const rawBuildLessons = kind === 'plan' ? buildLessonsForDocument(document, allPlans) : []
+  const buildLessons =
+    rawBuildLessons.length === 0
+      ? []
+      : (() => {
+          const planTitles = planTitleMapOf(allPlans)
+          return rawBuildLessons.map(entry => summarizeBuildLesson(entry, planTitles))
+        })()
 
   return {
     kind,
@@ -758,6 +818,7 @@ export const describeDocument = (document: DocumentRecord): DocumentDescription 
     changeLog: recordChanges(document),
     ...describeVersions(document),
     ...(spend.sessions > 0 && spend.totalUsd > 0 ? { spend } : {}),
+    ...(buildLessons.length > 0 ? { buildLessons } : {}),
     kindInfo: describeKind(details),
     copyAll: [`# ${title}`, ...sections.map(section => `## ${section.name}\n\n${section.body}`)].join('\n\n'),
     backlinks: findBacklinks(document, kinds),

@@ -1056,3 +1056,86 @@ test('backticked project names in titles render as inline code and Copy title st
   await userEvent.click(screen.getByRole('button', { name: 'Copy title' }))
   expect(writeText).toHaveBeenCalledWith('Migrate acme-api to v2')
 })
+
+test('build lessons card renders on a plan page with step anchor link, review label, route, and Show all toggle, and is omitted when empty', async () => {
+  const withoutLessons = plan('- [x] 1. Add middleware\n- [ ] 2. Remove old check', 1)
+  const { rerender } = render(<DocumentPage initialDocument={withoutLessons} />)
+
+  expect(screen.queryByRole('heading', { name: 'Build lessons' })).toBeNull()
+  expect(screen.queryByRole('list', { name: 'Build lessons' })).toBeNull()
+
+  const withLessons: DocumentData = {
+    ...withoutLessons,
+    buildLessons: [
+      {
+        project: 'acme-api',
+        plan: withoutLessons.id,
+        context: '2',
+        from: 'haiku',
+        to: 'sonnet',
+        why: 'Step 2 needed deeper type analysis.',
+        lesson: 'Use sonnet for auth refactors.',
+        recordedAt: '2026-12-17T10:15:00Z',
+      },
+      {
+        project: 'acme-api',
+        plan: withoutLessons.id,
+        context: 'review',
+        from: 'sonnet',
+        to: 'opus',
+        why: 'Cross-module edge case missed during step review.',
+        lesson: 'Escalate final review on security boundary changes.',
+        recordedAt: '2026-12-17T11:30:00Z',
+      },
+      {
+        project: 'acme-api',
+        plan: withoutLessons.id,
+        context: '1',
+        from: 'haiku',
+        to: 'sonnet',
+        why: 'Missed edge case in middleware.',
+        lesson: 'Check cookie parsing first.',
+        recordedAt: '2026-12-16T09:30:00Z',
+      },
+      {
+        project: 'acme-api',
+        plan: withoutLessons.id,
+        context: '9',
+        from: 'sonnet',
+        to: 'opus',
+        why: 'Missing step anchor fallback test.',
+        lesson: 'Verify step anchors gracefully fall back to text.',
+        recordedAt: '2026-12-15T08:00:00Z',
+      },
+    ],
+  }
+
+  rerender(<DocumentPage initialDocument={withLessons} />)
+
+  const list = screen.getByRole('list', { name: 'Build lessons' })
+  const card = list.closest('[data-slot="card"]') as HTMLElement
+  expect(within(card).getByText('4')).toBeInTheDocument()
+
+  expect(within(list).getAllByRole('listitem')).toHaveLength(3)
+  expect(within(list).queryByText('Verify step anchors gracefully fall back to text.')).toBeNull()
+
+  const stepLink = within(list).getByRole('link', { name: 'Step 2' })
+  expect(stepLink).toHaveAttribute('href', '#section-2-step-2')
+  expect(document.getElementById(stepLink.getAttribute('href')!.slice(1))).toHaveTextContent('Remove old check')
+
+  expect(within(list).getByText('Whole-plan review')).toBeInTheDocument()
+  expect(within(list).getAllByText('haiku → sonnet')).toHaveLength(2)
+  expect(within(list).getByText('sonnet → opus')).toBeInTheDocument()
+  expect(within(list).getAllByText('2026-12-17')).toHaveLength(2)
+  expect(within(list).getByText(/Step 2 needed deeper type analysis\./)).toBeInTheDocument()
+  expect(within(list).getByText(/Use sonnet for auth refactors\./)).toBeInTheDocument()
+
+  await userEvent.click(within(card).getByRole('button', { name: 'Show all 4' }))
+  expect(within(list).getAllByRole('listitem')).toHaveLength(4)
+  expect(within(list).getByText(/Verify step anchors gracefully fall back to text\./)).toBeInTheDocument()
+  expect(within(list).queryByRole('link', { name: 'Step 9' })).toBeNull()
+  expect(within(list).getByText('Step 9')).toBeInTheDocument()
+
+  await userEvent.click(within(card).getByRole('button', { name: 'Show fewer' }))
+  expect(within(list).getAllByRole('listitem')).toHaveLength(3)
+})

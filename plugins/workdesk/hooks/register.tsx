@@ -44,6 +44,7 @@ import {
   DIRTY_SESSION_WORK_CALLS,
   DOCUMENT_FILE_ID_PATTERN,
   DO_THE_HARD_STEP_HERE,
+  DO_THE_PLAN_UPDATE_HERE,
   DO_THE_RECOVERY_HERE,
   EXPLORE_AGENT,
   FILE_CHANGING_TOOLS,
@@ -83,6 +84,9 @@ import {
   PLAN_AUTO_HANDOFF_CEILING_PCT,
   PLAN_DRAFT_PATH_PATTERN,
   PLAN_SCOUT_AGENT,
+  PLAN_UPDATER_AGENT,
+  PLAN_UPDATER_NON_PLAN_DOC_DENY,
+  PLAN_UPDATER_REPO_EDIT_DENY,
   READ_HEAVY_MIN_CALLS,
   REFERENCE_PATTERN,
   REFERENCE_TYPED_SO_FAR_PATTERN,
@@ -113,6 +117,7 @@ import {
   classifyVerifierOutcome,
   compactHandoffSkillPrompt,
   continueAfterBatonClear,
+  continueAfterReplanClear,
   evaluateHaiku55Gate,
   extractArchivedDocument,
   extractBuildPlanUpdate,
@@ -134,6 +139,8 @@ import {
   isHandoffSaveComplete,
   isHandoffSafeTool,
   isPathInsideRoot,
+  isPlanUpdaterDisallowedTool,
+  isPlanUpdaterNeedsUser,
   isStepWorkerDisallowedBash,
   manualHandoffUpdateHeader,
   modelFamily,
@@ -299,6 +306,7 @@ export const register: Register = on => {
   const lastLoopModel = new Map<string, string>()
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
   const stepWorkerAgentIds = new Set<string>()
+  const planUpdaterAgentIds = new Set<string>()
   const stepWorkerWatches = new Map<string, StepWorkerWatch>()
   const verifierTelemetry = new Map<string, { inspectedCode: boolean; ranBashCommands: string[] }>()
   const builderRanCommands: string[] = []
@@ -358,14 +366,20 @@ export const register: Register = on => {
       return { deny: BUILD_AGENT_ISOLATION_DENY }
     }
     let isStepWorkerCall = false
+    let isPlanUpdaterCall = false
     if (e.agentId !== undefined) {
       if (stepWorkerAgentIds.has(e.agentId)) {
         isStepWorkerCall = true
+      } else if (planUpdaterAgentIds.has(e.agentId)) {
+        isPlanUpdaterCall = true
       } else {
         const listedAgent = (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)
         if (listedAgent?.type === STEP_WORKER_AGENT) {
           stepWorkerAgentIds.add(e.agentId)
           isStepWorkerCall = true
+        } else if (listedAgent?.type === PLAN_UPDATER_AGENT) {
+          planUpdaterAgentIds.add(e.agentId)
+          isPlanUpdaterCall = true
         }
       }
       if (isStepWorkerCall) {
@@ -383,6 +397,14 @@ export const register: Register = on => {
                     ? STEP_WORKER_CLI_DENY
                     : STEP_WORKER_GIT_DENY,
             }
+          }
+        }
+      }
+      if (isPlanUpdaterCall) {
+        const disallowed = isPlanUpdaterDisallowedTool(call, activity?.activePlanId)
+        if (disallowed !== undefined) {
+          return {
+            deny: disallowed === 'repo' ? PLAN_UPDATER_REPO_EDIT_DENY : PLAN_UPDATER_NON_PLAN_DOC_DENY,
           }
         }
       }
@@ -505,7 +527,7 @@ export const register: Register = on => {
         if (documentEdited || tickCommand) {
           await syncEditedChecklists($, editedDocumentIdsOf(e, answer.text ?? ''))
         }
-      } else if (workCall && !isStepWorkerCall && !(await isReadOnlyPlanAgent($, e.agentId))) {
+      } else if (workCall && !isStepWorkerCall && !isPlanUpdaterCall && !(await isReadOnlyPlanAgent($, e.agentId))) {
         didWork = true
         await rememberWork($)
         await update(
@@ -534,6 +556,7 @@ export const register: Register = on => {
       } else if (
         e.agentId !== undefined &&
         !isStepWorkerCall &&
+        !isPlanUpdaterCall &&
         !stepWorkerAgentIds.has(e.agentId) &&
         (e.tool === 'Read' || e.tool === 'Bash' || ['Grep', 'Glob'].includes(e.tool))
       ) {
@@ -551,6 +574,28 @@ export const register: Register = on => {
           } else {
             telemetry.inspectedCode = true
           }
+        }
+      }
+
+      if (
+        e.agentId === undefined &&
+        e.tool === 'Agent' &&
+        e.subagent_type === PLAN_UPDATER_AGENT
+      ) {
+        const currentActivity = await read($, sessionActivity)
+        if (isPlanUpdaterNeedsUser(answer)) {
+          if (currentActivity.activePlanId !== undefined) {
+            await update(
+              $,
+              sessionActivity,
+              current => ({ ...current, pendingReplanId: currentActivity.activePlanId }),
+              { lasts: 'transcript' },
+            )
+          }
+        } else if (currentActivity.pendingReplanId !== undefined) {
+          await update($, sessionActivity, current => ({ ...current, pendingReplanId: undefined }), {
+            lasts: 'transcript',
+          })
         }
       }
 
@@ -718,6 +763,9 @@ export const register: Register = on => {
                   : {}),
                 ...(archivedDoc.kind === 'plan' && afterActivity.pendingPlanBuildId === archivedDoc.id
                   ? { pendingPlanBuildId: undefined }
+                  : {}),
+                ...(archivedDoc.kind === 'plan' && afterActivity.pendingReplanId === archivedDoc.id
+                  ? { pendingReplanId: undefined }
                   : {}),
               }
         const trackingUpdate: Partial<SessionActivity> = {
@@ -1052,6 +1100,7 @@ export const register: Register = on => {
       if (e.agentId !== undefined) {
         stepWorkerWatches.delete(e.agentId)
         stepWorkerAgentIds.delete(e.agentId)
+        planUpdaterAgentIds.delete(e.agentId)
       }
       if (activity.planScoutAgentId === e.agentId) {
         await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
@@ -1129,7 +1178,8 @@ export const register: Register = on => {
         return document?.progress === undefined ? [] : [{ ...checklist, document, progressNow: document.progress }]
       })
       const leftUnticked = stillOpen.filter(
-        ({ isWorkedOn, progress, progressNow }) => isWorkedOn && hasItemsLeft(progressNow) && progress === progressNow,
+        ({ id, isWorkedOn, progress, progressNow }) =>
+          id !== activity.pendingReplanId && isWorkedOn && hasItemsLeft(progressNow) && progress === progressNow,
       )
 
       if (leftUnticked.length > 0 && !e.stop_hook_active) {
@@ -1494,9 +1544,18 @@ export const register: Register = on => {
           : {}),
         ...(referencedHandoffId !== undefined ? { referencedHandoffId } : {}),
         ...(isBuildSubmission
-          ? { awaitingBuildPin: true, buildResetTriggered: false, buildResetNextTokens: undefined }
+          ? {
+              awaitingBuildPin: true,
+              buildResetTriggered: false,
+              buildResetNextTokens: undefined,
+              pendingReplanId: undefined,
+            }
           : {}),
-        ...(isPlanSubmission ? { isPlanActive: true } : clearsPlanActive ? { isPlanActive: false } : {}),
+        ...(isPlanSubmission
+          ? { isPlanActive: true, pendingReplanId: undefined }
+          : clearsPlanActive
+            ? { isPlanActive: false }
+            : {}),
         ...(isLowEffortSubmission ? { lowEffortTurn: true } : {}),
         ...(clearsBuildPin
           ? {
@@ -1507,6 +1566,7 @@ export const register: Register = on => {
               buildVerifierOutcome: undefined,
               buildResetTriggered: false,
               buildResetNextTokens: undefined,
+              pendingReplanId: undefined,
             }
           : {}),
         ...resetAutoHandoffFromDone,
@@ -1605,6 +1665,7 @@ export const register: Register = on => {
         buildPinnedModel: undefined,
         buildTargetKind: undefined,
         buildVerifierOutcome: undefined,
+        pendingReplanId: undefined,
         ...pickupHandoffUpdate,
       }),
       {
@@ -1693,6 +1754,7 @@ export const register: Register = on => {
         pendingPickupHandoff: false,
         buildResetTriggered: false,
         buildResetNextTokens: undefined,
+        pendingReplanId: undefined,
         activePlanId: undefined,
         ...(resolvedId !== undefined ? { activeHandoffId: resolvedId } : {}),
       }),
@@ -1720,6 +1782,7 @@ export const register: Register = on => {
           buildPinnedModel: undefined,
           buildTargetKind: undefined,
           buildVerifierOutcome: undefined,
+          pendingReplanId: undefined,
         }),
         { lasts: 'transcript' },
       )
@@ -1740,6 +1803,7 @@ export const register: Register = on => {
           buildPinnedModel: undefined,
           buildTargetKind: undefined,
           buildVerifierOutcome: undefined,
+          pendingReplanId: undefined,
         }),
         { lasts: 'transcript' },
       )
@@ -1789,6 +1853,7 @@ export const register: Register = on => {
               buildPinnedModel: undefined,
               buildTargetKind: undefined,
               buildVerifierOutcome: undefined,
+              pendingReplanId: undefined,
               isPlanActive: true,
             }
           : command === BUILD_COMMAND
@@ -1797,6 +1862,7 @@ export const register: Register = on => {
                 buildResetTriggered: false,
                 buildTargetKind: 'plan',
                 buildVerifierOutcome: undefined,
+                pendingReplanId: undefined,
               }
             : {}
       if (command === BUILD_COMMAND) {
@@ -2005,6 +2071,9 @@ export const register: Register = on => {
     if (e.subagentType === HARD_STEP_AGENT && parentFamily === 'opus') {
       return { deny: DO_THE_HARD_STEP_HERE }
     }
+    if (e.subagentType === PLAN_UPDATER_AGENT && parentFamily === 'opus') {
+      return { deny: DO_THE_PLAN_UPDATE_HERE }
+    }
     if (e.subagentType === STEP_RECOVERY_AGENT) {
       return { deny: DO_THE_RECOVERY_HERE }
     }
@@ -2055,6 +2124,16 @@ export const register: Register = on => {
       $.ui.toast(
         `Workdesk: hard-step resolved to ${started.model} instead of Opus — check ANTHROPIC_DEFAULT_OPUS_MODEL.`,
       )
+    }
+    if (e.subagentType === PLAN_UPDATER_AGENT && started.deny === undefined) {
+      if (started.agentId !== undefined) {
+        planUpdaterAgentIds.add(started.agentId)
+      }
+      if (started.model !== undefined && modelFamily(started.model, modelEnv) !== 'opus') {
+        $.ui.toast(
+          `Workdesk: plan-updater resolved to ${started.model} instead of Opus — check ANTHROPIC_DEFAULT_OPUS_MODEL.`,
+        )
+      }
     }
     return started
   }).catch(($, e, next) => (e.subagentType === PLAN_SCOUT_AGENT ? { deny: NO_PLAN_SCOUT } : next(e)))
@@ -2170,6 +2249,7 @@ export const register: Register = on => {
     lastLoopModel.clear()
     turnPinnedModel.clear()
     stepWorkerAgentIds.clear()
+    planUpdaterAgentIds.clear()
     stepWorkerWatches.clear()
     verifierTelemetry.clear()
     builderRanCommands.length = 0
@@ -2389,6 +2469,66 @@ export const register: Register = on => {
       } finally {
         isBatonPassOpen = false
       }
+    } else if (activity.pendingReplanId !== undefined) {
+      const replanId = activity.pendingReplanId
+      isBatonPassOpen = true
+      try {
+        await update(
+          $,
+          sessionActivity,
+          current => ({ ...current, pendingReplanId: undefined }),
+          { lasts: 'transcript' },
+        )
+        const [live, model, modelEnv] = await Promise.all([
+          readLiveUsage($),
+          $.session.model().catch(() => ''),
+          readModelEnv($),
+        ])
+        const promptState: BatonPassPrompt = {
+          mode: 'replan',
+          linkedPlanId: replanId,
+          contextPercent: live?.percent ?? 0,
+          contextTokens: live?.tokens ?? 0,
+          contextWindow: live?.window ?? 0,
+          ...(live?.totalUsd !== undefined ? { totalUsd: live.totalUsd } : {}),
+          ...(modelFamily(lastLoopModel.get('main') ?? model, modelEnv) === 'opus' ? { isOpus: true } : {}),
+        }
+        await update($, batonPassPrompt, () => promptState)
+
+        const planCommand = `/workdesk:plan ${replanId}`
+        const pane = await $.ui.open({
+          id: BATON_PANE,
+          title: 'Plan needs your input — update on Opus?',
+          focus: true,
+          closeOnEscape: true,
+          holdToasts: true,
+          rows: 6,
+          wait: true,
+        })
+
+        const fallbackNotice = () => {
+          const message = `Plan #plan:${replanId} needs your input. Run /clear then ${planCommand} to update it on Opus.`
+          $.ui.toast(message)
+          $.ui.log(message)
+        }
+
+        if (!pane.isPlaced) {
+          fallbackNotice()
+          return answer
+        }
+
+        if (pane.value === 'replan') {
+          const loaded = await $.session.load({ messages: [] }).catch(() => undefined)
+
+          if (loaded !== undefined && loaded.skip === undefined) {
+            await continueAfterReplanClear($, replanId, fallbackNotice)
+          } else {
+            fallbackNotice()
+          }
+        }
+      } finally {
+        isBatonPassOpen = false
+      }
     } else if (
       activity.pendingPlanBuildId !== undefined ||
       (activity.buildResetTriggered === true && (activity.activePlanId !== undefined || activity.activeHandoffId !== undefined))
@@ -2499,6 +2639,35 @@ export const register: Register = on => {
         ? ` (~${Math.round(prompt.contextTokens / 1000)}k/${Math.round(prompt.contextWindow / 1000)}k)`
         : ''
     const usdNote = prompt.totalUsd !== undefined ? ` · est. $${prompt.totalUsd.toFixed(2)}` : ''
+
+    if (prompt.mode === 'replan' && prompt.linkedPlanId !== undefined) {
+      const summary = `#plan:${prompt.linkedPlanId}${tokenNote}${usdNote}`
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>{summary}</Text>
+          <Text dimColor>Arrows move, Enter picks, 1-2 selects, Esc stays here.</Text>
+          <Box flexDirection="column">
+            <Button
+              key="replan"
+              plain
+              autoFocus
+              hotkey="1"
+              onPress={() => $.ui.close({ id: BATON_PANE, value: 'replan' })}
+            >
+              {'Clear & open /workdesk:plan on Opus to update the plan (recommended)'}
+            </Button>
+            <Button
+              key="stay"
+              plain
+              hotkey="2"
+              onPress={() => $.ui.close({ id: BATON_PANE, value: 'stay' })}
+            >
+              Stay here
+            </Button>
+          </Box>
+        </Box>
+      )
+    }
 
     if (
       (prompt.mode === 'plan' || prompt.mode === 'build-reset') &&

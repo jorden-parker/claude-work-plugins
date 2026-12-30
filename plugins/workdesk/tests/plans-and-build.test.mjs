@@ -273,8 +273,9 @@ test('the plan skill proves its facts before it writes a step, and has a small m
   assert.ok(planSkill.includes('**Change nothing else.**'), 'a change leaves the other steps as the user knows them')
   assert.ok(planSkill.includes('Never append a chat-only `New risk:` line'), 'plan amendments keep risks inside the plan')
   assert.ok(planSkill.includes('Grade every `Anchor:`, `Test:`, and `Gap/Guess:` line'), 'warm Opus grades Haiku Teach-Back')
-  assert.ok(buildSkill.includes('**When a fact the plan rests on is wrong,**'), 'a build does not patch a plan that is wrong')
-  assert.ok(buildSkill.includes('workdesk stuck-packet'), 'build assembles a stuck-packet before escalating to hard-step')
+  assert.ok(buildSkill.includes('`workdesk:plan-updater`'), 'stuck routine steps escalate to Opus plan-updater')
+  assert.ok(buildSkill.includes('Result: needs-user'), 'user-only goal/scope changes stop for /workdesk:plan')
+  assert.ok(buildSkill.includes('workdesk stuck-packet'), 'build assembles a stuck-packet before escalating to Opus')
   assert.ok(buildSkill.includes('**1 per cold build run**'), 'cold builds cap unplanned hard-step escalations at 1')
   assert.match(reader, /^name: plan-reader$/m)
   assert.match(reader, /^model: haiku$/m)
@@ -315,6 +316,21 @@ test('the hard-step subagent runs on Opus and never touches the plan', () => {
   assert.ok(agent.includes('`workdesk stuck-packet`'), 'hard-step reads a supplied stuck-packet first')
   assert.ok(agent.includes('**Plan fix:**'), 'hard-step can report exact plan replacement wording')
   assert.ok(agent.includes('Never change the plan'))
+})
+
+test('the plan-updater subagent runs on Opus, stays read-only on repo code, records build lessons first, and checks the plan', () => {
+  const agent = readFileSync(join(PLUGIN_DIR, 'agents', 'plan-updater.md'), 'utf8')
+
+  assert.match(agent, /^name: plan-updater$/m)
+  assert.match(agent, /^model: opus$/m)
+  assert.match(agent, /^effort: medium$/m)
+  assert.match(agent, /^maxTurns: 20$/m)
+  assert.match(agent, /^disallowedTools: Agent$/m)
+  assert.ok(agent.includes('workdesk stuck-packet'), 'reads supplied stuck-packet')
+  assert.ok(agent.includes('Record the build lesson BEFORE editing the plan'), 'records build lesson before editing')
+  assert.ok(agent.includes('workdesk build-lessons record'), 'uses build-lessons CLI')
+  assert.ok(agent.includes('workdesk check'), 'validates edited plan with workdesk check')
+  assert.ok(agent.includes('needs-user'), 'stops with needs-user when Goal/Scope or user trade-off must change')
 })
 
 test('step-recovery is removed and Sonnet remains read-only for independent verification', () => {

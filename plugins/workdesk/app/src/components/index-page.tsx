@@ -17,7 +17,9 @@ import {
   reasonOf,
   saveAllArchived,
   searchDocuments,
+  useBuildLessons,
   useSpend,
+  type BuildLessonSummary,
   type DocumentSummary,
   type IndexData,
 } from '@/lib/api'
@@ -35,7 +37,86 @@ const QUICK_WIN_MAX_MINUTES = 20
 const SEARCH_DEBOUNCE_MS = 200
 const PARK_CONFIRM_MS = 3000
 const UNDO_TOAST_MS = 5000
+const INITIAL_BUILD_LESSONS_SHOWN = 5
 const PARKING_LOT_ADDRESS = documentAddress({ kind: 'parking-lot', project: 'Workdesk', id: 'parking-lot' })
+
+const BuildLessonsPanel = ({ entries, project }: { entries: BuildLessonSummary[]; project?: string }) => {
+  const [showAll, setShowAll] = useState(false)
+  const visibleEntries = showAll ? entries : entries.slice(0, INITIAL_BUILD_LESSONS_SHOWN)
+  const scopeLabel = project === undefined ? 'All projects' : projectNameOf(project)
+
+  return (
+    <section aria-label="Build lessons">
+      <Card className="gap-0 py-0">
+        <details className="group">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium select-none [&::-webkit-details-marker]:hidden">
+            <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span>Build lessons ({entries.length})</span>
+              <span className="text-xs font-normal text-muted-foreground">{scopeLabel}</span>
+            </span>
+            <ChevronDownIcon
+              aria-hidden="true"
+              className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+            />
+          </summary>
+          <div className="border-t">
+            <ul className="divide-y">
+              {visibleEntries.map((entry, position) => {
+                const contextLabel = entry.context === 'review' ? 'Whole-plan review' : `Step ${entry.context}`
+
+                return (
+                  <li
+                    key={`${entry.project}-${entry.plan}-${entry.context}-${entry.recordedAt}-${position}`}
+                    className="grid grid-cols-1 gap-1.5 px-4 py-3"
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        {entry.planTitle === undefined ? (
+                          <span className="font-mono text-foreground">{entry.plan}</span>
+                        ) : (
+                          <Link
+                            href={documentAddress({ kind: 'plan', project: entry.project, id: entry.plan })}
+                            transitionTypes={NAV_FORWARD}
+                            className="font-medium text-foreground underline-offset-4 hover:underline"
+                          >
+                            <InlineTitle text={entry.planTitle} />
+                          </Link>
+                        )}
+                        {project === undefined ? (
+                          <span className="font-mono text-muted-foreground">{projectNameOf(entry.project)}</span>
+                        ) : null}
+                        <span className="text-muted-foreground">{contextLabel}</span>
+                        <span className="font-mono text-muted-foreground">
+                          {entry.from} → {entry.to}
+                        </span>
+                      </div>
+                      <span className="font-mono text-muted-foreground tabular-nums">
+                        {entry.recordedAt.slice(0, 10)}
+                      </span>
+                    </div>
+                    <p className="min-w-0 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+                      <span className="font-medium text-foreground">Why:</span> {entry.why}
+                    </p>
+                    <p className="min-w-0 text-xs leading-relaxed text-foreground wrap-anywhere">
+                      <span className="font-medium">Lesson:</span> {entry.lesson}
+                    </p>
+                  </li>
+                )
+              })}
+            </ul>
+            {entries.length <= INITIAL_BUILD_LESSONS_SHOWN ? null : (
+              <div className="border-t px-4 py-2">
+                <Button type="button" variant="ghost" size="sm" onClick={() => setShowAll(was => !was)}>
+                  {showAll ? 'Show fewer' : `Show all ${entries.length}`}
+                </Button>
+              </div>
+            )}
+          </div>
+        </details>
+      </Card>
+    </section>
+  )
+}
 
 type FilterState = { search: string; hideAllDone: boolean; quickWinOnly: boolean; showArchived: boolean }
 
@@ -124,6 +205,8 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const kind = selection.kind !== undefined && Object.hasOwn(index.kinds, selection.kind) ? selection.kind : undefined
   const { project } = selection
   const { data: spend } = useSpend(7, project)
+  const { data: buildLessonsData } = useBuildLessons(project)
+  const buildLessons = kind === undefined || kind === 'plan' ? (buildLessonsData?.lessons ?? []) : []
   const [recentSpendProjects, setRecentSpendProjects] = useState<string[]>([])
   if (spend?.projects !== undefined && (spend.projects.length !== recentSpendProjects.length ||
     spend.projects.some((name, position) => name !== recentSpendProjects[position]))) {
@@ -617,6 +700,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   onTogglePin={togglePin}
                 />
               )}
+              {buildLessons.length === 0 ? null : <BuildLessonsPanel key={project ?? ''} entries={buildLessons} project={project} />}
               {shown.length === 0 && archivedCount > 0 ? (
                 <Card>
                   <CardContent>

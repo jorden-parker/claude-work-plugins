@@ -3,7 +3,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join } from 'node:path'
 
-import { describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs'
+import { describeBuildLessons, describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs'
 import { recordChanges } from './changes.mjs'
 import {
   IMAGE_CONTENT_TYPES,
@@ -181,6 +181,15 @@ const routeRead = (
   }
   if (area === 'api' && pathname === '/api/search') {
     return asJson(200, searchDocuments(searchParams.get('q') ?? '', { includeArchived: searchParams.get('archived') === 'true' }))
+  }
+  if (area === 'api' && pathname === '/api/build-lessons') {
+    const project = searchParams.get('project') ?? undefined
+
+    if (project !== undefined && project !== '' && (!SAFE_PROJECT_PATTERN.test(project) || project === '.' || project === '..')) {
+      return asJson(400, { error: 'Invalid project name.' })
+    }
+
+    return asJson(200, describeBuildLessons(project || undefined))
   }
   if (area === 'api' && pathname === '/api/spend') {
     const rawDays = searchParams.get('days')

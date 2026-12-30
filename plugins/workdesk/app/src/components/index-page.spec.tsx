@@ -847,3 +847,78 @@ test('backticked titles render inline code in list rows and Up next and match se
   await userEvent.type(screen.getByRole('searchbox', { name: 'Filter documents' }), 'migrate acme-api')
   expect(within(dayCardsOf(container)).getByRole('link', { name: /Migrate acme-api to v2/ })).toBeInTheDocument()
 })
+
+test('collapsible build lessons panel renders on index and plan views, links to plans, scopes by project, and hides when empty or on non-plan kinds', async () => {
+  const lessons = Array.from({ length: 6 }, (_, position) => ({
+    project: 'acme-api',
+    plan: `2026-12-1${position}-090000-plan-${position + 1}`,
+    planTitle: position === 0 ? 'Migrate `acme-api` auth' : position === 5 ? undefined : `Plan ${position + 1}`,
+    context: position === 1 ? 'review' : String(position + 1),
+    from: 'sonnet',
+    to: 'opus',
+    why: `Reason ${position + 1}`,
+    lesson: `Lesson ${position + 1}`,
+    recordedAt: `2026-12-1${position}T12:00:00Z`,
+  }))
+
+  const fetchMock = vi.fn(async (address: string) => {
+    if (address === '/api/build-lessons' || address === '/api/build-lessons?project=acme-api') {
+      return new Response(JSON.stringify({ lessons }), { status: 200 })
+    }
+    if (address === '/api/build-lessons?project=billing') {
+      return new Response(JSON.stringify({ lessons: [] }), { status: 200 })
+    }
+
+    return new Response(JSON.stringify({}), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const config = { provider: () => new Map() }
+  const renderPage = (selection: { kind?: string; project?: string }) => (
+    <SWRConfig value={config}>
+      <IndexPage index={index} selection={selection} now={now} />
+    </SWRConfig>
+  )
+
+  const { rerender } = render(renderPage({}))
+
+  const region = await screen.findByRole('region', { name: 'Build lessons' })
+  const details = region.querySelector('details')!
+  expect(details).not.toHaveAttribute('open')
+  expect(within(region).getByText('Build lessons (6)')).toBeInTheDocument()
+  expect(within(region).getByText('All projects')).toBeInTheDocument()
+
+  await userEvent.click(within(region).getByText('Build lessons (6)'))
+  expect(details).toHaveAttribute('open')
+  expect(within(region).getAllByRole('listitem')).toHaveLength(5)
+  expect(within(region).queryByText(/Lesson 6/)).toBeNull()
+
+  const planLink = within(region).getByRole('link', { name: /Migrate acme-api auth/ })
+  expect(planLink).toHaveAttribute('href', '/doc?kind=plan&project=acme-api&id=2026-12-10-090000-plan-1')
+  expect(planLink.querySelector('code')).toHaveTextContent('acme-api')
+  expect(within(region).getByText('Whole-plan review')).toBeInTheDocument()
+  expect(within(region).getAllByText('sonnet → opus').length).toBeGreaterThan(0)
+  expect(within(region).getByText(/Reason 1/)).toBeInTheDocument()
+  expect(within(region).getByText(/Lesson 1/)).toBeInTheDocument()
+
+  await userEvent.click(within(region).getByRole('button', { name: 'Show all 6' }))
+  expect(within(region).getAllByRole('listitem')).toHaveLength(6)
+  expect(within(region).getByText(/Lesson 6/)).toBeInTheDocument()
+  // Deleted plan (missing planTitle) renders as plain text rather than a broken link
+  expect(within(region).getByText('2026-12-15-090000-plan-6')).toBeInTheDocument()
+  expect(within(region).queryByRole('link', { name: '2026-12-15-090000-plan-6' })).toBeNull()
+
+  // Hidden on non-plan kinds (e.g. handoff)
+  rerender(renderPage({ kind: 'handoff' }))
+  expect(screen.queryByRole('region', { name: 'Build lessons' })).toBeNull()
+
+  // Visible on kind: 'plan' and scoped to project
+  rerender(renderPage({ kind: 'plan', project: 'acme-api' }))
+  const projectRegion = await screen.findByRole('region', { name: 'Build lessons' })
+  expect(within(projectRegion.querySelector('summary')!).getByText('acme-api')).toBeInTheDocument()
+  expect(fetchMock).toHaveBeenCalledWith('/api/build-lessons?project=acme-api')
+
+  // Hidden when empty for another project
+  rerender(renderPage({ project: 'billing' }))
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Build lessons' })).toBeNull())
+})

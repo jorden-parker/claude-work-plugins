@@ -3,13 +3,17 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import {
+  buildThrashAdvisoryNote,
   compactHandoffSkillPrompt,
+  continueAfterReplanClear,
   extractLinkedPlanId,
   extractShownHandoff,
   isCacheSafeEffortModel,
   isEngineVersionAtLeast,
   isHandoffSafeTool,
   isHandoffSaveComplete,
+  isPlanUpdaterDisallowedTool,
+  isPlanUpdaterNeedsUser,
   modelFamily,
   normalizeModelId,
   rewriteHandoffSaveWithReplaces,
@@ -6116,4 +6120,395 @@ test('verification guard rejects Bash-only or incomplete-check build-verifier pa
     prompt: 'p',
   } as never)
   expect((partialPass.context ?? []).some(note => note.includes('Missing checks:'))).toBe(false)
+})
+
+test('plan-updater spawn denies Opus parent, local-only models, and worktree isolation; forces foreground and toasts non-Opus', async ($, on) => {
+  const toasts: string[] = []
+  const seenSpawns: Array<{ subagentType?: string; background?: boolean }> = []
+  let resolvedModel = 'global.anthropic.claude-opus-5-5'
+
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('agent.spawn', (_, e) => {
+    seenSpawns.push({ subagentType: e.subagentType, background: e.background })
+    return { model: resolvedModel, agentId: 'pu-1' }
+  })
+
+  // Worktree isolation denied in tool.call
+  const isolated = await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:plan-updater',
+    description: 'update plan',
+    prompt: 'fix plan',
+    isolation: 'worktree',
+  } as never)
+  expect(isolated.deny).toContain('active checkout')
+
+  // Opus parent denied
+  const fromOpus = await $.agent.spawn({
+    tool_use_id: 'tu-pu-opus',
+    prompt: 'fix plan',
+    description: 'update plan',
+    subagentType: 'workdesk:plan-updater',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-opus-5-5',
+    background: false,
+    fork: false,
+  })
+  expect(fromOpus.deny).toContain('already runs on a model as strong as the plan-updater subagent')
+
+  // Local-only parent denied
+  const fromLocal = await $.agent.spawn({
+    tool_use_id: 'tu-pu-local',
+    prompt: 'fix plan',
+    description: 'update plan',
+    subagentType: 'workdesk:plan-updater',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'qwen2.5-coder:32b',
+    background: false,
+    fork: false,
+  })
+  expect(fromLocal.deny).toContain('local-model session')
+
+  // Haiku parent allowed; background forced false
+  const fromHaiku = await $.agent.spawn({
+    tool_use_id: 'tu-pu-haiku',
+    prompt: 'fix plan',
+    description: 'update plan',
+    subagentType: 'workdesk:plan-updater',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: true,
+    fork: false,
+  })
+  expect(fromHaiku.deny).toBeUndefined()
+  expect(seenSpawns[0]).toEqual({ subagentType: 'workdesk:plan-updater', background: false })
+  expect(toasts).toEqual([])
+
+  // Non-Opus resolved model triggers warning toast
+  resolvedModel = 'global.anthropic.claude-sonnet-5-5'
+  await $.agent.spawn({
+    tool_use_id: 'tu-pu-non-opus',
+    prompt: 'fix plan',
+    description: 'update plan',
+    subagentType: 'workdesk:plan-updater',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  expect(
+    toasts.some(t => t.includes('Workdesk: plan-updater resolved to global.anthropic.claude-sonnet-5-5 instead of Opus')),
+  ).toBe(true)
+})
+
+test('plan-updater allows active saved plan edits, build-lessons heredocs, workdesk check, and read-only commands, while denying repo and other-doc edits', async ($, on) => {
+  const otherPlanId = '2026-03-09-110000-other-plan'
+  const otherPlanPath = `/store/Plans/acme-api/${otherPlanId}.md`
+
+  on('command.run', () => ({ text: 'ok' }))
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-opus-5-5', agentId: 'pu-guard' }))
+  on('agent.list', () => ({
+    value: [
+      {
+        id: 'pu-guard',
+        type: 'workdesk:plan-updater',
+        description: 'update plan',
+        status: 'running',
+        model: 'global.anthropic.claude-opus-5-5',
+      },
+    ],
+  }) as never)
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  // Start build so activePlanId = PLAN_ID
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.agent.spawn({
+    tool_use_id: 'tu-pu-guard',
+    prompt: 'update plan',
+    description: 'update plan',
+    subagentType: 'workdesk:plan-updater',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+
+  // Allowed: edit active saved plan file
+  const editActivePlan = await $.tool.call({
+    agentId: 'pu-guard',
+    tool: 'Edit',
+    file_path: PLAN_PATH,
+    old_string: 'old step',
+    new_string: 'new step',
+  })
+  expect(editActivePlan.deny).toBeUndefined()
+
+  // Allowed: workdesk check, show, stuck-packet, read-only tests, and build-lessons record with heredoc
+  const buildLessonsHeredoc = [
+    `workdesk build-lessons record --plan ${PLAN_ID} <<'WORKDESK'`,
+    '- Symptom: `git commit` check expected wrong path > out.log',
+    '- Fix: point check at `src/auth.ts`',
+    'WORKDESK',
+  ].join('\n')
+  for (const command of [
+    `workdesk check "${PLAN_PATH}"`,
+    `workdesk show plan ${PLAN_ID} --checks`,
+    'workdesk list plan',
+    'workdesk stuck-packet',
+    buildLessonsHeredoc,
+    'npm test',
+    'git status --short',
+    'git diff --stat',
+  ]) {
+    const allowed = await $.tool.call({ agentId: 'pu-guard', tool: 'Bash', command })
+    expect(allowed.deny).toBeUndefined()
+  }
+
+  // Denied (repo): editing repo file or plan draft
+  const editRepo = await $.tool.call({
+    agentId: 'pu-guard',
+    tool: 'Edit',
+    file_path: '/repo/src/app.ts',
+    old_string: 'a',
+    new_string: 'b',
+  })
+  expect(editRepo.deny).toContain('read-only on repository code')
+
+  const editDraft = await $.tool.call({
+    agentId: 'pu-guard',
+    tool: 'Write',
+    file_path: '/tmp/workdesk-plan-draft-abc123/plan.md',
+    content: '# draft',
+  })
+  expect(editDraft.deny).toContain('read-only on repository code')
+
+  // Denied (other_doc): editing handoff or a different saved plan
+  const editHandoff = await $.tool.call({
+    agentId: 'pu-guard',
+    tool: 'Edit',
+    file_path: `/store/Handoffs/acme-api/${NEWER_ID}.md`,
+    old_string: 'a',
+    new_string: 'b',
+  })
+  expect(editHandoff.deny).toContain('not other Workdesk documents')
+
+  const editOtherPlan = await $.tool.call({
+    agentId: 'pu-guard',
+    tool: 'Edit',
+    file_path: otherPlanPath,
+    old_string: 'a',
+    new_string: 'b',
+  })
+  expect(editOtherPlan.deny).toContain('not other Workdesk documents')
+
+  // Denied (other_doc): mutating workdesk CLI other than build-lessons and check
+  for (const command of [
+    `workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" <<'WORKDESK'\n# x\nWORKDESK`,
+    `workdesk tick "${PLAN_PATH}" 1`,
+    `workdesk mark-verified "${PLAN_PATH}" --revision 0123456789abcdef`,
+    `workdesk archive plan ${PLAN_ID}`,
+    'workdesk tidy plan',
+    'workdesk organise plan',
+    `workdesk assign plan ${PLAN_ID} acme`,
+  ]) {
+    const deniedCli = await $.tool.call({ agentId: 'pu-guard', tool: 'Bash', command })
+    expect(deniedCli.deny).toContain('not other Workdesk documents')
+  }
+
+  // Denied (repo): mutating git/repo bash commands
+  for (const command of [
+    'git commit -m "bad"',
+    'git checkout -- src/app.ts',
+    'sed -i "s/a/b/" src/app.ts',
+    'echo hi > src/app.ts',
+    'rm src/app.ts',
+  ]) {
+    const deniedRepo = await $.tool.call({ agentId: 'pu-guard', tool: 'Bash', command })
+    expect(deniedRepo.deny).toContain('read-only on repository code')
+  }
+
+  // Direct unit checks for helper
+  expect(isPlanUpdaterDisallowedTool({ tool: 'Bash', command: buildLessonsHeredoc } as never, PLAN_ID)).toBeUndefined()
+  expect(isPlanUpdaterDisallowedTool({ tool: 'Bash', command: 'git reset --hard' } as never, PLAN_ID)).toBe('repo')
+  expect(isPlanUpdaterDisallowedTool({ tool: 'Bash', command: `workdesk tick "${PLAN_PATH}" 1` } as never, PLAN_ID)).toBe(
+    'other_doc',
+  )
+})
+
+test('plan-updater Result: needs-user opens Baton Pass replan pane on idle and clears into /workdesk:plan <planId>', async ($, on) => {
+  let updaterText = '- **Result:** `needs-user`\n- **Question:** Choose between OAuth or API key'
+  let openChoice: { isPlaced: boolean; value?: string } = { isPlaced: true, value: 'replan' }
+  const openedPanes: Array<{ id?: string; title?: string; rows?: number }> = []
+  let clearedMessages: unknown
+  const ranCommands: Array<{ command: string; args: string }> = []
+  const filledPrompts: string[] = []
+  const toasts: string[] = []
+  let failPlanCommand = false
+
+  on('command.run', (_, e) => {
+    ranCommands.push({ command: e.command, args: e.args })
+    if (failPlanCommand && e.command === 'workdesk:plan') {
+      throw new Error('command failed')
+    }
+    return { text: 'ok' }
+  })
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('session.usage', () => liveUsage(35, 70_000, 200_000))
+  on('session.load', (_, e) => {
+    clearedMessages = e.messages
+    return { skip: 'test harness has no core session.load' }
+  })
+  on('prompt.fill', (_, e) => {
+    filledPrompts.push(e.text)
+    return { isFilled: true }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.open', (_, e) => {
+    openedPanes.push({ id: e.id, title: e.title, rows: e.rows })
+    return { value: { isPlaced: openChoice.isPlaced, origin: { kind: 'plugin' as const }, value: openChoice.value } } as never
+  })
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Agent' && e.subagent_type === 'workdesk:plan-updater') {
+      return { result: 'done', text: updaterText } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  // Direct unit checks for isPlanUpdaterNeedsUser
+  expect(isPlanUpdaterNeedsUser({ text: 'Result: needs-user\nNeed decision.' })).toBe(true)
+  expect(isPlanUpdaterNeedsUser({ text: '- **Result:** `needs-user`\nNeed decision.' })).toBe(true)
+  expect(isPlanUpdaterNeedsUser({ text: '**Result:** updated\nFixed step 2.' })).toBe(false)
+  expect(isPlanUpdaterNeedsUser({ text: 'Result: needs-user', isError: true })).toBe(false)
+
+  // 1. Result: updated does NOT open Baton Pass replan pane
+  await $.command.run(typedBuild(PLAN_ID))
+  updaterText = '**Result:** `updated`\n- Updated step 2 check command'
+  await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:plan-updater',
+    description: 'update plan',
+    prompt: 'update',
+  } as never)
+  await $.session.state({ status: 'idle' })
+  expect(openedPanes).toEqual([])
+
+  // 2. Result: needs-user opens Baton Pass replan pane; choosing 'replan' clears & runs /workdesk:plan <planId>
+  updaterText = '- **Result:** `needs-user`\n- **Question:** Choose auth strategy'
+  await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:plan-updater',
+    description: 'update plan',
+    prompt: 'update',
+  } as never)
+  await $.session.state({ status: 'idle' })
+
+  expect(openedPanes).toEqual([
+    { id: 'workdesk-baton', title: 'Plan needs your input — update on Opus?', rows: 6 },
+  ])
+  expect(clearedMessages).toEqual([])
+  expect(
+    toasts.some(t => t.includes(`Plan #plan:${PLAN_ID} needs your input. Run /clear then /workdesk:plan ${PLAN_ID} to update it on Opus.`)),
+  ).toBe(true)
+
+  // Verify continueAfterReplanClear runs /workdesk:plan <planId> on success
+  let fallbackCalls = 0
+  await continueAfterReplanClear($ as never, PLAN_ID, () => {
+    fallbackCalls += 1
+  })
+  expect(ranCommands.at(-1)).toEqual({ command: 'workdesk:plan', args: PLAN_ID })
+  expect(fallbackCalls).toBe(0)
+
+  // Mount the rendered pane to verify buttons and labels
+  const ui = await $.ui.mount({ ...batonPassPane(), surface: 'terminal' })
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.map(b => b.key)).toEqual(['replan', 'stay'])
+  expect(buttons[0]?.text).toContain('Clear & open /workdesk:plan on Opus to update the plan (recommended)')
+  expect(buttons[1]?.text).toBe('Stay here')
+  await ui.unmount()
+
+  // 3. Fallback when pane is not placed
+  openedPanes.length = 0
+  toasts.length = 0
+  openChoice = { isPlaced: false }
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:plan-updater',
+    description: 'update plan',
+    prompt: 'update',
+  } as never)
+  await $.session.state({ status: 'idle' })
+  expect(
+    toasts.some(t => t.includes(`Plan #plan:${PLAN_ID} needs your input. Run /clear then /workdesk:plan ${PLAN_ID} to update it on Opus.`)),
+  ).toBe(true)
+
+  // 4. Fallback when command.run fails after clear -> prompt.fill + fallback notice
+  filledPrompts.length = 0
+  fallbackCalls = 0
+  failPlanCommand = true
+  await continueAfterReplanClear($ as never, PLAN_ID, () => {
+    fallbackCalls += 1
+  })
+  expect(filledPrompts).toEqual([`/workdesk:plan ${PLAN_ID}`])
+  expect(fallbackCalls).toBe(1)
+})
+
+test('buildThrashAdvisoryNote recommends workdesk:plan-updater alongside stuck-packet', () => {
+  const failedNote = buildThrashAdvisoryNote('failed_checks', 3)
+  expect(failedNote).toContain('workdesk stuck-packet')
+  expect(failedNote).toContain('workdesk:plan-updater')
+  expect(failedNote).toContain('workdesk:hard-step')
+  expect(failedNote).toContain('/workdesk:plan')
+
+  const editsNote = buildThrashAdvisoryNote('edits', 10)
+  expect(editsNote).toContain('10 repo file edits')
+  expect(editsNote).toContain('workdesk stuck-packet')
+  expect(editsNote).toContain('workdesk:plan-updater')
+})
+
+test('classic.Stop does not block with askToTick when plan-updater returned needs-user', async ($, on) => {
+  const PLAN_ID = '2026-04-02-090000-replan-stop'
+  const PLAN_PATH = `/Users/test/Documents/Workdesk/Projects/api/Plans/${PLAN_ID}.md`
+  const LISTED = `plan  ${PLAN_PATH}  Replan stop  [0/2]\n`
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') return exitedWith(0, LISTED)
+    if (e.argv[1] === 'show' && e.argv[2] === 'plan') {
+      return exitedWith(0, `File: ${PLAN_PATH}\nProgress: 0/2\nVerification: pending\n`)
+    }
+    return exitedWith(0, '')
+  })
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('classic.Stop', () => ({}))
+  on('session.model', () => ({ value: 'claude-haiku-5-5-20260401' }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash' && e.command.includes('workdesk show plan')) {
+      return { result: `File: ${PLAN_PATH}\n`, text: `File: ${PLAN_PATH}\n` } as never
+    }
+    if (e.tool === 'Agent' && e.subagent_type === 'workdesk:plan-updater') {
+      return { result: 'done', text: '- **Result:** `needs-user`\n- **Needs user:** Choose approach.' } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call({ tool: 'Bash', command: `workdesk show plan ${PLAN_ID}` })
+  await $.tool.call(EDIT_CODE)
+  await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:plan-updater',
+    description: 'update plan',
+    prompt: 'update',
+  } as never)
+
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopped.block).toBeUndefined()
 })

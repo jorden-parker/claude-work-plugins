@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join } from 'node:path';
-import { describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs';
+import { describeBuildLessons, describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs';
 import { recordChanges } from './changes.mjs';
 import { IMAGE_CONTENT_TYPES, allKinds, findSavedImage, readDocument, revisionOf, setArchived, setTaskDone, } from './documents.mjs';
 import { parkThought } from './park.mjs';
@@ -111,6 +111,13 @@ const routeRead = ({ webDir, version }, { pathname, searchParams, segments }, me
     }
     if (area === 'api' && pathname === '/api/search') {
         return asJson(200, searchDocuments(searchParams.get('q') ?? '', { includeArchived: searchParams.get('archived') === 'true' }));
+    }
+    if (area === 'api' && pathname === '/api/build-lessons') {
+        const project = searchParams.get('project') ?? undefined;
+        if (project !== undefined && project !== '' && (!SAFE_PROJECT_PATTERN.test(project) || project === '.' || project === '..')) {
+            return asJson(400, { error: 'Invalid project name.' });
+        }
+        return asJson(200, describeBuildLessons(project || undefined));
     }
     if (area === 'api' && pathname === '/api/spend') {
         const rawDays = searchParams.get('days');

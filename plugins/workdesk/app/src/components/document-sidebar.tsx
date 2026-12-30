@@ -4,9 +4,18 @@ import Link from 'next/link'
 import { useState } from 'react'
 
 import { PaperPal } from '@/components/paper-pal'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { documentAddress } from '@/lib/addresses'
-import type { BacklinkSummary, ChangeLogEntry, DocumentData, Progress as ProgressCount, VersionSummary } from '@/lib/api'
+import type {
+  BacklinkSummary,
+  BuildLessonSummary,
+  ChangeLogEntry,
+  DocumentData,
+  Progress as ProgressCount,
+  VersionSummary,
+} from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
 import { InlineTitle } from '@/lib/inline-title'
 import { linkClass } from '@/lib/markdown'
@@ -15,6 +24,7 @@ import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
 const NEWEST_CHANGES_SHOWN = 5
+const INITIAL_BUILD_LESSONS_SHOWN = 3
 
 export const MetaEntry = ({ term, value, isCode = false }: { term: string; value?: string; isCode?: boolean }) =>
   value === undefined || value === '' || value === 'none' ? null : (
@@ -40,6 +50,87 @@ export const VersionLink = ({ document, version }: { document: DocumentData; ver
       )}
       <InlineTitle text={version.title} />
     </Link>
+  )
+}
+
+export const BuildLessonsCard = ({
+  entries,
+  stepAnchors = {},
+}: {
+  entries: BuildLessonSummary[]
+  stepAnchors?: Record<number, string>
+}) => {
+  const [showAll, setShowAll] = useState(false)
+
+  if (entries.length === 0) {
+    return null
+  }
+
+  const visibleEntries = showAll ? entries : entries.slice(0, INITIAL_BUILD_LESSONS_SHOWN)
+
+  return (
+    <Card size="sm" className="gap-3">
+      <CardHeader>
+        <CardTitle>
+          <h2 id="build-lessons" className="text-xs font-medium text-muted-foreground">
+            Build lessons
+          </h2>
+        </CardTitle>
+        <CardAction>
+          <Badge variant="secondary" className="tabular-nums">
+            {entries.length}
+          </Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid grid-cols-1 gap-3">
+        <ol aria-labelledby="build-lessons" className="grid grid-cols-1 divide-y">
+          {visibleEntries.map((entry, position) => {
+            const stepNumber = Number(entry.context)
+            const anchor =
+              entry.context !== 'review' && Number.isInteger(stepNumber) && stepNumber > 0
+                ? stepAnchors[stepNumber]
+                : undefined
+            const contextLabel = entry.context === 'review' ? 'Whole-plan review' : `Step ${entry.context}`
+
+            return (
+              <li
+                key={`${entry.context}-${entry.recordedAt}-${position}`}
+                className="grid grid-cols-1 gap-1.5 py-2.5 first:pt-0 last:pb-0"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-xs">
+                  <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    {anchor === undefined ? (
+                      <span className="font-medium text-foreground">{contextLabel}</span>
+                    ) : (
+                      <a href={`#${anchor}`} className={linkClass}>
+                        {contextLabel}
+                      </a>
+                    )}
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {entry.from} → {entry.to}
+                    </span>
+                  </span>
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {entry.recordedAt.slice(0, 10)}
+                  </span>
+                </div>
+                <p className="min-w-0 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+                  <span className="font-medium text-foreground">Why:</span> {entry.why}
+                </p>
+                <p className="min-w-0 text-xs leading-relaxed text-foreground wrap-anywhere">
+                  <span className="font-medium">Lesson:</span> {entry.lesson}
+                </p>
+              </li>
+            )
+          })}
+        </ol>
+        {entries.length <= INITIAL_BUILD_LESSONS_SHOWN ? null : (
+          <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => setShowAll(was => !was)}>
+            {showAll ? 'Show fewer' : `Show all ${entries.length}`}
+          </Button>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 

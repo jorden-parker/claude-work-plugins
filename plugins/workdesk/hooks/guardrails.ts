@@ -21,6 +21,7 @@ import {
   DEFAULT_AUTO_HANDOFF_TOKENS,
   DOCUMENT_FILE_ID_PATTERN,
   DOCUMENT_PATH_PATTERN,
+  FILE_CHANGING_TOOLS,
   FOCUSED_VERIFIER_AGENT,
   HAIKU_READY_LINE_PATTERN,
   HANDOFF_DIR_PATTERN,
@@ -878,6 +879,15 @@ export const isBashRepoMutating = (command: string, depth = 0): boolean => {
 }
 
 const STEP_WORKER_ALLOWED_WORKDESK_SUBCOMMANDS = new Set(['show', 'list', 'browser'])
+const PLAN_UPDATER_ALLOWED_WORKDESK_SUBCOMMANDS = new Set([
+  'check',
+  'show',
+  'list',
+  'search',
+  'build-lessons',
+  'stuck-packet',
+  'template',
+])
 const STEP_WORKER_DISALLOWED_GIT_SUBCOMMANDS = new Set([
   'commit',
   'push',
@@ -1070,6 +1080,102 @@ export const isStepWorkerDisallowedBash = (
     }
   }
   return undefined
+}
+
+const hasDisallowedPlanUpdaterWorkdeskCli = (command: string, depth = 0): boolean => {
+  const heredoc = splitHandoffHeredoc(command)
+  if (heredoc !== undefined && heredoc.valid && heredoc.hasExtraAfterClosing) {
+    if (depth >= 3) return true
+    if (hasDisallowedPlanUpdaterWorkdeskCli(heredoc.afterClosing, depth + 1)) {
+      return true
+    }
+  }
+  const head =
+    heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
+  for (const sub of extractCommandSubstitutions(head)) {
+    if (depth >= 3) return true
+    if (hasDisallowedPlanUpdaterWorkdeskCli(sub, depth + 1)) {
+      return true
+    }
+  }
+  const scanned = scanShellCommand(head)
+  for (const { text } of scanned.segments) {
+    const unwrapped = text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+    const tokens = tokenizeSegmentArgs(unwrapped)
+    const { cmd, args } = stripShellWrappers(tokens)
+    if (cmd === 'sh' || cmd === 'bash' || cmd === 'zsh') {
+      const cIdx = args.findIndex(arg => /^-[a-zA-Z]*c$/.test(arg))
+      const innerScript = cIdx !== -1 ? args[cIdx + 1] : undefined
+      if (innerScript !== undefined) {
+        if (depth >= 3) return true
+        if (hasDisallowedPlanUpdaterWorkdeskCli(innerScript, depth + 1)) {
+          return true
+        }
+      }
+      if (heredoc !== undefined && heredoc.valid && heredoc.body.trim() !== '') {
+        if (depth >= 3) return true
+        if (hasDisallowedPlanUpdaterWorkdeskCli(heredoc.body, depth + 1)) {
+          return true
+        }
+      }
+    }
+    if (cmd === 'workdesk' || cmd === 'workdesk.mjs') {
+      const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+      if (!PLAN_UPDATER_ALLOWED_WORKDESK_SUBCOMMANDS.has(subcmd)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+export const isPlanUpdaterDisallowedTool = (
+  call: ToolCallInput,
+  activePlanId?: string,
+): 'repo' | 'other_doc' | undefined => {
+  if (FILE_CHANGING_TOOLS.includes(call.tool)) {
+    if (!isDocumentEdited(call)) {
+      return 'repo'
+    }
+    const targetPath =
+      call.tool === 'NotebookEdit'
+        ? 'notebook_path' in call && typeof call.notebook_path === 'string'
+          ? call.notebook_path
+          : ''
+        : call.tool === 'Edit' || call.tool === 'Write'
+          ? call.file_path
+          : ''
+    if (!PLAN_DIR_PATTERN.test(targetPath) || PATH_TRAVERSAL_PATTERN.test(targetPath)) {
+      return 'other_doc'
+    }
+    const docIds = idsNamedIn(targetPath, DOCUMENT_PATH_PATTERN)
+    if (activePlanId !== undefined && !docIds.includes(activePlanId)) {
+      return 'other_doc'
+    }
+    return undefined
+  }
+  if (call.tool === 'Bash') {
+    if (hasDisallowedPlanUpdaterWorkdeskCli(call.command)) {
+      return 'other_doc'
+    }
+    if (isBashRepoMutating(call.command)) {
+      return 'repo'
+    }
+  }
+  return undefined
+}
+
+export const isPlanUpdaterNeedsUser = (answer: { text?: string; result?: unknown; isError?: boolean }): boolean => {
+  if (answer.isError === true) {
+    return false
+  }
+  const text =
+    typeof answer.text === 'string' && answer.text !== ''
+      ? answer.text
+      : typeof answer.result === 'string'
+        ? answer.result
+        : ''
+  return /^\s*(?:[-*]\s*)?(?:\*\*Result:\*\*|\*\*Result\*\*:|Result:)\s*`?needs-user`?\b/im.test(text)
 }
 
 export const isPathInsideRoot = (filePath: string, root: string): boolean => {
@@ -1632,6 +1738,18 @@ export async function continueAfterBatonClear(
   }
 }
 
+export async function continueAfterReplanClear(
+  $: Pick<EngineInterface, 'prompt' | 'ui' | 'command'>,
+  planId: string,
+  fallbackNotice: () => void,
+): Promise<void> {
+  const ran = await $.command.run({ command: 'workdesk:plan', args: planId }).catch(() => undefined)
+  if (ran === undefined) {
+    await $.prompt.fill({ text: `/workdesk:plan ${planId}`, mode: 'replace' }).catch(() => undefined)
+    fallbackNotice()
+  }
+}
+
 const scoutCheckoutPaths = (args: string): string[] => [
   ...new Set(
     Array.from(args.matchAll(SCOUT_PATH_PATTERN), match => match.slice(1).find(value => value !== undefined) ?? '')
@@ -1714,8 +1832,8 @@ export const extractArchivedDocument = (
 
 export const buildThrashAdvisoryNote = (reason: 'failed_checks' | 'edits', count: number): string =>
   reason === 'failed_checks'
-    ? `Workdesk build thrash check: ${count} post-edit check runs have failed without ticking a step. Pause and classify the failure (code bug vs check/plan bug vs env/tool blocker vs flaky). After two genuine failures, run \`workdesk stuck-packet\` and escalate to \`workdesk:hard-step\` (within the 1-unplanned-escalation cap) — or stop for \`/workdesk:plan\` if a plan fact is wrong.`
-    : `Workdesk build thrash check: ${count} repo file edits since the last checklist tick. Run the current step's \`Done when:\` check now and tick it if passing, or use \`workdesk stuck-packet\` + \`workdesk:hard-step\` (or stop for \`/workdesk:plan\`) if blocked.`
+    ? `Workdesk build thrash check: ${count} post-edit check runs have failed without ticking a step. Pause and classify the failure (code bug vs check/plan bug vs env/tool blocker vs flaky). After two genuine failures, run \`workdesk stuck-packet\` and spawn \`workdesk:plan-updater\` to repair the plan/check facts — or fall back to \`workdesk:hard-step\` (within the 1-unplanned-escalation cap) or \`/workdesk:plan\` if needed.`
+    : `Workdesk build thrash check: ${count} repo file edits since the last checklist tick. Run the current step's \`Done when:\` check now and tick it if passing, or use \`workdesk stuck-packet\` + \`workdesk:plan-updater\` (falling back to \`workdesk:hard-step\` or \`/workdesk:plan\` if needed) if blocked.`
 
 export type StepWorkerWatch = {
   startedAt: number

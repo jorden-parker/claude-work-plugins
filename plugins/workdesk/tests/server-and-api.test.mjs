@@ -705,3 +705,126 @@ test('a change log that is damaged or cannot be written never stops a document f
   assert.deepEqual(await changesOf(baseUrl, 'plan', planId), [['Saved']])
   assert.equal(save('plan', VALID_PLAN).status, 0)
 })
+
+test('GET /api/build-lessons returns lessons with planTitle, filters by project, and rejects invalid project names', async t => {
+  const baseUrl = await startServer(t)
+
+  const empty = await fetchJson(`${baseUrl}/api/build-lessons`)
+  assert.equal(empty.status, 200)
+  assert.deepEqual(empty.body, { lessons: [] })
+
+  const planA = save('plan', VALID_PLAN)
+  assert.equal(planA.status, 0, planA.stderr)
+  const planAPath = savedFileOf(planA)
+  const planAId = idOf(planA)
+  const recordedA = runWorkdesk(['build-lessons', 'record', planAPath, '1', 'haiku', 'sonnet'], {
+    input: JSON.stringify({ why: 'Step 1 lacked edge cases.', lesson: 'List edge cases in step 1.' }),
+  })
+  assert.equal(recordedA.status, 0, recordedA.stderr)
+
+  const billingDir = join(sandbox.dir, 'billing-service')
+  createRepository(billingDir)
+  const planB = save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Add billing webhooks'), { cwd: billingDir })
+  assert.equal(planB.status, 0, planB.stderr)
+  const planBPath = savedFileOf(planB)
+  const planBId = idOf(planB)
+  const recordedB = runWorkdesk(['build-lessons', 'record', planBPath, 'review', 'sonnet', 'opus'], {
+    cwd: billingDir,
+    input: JSON.stringify({ why: 'Webhook signature check was missed.', lesson: 'Always specify signature verification.' }),
+  })
+  assert.equal(recordedB.status, 0, recordedB.stderr)
+
+  const all = await fetchJson(`${baseUrl}/api/build-lessons`)
+  assert.equal(all.status, 200)
+  assert.equal(all.body.lessons.length, 2)
+  assert.deepEqual(all.body.lessons[0], {
+    project: 'billing-service',
+    plan: planBId,
+    planTitle: 'Add billing webhooks',
+    context: 'review',
+    from: 'sonnet',
+    to: 'opus',
+    why: 'Webhook signature check was missed.',
+    lesson: 'Always specify signature verification.',
+    recordedAt: all.body.lessons[0].recordedAt,
+  })
+  assert.match(all.body.lessons[0].recordedAt, /^\d{4}-\d{2}-\d{2}T/)
+  assert.equal(all.body.lessons[1].project, 'acme-api')
+  assert.equal(all.body.lessons[1].plan, planAId)
+  assert.equal(all.body.lessons[1].planTitle, 'Move sign-in to the gateway')
+
+  const onlyAcme = await fetchJson(`${baseUrl}/api/build-lessons?project=acme-api`)
+  assert.equal(onlyAcme.status, 200)
+  assert.equal(onlyAcme.body.lessons.length, 1)
+  assert.equal(onlyAcme.body.lessons[0].project, 'acme-api')
+
+  const emptyProjectParam = await fetchJson(`${baseUrl}/api/build-lessons?project=`)
+  assert.equal(emptyProjectParam.status, 200)
+  assert.equal(emptyProjectParam.body.lessons.length, 2)
+
+  for (const invalid of ['../evil', '..', '.', 'bad/name']) {
+    const res = await fetchJson(`${baseUrl}/api/build-lessons?project=${encodeURIComponent(invalid)}`)
+    assert.equal(res.status, 400, invalid)
+    assert.deepEqual(res.body, { error: 'Invalid project name.' })
+  }
+})
+
+test('GET /api/doc/plan/:project/:id includes buildLessons across --replaces chain and omits when empty or non-plan', async t => {
+  const baseUrl = await startServer(t)
+
+  const plan1 = save('plan', VALID_PLAN)
+  assert.equal(plan1.status, 0, plan1.stderr)
+  const plan1Path = savedFileOf(plan1)
+  const plan1Id = idOf(plan1)
+
+  const ticket = save('ticket', VALID_TICKET)
+  assert.equal(ticket.status, 0, ticket.stderr)
+
+  const beforeLesson = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${plan1Id}`)
+  assert.equal(beforeLesson.status, 200)
+  assert.equal('buildLessons' in beforeLesson.body, false)
+
+  const ticketDoc = await fetchJson(`${baseUrl}/api/doc/ticket/acme-api/${idOf(ticket)}`)
+  assert.equal(ticketDoc.status, 200)
+  assert.equal('buildLessons' in ticketDoc.body, false)
+
+  assert.equal(
+    runWorkdesk(['build-lessons', 'record', plan1Path, '1', 'haiku', 'sonnet'], {
+      input: JSON.stringify({ why: 'First plan missed error branch.', lesson: 'Cover error branches explicitly.' }),
+    }).status,
+    0,
+  )
+
+  const plan2 = runWorkdesk(['save', '--no-open', '--replaces', plan1Id, LAYOUT_FILES.plan], {
+    input: VALID_PLAN.replace('# Move sign-in to the gateway', '# Move sign-in to the gateway v2'),
+  })
+  assert.equal(plan2.status, 0, plan2.stderr)
+  const plan2Path = savedFileOf(plan2)
+  const plan2Id = idOf(plan2)
+
+  assert.equal(
+    runWorkdesk(['build-lessons', 'record', plan2Path, 'review', 'sonnet', 'opus'], {
+      input: JSON.stringify({ why: 'V2 needed rollback notes.', lesson: 'Include rollback steps in plan.' }),
+    }).status,
+    0,
+  )
+
+  const unrelated = save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Unrelated plan'))
+  assert.equal(unrelated.status, 0, unrelated.stderr)
+  assert.equal(
+    runWorkdesk(['build-lessons', 'record', savedFileOf(unrelated), '1', 'haiku', 'opus'], {
+      input: JSON.stringify({ why: 'Unrelated.', lesson: 'Should not appear on plan2.' }),
+    }).status,
+    0,
+  )
+
+  const doc2 = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${plan2Id}`)
+  assert.equal(doc2.status, 200)
+  assert.equal(doc2.body.buildLessons.length, 2)
+  assert.equal(doc2.body.buildLessons[0].plan, plan2Id)
+  assert.equal(doc2.body.buildLessons[0].planTitle, 'Move sign-in to the gateway v2')
+  assert.equal(doc2.body.buildLessons[0].context, 'review')
+  assert.equal(doc2.body.buildLessons[1].plan, plan1Id)
+  assert.equal(doc2.body.buildLessons[1].planTitle, 'Move sign-in to the gateway')
+  assert.equal(doc2.body.buildLessons[1].context, '1')
+})

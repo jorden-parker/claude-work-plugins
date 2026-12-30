@@ -13,7 +13,14 @@ import { CopyButton } from '@/components/copy-button'
 import { Desk, DeskLamp } from '@/components/desk'
 import { FocusStepCard } from '@/components/document-focus-step'
 import { AttributeField, Outline, SheetSection } from '@/components/document-sections'
-import { ChangeLog, LinkedDocumentGroup, LinkedDocumentRow, MetaEntry, VersionLink } from '@/components/document-sidebar'
+import {
+  BuildLessonsCard,
+  ChangeLog,
+  LinkedDocumentGroup,
+  LinkedDocumentRow,
+  MetaEntry,
+  VersionLink,
+} from '@/components/document-sidebar'
 import { KindBadge } from '@/components/kind-badge'
 import { NextStepPeek } from '@/components/next-step-peek'
 import { PaperConfetti } from '@/components/paper-confetti'
@@ -118,7 +125,21 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
     }
   }, [initialDocument])
 
-  const { title, fields, isArchived = false, isMisplaced = false, changeLog = [], kindInfo, sections, earlierVersions = [], replacedBy, backlinks = [], belongsTo, spend } = document
+  const {
+    title,
+    fields,
+    isArchived = false,
+    isMisplaced = false,
+    changeLog = [],
+    buildLessons = [],
+    kindInfo,
+    sections,
+    earlierVersions = [],
+    replacedBy,
+    backlinks = [],
+    belongsTo,
+    spend,
+  } = document
   const savedAt = describeSavedAt(document.id)
   const pal = { seed: documentAddress(document), tone: kindInfo.tone }
   const progress = totalProgressOf(sections)
@@ -558,6 +579,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                   )}
                 </CardContent>
               </Card>
+              {buildLessons.length === 0 ? null : <BuildLessonsCard entries={buildLessons} stepAnchors={stepAnchors} />}
               {changeLog.length === 0 ? null : <ChangeLog entries={changeLog} />}
             </aside>
           </div>

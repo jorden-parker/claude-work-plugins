@@ -82,6 +82,7 @@ export const COMMANDS_WITH_WORDS = [
 ] as const
 
 export const HARD_STEP_AGENT = 'workdesk:hard-step'
+export const PLAN_UPDATER_AGENT = 'workdesk:plan-updater'
 export const STEP_WORKER_AGENT = 'workdesk:step-worker'
 export const PLAN_READER_AGENT = 'workdesk:plan-reader'
 export const PLAN_SCOUT_AGENT = 'workdesk:plan-scout'
@@ -89,7 +90,13 @@ export const STEP_RECOVERY_AGENT = 'workdesk:step-recovery'
 export const BUILD_VERIFIER_AGENT = 'workdesk:build-verifier'
 export const FOCUSED_VERIFIER_AGENT = 'workdesk:focused-verifier'
 export const EXPLORE_AGENT = 'Explore'
-export const BUILD_AGENTS = [HARD_STEP_AGENT, STEP_RECOVERY_AGENT, BUILD_VERIFIER_AGENT, FOCUSED_VERIFIER_AGENT]
+export const BUILD_AGENTS = [
+  HARD_STEP_AGENT,
+  PLAN_UPDATER_AGENT,
+  STEP_RECOVERY_AGENT,
+  BUILD_VERIFIER_AGENT,
+  FOCUSED_VERIFIER_AGENT,
+]
 
 export const STRONG_MODEL_PATTERN = /opus|fable/i
 export const LOCAL_MODEL_PATTERN = /local|qwen|llama|deepseek|mistral|ollama|gemma/i
@@ -112,6 +119,12 @@ export const MAX_SCOUT_CHECKOUTS = 8
 
 export const DO_THE_HARD_STEP_HERE =
   'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
+export const DO_THE_PLAN_UPDATE_HERE =
+  'This session already runs on a model as strong as the plan-updater subagent. Record the build lesson, update the saved plan directly here, run `workdesk check`, and continue.'
+export const PLAN_UPDATER_REPO_EDIT_DENY =
+  'workdesk:plan-updater may only edit the active saved plan document (read-only on repository code). Do not modify repository files or run mutating git/repo commands.'
+export const PLAN_UPDATER_NON_PLAN_DOC_DENY =
+  'workdesk:plan-updater may only edit the active saved plan document (not other Workdesk documents).'
 export const DO_THE_RECOVERY_HERE =
   'Do not delegate code edits to Sonnet (workdesk:step-recovery). Escalate blocked build steps straight to workdesk:hard-step (Opus), or do the step here if already on Opus.'
 export const NO_PAID_BUILD_AGENT =
