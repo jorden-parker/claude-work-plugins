@@ -367,17 +367,13 @@ export const register: Register = on => {
       !isDocumentEdited(call) &&
       !((call.tool === 'Write' || call.tool === 'Edit') && PLAN_DRAFT_PATH_PATTERN.test(call.file_path))
     const isCandidateBashEdit = call.tool === 'Bash' && isBashRepoMutating(call.command)
-    if (isCandidateFileEdit || isCandidateBashEdit) {
+    // Only block Sonnet subagents (never block the user's own main session when they explicitly choose Sonnet/Opus)
+    if (e.agentId !== undefined && (isCandidateFileEdit || isCandidateBashEdit)) {
       const allowSonnet = await $.env.get('WORKDESK_ALLOW_SONNET_EDITS').catch(() => undefined)
       if (allowSonnet !== '1') {
-        const loopKey = e.agentId ?? 'main'
-        let loopModel = lastLoopModel.get(loopKey)
-        if (loopModel === undefined) {
-          loopModel =
-            e.agentId === undefined
-              ? await $.session.model().catch(() => '')
-              : (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)?.model
-        }
+        const loopModel =
+          lastLoopModel.get(e.agentId) ??
+          (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)?.model
         if (modelFamily(loopModel, await readModelEnv($)) === 'sonnet') {
           if (isCandidateBashEdit) {
             return { deny: SONNET_CODE_EDIT_DENY }

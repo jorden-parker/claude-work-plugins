@@ -117,7 +117,7 @@ export const DO_THE_RECOVERY_HERE =
 export const NO_PAID_BUILD_AGENT =
   'This is a local-model session. Do not start a paid subagent. Keep the changes, stop at any blocked step, and report independent verification as pending.'
 export const SONNET_CODE_EDIT_DENY =
-  'Workdesk blocks repository code edits on Sonnet to avoid regressions. Switch to Opus for direct edits, or use /workdesk:plan + /workdesk:build (Haiku with Opus hard-step escalation). Set WORKDESK_ALLOW_SONNET_EDITS=1 to override.'
+  'Workdesk blocks repository code edits from Sonnet subagents to keep Sonnet read-only. Escalate to workdesk:hard-step (Opus) or edit directly in the main session (set WORKDESK_ALLOW_SONNET_EDITS=1 to override).'
 export const HARD_STEP_SONNET_DENY =
   'Workdesk refused spawning workdesk:hard-step because it would resolve to Sonnet (which cannot edit repository code). Check ANTHROPIC_DEFAULT_OPUS_MODEL and CLAUDE_CODE_SUBAGENT_MODEL_FORCE, or set WORKDESK_ALLOW_SONNET_EDITS=1 to override.'
 export const STEP_WORKER_REQUIRES_OPUS =

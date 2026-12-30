@@ -4701,9 +4701,9 @@ test('workdesk:build pins Haiku across follow-up turns, feeds effective parent t
   expect(toasts.some(text => text.includes('/workdesk:build is running on global.anthropic.claude-opus-5-6 instead of Haiku'))).toBe(true)
 })
 
-test('tool.call blocks repository code edits and mutating Bash on Sonnet, allows paths outside repo and Workdesk docs', async ($, on) => {
+test('tool.call allows main-session Sonnet edits while blocking repository edits and mutating Bash in Sonnet subagents', async ($, on) => {
   let allowOverride: string | undefined
-  let currentModel = 'us.anthropic.claude-sonnet-4-6-v1'
+  let subagentModel = 'us.anthropic.claude-sonnet-4-6-v1'
   const opaqueSonnetArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/sonnet-prod'
   on('env.get', (_, e) => ({
     value:
@@ -4713,16 +4713,24 @@ test('tool.call blocks repository code edits and mutating Bash on Sonnet, allows
           ? opaqueSonnetArn
           : undefined,
   }))
-  on('session.model', () => ({ value: currentModel }))
+  on('session.model', () => ({ value: 'us.anthropic.claude-sonnet-4-6-v1' }))
+  on('agent.list', () => ({
+    value: [{ id: 'sonnet-sub-1', type: 'workdesk:build-verifier', status: 'running', description: 'verify', model: subagentModel }] as never,
+  }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
 
-  // Repository Edit/Write and mutating Bash denied on Sonnet
-  const deniedEdit = await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
-  expect(deniedEdit.deny).toContain('blocks repository code edits on Sonnet')
+  // Main-session edits on Sonnet (user explicitly chose Sonnet) are allowed
+  expect((await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Edit', file_path: '/Users/dev/.zshrc', old_string: 'a', new_string: 'b' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'echo "export FOO=1" >> ~/.zshrc' })).deny).toBeUndefined()
 
-  const deniedWrite = await $.tool.call({ tool: 'Write', file_path: '/repo/src/new.ts', content: 'export const x = 1\n' })
-  expect(deniedWrite.deny).toContain('blocks repository code edits on Sonnet')
+  // Repository Edit/Write and mutating Bash denied in Sonnet subagents
+  const deniedEdit = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
+  expect(deniedEdit.deny).toContain('blocks repository code edits from Sonnet subagents')
+
+  const deniedWrite = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Write', file_path: '/repo/src/new.ts', content: 'export const x = 1\n' })
+  expect(deniedWrite.deny).toContain('blocks repository code edits from Sonnet subagents')
 
   for (const cmd of [
     'sed -i "" "s/a/b/" src/app.ts',
@@ -4738,11 +4746,11 @@ test('tool.call blocks repository code edits and mutating Bash on Sonnet, allows
     `python3 - <<'PY'\nfrom pathlib import Path\nPath('a.txt').write_text('x')\nPY`,
     `node - <<'JS'\nrequire('fs').writeFileSync('a.txt', 'x')\nJS`,
   ]) {
-    const deniedBash = await $.tool.call({ tool: 'Bash', command: cmd })
-    expect(deniedBash.deny).toContain('blocks repository code edits on Sonnet')
+    const deniedBash = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Bash', command: cmd })
+    expect(deniedBash.deny).toContain('blocks repository code edits from Sonnet subagents')
   }
 
-  // Read-only Bash, Workdesk CLI, /tmp & macOS /var/folders logs, "$log", open('a.txt') reads, memory files, Raw/, and Workdesk docs are allowed on Sonnet
+  // Read-only Bash, Workdesk CLI, /tmp & macOS /var/folders logs, "$log", open('a.txt') reads, memory files, Raw/, and Workdesk docs are allowed in Sonnet subagents
   for (const cmd of [
     'git status --short',
     'npm test',
@@ -4754,31 +4762,32 @@ test('tool.call blocks repository code edits and mutating Bash on Sonnet, allows
     `python3 -c "print(open('a.txt').read())"`,
     'rm -f /tmp/check.log',
   ]) {
-    const allowedBash = await $.tool.call({ tool: 'Bash', command: cmd })
+    const allowedBash = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Bash', command: cmd })
     expect(allowedBash.deny).toBeUndefined()
   }
-  const allowedOutside = await $.tool.call({ tool: 'Write', file_path: '/tmp/scratch.txt', content: 'ok\n' })
+  const allowedOutside = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Write', file_path: '/tmp/scratch.txt', content: 'ok\n' })
   expect(allowedOutside.deny).toBeUndefined()
-  const allowedMemory = await $.tool.call({ tool: 'Write', file_path: '/Users/dev/.claude/memory/note.md', content: 'ok\n' })
+  const allowedMemory = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Write', file_path: '/Users/dev/.claude/memory/note.md', content: 'ok\n' })
   expect(allowedMemory.deny).toBeUndefined()
-  const allowedDoc = await $.tool.call({ tool: 'Edit', file_path: HANDOFF_PATH, old_string: '- [ ]', new_string: '- [x]' })
+  const allowedDoc = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Edit', file_path: HANDOFF_PATH, old_string: '- [ ]', new_string: '- [x]' })
   expect(allowedDoc.deny).toBeUndefined()
 
   const allowedDraft = await $.tool.call({
+    agentId: 'sonnet-sub-1',
     tool: 'Write',
     file_path: '/tmp/workdesk-plan-draft-Ab12Cd/plan.md',
     content: '# Plan\n',
   })
   expect(allowedDraft.deny).toBeUndefined()
 
-  // Opaque Bedrock Sonnet ARN is also blocked inside repo
-  currentModel = opaqueSonnetArn
-  const deniedArn = await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
-  expect(deniedArn.deny).toContain('blocks repository code edits on Sonnet')
+  // Opaque Bedrock Sonnet ARN is also blocked inside repo for subagents
+  subagentModel = opaqueSonnetArn
+  const deniedArn = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
+  expect(deniedArn.deny).toContain('blocks repository code edits from Sonnet subagents')
 
   // Explicit opt-in override allows it
   allowOverride = '1'
-  const allowedOverride = await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
+  const allowedOverride = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
   expect(allowedOverride.deny).toBeUndefined()
 })
 
