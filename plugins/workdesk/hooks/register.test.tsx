@@ -1047,12 +1047,34 @@ const spawnScout = ($: Engine, parentModel: string, overrides: Partial<AgentSpaw
   })
 }
 
-test('ordinary plans collect no scout paths and do not enable a paid scout', async ($, on) => {
-  const lookups = mockScoutCheckouts(on)
+test('a new typed single-repo Opus plan authorizes one foreground Haiku scout scoped to the active checkout', async ($, on) => {
+  mockScoutCheckouts(on)
+  mock.env(on, {})
+  let started: { background: boolean; model?: string; prompt: string; cwd?: string } | undefined
+  on('agent.spawn', (_, e) => {
+    started = { background: e.background, model: e.model, prompt: e.prompt, cwd: e.cwd }
+    return { model: 'claude-haiku-5-5', agentId: 'scout-agent' }
+  })
+  await $.command.run(typedPlan('Move sign-in to the gateway in src/settings.ts'))
+  expect((await spawnScout($, 'claude-opus-5-5', { model: 'opus' })).deny).toBeUndefined()
+  expect(started?.background).toBe(false)
+  expect(started?.model).toBe('haiku')
+  expect(started?.cwd).toBe(SCOUT_TARGET)
+  expect(started?.prompt).toContain(`Authorized checkout roots (read only):\n${SCOUT_TARGET}\n\n`)
+  expect((await spawnScout($, 'claude-opus-5-5')).deny).toContain('Do not try another scout')
+})
+
+test('WORKDESK_PLAN_SCOUT=0 disables the planning scout on single-repo and multi-repo plans', async ($, on) => {
+  mockScoutCheckouts(on)
+  mock.env(on, { WORKDESK_PLAN_SCOUT: '0' })
+  let started = false
+  on('agent.spawn', () => {
+    started = true
+    return { model: 'claude-haiku-5-5', agentId: 'scout-agent' }
+  })
   await $.command.run(typedPlan('Move sign-in to the gateway'))
-  const result = await spawnScout($, 'claude-opus-5-5')
-  expect(lookups).toEqual([])
-  expect(result.deny).toContain('Continue discovery in this planning session')
+  expect((await spawnScout($, 'claude-opus-5-5')).deny).toContain('Continue discovery in this planning session')
+  expect(started).toBe(false)
 })
 
 test('a new typed multi-checkout Opus plan permits one foreground Haiku scout with the exact roots', async ($, on) => {
@@ -1075,7 +1097,6 @@ test('a new typed multi-checkout Opus plan permits one foreground Haiku scout wi
 for (const [request, model, environment] of [
   ['Plan using the contract in /work/org-contracts', 'claude-opus-5-5', {}],
   ['Plan across /work/missing and /work/org-contracts/current', 'claude-opus-5-5', {}],
-  ['Plan across /work/desk-tools/current', 'claude-opus-5-5', {}],
   [SCOUT_REQUEST, 'claude-sonnet-5-6', {}],
   [SCOUT_REQUEST, 'custom-opus-gateway', {}],
   [SCOUT_REQUEST, 'qwen-local', {}],
@@ -1925,6 +1946,81 @@ test('pit-stop respects custom WORKDESK_PITSTOP_TOKENS and WORKDESK_PITSTOP_USD 
   // Hits custom $1.50 threshold while still below 200k tokens -> triggers
   spendPayload = spendJson({ contextTokens: 150_000, totalUsd: 1.5 })
   await $.prompt.submit(typedPrompt('Over custom USD threshold'))
+  expect(openCount).toBe(1)
+})
+
+test('pit-stop fires on Opus at 25+ turns even under token limit, snoozes by +15 turns, and skips Sonnet by default', async ($, on) => {
+  let openCount = 0
+  let spendPayload = spendJson({ contextTokens: 70_000, totalUsd: 1.4, turns: 25, model: 'claude-opus-5-5' })
+  mock.env(on, {})
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json' ? exitedWith(0, spendPayload) : exitedWith(0, ''),
+  )
+  on('ui.open', () => {
+    openCount += 1
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  // 25 turns on Opus under 100k tokens -> triggers Pit-Stop
+  await $.prompt.submit(typedPrompt('Opus marathon turn 25'))
+  expect(openCount).toBe(1)
+
+  // Snoozed by +15 turns (to 40) -> 35 turns does not re-trigger
+  spendPayload = spendJson({ contextTokens: 78_000, totalUsd: 1.9, turns: 35, model: 'claude-opus-5-5' })
+  await $.prompt.submit(typedPrompt('Opus marathon turn 35'))
+  expect(openCount).toBe(1)
+
+  // Hits 40 turns -> triggers again
+  spendPayload = spendJson({ contextTokens: 82_000, totalUsd: 2.2, turns: 40, model: 'claude-opus-5-5' })
+  await $.prompt.submit(typedPrompt('Opus marathon turn 40'))
+  expect(openCount).toBe(2)
+})
+
+test('pit-stop turn threshold skips Sonnet by default and respects WORKDESK_PITSTOP_TURNS overrides', async ($, on) => {
+  let openCount = 0
+  let turnsEnv: string | undefined = undefined
+  let spendPayload = spendJson({
+    contextTokens: 70_000,
+    totalUsd: 1.1,
+    turns: 45,
+    model: 'claude-sonnet-5-5',
+    family: 'sonnet',
+  })
+  on('env.get', (_, e) => ({ value: e.name === 'WORKDESK_PITSTOP_TURNS' ? turnsEnv : undefined }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json' ? exitedWith(0, spendPayload) : exitedWith(0, ''),
+  )
+  on('ui.open', () => {
+    openCount += 1
+    return { value: { isPlaced: true as const, origin: { kind: 'plugin' as const }, value: 'snooze' } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await doWorkCalls($, 4)
+  // Default turn trigger is Opus-only -> 45 turns on Sonnet does not open Pit-Stop
+  await $.prompt.submit(typedPrompt('Sonnet turn 45'))
+  expect(openCount).toBe(0)
+
+  // Explicit WORKDESK_PITSTOP_TURNS=0 disables turn trigger even on Opus
+  turnsEnv = '0'
+  spendPayload = spendJson({ contextTokens: 70_000, totalUsd: 1.8, turns: 35, model: 'claude-opus-5-5' })
+  await $.prompt.submit(typedPrompt('Opus turns disabled'))
+  expect(openCount).toBe(0)
+
+  // Explicit WORKDESK_PITSTOP_TURNS=30 triggers even on Sonnet
+  turnsEnv = '30'
+  spendPayload = spendJson({
+    contextTokens: 70_000,
+    totalUsd: 1.1,
+    turns: 35,
+    model: 'claude-sonnet-5-5',
+    family: 'sonnet',
+  })
+  await $.prompt.submit(typedPrompt('Explicit turns on Sonnet'))
   expect(openCount).toBe(1)
 })
 

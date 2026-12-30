@@ -9,6 +9,7 @@ export type PitStopPrompt = {
   isDocCurrent?: boolean
   tokenThreshold: number
   usdThreshold: number
+  turnThreshold?: number
   cacheTtl?: '5m' | '1h'
   cacheWarm?: boolean
 }
@@ -46,6 +47,7 @@ export type SessionActivity = {
   lastTurnAt?: number
   pitStopNextTokens?: number
   pitStopNextUsd?: number
+  pitStopNextTurns?: number
   pitStopSilenced?: boolean
   autoHandoffPhase?: AutoHandoffPhase
   autoHandoffGraceCalls?: number

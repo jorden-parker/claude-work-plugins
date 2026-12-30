@@ -40,6 +40,7 @@ import {
   CONTINUED_BY_PLAN_LINE_PATTERN,
   DEFAULT_AUTO_HANDOFF_PCT,
   DEFAULT_PITSTOP_1M_TOKENS,
+  DEFAULT_PITSTOP_OPUS_TURNS,
   DEFAULT_PITSTOP_TOKENS,
   DEFAULT_PITSTOP_USD,
   DIRTY_SESSION_WORK_CALLS,
@@ -81,6 +82,7 @@ import {
   PITSTOP_MIN_WORK_CALLS,
   PITSTOP_PANE,
   PITSTOP_SNOOZE_TOKENS,
+  PITSTOP_SNOOZE_TURNS,
   PITSTOP_SNOOZE_USD,
   PLAN_DRAFT_PATH_PATTERN,
   PLAN_MAX_PLAIN_TURNS,
@@ -1519,18 +1521,27 @@ export const register: Register = on => {
       hasEnoughActivity(activity, PITSTOP_MIN_WORK_CALLS) &&
       !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText)
     ) {
-      const [rawTokens, rawUsd] = await Promise.all([
+      const [rawTokens, rawUsd, rawTurns] = await Promise.all([
         $.env.get('WORKDESK_PITSTOP_TOKENS').catch(() => undefined),
         $.env.get('WORKDESK_PITSTOP_USD').catch(() => undefined),
+        $.env.get('WORKDESK_PITSTOP_TURNS').catch(() => undefined),
       ])
       const defaultTokens =
         live !== undefined && live.window >= LARGE_WINDOW_THRESHOLD ? DEFAULT_PITSTOP_1M_TOKENS : DEFAULT_PITSTOP_TOKENS
       const envTokens = parsePositiveNumber(rawTokens, defaultTokens)
       const envUsd = parsePositiveNumber(rawUsd, DEFAULT_PITSTOP_USD)
+      const explicitlyDisabledLegacy = rawTokens === '0' && rawUsd === '0' && rawTurns === undefined
+      const envTurns =
+        rawTurns !== undefined
+          ? parsePositiveNumber(rawTurns, 0)
+          : explicitlyDisabledLegacy
+            ? 0
+            : DEFAULT_PITSTOP_OPUS_TURNS
       const tokenThreshold = activity.pitStopNextTokens ?? envTokens
       const usdThreshold = activity.pitStopNextUsd ?? envUsd
+      const turnThreshold = activity.pitStopNextTurns ?? envTurns
 
-      if (tokenThreshold > 0 || usdThreshold > 0) {
+      if (tokenThreshold > 0 || usdThreshold > 0 || turnThreshold > 0) {
         let health: SpendHealth | undefined
 
         if (live !== undefined && live.hasTokens) {
@@ -1545,18 +1556,22 @@ export const register: Register = on => {
 
         if (health !== undefined) {
           effectiveCacheTtl = detectedCacheTtl ?? health.cacheTtl
+          const isOpusPitStop = modelFamily(health.model, await readModelEnv($)) === 'opus'
           const hitTokens = tokenThreshold > 0 && health.contextTokens >= tokenThreshold
           const hitUsd = usdThreshold > 0 && health.totalUsd >= usdThreshold
+          const hitTurns =
+            turnThreshold > 0 && (rawTurns !== undefined || isOpusPitStop) && health.turns >= turnThreshold
           const hitColdCache =
             tokenThreshold > 0 &&
             live?.promptCache?.isWarm === false &&
             health.contextTokens >= Math.min(tokenThreshold, PITSTOP_COLD_CACHE_TOKENS)
 
-          if (hitTokens || hitUsd || hitColdCache) {
-            const isOpusPitStop = modelFamily(health.model, await readModelEnv($)) === 'opus'
+          if (hitTokens || hitUsd || hitColdCache || hitTurns) {
             const hasActiveDoc =
               effectiveActivity.activeHandoffId !== undefined || effectiveActivity.activePlanId !== undefined
             const isDocCurrent = hasActiveDoc && activity.callsSinceCheckpoint === 0 && live?.promptCache?.isWarm === false
+            const effectiveTurnThreshold =
+              turnThreshold > 0 && (rawTurns !== undefined || isOpusPitStop) ? turnThreshold : undefined
             const promptState: PitStopPrompt = {
               contextTokens: health.contextTokens,
               totalUsd: health.totalUsd,
@@ -1566,6 +1581,7 @@ export const register: Register = on => {
               ...(isDocCurrent ? { isDocCurrent: true } : {}),
               tokenThreshold,
               usdThreshold,
+              ...(effectiveTurnThreshold !== undefined ? { turnThreshold: effectiveTurnThreshold } : {}),
               ...(effectiveCacheTtl !== undefined ? { cacheTtl: effectiveCacheTtl } : {}),
               ...(live?.promptCache?.isWarm !== undefined ? { cacheWarm: live.promptCache.isWarm } : {}),
             }
@@ -1588,6 +1604,8 @@ export const register: Register = on => {
                 usdThreshold > 0
                   ? Math.round((Math.max(usdThreshold, health.totalUsd) + PITSTOP_SNOOZE_USD) * 100) / 100
                   : 0,
+              pitStopNextTurns:
+                turnThreshold > 0 ? Math.max(turnThreshold, health.turns) + PITSTOP_SNOOZE_TURNS : 0,
             })
 
             if (pane.isPlaced) {
@@ -1626,7 +1644,9 @@ export const register: Register = on => {
             } else {
               pitStopActivityUpdate = nextSnooze()
               notes.push(
-                `Note: This session reached ~${Math.round(health.contextTokens / 1000)}k tokens (est. $${health.totalUsd.toFixed(2)}). Suggest saving a quick /workdesk:handoff + /clear to keep costs low.`,
+                hitTurns && !hitTokens && !hitUsd
+                  ? `Note: This session reached ${health.turns} turns (~${Math.round(health.contextTokens / 1000)}k tokens, est. $${health.totalUsd.toFixed(2)}). Suggest saving a quick /workdesk:handoff + /clear to keep costs low.`
+                  : `Note: This session reached ~${Math.round(health.contextTokens / 1000)}k tokens (est. $${health.totalUsd.toFixed(2)}). Suggest saving a quick /workdesk:handoff + /clear to keep costs low.`,
               )
             }
           }
@@ -2002,8 +2022,8 @@ export const register: Register = on => {
                 : {}
             : {}),
           ...buildPinUpdate,
-          ...(roots.length > 1 || current.planScoutPending || current.planScoutActive || current.planScoutRoots?.length
-            ? { planScoutPending: roots.length > 1, planScoutActive: false, planScoutRoots: roots }
+          ...(roots.length > 0 || current.planScoutPending || current.planScoutActive || current.planScoutRoots?.length
+            ? { planScoutPending: roots.length > 0, planScoutActive: false, planScoutRoots: roots }
             : {}),
         }),
         { lasts: 'transcript' },
@@ -2024,18 +2044,20 @@ export const register: Register = on => {
 
     if (e.subagentType === PLAN_SCOUT_AGENT) {
       const activity = activityForParent ?? (await read($, sessionActivity))
-      if (!activity.planScoutPending || (activity.planScoutRoots?.length ?? 0) < 2) {
+      if (!activity.planScoutPending || (activity.planScoutRoots?.length ?? 0) < 1) {
         return {
-          deny: `A new typed plan must identify the active checkout and at least one other accessible checkout root. ${NO_PLAN_SCOUT}`,
+          deny: `A new typed plan must identify an accessible checkout root. ${NO_PLAN_SCOUT}`,
         }
       }
       await update($, sessionActivity, current => ({ ...current, planScoutPending: false }), { lasts: 'transcript' })
-      const [loco, forcedModel, subagentModel] = await Promise.all([
+      const [scoutEnv, loco, forcedModel, subagentModel] = await Promise.all([
+        $.env.get('WORKDESK_PLAN_SCOUT').catch(() => undefined),
         $.env.get('LOCO_HOME').catch(() => 'unknown'),
         $.env.get('CLAUDE_CODE_SUBAGENT_MODEL_FORCE').catch(() => 'unknown'),
         $.env.get('CLAUDE_CODE_SUBAGENT_MODEL').catch(() => 'unknown'),
       ])
       if (
+        scoutEnv === '0' ||
         e.parentAgentId !== undefined ||
         e.fork ||
         e.isTeammate ||
@@ -2303,6 +2325,12 @@ export const register: Register = on => {
         ? ''
         : ` · ${prompt.cacheTtl} cache${prompt.cacheWarm === undefined ? '' : prompt.cacheWarm ? ' (warm)' : ' (cold)'}`
     const summary = `~${Math.round(prompt.contextTokens / 1000)}k tokens · est. $${prompt.totalUsd.toFixed(2)} · ${prompt.turns} turns${prompt.model ? ` · ${prompt.model}` : ''}${cacheNote}`
+    const hitTurnsOnly =
+      prompt.turnThreshold !== undefined &&
+      prompt.turnThreshold > 0 &&
+      prompt.turns >= prompt.turnThreshold &&
+      (prompt.tokenThreshold === 0 || prompt.contextTokens < prompt.tokenThreshold)
+    const snoozeLabel = hitTurnsOnly ? `Continue (+${PITSTOP_SNOOZE_TURNS} turns / +40k tokens)` : 'Continue (+40k tokens)'
     let nextHotkey = 1
     const takeHotkey = () => String(nextHotkey++)
     const totalOptions = 3 + (isOpus ? 1 : 0) + (isDocCurrent ? 1 : 0)
@@ -2348,7 +2376,7 @@ export const register: Register = on => {
             hotkey={takeHotkey()}
             onPress={() => $.ui.close({ id: PITSTOP_PANE, value: 'snooze' })}
           >
-            Continue (+40k tokens)
+            {snoozeLabel}
           </Button>
           <Button
             key="silence"
@@ -2562,11 +2590,12 @@ export const register: Register = on => {
           return answer
         }
 
-        const snoozed = snoozeAutoHandoff(
-          await readAutoHandoffThresholds($, activity),
-          promptState.contextPercent,
-          promptState.contextTokens,
-        )
+        const [snoozed, currentTurns] = await Promise.all([
+          readAutoHandoffThresholds($, activity).then(thresholds =>
+            snoozeAutoHandoff(thresholds, promptState.contextPercent, promptState.contextTokens),
+          ),
+          $.session.turns().catch(() => 0),
+        ])
 
         await update(
           $,
@@ -2581,6 +2610,13 @@ export const register: Register = on => {
                   pitStopNextTokens:
                     Math.max(current.pitStopNextTokens ?? DEFAULT_PITSTOP_TOKENS, promptState.contextTokens) +
                     PITSTOP_SNOOZE_TOKENS,
+                }
+              : {}),
+            ...(currentTurns > 0
+              ? {
+                  pitStopNextTurns:
+                    Math.max(current.pitStopNextTurns ?? DEFAULT_PITSTOP_OPUS_TURNS, currentTurns) +
+                    PITSTOP_SNOOZE_TURNS,
                 }
               : {}),
           }),

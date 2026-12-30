@@ -285,13 +285,12 @@ test('the plan skill proves its facts before it writes a step, and has a small m
   assert.ok(reader.includes('Step <N> Anchor:') && reader.includes('Step <N> Test:') && reader.includes('Step <N> Gap/Guess:'))
 })
 
-test('the plan optionally delegates only broad cross-checkout discovery and keeps decisions and checks in the planning session', () => {
+test('the plan delegates broad single-repo and cross-checkout discovery to Haiku scout and keeps decisions and checks in the planning session', () => {
   const planSkill = readFileSync(SKILL_FILES.plan, 'utf8')
   const scout = readFileSync(join(PLUGIN_DIR, 'agents', 'plan-scout.md'), 'utf8')
-  const discovery = planSkill.split('### Broad discovery across checkouts')[1].split('\nThen go through')[0]
+  const discovery = planSkill.split('### Broad discovery with Haiku scout')[1].split('\nThen go through')[0]
 
-  assert.ok(discovery.includes('Most new plans use this session\'s own source discovery'))
-  assert.ok(discovery.includes('multiple explicitly identified local checkouts'))
+  assert.ok(discovery.includes('multiple files, modules, or explicitly identified local checkouts'))
   assert.ok(discovery.includes('a saved-plan change or simplification'))
   assert.ok(discovery.includes('`workdesk:plan-scout` through the Agent tool once, in the foreground'))
   assert.ok(discovery.includes('Do not start another scout'))

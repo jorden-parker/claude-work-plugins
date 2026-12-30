@@ -50,12 +50,12 @@ workdesk list
 
 Check relevant codebase docs (`doc`, linked in an epic/tool's `## Documents` or found via `workdesk search --kind doc`) as a map—still prove decisive facts in today's code. Entries after `For every project:` belong to other work unless the title matches.
 
-### Broad discovery across checkouts
+### Broad discovery with Haiku scout
 
-Most new plans use this session's own source discovery. Use one read-only scout only when a new plan on Opus needs broad exploration across multiple explicitly identified local checkouts, avoiding repeated searches. Do not use a scout for a second path alone, small changes, single-repository tasks, a saved-plan change or simplification, or when asked to discover directly.
+For a new plan on Opus that needs discovery across multiple files, modules, or explicitly identified local checkouts, delegate initial read-only mapping to one Haiku scout before Opus reads files itself—keeping Opus turns and `cacheWrite` low. Skip the scout only for tiny, already-pinpointed 1–2 file changes, a saved-plan change or simplification, or when asked to discover directly.
 
-- List the active checkout and other exact user-named checkout roots (quote/backtick paths with spaces). Never infer access from a repo name, inspect a bare container, pick another worktree, or follow links outside named roots; tell the user if another root is missing.
-- Call `workdesk:plan-scout` through the Agent tool once, in the foreground, with the work and named checkout roots (no model override, secrets, raw data rows, or proposed design). If denied, unavailable, incomplete, or wrong for the model, discover directly. Do not start another scout.
+- For single-repository plans, pass the active checkout; for multi-repository plans, list the active checkout plus any other exact user-named checkout roots (quote/backtick paths with spaces). Never infer access from a repo name, inspect a bare container, pick another worktree, or follow links outside named roots; tell the user if another root is missing.
+- Call `workdesk:plan-scout` through the Agent tool once, in the foreground, with the work and authorized checkout root(s) (no model override, secrets, raw data rows, or proposed design). If denied, unavailable, incomplete, or wrong for the model, discover directly. Do not start another scout.
 - Open the decisive contract and implementation files yourself, verify claims, callers, and gaps, and settle design choices here. Scout output is a map, not proof.
 - Check current vs proposed behavior and side effects (unchanged, empty/missing, repeated cases) and preserve unrelated behavior. Verify every planned fixture, import, export and dependency against the step order so early checks run and new failing tests fail for the right reason. If a grouped read-only test command is refused, run each relevant existing safe test command separately in its checkout. State which checks ran; never bypass a denied side effect.
 

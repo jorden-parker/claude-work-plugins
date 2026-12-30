@@ -1941,21 +1941,25 @@ async function checkoutRoot($: EngineInterface, path: string): Promise<string | 
 
 export async function scoutRootsFor($: EngineInterface, args: string): Promise<string[]> {
   const named = scoutCheckoutPaths(args)
-  if (named.length === 0 || named.length > MAX_SCOUT_CHECKOUTS) return []
+  if (named.length > MAX_SCOUT_CHECKOUTS) return []
   const cwd = await $.session.cwd()
   const active = await checkoutRoot($, cwd)
   if (active === undefined) return []
+  if (named.length === 0) return [active]
   const roots = await Promise.all(
     named.map(async path => {
       const directory = await $.fs.stat(absoluteScoutPath(cwd, path), { resolve: true }).catch(() => undefined)
-      if (directory?.kind !== 'dir' || directory.realPath === undefined) return undefined
+      if (directory?.realPath === undefined) return undefined
+      if (isPathInsideRoot(directory.realPath, active)) {
+        return directory.realPath === active ? active : null
+      }
+      if (directory.kind !== 'dir') return undefined
       const root = await checkoutRoot($, directory.realPath)
       return root === directory.realPath ? root : undefined
     }),
   )
   if (roots.some(root => root === undefined)) return []
-  const unique = [...new Set([active, ...roots.filter((root): root is string => root !== undefined)])]
-  return unique.length > 1 ? unique : []
+  return [...new Set([active, ...roots.filter((root): root is string => typeof root === 'string')])]
 }
 
 export async function scopedScoutCall(
