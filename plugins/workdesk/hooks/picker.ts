@@ -8,6 +8,7 @@ import {
   COMMANDS_WITH_WORDS,
   DOCUMENT_PATH_PATTERN,
   EXIT_CODE_WHEN_NOT_A_KIND,
+  EXPLORE_AGENT,
   FILE_CHANGING_TOOLS,
   FOCUSED_VERIFIER_AGENT,
   MAX_PICKER_ROWS,
@@ -17,6 +18,7 @@ import {
   PLAN_DRAFT_PATH_PATTERN,
   PLAN_READER_AGENT,
   PLAN_SCOUT_AGENT,
+  PLAN_UPDATER_AGENT,
   RECORD_KEEPING_COMMAND_PATTERN,
   SAVING_COMMAND_PATTERN,
   TICKING_COMMAND_PATTERN,
@@ -91,12 +93,23 @@ const isRecordKeepingBash = (command: string): boolean => {
   return segments.length > 0 && segments.every(segment => RECORD_KEEPING_COMMAND_PATTERN.test(segment))
 }
 
+const READ_ONLY_SUBAGENT_TYPES = new Set([
+  PLAN_READER_AGENT,
+  PLAN_SCOUT_AGENT,
+  BUILD_VERIFIER_AGENT,
+  FOCUSED_VERIFIER_AGENT,
+  PLAN_UPDATER_AGENT,
+  EXPLORE_AGENT,
+])
+
 export const isWork = (e: ToolCallInput, isReadOnly: boolean): boolean =>
   e.tool === 'Bash'
     ? !isReadOnly && !isRecordKeepingBash(e.command)
-    : FILE_CHANGING_TOOLS.includes(e.tool) &&
-      idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length === 0 &&
-      !((e.tool === 'Write' || e.tool === 'Edit') && PLAN_DRAFT_PATH_PATTERN.test(e.file_path))
+    : e.tool === 'Agent'
+      ? !isReadOnly && !READ_ONLY_SUBAGENT_TYPES.has(e.subagent_type ?? '')
+      : FILE_CHANGING_TOOLS.includes(e.tool) &&
+        idsNamedIn(pathOrCommandOf(e), DOCUMENT_PATH_PATTERN).length === 0 &&
+        !((e.tool === 'Write' || e.tool === 'Edit') && PLAN_DRAFT_PATH_PATTERN.test(e.file_path))
 
 export const hasItemsLeft = (progress: string): boolean => {
   const [done, total] = progress.split('/')

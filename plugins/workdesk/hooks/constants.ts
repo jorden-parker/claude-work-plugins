@@ -219,10 +219,15 @@ export const BATON_PANE = 'workdesk-baton'
 export const DEFAULT_AUTO_HANDOFF_PCT = 50
 export const DEFAULT_AUTO_HANDOFF_TOKENS = 150_000
 export const PLAN_AUTO_HANDOFF_CEILING_PCT = 75
+export const PLAN_AUTO_HANDOFF_CEILING_TOKENS = 200_000
+export const PLAN_MAX_PLAIN_TURNS = 3
 export const SILENCED_AUTO_HANDOFF_CEILING_PCT = 85
 export const BUILD_RESET_HAIKU_5_5_TOKENS = 90_000
 export const BUILD_RESET_DEFAULT_TOKENS = 120_000
 export const BUILD_RESET_SNOOZE_TOKENS = 40_000
+export const BUILD_RESET_SNOOZE_PCT = 15
+export const BUILD_RESET_GRACE_WORK_CALLS = 6
+export const BUILD_RESET_HARD_HEADROOM_PCT = 5
 export const BUILD_THRASH_FAILED_BASH = 3
 export const BUILD_THRASH_EDITS_WITHOUT_PROGRESS = 10
 export const STEP_WORKER_WARN_REMAINING_MS = 90_000
@@ -246,6 +251,9 @@ const SHELL_ENV_PREFIX = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\\s;&|]
 const WORKDESK_CMD_PREFIX = `(?:node\\s+)?["']?(?:\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\\/)?(?:[^;\\s"'|&]+\\/)?(?:workdesk|workdesk\\.mjs)["']?`
 export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
   `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:save|check|list|show|template|browser|park|assign|search|tick)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
+)
+export const BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
+  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:check|list|show|tick|mark-verified|build-lessons)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
 )
 export const AUTO_HANDOFF_DENY_MESSAGE =
   'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'

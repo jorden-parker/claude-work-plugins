@@ -15,7 +15,12 @@ import {
   BASH_HANDOFF_PATH_PATTERN,
   BEDROCK_ARN_PATTERN,
   BUILD_RESET_DEFAULT_TOKENS,
+  BUILD_RESET_GRACE_WORK_CALLS,
   BUILD_RESET_HAIKU_5_5_TOKENS,
+  BUILD_RESET_HARD_HEADROOM_PCT,
+  BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN,
+  BUILD_RESET_SNOOZE_PCT,
+  BUILD_RESET_SNOOZE_TOKENS,
   BUILD_VERIFIER_AGENT,
   DEFAULT_AUTO_HANDOFF_PCT,
   DEFAULT_AUTO_HANDOFF_TOKENS,
@@ -40,6 +45,8 @@ import {
   NO_DOCUMENTS_SAVED_PATTERN,
   OTHER_LAYOUT_ARG_PATTERN,
   PICKUP_NON_HANDOFF_WORDS,
+  PLAN_AUTO_HANDOFF_CEILING_PCT,
+  PLAN_AUTO_HANDOFF_CEILING_TOKENS,
   PLAN_DIR_PATTERN,
   PLAN_FRONT_MATTER_KIND_PATTERN,
   REPLACED_HANDOFF_LINE_PATTERN,
@@ -188,14 +195,100 @@ export const evaluateHaiku55Gate = (params: {
   return isBedrockActive ? 'unconfirmed' : 'ok'
 }
 
-export const buildResetNote = (tokens: number, limit: number, targetId: string, kind: 'plan' | 'handoff' = 'plan'): string => {
+export type BuildResetThresholds = { tokenLimit: number; pctLimit: number }
+
+export async function readBuildResetThresholds(
+  $: EngineInterface,
+  activity: SessionActivity,
+  activeModel: string,
+  modelEnv: ModelEnv,
+): Promise<BuildResetThresholds> {
+  const [rawPct, rawTokens] = await Promise.all([
+    $.env.get('WORKDESK_AUTO_HANDOFF_PCT').catch(() => undefined),
+    $.env.get('WORKDESK_AUTO_HANDOFF_TOKENS').catch(() => undefined),
+  ])
+  const envPct = parsePositiveNumber(rawPct, DEFAULT_AUTO_HANDOFF_PCT)
+  const envTokens = parsePositiveNumber(rawTokens, DEFAULT_AUTO_HANDOFF_TOKENS)
+  const modelBaseTokens = buildResetThresholdFor(activeModel, modelEnv)
+  const baseTokens = envTokens > 0 ? Math.min(modelBaseTokens, envTokens) : modelBaseTokens
+
+  return {
+    tokenLimit: Math.max(baseTokens, activity.buildResetNextTokens ?? 0),
+    pctLimit: envPct === 0 ? 0 : (activity.buildResetNextPct ?? envPct),
+  }
+}
+
+export const shouldTriggerBuildReset = (
+  usage: LiveUsage,
+  { tokenLimit, pctLimit }: BuildResetThresholds,
+): boolean =>
+  (tokenLimit > 0 && usage.hasTokens && usage.tokens >= tokenLimit) ||
+  (pctLimit > 0 && usage.percent >= pctLimit)
+
+export const describeBuildResetLimit = ({ tokenLimit, pctLimit }: BuildResetThresholds): string => {
+  if (tokenLimit > 0 && pctLimit > 0) {
+    return `${Math.round(tokenLimit / 1000)}k tokens or ${pctLimit}%`
+  }
+  if (tokenLimit > 0) {
+    return `${Math.round(tokenLimit / 1000)}k tokens`
+  }
+  return `${pctLimit}%`
+}
+
+export const snoozeBuildReset = (
+  { tokenLimit, pctLimit }: BuildResetThresholds,
+  percent: number,
+  tokens: number,
+): Pick<SessionActivity, 'buildResetNextTokens' | 'buildResetNextPct'> => ({
+  buildResetNextTokens: Math.max(tokenLimit, tokens) + BUILD_RESET_SNOOZE_TOKENS,
+  ...(pctLimit > 0
+    ? {
+        buildResetNextPct: Math.min(
+          AUTO_HANDOFF_MAX_PCT,
+          Math.max(pctLimit, Math.round(percent)) + BUILD_RESET_SNOOZE_PCT,
+        ),
+      }
+    : {}),
+})
+
+export const isBuildResetGraceExpired = (activity: SessionActivity, usage: LiveUsage | undefined): boolean =>
+  activity.buildResetHard === true ||
+  (activity.buildResetGraceCalls ?? 0) >= BUILD_RESET_GRACE_WORK_CALLS ||
+  (usage !== undefined &&
+    usage.percent >= (activity.buildResetTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT) + BUILD_RESET_HARD_HEADROOM_PCT)
+
+export const buildResetNote = (
+  usage: LiveUsage,
+  thresholds: BuildResetThresholds,
+  targetId: string,
+  kind: 'plan' | 'handoff' = 'plan',
+): string => {
   const resumeCmd = kind === 'handoff' ? `/workdesk:pickup-haiku ${targetId}` : `/workdesk:build ${targetId}`
   const docLabel = kind === 'handoff' ? 'ticked handoff' : 'ticked plan'
   const tail =
     kind === 'handoff'
       ? ''
       : " (focused review stays eligible across resets using the plan's original commit baseline)"
-  return `Workdesk Build Reset: Context reached ~${Math.round(tokens / 1000)}k tokens (limit ${Math.round(limit / 1000)}k for this model). Do NOT save a handoff document — the ${docLabel} is the handoff. Finish only the current step, run its check, tick it in the file, and stop cleanly so the user can /clear and run ${resumeCmd}${tail}.`
+  const reached = usage.hasTokens
+    ? `~${Math.round(usage.tokens / 1000)}k tokens (${Math.round(usage.percent)}%)`
+    : `${Math.round(usage.percent)}%`
+  return `Workdesk Build Reset: Context reached ${reached} (limit ${describeBuildResetLimit(thresholds)} for this model). Do NOT save a handoff document — the ${docLabel} is the handoff. Finish only the current step (at most ${BUILD_RESET_GRACE_WORK_CALLS} grace calls), run its check, tick it in the file, and stop cleanly so the user can /clear and run ${resumeCmd}${tail}.`
+}
+
+export const buildResetTickedNote = (targetId: string, kind: 'plan' | 'handoff' = 'plan'): string => {
+  const resumeCmd = kind === 'handoff' ? `/workdesk:pickup-haiku ${targetId}` : `/workdesk:build ${targetId}`
+  return `Workdesk Build Reset: Step ticked. Stop cleanly now without starting the next step — repository edits and new commands are now blocked so the user can /clear and run ${resumeCmd}.`
+}
+
+export const buildResetGraceEndedNote = (targetId: string, kind: 'plan' | 'handoff' = 'plan'): string => {
+  const resumeCmd = kind === 'handoff' ? `/workdesk:pickup-haiku ${targetId}` : `/workdesk:build ${targetId}`
+  return `Workdesk Build Reset: Grace window ended. Stop starting new steps immediately — repository edits, non-build commands, and subagents are now blocked. Tick any finished step in the file and stop cleanly so the user can /clear and run ${resumeCmd}.`
+}
+
+export const buildResetDenyMessage = (targetId: string, kind: 'plan' | 'handoff' = 'plan'): string => {
+  const resumeCmd = kind === 'handoff' ? `/workdesk:pickup-haiku ${targetId}` : `/workdesk:build ${targetId}`
+  const docLabel = kind === 'handoff' ? 'handoff' : 'plan'
+  return `Workdesk Build Reset: Context limit reached. Stop current build work immediately — do not edit repository code, run new step commands, or spawn subagents. Tick any completed step in the ${docLabel} file (and run \`workdesk check\` if needed), then stop cleanly so the user can /clear and run ${resumeCmd}.`
 }
 
 export const isEngineVersionAtLeast = (
@@ -1250,6 +1343,41 @@ export const isHandoffSaveComplete = (e: ToolCallInput): boolean => {
   return !sectionLines.some(line => /^\s*[-*+]\s+\[\s\]\s/.test(line))
 }
 
+const isBuildResetSafeBash = (command: string): boolean => {
+  const heredoc = splitHandoffHeredoc(command)
+  if (heredoc !== undefined) {
+    return false
+  }
+  const scanned = scanShellCommand(command)
+  if (
+    scanned.hasCommandSubstitution ||
+    scanned.hasBackgroundOp ||
+    scanned.unsafeRedirects.length > 0 ||
+    scanned.segments.length === 0
+  ) {
+    return false
+  }
+  return scanned.segments.every(
+    segment => BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN.test(segment.text) && isReadOnlyGitSegment(segment.text),
+  )
+}
+
+export function isBuildResetSafeTool($: EngineInterface, e: ToolCallInput): boolean {
+  if (e.tool === 'Bash') {
+    return isBuildResetSafeBash(e.command)
+  }
+
+  if (e.tool === 'Read') {
+    return idsNamedIn(e.file_path, DOCUMENT_PATH_PATTERN).length > 0 || e.file_path.startsWith($.plugin.root)
+  }
+
+  if (e.tool === 'Edit' || e.tool === 'Write') {
+    return isDocumentEdited(e)
+  }
+
+  return false
+}
+
 export function isHandoffSafeTool($: EngineInterface, e: ToolCallInput): boolean {
   if (e.tool === 'Skill') {
     return typeof e.skill === 'string' && HANDOFF_SKILL_PATTERN.test(e.skill)
@@ -1411,6 +1539,25 @@ export const extractPlanTrackingUpdate = (
       ARCHIVED_FRONT_MATTER_PATTERN.test(frontMatter)
     ) {
       return undefined
+    }
+    return { activePlanId: id }
+  }
+  if (
+    current?.isBuildActive &&
+    current.buildTargetKind !== 'handoff' &&
+    current.activePlanId === undefined &&
+    (e.tool === 'Read' || e.tool === 'Edit') &&
+    PLAN_DIR_PATTERN.test(e.file_path)
+  ) {
+    const id = extractDocumentIdFromPath(e.file_path)
+    if (id === undefined) {
+      return undefined
+    }
+    if (e.tool === 'Read') {
+      const strippedOutput = output.replace(/^\s*\d+→/gm, '')
+      if (ARCHIVED_FRONT_MATTER_PATTERN.test(frontMatterOf(strippedOutput))) {
+        return undefined
+      }
     }
     return { activePlanId: id }
   }
@@ -1679,6 +1826,29 @@ export const shouldTriggerAutoHandoff = (
 ): boolean =>
   pctThreshold > 0 &&
   (usage.percent >= pctThreshold || (tokenThreshold > 0 && usage.hasTokens && usage.tokens >= tokenThreshold))
+
+export const shouldBypassAutoHandoffForPlan = (
+  usage: LiveUsage,
+  activity: SessionActivity,
+  thresholds: AutoHandoffThresholds,
+): boolean => {
+  if (activity.pendingPlanBuildId !== undefined) {
+    return true
+  }
+  if (activity.isPlanActive !== true) {
+    return false
+  }
+  if (usage.percent >= PLAN_AUTO_HANDOFF_CEILING_PCT) {
+    return false
+  }
+  if (thresholds.tokenThreshold > 0 && usage.hasTokens) {
+    const planTokenCeiling = Math.max(PLAN_AUTO_HANDOFF_CEILING_TOKENS, thresholds.tokenThreshold)
+    if (usage.tokens >= planTokenCeiling) {
+      return false
+    }
+  }
+  return true
+}
 
 export const describeAutoHandoffLimit = ({ pctThreshold, tokenThreshold }: AutoHandoffThresholds): string =>
   tokenThreshold > 0 ? `${Math.round(tokenThreshold / 1000)}k tokens or ${pctThreshold}%` : `${pctThreshold}%`

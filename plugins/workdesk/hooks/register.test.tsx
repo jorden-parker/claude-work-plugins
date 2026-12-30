@@ -6512,3 +6512,183 @@ test('classic.Stop does not block with askToTick when plan-updater returned need
   const stopped = await $.classic.Stop({ stop_hook_active: false })
   expect(stopped.block).toBeUndefined()
 })
+
+test('workdesk:build enforces Build Reset with hard gate after grace calls or step tick while allowing plan ticks and checks', async ($, on) => {
+  let tokens = 85_000
+  let pct = 42
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('process.run', () => exitedWith(0, `plan  ${PLAN_PATH}  Gateway plan  [1/4]\n`))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('session.usage', () => liveUsage(pct, tokens, 200_000))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const }, value: 'stay' } }))
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await doWorkCalls($, 4)
+
+  // 1. Crossing 90k triggers Build Reset soft pivot
+  tokens = 92_000
+  pct = 46
+  const reset = await $.tool.call(EDIT_CODE)
+  expect(reset.context?.[0]).toContain('Workdesk Build Reset')
+
+  // 2. Grace calls allow finishing the current step, then 6th grace call ends grace and hard-gates
+  for (let i = 0; i < 5; i += 1) {
+    const graceCall = await $.tool.call(EDIT_CODE)
+    expect(graceCall.deny).toBeUndefined()
+  }
+  const sixth = await $.tool.call(EDIT_CODE)
+  expect(sixth.deny).toBeUndefined()
+  expect(sixth.context?.[0]).toContain('Grace window ended')
+
+  // 3. Subsequent repo edits, non-build bash, and subagent spawns are denied
+  expect((await $.tool.call(EDIT_CODE)).deny).toContain('Workdesk Build Reset')
+  expect((await $.tool.call({ tool: 'Bash', command: 'npm test' })).deny).toContain('Workdesk Build Reset')
+  expect(
+    (await $.tool.call({ tool: 'Agent', subagent_type: 'workdesk:hard-step', description: 'step', prompt: 'fix' } as never)).deny,
+  ).toContain('Workdesk Build Reset')
+  // Saving a handoff doc is also denied during Build Reset
+  expect((await $.tool.call({ tool: 'Bash', command: saveHandoffCommand() })).deny).toContain('Workdesk Build Reset')
+
+  // 4. Plan ticking, workdesk check, and read-only git remain allowed while hard-gated
+  expect(
+    (await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: '- [ ]', new_string: '- [x]' })).deny,
+  ).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: `workdesk check "${PLAN_PATH}"` })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'git status --short' })).deny).toBeUndefined()
+
+  // 5. Idle Stay here clears hard lock and snoozes by +40k tokens and +15%
+  await $.session.state({ status: 'idle' })
+  tokens = 120_000
+  pct = 58
+  const afterSnooze = await $.tool.call(EDIT_CODE)
+  expect(afterSnooze.deny).toBeUndefined()
+  expect(afterSnooze.context ?? []).toEqual([])
+
+  // 6. Crossing snoozed threshold triggers again, and ticking the plan immediately locks out starting the next step
+  tokens = 135_000
+  pct = 62
+  expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('Workdesk Build Reset')
+  const ticked = await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: '- [ ] 2.', new_string: '- [x] 2.' })
+  expect(ticked.deny).toBeUndefined()
+  expect(ticked.context?.[0]).toContain('Step ticked')
+  expect((await $.tool.call(EDIT_CODE)).deny).toContain('Workdesk Build Reset')
+})
+
+test('workdesk:build triggers Build Reset on percentage, tracks plan via Read, and escalates on +5% headroom jump', async ($, on) => {
+  let usage = liveUsage(50, 0, 200_000)
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('process.run', () => exitedWith(0, `plan  ${PLAN_PATH}  Gateway plan  [0/3]\n`))
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-4-5' }))
+  on('session.usage', () => usage)
+  on('classic.Stop', () => ({}))
+  on('tool.call', () => ({ result: '---\nkind: plan\n---\n# Plan\n', text: '---\nkind: plan\n---\n# Plan\n' }) as never)
+
+  // /workdesk:build with no args + Read of plan file populates activePlanId -> Build Reset triggers on 50% even when tokens=0
+  await $.command.run(typedBuild(''))
+  await $.tool.call({ tool: 'Read', file_path: PLAN_PATH })
+  await doWorkCalls($, 3)
+  const pctReset = await $.tool.call(EDIT_CODE)
+  expect(pctReset.context?.[0]).toContain('Workdesk Build Reset')
+  expect(pctReset.context?.[0]).toContain(`/workdesk:build ${PLAN_ID}`)
+
+  // Headroom jump (+5%) escalates immediately to hard deny in pre-hook
+  usage = liveUsage(56, 0, 200_000)
+  expect((await $.tool.call(EDIT_CODE)).deny).toContain('Workdesk Build Reset')
+})
+
+test('workdesk:build without a tracked plan id falls back to Auto-Handoff instead of a silent dead zone', async ($, on) => {
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('session.usage', () => liveUsage(52, 104_000, 200_000))
+  on('classic.Stop', () => ({}))
+  autoHandoffToolHandler(on)
+
+  // /workdesk:build with no args and no workdesk show / Read of a plan leaves activePlanId undefined
+  await $.command.run(typedBuild(''))
+  await doWorkCalls($, 3)
+  const fourth = await $.tool.call(EDIT_CODE)
+  expect(fourth.context?.[0]).toContain('Workdesk Auto-Handoff')
+
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopped.block).toContain('Workdesk Auto-Handoff')
+})
+
+test('workdesk:plan enforces a 200k token ceiling on 1M windows', async ($, on) => {
+  let usage = liveUsage(18, 180_000, 1_000_000)
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('session.usage', () => usage)
+  on('classic.Stop', () => ({}))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  // Genuine planning on 1M window is exempted at 180k (18%) but triggers at 200k (20%) instead of waiting for 750k (75%)
+  await $.command.run(typedPlan('Large architecture plan'))
+  for (let i = 0; i < 4; i += 1) {
+    expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
+  }
+  usage = liveUsage(20, 200_000, 1_000_000)
+  expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('Workdesk Auto-Handoff')
+})
+
+test('workdesk:plan auto-clears isPlanActive on repo edit during a plain follow-up turn', async ($, on) => {
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('session.usage', () => liveUsage(16, 160_000, 1_000_000))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.command.run(typedPlan('Design auth flow'))
+  // Clarifying Q&A turn with read-only research keeps isPlanActive alive
+  await $.prompt.submit(typedPrompt('Use OAuth2'))
+  for (let i = 0; i < 12; i += 1) {
+    expect((await $.tool.call(READ_CODE)).context ?? []).toEqual([])
+  }
+  // Editing a repo file on a plain follow-up turn clears isPlanActive immediately -> Auto-Handoff fires at 160k
+  const pivotEdit = await $.tool.call(EDIT_CODE)
+  expect(pivotEdit.context?.[0]).toContain('Workdesk Auto-Handoff')
+})
+
+test('workdesk:plan auto-clears isPlanActive after more than 3 plain follow-up turns without saving a plan', async ($, on) => {
+  on('command.run', () => ({ text: 'skill ran' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('ui.open', () => ({ value: { isPlaced: true as const, origin: { kind: 'person' as const }, value: 'silence' } }))
+  on('session.usage', () => liveUsage(16, 160_000, 1_000_000))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.command.run(typedPlan('Explore options'))
+  for (let turn = 1; turn <= 3; turn += 1) {
+    await $.prompt.submit(typedPrompt(`Follow-up ${turn}`))
+    for (let i = 0; i < 4; i += 1) {
+      expect((await $.tool.call(READ_CODE)).context ?? []).toEqual([])
+    }
+  }
+  // 4th plain follow-up clears stale isPlanActive -> read-only work at 160k triggers Auto-Handoff
+  await $.prompt.submit(typedPrompt('Follow-up 4'))
+  const afterStale = await $.tool.call(READ_CODE)
+  expect(afterStale.context?.[0]).toContain('Workdesk Auto-Handoff')
+})
+
+test('Opus delegating to workdesk:step-worker and mixed work+read sessions count toward Auto-Handoff activity', async ($, on) => {
+  on('session.usage', () => liveUsage(52, 104_000, 200_000))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  const stepWorkerCall = {
+    tool: 'Agent',
+    subagent_type: 'workdesk:step-worker',
+    description: 'Run batch',
+    prompt: 'Implement items 1-2',
+  } as const
+
+  // 2 step-worker delegations (2 work calls = 6 units) + 5 reads (5 units) = 11 < 12 -> quiet
+  expect((await $.tool.call(stepWorkerCall as never)).context ?? []).toEqual([])
+  expect((await $.tool.call(stepWorkerCall as never)).context ?? []).toEqual([])
+  for (let i = 0; i < 5; i += 1) {
+    expect((await $.tool.call(READ_CODE)).context ?? []).toEqual([])
+  }
+
+  // 6th read reaches 12 combined units -> triggers Auto-Handoff at 52%
+  const triggered = await $.tool.call(READ_CODE)
+  expect(triggered.context?.[0]).toContain('Workdesk Auto-Handoff')
+})

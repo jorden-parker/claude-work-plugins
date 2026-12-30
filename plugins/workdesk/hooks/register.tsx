@@ -26,7 +26,8 @@ import {
   BUILD_COMMAND,
   BUILD_COMMAND_TEXT_PATTERN,
   BUILD_PRESERVING_COMMANDS,
-  BUILD_RESET_SNOOZE_TOKENS,
+  BUILD_RESET_GRACE_WORK_CALLS,
+  BUILD_RESET_HARD_HEADROOM_PCT,
   BUILD_THRASH_EDITS_WITHOUT_PROGRESS,
   BUILD_THRASH_FAILED_BASH,
   BUILD_VERIFIER_AGENT,
@@ -81,8 +82,8 @@ import {
   PITSTOP_PANE,
   PITSTOP_SNOOZE_TOKENS,
   PITSTOP_SNOOZE_USD,
-  PLAN_AUTO_HANDOFF_CEILING_PCT,
   PLAN_DRAFT_PATH_PATTERN,
+  PLAN_MAX_PLAIN_TURNS,
   PLAN_SCOUT_AGENT,
   PLAN_UPDATER_AGENT,
   PLAN_UPDATER_NON_PLAN_DOC_DENY,
@@ -111,8 +112,10 @@ import {
   autoHandoffGraceEndedNote,
   autoHandoffStopBlockMessage,
   autoHandoffWindingDownNote,
+  buildResetDenyMessage,
+  buildResetGraceEndedNote,
   buildResetNote,
-  buildResetThresholdFor,
+  buildResetTickedNote,
   buildThrashAdvisoryNote,
   classifyVerifierOutcome,
   compactHandoffSkillPrompt,
@@ -132,6 +135,8 @@ import {
   extractSavedHandoffId,
   findMissingExecutedCommands,
   isBashRepoMutating,
+  isBuildResetGraceExpired,
+  isBuildResetSafeTool,
   isCacheSafeEffortModel,
   isEngineVersionAtLeast,
   isGraceExpired,
@@ -149,13 +154,17 @@ import {
   pitStopPlanNote,
   planCommandForBatonPass,
   readAutoHandoffThresholds,
+  readBuildResetThresholds,
   readModelEnv,
   resolveActiveHandoffId,
   rewriteHandoffSaveWithReplaces,
   scopedScoutCall,
   scoutRootsFor,
+  shouldBypassAutoHandoffForPlan,
   shouldTriggerAutoHandoff,
+  shouldTriggerBuildReset,
   snoozeAutoHandoff,
+  snoozeBuildReset,
   stepWorkerWatchdogNote,
   stepWorkerWatchdogStage,
   type StepWorkerWatch,
@@ -280,8 +289,24 @@ const rememberWork = async ($: EngineInterface): Promise<void> => {
   }
 }
 
+const CLEAR_BUILD_RESET_CYCLE: Partial<SessionActivity> = {
+  buildResetTriggered: false,
+  buildResetHard: false,
+  buildResetGraceCalls: 0,
+  buildResetTriggerPct: undefined,
+}
+
+const CLEAR_BUILD_RESET_ALL: Partial<SessionActivity> = {
+  ...CLEAR_BUILD_RESET_CYCLE,
+  buildResetNextTokens: undefined,
+  buildResetNextPct: undefined,
+}
+
 const hasEnoughActivity = (activity: SessionActivity, minWork: number): boolean =>
-  activity.workCalls >= minWork || (activity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS
+  activity.workCalls >= minWork ||
+  (activity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS ||
+  (minWork <= AUTO_HANDOFF_MIN_WORK_CALLS &&
+    activity.workCalls * 3 + (activity.readCalls ?? 0) >= minWork * 3)
 
 const resolveAndSyncActiveHandoff = async (
   $: EngineInterface,
@@ -412,6 +437,24 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       const mainActivity = await read($, sessionActivity)
       if (!mainActivity.isNonInteractive) {
+        const buildResetTargetId = mainActivity.activePlanId ?? mainActivity.activeHandoffId
+        const buildResetTargetKind: 'plan' | 'handoff' = mainActivity.activePlanId !== undefined ? 'plan' : 'handoff'
+        if (
+          mainActivity.isBuildActive &&
+          buildResetTargetId !== undefined &&
+          mainActivity.buildResetTriggered === true &&
+          !isBuildResetSafeTool($, call)
+        ) {
+          const usage = mainActivity.buildResetHard === true ? undefined : await readLiveUsage($)
+          if (isBuildResetGraceExpired(mainActivity, usage)) {
+            if (mainActivity.buildResetHard !== true) {
+              await update($, sessionActivity, current => ({ ...current, buildResetHard: true }), {
+                lasts: 'transcript',
+              })
+            }
+            return { deny: buildResetDenyMessage(buildResetTargetId, buildResetTargetKind) }
+          }
+        }
         if (mainActivity.autoHandoffPhase === 'saved' && !isHandoffSafeTool($, call)) {
           return { deny: AUTO_HANDOFF_ALREADY_SAVED_DENY }
         }
@@ -768,6 +811,10 @@ export const register: Register = on => {
                   ? { pendingReplanId: undefined }
                   : {}),
               }
+        const pivotedOffPlan =
+          afterActivity.isPlanActive === true &&
+          (afterActivity.planPlainTurns ?? 0) > 0 &&
+          isCandidateFileEdit
         const trackingUpdate: Partial<SessionActivity> = {
           ...handoffUpdate,
           ...planUpdate,
@@ -776,9 +823,12 @@ export const register: Register = on => {
           ...(savedPlanId !== undefined
             ? {
                 isPlanActive: false,
+                planPlainTurns: 0,
                 ...(!autoHandoffInProgress ? { pendingPlanBuildId: savedPlanId } : {}),
               }
-            : {}),
+            : pivotedOffPlan
+              ? { isPlanActive: false, planPlainTurns: 0 }
+              : {}),
         }
         if (Object.keys(trackingUpdate).length > 0) {
           await update($, sessionActivity, current => ({ ...current, ...trackingUpdate }), {
@@ -789,21 +839,11 @@ export const register: Register = on => {
 
         const buildResetTargetId = afterActivity.activePlanId ?? afterActivity.activeHandoffId
         const buildResetTargetKind: 'plan' | 'handoff' = afterActivity.activePlanId !== undefined ? 'plan' : 'handoff'
-        if (afterActivity.isBuildActive && buildResetTargetId !== undefined) {
-          if (
-            !afterActivity.buildResetTriggered &&
-            hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
-            (workCall || (afterActivity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS)
-          ) {
-            const [usage, modelEnv, sessionModel] = await Promise.all([
-              readLiveUsage($),
-              readModelEnv($),
-              $.session.model().catch(() => ''),
-            ])
-            const activeModel = lastLoopModel.get('main') ?? afterActivity.buildPinnedModel ?? sessionModel
-            const limit = Math.max(buildResetThresholdFor(activeModel, modelEnv), afterActivity.buildResetNextTokens ?? 0)
-            if (usage !== undefined && usage.hasTokens && usage.tokens >= limit) {
-              await update($, sessionActivity, current => ({ ...current, buildResetTriggered: true }), {
+        const hasBuildResetTarget = afterActivity.isBuildActive && buildResetTargetId !== undefined
+        if (hasBuildResetTarget) {
+          if (afterActivity.buildResetTriggered === true) {
+            if ((documentEdited || tickCommand) && afterActivity.buildResetHard !== true) {
+              await update($, sessionActivity, current => ({ ...current, buildResetHard: true }), {
                 lasts: 'transcript',
               })
               return {
@@ -811,7 +851,71 @@ export const register: Register = on => {
                 context: [
                   ...(answer.context ?? []),
                   ...verifierGuardNotes,
-                  buildResetNote(usage.tokens, limit, buildResetTargetId, buildResetTargetKind),
+                  buildResetTickedNote(buildResetTargetId, buildResetTargetKind),
+                ],
+              }
+            }
+            if (!isBuildResetSafeTool($, call) && afterActivity.buildResetHard !== true) {
+              const nextGrace = (afterActivity.buildResetGraceCalls ?? 0) + 1
+              const usage = await readLiveUsage($)
+              if (
+                nextGrace >= BUILD_RESET_GRACE_WORK_CALLS ||
+                (usage !== undefined &&
+                  usage.percent >=
+                    (afterActivity.buildResetTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT) + BUILD_RESET_HARD_HEADROOM_PCT)
+              ) {
+                await update(
+                  $,
+                  sessionActivity,
+                  current => ({ ...current, buildResetHard: true, buildResetGraceCalls: nextGrace }),
+                  { lasts: 'transcript' },
+                )
+                return {
+                  ...answer,
+                  context: [
+                    ...(answer.context ?? []),
+                    ...verifierGuardNotes,
+                    buildResetGraceEndedNote(buildResetTargetId, buildResetTargetKind),
+                  ],
+                }
+              }
+              await update($, sessionActivity, current => ({ ...current, buildResetGraceCalls: nextGrace }), {
+                lasts: 'transcript',
+              })
+            }
+          } else if (
+            hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
+            !saveCommand &&
+            !documentEdited &&
+            !tickCommand &&
+            !isBuildResetSafeTool($, call)
+          ) {
+            const [usage, modelEnv, sessionModel] = await Promise.all([
+              readLiveUsage($),
+              readModelEnv($),
+              $.session.model().catch(() => ''),
+            ])
+            const activeModel = lastLoopModel.get('main') ?? afterActivity.buildPinnedModel ?? sessionModel
+            const thresholds = await readBuildResetThresholds($, afterActivity, activeModel, modelEnv)
+            if (usage !== undefined && shouldTriggerBuildReset(usage, thresholds)) {
+              await update(
+                $,
+                sessionActivity,
+                current => ({
+                  ...current,
+                  buildResetTriggered: true,
+                  buildResetHard: false,
+                  buildResetGraceCalls: 0,
+                  buildResetTriggerPct: usage.percent,
+                }),
+                { lasts: 'transcript' },
+              )
+              return {
+                ...answer,
+                context: [
+                  ...(answer.context ?? []),
+                  ...verifierGuardNotes,
+                  buildResetNote(usage, thresholds, buildResetTargetId, buildResetTargetKind),
                 ],
               }
             }
@@ -865,62 +969,65 @@ export const register: Register = on => {
               }
             }
           }
-        } else if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
-          const nextGrace = (afterActivity.autoHandoffGraceCalls ?? 0) + 1
-          const usage = await readLiveUsage($)
+        }
+        if (!hasBuildResetTarget) {
+          if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
+            const nextGrace = (afterActivity.autoHandoffGraceCalls ?? 0) + 1
+            const usage = await readLiveUsage($)
 
-          if (
-            nextGrace >= AUTO_HANDOFF_GRACE_WORK_CALLS ||
-            (usage !== undefined &&
-              usage.percent >= (afterActivity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT) + AUTO_HANDOFF_HARD_HEADROOM_PCT)
-          ) {
-            await update(
-              $,
-              sessionActivity,
-              current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffGraceCalls: nextGrace }),
-              { lasts: 'transcript' },
-            )
-            const existingHandoffId = await resolveAndSyncActiveHandoff($, afterActivity)
-            return {
-              ...answer,
-              context: [...(answer.context ?? []), autoHandoffGraceEndedNote(existingHandoffId)],
-            }
-          }
-
-          await update($, sessionActivity, current => ({ ...current, autoHandoffGraceCalls: nextGrace }), {
-            lasts: 'transcript',
-          })
-        } else if (
-          savedPlanId === undefined &&
-          (afterActivity.autoHandoffPhase ?? 'idle') === 'idle' &&
-          hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
-          (workCall || (afterActivity.readCalls ?? 0) >= READ_HEAVY_MIN_CALLS)
-        ) {
-          const usage = await readLiveUsage($)
-
-          if (usage !== undefined) {
-            const silencedBypass =
-              afterActivity.autoHandoffSilenced === true && usage.percent < SILENCED_AUTO_HANDOFF_CEILING_PCT
-            const planBypass =
-              afterActivity.pendingPlanBuildId !== undefined ||
-              (afterActivity.isPlanActive === true && usage.percent < PLAN_AUTO_HANDOFF_CEILING_PCT)
-            const thresholds = await readAutoHandoffThresholds($, afterActivity)
-
-            if (!silencedBypass && !planBypass && shouldTriggerAutoHandoff(usage, thresholds)) {
+            if (
+              nextGrace >= AUTO_HANDOFF_GRACE_WORK_CALLS ||
+              (usage !== undefined &&
+                usage.percent >= (afterActivity.autoHandoffTriggerPct ?? DEFAULT_AUTO_HANDOFF_PCT) + AUTO_HANDOFF_HARD_HEADROOM_PCT)
+            ) {
               await update(
                 $,
                 sessionActivity,
-                current => ({
-                  ...current,
-                  autoHandoffPhase: 'winding_down' as const,
-                  autoHandoffGraceCalls: 0,
-                  autoHandoffTriggerPct: usage.percent,
-                }),
+                current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffGraceCalls: nextGrace }),
                 { lasts: 'transcript' },
               )
               const existingHandoffId = await resolveAndSyncActiveHandoff($, afterActivity)
-              const note = autoHandoffWindingDownNote(usage, thresholds, existingHandoffId)
-              return { ...answer, context: [...(answer.context ?? []), note] }
+              return {
+                ...answer,
+                context: [...(answer.context ?? []), autoHandoffGraceEndedNote(existingHandoffId)],
+              }
+            }
+
+            await update($, sessionActivity, current => ({ ...current, autoHandoffGraceCalls: nextGrace }), {
+              lasts: 'transcript',
+            })
+          } else if (
+            savedPlanId === undefined &&
+            (afterActivity.autoHandoffPhase ?? 'idle') === 'idle' &&
+            hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
+            !saveCommand &&
+            !documentEdited &&
+            !isHandoffSafeTool($, call)
+          ) {
+            const usage = await readLiveUsage($)
+
+            if (usage !== undefined) {
+              const silencedBypass =
+                afterActivity.autoHandoffSilenced === true && usage.percent < SILENCED_AUTO_HANDOFF_CEILING_PCT
+              const thresholds = await readAutoHandoffThresholds($, afterActivity)
+              const planBypass = shouldBypassAutoHandoffForPlan(usage, afterActivity, thresholds)
+
+              if (!silencedBypass && !planBypass && shouldTriggerAutoHandoff(usage, thresholds)) {
+                await update(
+                  $,
+                  sessionActivity,
+                  current => ({
+                    ...current,
+                    autoHandoffPhase: 'winding_down' as const,
+                    autoHandoffGraceCalls: 0,
+                    autoHandoffTriggerPct: usage.percent,
+                  }),
+                  { lasts: 'transcript' },
+                )
+                const existingHandoffId = await resolveAndSyncActiveHandoff($, afterActivity)
+                const note = autoHandoffWindingDownNote(usage, thresholds, existingHandoffId)
+                return { ...answer, context: [...(answer.context ?? []), note] }
+              }
             }
           }
         }
@@ -1120,7 +1227,10 @@ export const register: Register = on => {
 
     const activity = await read($, sessionActivity)
 
-    if (!activity.isNonInteractive && !activity.isBuildActive) {
+    const hasBuildResetTarget =
+      activity.isBuildActive && (activity.activePlanId ?? activity.activeHandoffId) !== undefined
+
+    if (!activity.isNonInteractive && !hasBuildResetTarget) {
       if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
         if (!e.stop_hook_active) {
           await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
@@ -1140,26 +1250,23 @@ export const register: Register = on => {
         const usage = await readLiveUsage($)
         const silencedBypass =
           activity.autoHandoffSilenced === true && (usage?.percent ?? 0) < SILENCED_AUTO_HANDOFF_CEILING_PCT
-        const planBypass =
-          activity.pendingPlanBuildId !== undefined ||
-          (activity.isPlanActive === true && (usage?.percent ?? 0) < PLAN_AUTO_HANDOFF_CEILING_PCT)
 
-        if (
-          usage !== undefined &&
-          !silencedBypass &&
-          !planBypass &&
-          shouldTriggerAutoHandoff(usage, await readAutoHandoffThresholds($, activity))
-        ) {
-          await update(
-            $,
-            sessionActivity,
-            current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffTriggerPct: usage.percent }),
-            { lasts: 'transcript' },
-          )
-          const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
-          return {
-            ...answer,
-            block: autoHandoffStopBlockMessage('fresh', usage.percent, existingHandoffId),
+        if (usage !== undefined && !silencedBypass) {
+          const thresholds = await readAutoHandoffThresholds($, activity)
+          const planBypass = shouldBypassAutoHandoffForPlan(usage, activity, thresholds)
+
+          if (!planBypass && shouldTriggerAutoHandoff(usage, thresholds)) {
+            await update(
+              $,
+              sessionActivity,
+              current => ({ ...current, autoHandoffPhase: 'required' as const, autoHandoffTriggerPct: usage.percent }),
+              { lasts: 'transcript' },
+            )
+            const existingHandoffId = await resolveAndSyncActiveHandoff($, activity)
+            return {
+              ...answer,
+              block: autoHandoffStopBlockMessage('fresh', usage.percent, existingHandoffId),
+            }
           }
         }
       }
@@ -1288,6 +1395,7 @@ export const register: Register = on => {
               buildPinnedModel: undefined,
               buildTargetKind: undefined,
               buildVerifierOutcome: undefined,
+              ...CLEAR_BUILD_RESET_ALL,
             }
           : {}),
       }),
@@ -1507,6 +1615,7 @@ export const register: Register = on => {
                   pitStopSilenced: true,
                   hasPlanned: true,
                   isPlanActive: true,
+                  planPlainTurns: 0,
                 }
                 notes.push(pitStopPlanNote(health.contextTokens, health.totalUsd, existingHandoffId))
               } else if (pane.value === 'silence') {
@@ -1546,16 +1655,19 @@ export const register: Register = on => {
         ...(isBuildSubmission
           ? {
               awaitingBuildPin: true,
-              buildResetTriggered: false,
-              buildResetNextTokens: undefined,
+              ...CLEAR_BUILD_RESET_ALL,
               pendingReplanId: undefined,
             }
           : {}),
         ...(isPlanSubmission
-          ? { isPlanActive: true, pendingReplanId: undefined }
+          ? { isPlanActive: true, planPlainTurns: 0, pendingReplanId: undefined }
           : clearsPlanActive
-            ? { isPlanActive: false }
-            : {}),
+            ? { isPlanActive: false, planPlainTurns: 0 }
+            : current.isPlanActive === true && commandName === undefined
+              ? (current.planPlainTurns ?? 0) + 1 > PLAN_MAX_PLAIN_TURNS
+                ? { isPlanActive: false, planPlainTurns: 0 }
+                : { planPlainTurns: (current.planPlainTurns ?? 0) + 1 }
+              : {}),
         ...(isLowEffortSubmission ? { lowEffortTurn: true } : {}),
         ...(clearsBuildPin
           ? {
@@ -1564,8 +1676,7 @@ export const register: Register = on => {
               buildPinnedModel: undefined,
               buildTargetKind: undefined,
               buildVerifierOutcome: undefined,
-              buildResetTriggered: false,
-              buildResetNextTokens: undefined,
+              ...CLEAR_BUILD_RESET_ALL,
               pendingReplanId: undefined,
             }
           : {}),
@@ -1665,6 +1776,9 @@ export const register: Register = on => {
         buildPinnedModel: undefined,
         buildTargetKind: undefined,
         buildVerifierOutcome: undefined,
+        ...CLEAR_BUILD_RESET_ALL,
+        isPlanActive: false,
+        planPlainTurns: 0,
         pendingReplanId: undefined,
         ...pickupHandoffUpdate,
       }),
@@ -1751,9 +1865,9 @@ export const register: Register = on => {
         buildTargetKind: 'handoff' as const,
         buildVerifierOutcome: undefined,
         isPlanActive: false,
+        planPlainTurns: 0,
         pendingPickupHandoff: false,
-        buildResetTriggered: false,
-        buildResetNextTokens: undefined,
+        ...CLEAR_BUILD_RESET_ALL,
         pendingReplanId: undefined,
         activePlanId: undefined,
         ...(resolvedId !== undefined ? { activeHandoffId: resolvedId } : {}),
@@ -1782,6 +1896,7 @@ export const register: Register = on => {
           buildPinnedModel: undefined,
           buildTargetKind: undefined,
           buildVerifierOutcome: undefined,
+          ...CLEAR_BUILD_RESET_ALL,
           pendingReplanId: undefined,
         }),
         { lasts: 'transcript' },
@@ -1803,6 +1918,7 @@ export const register: Register = on => {
           buildPinnedModel: undefined,
           buildTargetKind: undefined,
           buildVerifierOutcome: undefined,
+          ...CLEAR_BUILD_RESET_ALL,
           pendingReplanId: undefined,
         }),
         { lasts: 'transcript' },
@@ -1853,13 +1969,16 @@ export const register: Register = on => {
               buildPinnedModel: undefined,
               buildTargetKind: undefined,
               buildVerifierOutcome: undefined,
+              ...CLEAR_BUILD_RESET_ALL,
               pendingReplanId: undefined,
               isPlanActive: true,
+              planPlainTurns: 0,
             }
           : command === BUILD_COMMAND
             ? {
                 isPlanActive: false,
-                buildResetTriggered: false,
+                planPlainTurns: 0,
+                ...CLEAR_BUILD_RESET_CYCLE,
                 buildTargetKind: 'plan',
                 buildVerifierOutcome: undefined,
                 pendingReplanId: undefined,
@@ -2371,6 +2490,7 @@ export const register: Register = on => {
                 ...current,
                 autoHandoffPhase: 'idle' as const,
                 isPlanActive: true,
+                planPlainTurns: 0,
                 hasPlanned: true,
                 pitStopSilenced: true,
               }),
@@ -2545,7 +2665,7 @@ export const register: Register = on => {
           current => ({
             ...current,
             pendingPlanBuildId: undefined,
-            ...(isBuildReset ? { buildResetTriggered: false } : {}),
+            ...(isBuildReset ? CLEAR_BUILD_RESET_CYCLE : {}),
           }),
           { lasts: 'transcript' },
         )
@@ -2608,9 +2728,9 @@ export const register: Register = on => {
           }
         } else if (isBuildReset) {
           const activeModel = lastLoopModel.get('main') ?? activity.buildPinnedModel ?? model
-          const baseLimit = buildResetThresholdFor(activeModel, modelEnv)
-          const snoozedLimit = Math.max(baseLimit, promptState.contextTokens) + BUILD_RESET_SNOOZE_TOKENS
-          await update($, sessionActivity, current => ({ ...current, buildResetNextTokens: snoozedLimit }), {
+          const thresholds = await readBuildResetThresholds($, activity, activeModel, modelEnv)
+          const snoozed = snoozeBuildReset(thresholds, promptState.contextPercent, promptState.contextTokens)
+          await update($, sessionActivity, current => ({ ...current, ...snoozed }), {
             lasts: 'transcript',
           })
         }

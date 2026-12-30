@@ -56,13 +56,18 @@ export type SessionActivity = {
   referencedHandoffId?: string
   activePlanId?: string
   isPlanActive?: boolean
+  planPlainTurns?: number
   isNonInteractive?: boolean
   buildPinnedModel?: string
   awaitingBuildPin?: boolean
   buildTargetKind?: 'plan' | 'handoff'
   buildVerifierOutcome?: 'passed' | 'not_passed'
   buildResetTriggered?: boolean
+  buildResetHard?: boolean
+  buildResetGraceCalls?: number
+  buildResetTriggerPct?: number
   buildResetNextTokens?: number
+  buildResetNextPct?: number
   pendingPlanBuildId?: string
   pendingReplanId?: string
   pendingPickupHandoff?: boolean
