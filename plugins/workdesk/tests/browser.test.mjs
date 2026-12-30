@@ -127,6 +127,8 @@ test('origin policy enforces strict loopback jail and explicit env-only extra or
     'http://169.254.169.254/latest/meta-data/',
     'http://10.0.0.1:8080/',
     'http://localhost.evil.com/',
+    'http://.localhost:1355/',
+    'http://-bad.localhost:1355/',
     'http://user:pass@127.0.0.1:3000/',
     'http://[::ffff:169.254.169.254]/',
     'http://127.0.0.1:3000\\@evil.com',
@@ -135,9 +137,20 @@ test('origin policy enforces strict loopback jail and explicit env-only extra or
     assert.throws(() => parseLoopbackUrl(bad), `should reject ${bad}`)
   }
 
-  for (const good of ['http://127.0.0.1:3000/', 'http://localhost:4747/doc', 'http://[::1]:8080/']) {
+  for (const good of [
+    'http://127.0.0.1:3000/',
+    'http://localhost:4747/doc',
+    'http://myapp.localhost:1355/',
+    'https://api.myapp.localhost:1355/health',
+    'http://[::1]:8080/',
+  ]) {
     assert.ok(parseLoopbackUrl(good).origin)
   }
+
+  const portlessPolicy = createOriginPolicy(['http://myapp.localhost:1355'])
+  assert.equal(portlessPolicy.isAllowedNavigation('http://myapp.localhost:1355/dashboard'), true)
+  assert.equal(portlessPolicy.isAllowedNavigation('http://other.localhost:1355/'), false)
+  assert.equal(portlessPolicy.isAllowedRequest('ws://myapp.localhost:1355/hmr'), true)
 
   assert.throws(() => parseExtraOriginsEnv('https://*.example.com'))
   assert.throws(() => parseExtraOriginsEnv('http://user:pass@app.local'))
@@ -159,7 +172,7 @@ test('origin policy enforces strict loopback jail and explicit env-only extra or
   assert.equal(policy.isAllowedRequest('file:///etc/hosts'), false)
   assert.equal(
     policy.hostResolverRules(),
-    'MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1 , EXCLUDE app.local , EXCLUDE api.internal',
+    'MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1 , EXCLUDE app.local , EXCLUDE api.internal',
   )
   const chromeArgs = buildChromeArgs({ profileDir: '/tmp/wd-c-test', originPolicy: policy })
   assert.ok(chromeArgs.includes('--use-mock-keychain'))

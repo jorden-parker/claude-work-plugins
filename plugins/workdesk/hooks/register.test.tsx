@@ -1077,6 +1077,44 @@ test('WORKDESK_PLAN_SCOUT=0 disables the planning scout on single-repo and multi
   expect(started).toBe(false)
 })
 
+test('plan-scout enforces a read-budget wrap-up before maxTurns so it always returns a report', async ($, on) => {
+  mockScoutCheckouts(on)
+  mock.env(on, {})
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'scout-agent' }))
+  on('agent.list', () => ({ value: [{ id: 'scout-agent', type: 'workdesk:plan-scout', description: '', status: 'running' }] }) as never)
+  on('tool.call', () => ({ result: 'ok', text: 'ok', isReadOnly: true }) as never)
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'text', index: 0, text: 'ok', ref: 0 }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'ok',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: null,
+    }
+  })
+
+  await $.command.run(typedPlan('Add new feature in src/brand-new-file.ts'))
+  expect((await spawnScout($, 'claude-opus-5-5')).deny).toBeUndefined()
+
+  // Turn 11 (0-indexed) still allowed; turn 12 forces wrap-up before maxTurns (16)
+  const step = $.turn as unknown as { step: (e: Record<string, unknown>) => AsyncIterable<unknown> }
+  for await (const _ of step.step({ turnId: 't1', index: 11, model: 'claude-haiku-5-5', agentId: 'scout-agent' })) {
+    // consume
+  }
+  expect(
+    (await $.tool.call({ tool: 'Glob', pattern: 'src/**/*.ts', agentId: 'scout-agent' } as never)).deny,
+  ).toBeUndefined()
+
+  for await (const _ of step.step({ turnId: 't1', index: 12, model: 'claude-haiku-5-5', agentId: 'scout-agent' })) {
+    // consume
+  }
+  expect(
+    (await $.tool.call({ tool: 'Glob', pattern: 'src/**/*.ts', agentId: 'scout-agent' } as never)).deny,
+  ).toContain('Scout read budget reached')
+})
+
 test('a new typed multi-checkout Opus plan permits one foreground Haiku scout with the exact roots', async ($, on) => {
   const lookups = mockScoutCheckouts(on)
   mock.env(on, {})
@@ -1147,6 +1185,11 @@ test('a scout can read only canonical paths in the named current checkouts', asy
   expect((await call({ tool: 'Read', file_path: 'src/settings.ts' })).deny).toBeUndefined()
   expect(received.at(-1)).toMatchObject({ tool: 'Read', file_path: `${SCOUT_TARGET}/src/settings.ts` })
   expect((await call({ tool: 'Read', file_path: `${SCOUT_CATALOG}/src/contracts.ts` })).deny).toBeUndefined()
+  // Omitting path on Glob/Grep defaults safely to the active checkout root
+  expect((await call({ tool: 'Glob', pattern: 'src/**/*.ts' })).deny).toBeUndefined()
+  expect(received.at(-1)).toMatchObject({ tool: 'Glob', path: SCOUT_TARGET })
+  expect((await call({ tool: 'Grep', pattern: 'requireSession' })).deny).toBeUndefined()
+  expect(received.at(-1)).toMatchObject({ tool: 'Grep', path: SCOUT_TARGET })
   for (const tool of [
     { tool: 'Read', file_path: '/work/Catalog Service/other/src/secret.ts' },
     { tool: 'Read', file_path: `${SCOUT_TARGET}/src/link` },
@@ -1159,7 +1202,7 @@ test('a scout can read only canonical paths in the named current checkouts', asy
     { tool: 'Grep', pattern: 'token', glob: '**/.env*', path: SCOUT_TARGET },
     { tool: 'Bash', command: 'ls' },
   ]) expect((await call(tool)).deny).toContain('explicit authorized checkout path')
-  expect(received.length).toBe(2)
+  expect(received.length).toBe(4)
   expect((await $.tool.call({ tool: 'Read', file_path: '/work/unknown.ts', agentId: 'unlisted-agent' } as never)).deny).toContain('Cannot identify this child')
   expect((await $.tool.call({ tool: 'Read', file_path: '/work/normal-plan-read.ts' })).deny).toBeUndefined()
   await $.tool.call({ tool: 'Agent', prompt: 'Another agent', description: 'Other', subagent_type: 'Explore' })
@@ -5090,9 +5133,9 @@ test('reading an unrelated plan or editing handoff B while owning A does not hij
   expect(seenCommands.at(-1)).toContain(`workdesk save --replaces ${NEWER_ID} `)
 })
 
-test('workdesk:plan exempts planning from Auto-Handoff below 75% and saving a plan does not force a handoff on Stop', async ($, on) => {
-  let pct = 60
-  let tokens = 160_000
+test('workdesk:plan exempts planning from Auto-Handoff below 60% and saving a plan does not force a handoff on Stop', async ($, on) => {
+  let pct = 55
+  let tokens = 110_000
   on('command.run', () => ({ text: 'skill ran' }))
   on('session.usage', () => liveUsage(pct, tokens, 200_000))
   on('session.state', (_, e) => ({ status: e.status }))
@@ -5121,11 +5164,11 @@ test('workdesk:plan exempts planning from Auto-Handoff below 75% and saving a pl
   })
   expect(stoppedAfterSave.block).toBeUndefined()
 
-  // New planning turn at 75% still hits the safety ceiling during planning
+  // New planning turn at 60% hits the safety ceiling well before 70%
   await $.session.state({ status: 'idle' })
   await $.command.run(typedPlan('Another plan'))
-  pct = 75
-  tokens = 150_000
+  pct = 60
+  tokens = 120_000
   const atCeiling = await $.tool.call(EDIT_CODE)
   expect(atCeiling.context?.[0]).toContain('Workdesk Auto-Handoff')
 })
@@ -6760,20 +6803,20 @@ test('workdesk:build without a tracked plan id falls back to Auto-Handoff instea
   expect(stopped.block).toContain('Workdesk Auto-Handoff')
 })
 
-test('workdesk:plan enforces a 200k token ceiling on 1M windows', async ($, on) => {
-  let usage = liveUsage(18, 180_000, 1_000_000)
+test('workdesk:plan enforces a 165k token ceiling on 1M windows', async ($, on) => {
+  let usage = liveUsage(15, 155_000, 1_000_000)
   on('command.run', () => ({ text: 'skill ran' }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('session.usage', () => usage)
   on('classic.Stop', () => ({}))
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
 
-  // Genuine planning on 1M window is exempted at 180k (18%) but triggers at 200k (20%) instead of waiting for 750k (75%)
+  // Genuine planning on 1M window is exempted at 155k (15%) but triggers at 165k instead of waiting for 600k (60%)
   await $.command.run(typedPlan('Large architecture plan'))
   for (let i = 0; i < 4; i += 1) {
     expect((await $.tool.call(EDIT_CODE)).context ?? []).toEqual([])
   }
-  usage = liveUsage(20, 200_000, 1_000_000)
+  usage = liveUsage(17, 165_000, 1_000_000)
   expect((await $.tool.call(EDIT_CODE)).context?.[0]).toContain('Workdesk Auto-Handoff')
 })
 

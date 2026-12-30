@@ -13,7 +13,7 @@ What to verify: $ARGUMENTS
 
 ## Precedence rule
 
-For local loopback web apps (`localhost`, `127.0.0.1`, `[::1]`, or hosts explicitly opted into via `WORKDESK_BROWSER_EXTRA_ORIGINS`), always use `workdesk browser`. Do not use external browser skills or tools when `workdesk browser` applies. Fall back to another browser tool only for non-loopback external websites or if `workdesk browser` cannot run (and say why).
+For local loopback web apps (`localhost`, `*.localhost` such as `portless`, `127.0.0.1`, `[::1]`, or hosts explicitly opted into via `WORKDESK_BROWSER_EXTRA_ORIGINS`), always use `workdesk browser`. Do not use external browser skills or tools when `workdesk browser` applies. Fall back to another browser tool only for non-loopback external websites or if `workdesk browser` cannot run (and say why).
 
 ## 1. Start the app if needed
 

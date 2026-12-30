@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+const LOOPBACK_SUBDOMAIN_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost$/i
+const isLoopbackHostname = (hostname: string): boolean =>
+  LOOPBACK_HOSTS.has(hostname) || LOOPBACK_SUBDOMAIN_PATTERN.test(hostname)
 const EXTRA_HOST_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])$/i
 // oxlint-disable-next-line no-control-regex
 const CONTROL_AND_BIDI_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu
@@ -245,8 +248,8 @@ export const parseLoopbackUrl = (
     throw new Error('URLs with embedded credentials are not allowed.')
   }
   const hostname = parsed.hostname.toLowerCase()
-  if (!LOOPBACK_HOSTS.has(hostname)) {
-    throw new Error(`Blocked non-loopback host "${hostname}". Only 127.0.0.1, localhost, and [::1] are allowed.`)
+  if (!isLoopbackHostname(hostname)) {
+    throw new Error(`Blocked non-loopback host "${hostname}". Only 127.0.0.1, localhost, *.localhost, and [::1] are allowed.`)
   }
   if (originOnly && ((parsed.pathname !== '/' && parsed.pathname !== '') || parsed.search !== '' || parsed.hash !== '')) {
     throw new Error(`Origin must not include a path, query, or fragment: ${rawUrl}`)
@@ -318,7 +321,7 @@ export const createOriginPolicy = (
     for (const entry of entries) {
       if (entry && typeof entry.origin === 'string' && typeof entry.hostname === 'string') {
         allowedOrigins.add(entry.origin)
-        if (!LOOPBACK_HOSTS.has(entry.hostname)) {
+        if (!isLoopbackHostname(entry.hostname)) {
           extraHosts.add(stripIpv6Brackets(entry.hostname))
         }
       }
@@ -353,7 +356,7 @@ export const createOriginPolicy = (
   }
 
   const hostResolverRules = (): string => {
-    const excludes = ['localhost', '127.0.0.1', '::1']
+    const excludes = ['localhost', '*.localhost', '127.0.0.1', '::1']
     for (const host of extraHosts) {
       if (/^[A-Za-z0-9.:-]+$/.test(host) && !excludes.includes(host)) {
         excludes.push(host)

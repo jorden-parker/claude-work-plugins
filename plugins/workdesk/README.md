@@ -618,7 +618,7 @@ After the plugin updates, `workdesk` replaces a web app left running by the olde
 | `WORKDESK_PORT`       | The port the web app listens on                  | `4747`                                |
 | `WORKDESK_BROWSER`    | The command that opens an address in the browser | `open` on macOS, `xdg-open` elsewhere |
 | `WORKDESK_CHROME_BIN` | Chromium-family executable used by `workdesk browser` | Auto-detected Chrome, Chromium, Brave, or Edge |
-| `WORKDESK_BROWSER_EXTRA_ORIGINS` | Comma-separated extra `http(s)://host[:port]` origins allowed by `workdesk browser` (env-only opt-in, no wildcards) | Loopback only (`127.0.0.1`, `localhost`, `[::1]`) |
+| `WORKDESK_BROWSER_EXTRA_ORIGINS` | Comma-separated extra `http(s)://host[:port]` origins allowed by `workdesk browser` (env-only opt-in, no wildcards) | Loopback only (`127.0.0.1`, `localhost`, `*.localhost`, `[::1]`) |
 | `WORKDESK_AUTO_HANDOFF_TOKENS` | Tokens in context at which the automatic mid-turn handoff starts (`0` leaves only the percentage) | `150000` |
 | `WORKDESK_AUTO_HANDOFF_PCT` | Percentage of the context window at which it starts, when that comes first (`0` turns the automatic handoff off) | `50` |
 | `WORKDESK_PITSTOP_TOKENS` | Token threshold for the automatic Pit-Stop guardrail (`0` disables) | `100000` (`150000` on 1M) |

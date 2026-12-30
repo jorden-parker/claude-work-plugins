@@ -87,6 +87,8 @@ import {
   PLAN_DRAFT_PATH_PATTERN,
   PLAN_MAX_PLAIN_TURNS,
   PLAN_SCOUT_AGENT,
+  PLAN_SCOUT_WRAPUP_DENY,
+  PLAN_SCOUT_WRAPUP_TURN,
   PLAN_UPDATER_AGENT,
   PLAN_UPDATER_NON_PLAN_DOC_DENY,
   PLAN_UPDATER_REPO_EDIT_DENY,
@@ -336,6 +338,7 @@ export const register: Register = on => {
   const stepWorkerAgentIds = new Set<string>()
   const planUpdaterAgentIds = new Set<string>()
   const stepWorkerWatches = new Map<string, StepWorkerWatch>()
+  const scoutStepIndices = new Map<string, number>()
   const verifierTelemetry = new Map<string, { inspectedCode: boolean; ranBashCommands: string[] }>()
   const builderRanCommands: string[] = []
   let buildThrash = {
@@ -374,6 +377,9 @@ export const register: Register = on => {
         return { deny: 'Cannot identify this child while the planning scout is active. Continue without this call.' }
       }
       if (agent.type === PLAN_SCOUT_AGENT) {
+        if (e.agentId !== undefined && (scoutStepIndices.get(e.agentId) ?? 0) >= PLAN_SCOUT_WRAPUP_TURN) {
+          return { deny: PLAN_SCOUT_WRAPUP_DENY }
+        }
         const scoped = await scopedScoutCall($, e, activity.planScoutRoots ?? []).catch(() => undefined)
         if (scoped === undefined) {
           return {
@@ -1150,6 +1156,9 @@ export const register: Register = on => {
     }
 
     lastLoopModel.set(e.agentId ?? 'main', effectiveModel)
+    if (e.agentId !== undefined) {
+      scoutStepIndices.set(e.agentId, e.index)
+    }
 
     if (effectiveModel !== e.model || effectiveEffort !== e.effort) {
       return yield* next({
@@ -1211,6 +1220,7 @@ export const register: Register = on => {
         stepWorkerWatches.delete(e.agentId)
         stepWorkerAgentIds.delete(e.agentId)
         planUpdaterAgentIds.delete(e.agentId)
+        scoutStepIndices.delete(e.agentId)
       }
       if (activity.planScoutAgentId === e.agentId) {
         await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
@@ -1681,14 +1691,16 @@ export const register: Register = on => {
             }
           : {}),
         ...(isPlanSubmission
-          ? { isPlanActive: true, planPlainTurns: 0, pendingReplanId: undefined }
+          ? { isPlanActive: true, planPlainTurns: 0, pendingReplanId: undefined, pendingPlanBuildId: undefined }
           : clearsPlanActive
-            ? { isPlanActive: false, planPlainTurns: 0 }
+            ? { isPlanActive: false, planPlainTurns: 0, pendingPlanBuildId: undefined }
             : current.isPlanActive === true && commandName === undefined
               ? (current.planPlainTurns ?? 0) + 1 > PLAN_MAX_PLAIN_TURNS
-                ? { isPlanActive: false, planPlainTurns: 0 }
-                : { planPlainTurns: (current.planPlainTurns ?? 0) + 1 }
-              : {}),
+                ? { isPlanActive: false, planPlainTurns: 0, pendingPlanBuildId: undefined }
+                : { planPlainTurns: (current.planPlainTurns ?? 0) + 1, pendingPlanBuildId: undefined }
+              : current.pendingPlanBuildId !== undefined
+                ? { pendingPlanBuildId: undefined }
+                : {}),
         ...(isLowEffortSubmission ? { lowEffortTurn: true } : {}),
         ...(clearsBuildPin
           ? {
@@ -2402,6 +2414,7 @@ export const register: Register = on => {
     stepWorkerAgentIds.clear()
     planUpdaterAgentIds.clear()
     stepWorkerWatches.clear()
+    scoutStepIndices.clear()
     verifierTelemetry.clear()
     builderRanCommands.length = 0
     resetBuildThrash()

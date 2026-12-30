@@ -1939,6 +1939,9 @@ async function checkoutRoot($: EngineInterface, path: string): Promise<string | 
   return root?.kind === 'dir' ? root.realPath : undefined
 }
 
+const isExternalCandidatePath = (path: string): boolean =>
+  /^(?:\/|[A-Za-z]:[\\/]|~|\.\.(?:[\\/]|$))/.test(path)
+
 export async function scoutRootsFor($: EngineInterface, args: string): Promise<string[]> {
   const named = scoutCheckoutPaths(args)
   if (named.length > MAX_SCOUT_CHECKOUTS) return []
@@ -1949,7 +1952,9 @@ export async function scoutRootsFor($: EngineInterface, args: string): Promise<s
   const roots = await Promise.all(
     named.map(async path => {
       const directory = await $.fs.stat(absoluteScoutPath(cwd, path), { resolve: true }).catch(() => undefined)
-      if (directory?.realPath === undefined) return undefined
+      if (directory?.realPath === undefined) {
+        return isExternalCandidatePath(path) ? undefined : null
+      }
       if (isPathInsideRoot(directory.realPath, active)) {
         return directory.realPath === active ? active : null
       }
@@ -1968,7 +1973,15 @@ export async function scopedScoutCall(
   roots: string[],
 ): Promise<ToolCallInput | undefined> {
   const tool = e as { tool: string; file_path?: string; path?: string; pattern?: string; glob?: string }
-  const path = tool.tool === 'Read' ? tool.file_path : ['Glob', 'Grep'].includes(tool.tool) ? tool.path : undefined
+  const isGlobOrGrep = tool.tool === 'Glob' || tool.tool === 'Grep'
+  const path =
+    tool.tool === 'Read'
+      ? tool.file_path
+      : isGlobOrGrep
+        ? typeof tool.path === 'string' && tool.path.trim() !== ''
+          ? tool.path
+          : roots[0]
+        : undefined
   if (typeof path !== 'string' || path.trim() === '') return undefined
   const filePattern = tool.tool === 'Glob' ? tool.pattern : tool.tool === 'Grep' ? tool.glob : undefined
   if (
@@ -1978,8 +1991,22 @@ export async function scopedScoutCall(
   ) {
     return undefined
   }
-  const real = (await $.fs.stat(absoluteScoutPath(await $.session.cwd(), path), { resolve: true }).catch(() => undefined))
-    ?.realPath
+  let real: string | undefined
+  if (/^(?:\/|[A-Za-z]:[\\/])/.test(path)) {
+    real = (await $.fs.stat(path, { resolve: true }).catch(() => undefined))?.realPath
+  } else {
+    const primaryBase = roots[0]
+    if (primaryBase !== undefined) {
+      real = (await $.fs.stat(absoluteScoutPath(primaryBase, path), { resolve: true }).catch(() => undefined))?.realPath
+    }
+    if (real === undefined) {
+      const sessionCwd = await $.session.cwd().catch(() => undefined)
+      if (sessionCwd !== undefined && sessionCwd !== primaryBase) {
+        real = (await $.fs.stat(absoluteScoutPath(sessionCwd, path), { resolve: true }).catch(() => undefined))
+          ?.realPath
+      }
+    }
+  }
   if (real === undefined) return undefined
   const allowed = roots.some(root => {
     const separator = /^[A-Za-z]:\\/.test(root) ? '\\' : '/'

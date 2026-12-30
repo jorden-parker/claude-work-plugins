@@ -118,6 +118,9 @@ export const SCOUT_PRIVATE_PATH_PATTERN =
 export const SCOUT_UNSAFE_PATTERN =
   /^(?:[\\/]|[A-Za-z]:|~)|\.\.|\\|[{,]\/|(?:^|[\\/{,])(?:\.git|\.bare|\.claude|\.agents|\.codex|\.aws|\.env|node_modules|id_rsa|id_ed25519)/i
 export const MAX_SCOUT_CHECKOUTS = 8
+export const PLAN_SCOUT_WRAPUP_TURN = 12
+export const PLAN_SCOUT_WRAPUP_DENY =
+  'Scout read budget reached — stop calling tools now and immediately write your concise report (at most 700 words) from the evidence you already gathered.'
 
 export const DO_THE_HARD_STEP_HERE =
   'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
@@ -222,8 +225,8 @@ export const BATON_PANE = 'workdesk-baton'
 // The same values as CLAUDE_SETTINGS in scripts/claude-settings.mjs.
 export const DEFAULT_AUTO_HANDOFF_PCT = 50
 export const DEFAULT_AUTO_HANDOFF_TOKENS = 150_000
-export const PLAN_AUTO_HANDOFF_CEILING_PCT = 75
-export const PLAN_AUTO_HANDOFF_CEILING_TOKENS = 200_000
+export const PLAN_AUTO_HANDOFF_CEILING_PCT = 60
+export const PLAN_AUTO_HANDOFF_CEILING_TOKENS = 165_000
 export const PLAN_MAX_PLAIN_TURNS = 3
 export const SILENCED_AUTO_HANDOFF_CEILING_PCT = 85
 export const BUILD_RESET_HAIKU_5_5_TOKENS = 90_000
