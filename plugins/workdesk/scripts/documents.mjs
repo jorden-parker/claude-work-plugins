@@ -28,6 +28,8 @@ const NAMED_IMAGE_PATTERNS = [
 ];
 const READ_DETAIL_PATTERN = /^\s+[-*+]\s+\**read:/i;
 const NAMED_FILE_PATTERN = /`((?:[^\s`/~<>*{}:]+\/)+[^\s`/<>*{}:]+\.[A-Za-z0-9]+)(?::\d+(?:-\d+)?)?`/g;
+const ROOT_FILE_PATTERN = /`([A-Za-z0-9._-]+\.(?:json|jsonc|md|mdx|yml|yaml|toml|mjs|cjs|mts|cts|ts|tsx|js|jsx|py|go|rs|sh|txt|cfg|ini|lock))(?::\d+(?:-\d+)?)?`/g;
+const NPM_RUN_SCRIPT_PATTERN = /\bnpm\s+run\s+([A-Za-z0-9:._-]+)(?=$|\s|;|&&|\|)/g;
 const ID_TIMESTAMP_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}-\d{6}/;
 const NO_BRANCH_NAMES = ['none', 'unknown', 'detached'];
 const LEADING_ENV_ASSIGNMENT_PATTERN = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/;
@@ -336,12 +338,91 @@ const findMissingFiles = (layout, sections, savedFields) => {
             const isMadeBefore = (path) => linesBefore.some(line => !READ_DETAIL_PATTERN.test(line) && line.includes(path));
             const filesToRead = lines
                 .filter(line => READ_DETAIL_PATTERN.test(line))
-                .flatMap(line => Array.from(line.matchAll(NAMED_FILE_PATTERN), ([, path]) => path));
+                .flatMap(line => [
+                ...Array.from(line.matchAll(NAMED_FILE_PATTERN), ([, path]) => path),
+                ...Array.from(line.matchAll(ROOT_FILE_PATTERN), ([, path]) => path),
+            ]);
             return [...new Set(filesToRead)]
                 .filter(path => !isMadeBefore(path) && !isThere(path))
                 .map(path => ({ number, sectionName: section.name, path, canBeChecked: !isFromGit || recorded !== undefined }));
         });
     });
+};
+const findMissingNpmScripts = (layout, sections) => {
+    if (!layout.sections.some(section => section.isReadyToBuild)) {
+        return [];
+    }
+    const root = runGit('rev-parse', '--show-toplevel') || process.cwd();
+    const pkgPath = join(root, 'package.json');
+    if (!existsSync(pkgPath)) {
+        return [];
+    }
+    let scripts;
+    try {
+        const parsed = JSON.parse(readFileSync(pkgPath, 'utf8'));
+        if (parsed.scripts === null || typeof parsed.scripts !== 'object' || Array.isArray(parsed.scripts)) {
+            return [];
+        }
+        scripts = parsed.scripts;
+    }
+    catch {
+        return [];
+    }
+    let packageJsonTouchedByStep;
+    for (const section of sections) {
+        if (section.name !== 'Steps')
+            continue;
+        for (const step of stepsOf(section)) {
+            if (step.lines.some(line => /\bpackage\.json\b/i.test(line))) {
+                packageJsonTouchedByStep =
+                    packageJsonTouchedByStep === undefined ? step.number : Math.min(packageJsonTouchedByStep, step.number);
+            }
+        }
+    }
+    const problems = [];
+    const seen = new Set();
+    const checkCommandText = (label, cmd, stepNumber) => {
+        if (/(?:\s|^)(?:--prefix|--workspace|-w)(?:\s|=)|\bcd\s/.test(cmd)) {
+            return;
+        }
+        if (packageJsonTouchedByStep !== undefined &&
+            (stepNumber === undefined || packageJsonTouchedByStep <= stepNumber)) {
+            return;
+        }
+        for (const match of cmd.matchAll(NPM_RUN_SCRIPT_PATTERN)) {
+            const scriptName = match[1];
+            if (scriptName !== undefined && !Object.hasOwn(scripts, scriptName)) {
+                const key = `${label}:${scriptName}`;
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    problems.push(`${label} runs \`npm run ${scriptName}\`, which is not defined in package.json scripts`);
+                }
+            }
+        }
+    };
+    for (const section of sections) {
+        if (section.name === 'Steps') {
+            for (const step of stepsOf(section)) {
+                if (step.isDone)
+                    continue;
+                for (const line of step.lines) {
+                    if (/^\s*[-*+]\s+\**Done when:/i.test(line)) {
+                        for (const cmd of inlineCodeSpansOf(line)) {
+                            if (isPlanCommand(cmd))
+                                checkCommandText(`step ${step.number} in ## Steps`, cmd, step.number);
+                        }
+                    }
+                }
+            }
+        }
+        else if (section.name === 'Checks') {
+            for (const cmd of inlineCodeSpansOf(section.body)) {
+                if (isPlanCommand(cmd))
+                    checkCommandText('## Checks', cmd);
+            }
+        }
+    }
+    return problems;
 };
 const describeMissingFileProblems = (missingFiles) => missingFiles
     .filter(({ canBeChecked }) => canBeChecked)
@@ -534,6 +615,7 @@ export const saveDocument = (layout, markdown, replacedIdOrFile, draft, { isChec
         ...images.problems,
         ...findCitedImageProblems(layout, parsed.sections, images.shownPictures),
         ...describeMissingFileProblems(missingFiles),
+        ...findMissingNpmScripts(layout, parsed.sections),
         ...(replacedId !== undefined && replaced === undefined
             ? [`--replaces names no ${layout.kind} saved for ${project}: ${replacedId}. Give the whole id, which is the name of its file without .md`]
             : []),
@@ -657,7 +739,7 @@ export const setTaskDone = (kind, project, id, { sectionNumber, taskNumber, isDo
     }
     return undefined;
 };
-export const setStepsDone = (kind, project, id, stepNumbers, isDone, kinds = allKinds()) => {
+export const setStepsDone = (kind, project, id, stepNumbers, isDone, kinds = allKinds(), options = {}) => {
     const document = readDocument(kind, project, id, kinds);
     if (document === undefined) {
         return { error: `Document not found: #${kind}:${id}` };
@@ -708,6 +790,33 @@ export const setStepsDone = (kind, project, id, stepNumbers, isDone, kinds = all
             return {
                 error: `Step ${stepNumber} does not exist (this document has ${topLevelSteps.length} step${topLevelSteps.length === 1 ? '' : 's'}).`,
             };
+        }
+    }
+    if (isDone && !options.force) {
+        const stepSet = new Set(uniqueSteps);
+        const checklistSections = document.sections.filter(section => checklistNames.has(section.name));
+        const doneSteps = new Set();
+        const dependenciesByStep = {};
+        let offset = 0;
+        for (const section of checklistSections) {
+            const parsedSteps = stepsOf(section);
+            const deps = stepDependenciesOf(section);
+            for (const step of parsedSteps) {
+                if (step.isDone)
+                    doneSteps.add(offset + step.number);
+            }
+            for (const [stepKey, needed] of Object.entries(deps)) {
+                dependenciesByStep[offset + Number(stepKey)] = needed.map(n => offset + n);
+            }
+            offset += parsedSteps.length;
+        }
+        for (const stepNumber of uniqueSteps) {
+            const unmet = (dependenciesByStep[stepNumber] ?? []).filter(dep => !doneSteps.has(dep) && !stepSet.has(dep));
+            if (unmet.length > 0) {
+                return {
+                    error: `Cannot tick step ${stepNumber} before prerequisite step${unmet.length === 1 ? '' : 's'} ${unmet.join(', ')} ${unmet.length === 1 ? 'is' : 'are'} ticked (use --force to override).`,
+                };
+            }
         }
     }
     const wantedMark = isDone ? 'x' : ' ';
@@ -818,6 +927,7 @@ export const findProblemsInFile = (layout, filePath) => {
         ...images.problems,
         ...findCitedImageProblems(layout, parsed.sections, images.shownPictures),
         ...describeMissingFileProblems(findMissingFilesInFile(layout, parsed, fields, project)),
+        ...(project === resolveProjectName() ? findMissingNpmScripts(layout, parsed.sections) : []),
     ];
 };
 export const findWarningsInFile = (layout, filePath) => {
@@ -1126,6 +1236,17 @@ const projectChecklistSectionLines = (sectionRawLines, parsedSection, stepNumber
     return {
         lines: [...preambleLines, ...projectedStepLines, ...(hasTrailingBlank ? [''] : [])],
     };
+};
+export const firstUntickedStepOf = (document, layout) => {
+    const numberedNames = new Set((layout?.sections ?? []).filter(isNumberedChecklist).map(section => section.name));
+    for (const section of document.sections) {
+        if (!numberedNames.has(section.name))
+            continue;
+        const first = stepsOf(section).find(step => !step.isDone);
+        if (first !== undefined)
+            return first.number;
+    }
+    return undefined;
 };
 export const projectDocumentStep = (fileText, layout, document, stepNumber) => {
     const numberedNames = new Set((layout?.sections ?? []).filter(isNumberedChecklist).map(section => section.name));

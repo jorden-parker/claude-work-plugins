@@ -32,15 +32,23 @@ import {
   BUILD_RESET_HARD_HEADROOM_PCT,
   BUILD_THRASH_EDITS_WITHOUT_PROGRESS,
   BUILD_THRASH_FAILED_BASH,
+  BUILD_THRASH_IDENTICAL_FAILS,
+  BUILD_THRASH_SAME_FILE_EDITS,
+  BUILD_THRASH_SIGNATURE_FAILS,
   BUILD_VERIFIER_AGENT,
   CACHE_COOLING_IDLE_1H_MS,
   CACHE_COOLING_IDLE_MS,
   CACHE_COOLING_MIN_RECACHE_TOKENS,
   CACHE_COOLING_WORK_CALLS,
+  CACHE_EXPIRY_ALERT_MS,
+  CACHE_EXPIRY_MIN_TOKENS,
   CHECKPOINT_NUDGE_WORK_CALLS,
+  CLEAR_RESUME_TTL_MS,
   COMMANDS_THAT_PICK,
   CONTINUED_BY_PLAN_LINE_PATTERN,
   DEFAULT_AUTO_HANDOFF_PCT,
+  DEFAULT_OUTPUT_BUDGET_HAIKU_BYTES,
+  DEFAULT_OUTPUT_BUDGET_OPUS_BYTES,
   DEFAULT_PITSTOP_1M_TOKENS,
   DEFAULT_PITSTOP_OPUS_TURNS,
   DEFAULT_PITSTOP_TOKENS,
@@ -65,6 +73,7 @@ import {
   LOCAL_MODEL_PATTERN,
   LOW_EFFORT_COMMANDS,
   MARK_VERIFIED_COMMAND_PATTERN,
+  MARK_VERIFIED_GATE_DENY,
   NEW_HANDOFF_ARG_PATTERN,
   NOTHING_PICKED_TEXT,
   NO_PAID_BUILD_AGENT,
@@ -86,14 +95,22 @@ import {
   PITSTOP_SNOOZE_TOKENS,
   PITSTOP_SNOOZE_TURNS,
   PITSTOP_SNOOZE_USD,
+  PLAN_CONTRACT_TAMPER_DENY,
   PLAN_DRAFT_PATH_PATTERN,
   PLAN_MAX_PLAIN_TURNS,
+  PLAN_READER_AGENT,
+  PLAN_READER_MUTATING_BASH_DENY,
+  PLAN_READER_WRAPUP_DENY,
+  PLAN_READER_WRAPUP_TURN,
   PLAN_SCOUT_AGENT,
   PLAN_SCOUT_WRAPUP_DENY,
   PLAN_SCOUT_WRAPUP_TURN,
   PLAN_UPDATER_AGENT,
   PLAN_UPDATER_NON_PLAN_DOC_DENY,
   PLAN_UPDATER_REPO_EDIT_DENY,
+  PLAN_UPDATER_WRAPUP_DENY,
+  PLAN_UPDATER_WRAPUP_TURN,
+  PRE_MODEL_SWITCH_MIN_TOKENS,
   READ_HEAVY_MIN_CALLS,
   REFERENCE_PATTERN,
   REFERENCE_TYPED_SO_FAR_PATTERN,
@@ -105,6 +122,7 @@ import {
   SPEND_USAGE_FALLBACK_CACHE_MS,
   STEP_RECOVERY_AGENT,
   STEP_WORKER_AGENT,
+  STEP_WORKER_CACHE_HARD_DENY,
   STEP_WORKER_CLI_DENY,
   STEP_WORKER_CONCURRENT_DENY,
   STEP_WORKER_DISABLED_DENY,
@@ -113,8 +131,13 @@ import {
   STEP_WORKER_HAIKU_5_5_DENY,
   STEP_WORKER_ISOLATION_DENY,
   STEP_WORKER_REQUIRES_OPUS,
+  STEP_WORKER_URGENT_ELAPSED_MS,
+  STEP_WORKER_URGENT_REMAINING_MS,
+  STEP_WORKER_WRAPUP_NOTE,
+  STEP_WORKER_WRAPUP_TURN,
   TRIM_COMMAND,
   UI_CRITIC_AGENT,
+  WORKTREE_TOOL_DENY,
 } from './constants'
 import {
   autoHandoffDenyMessage,
@@ -124,15 +147,20 @@ import {
   buildResetDenyMessage,
   buildResetGraceEndedNote,
   buildResetNote,
+  buildResetTickThresholdFor,
   buildResetTickedNote,
   buildThrashAdvisoryNote,
   classifyVerifierOutcome,
   compactHandoffSkillPrompt,
+  compactPlanSkillPrompt,
+  compactToolOutput,
   continueAfterBatonClear,
   continueAfterReplanClear,
   evaluateHaiku55Gate,
   extractArchivedDocument,
   extractBuildPlanUpdate,
+  extractErrorSignatureFromOutput,
+  extractHardStepPlanFix,
   extractHandoffReadyCounts,
   extractHandoffTrackingUpdate,
   extractLinkedPlanId,
@@ -141,25 +169,35 @@ import {
   extractReferencedHandoffId,
   extractReplacedHandoffId,
   extractRequiredCheckCommands,
+  extractRunCheckUnderlyingCommand,
   extractSavedHandoffId,
+  extractTargetFilePath,
   findMissingExecutedCommands,
+  formatWorkdeskStatusLine,
   isBashRepoMutating,
   isBuildResetGraceExpired,
   isBuildResetSafeTool,
+  isBuildVerifierPassText,
   isCacheSafeEffortModel,
+  isCheckCommandExecutionSuccessful,
   isEngineVersionAtLeast,
   isGraceExpired,
   isHaiku45OrOlder,
   isHandoffSaveComplete,
   isHandoffSafeTool,
   isPathInsideRoot,
+  isPlanReaderDisallowedBash,
   isPlanUpdaterDisallowedTool,
   isPlanUpdaterNeedsUser,
+  isPlanUpdaterWrapupAllowedBash,
   isStepWorkerDisallowedBash,
+  isThrashNoiseBash,
   isTrimmedTool,
+  isWorkdeskStructuredOutput,
   manualHandoffUpdateHeader,
   modelFamily,
   nextCommandForBatonPass,
+  normalizePlanContract,
   parseTrimConfigJson,
   pitStopHandoffNote,
   pitStopPlanNote,
@@ -178,6 +216,8 @@ import {
   snoozeBuildReset,
   stepWorkerWatchdogNote,
   stepWorkerWatchdogStage,
+  trimToWordLimit,
+  utf8ByteLength,
   type StepWorkerWatch,
   type TrimConfigState,
 } from './guardrails'
@@ -337,6 +377,54 @@ const resolveAndSyncActiveHandoff = async (
 
 type SpendUsageCache = { at: number; usage: LiveUsage | undefined }
 
+async function isHardGuardrailExempt($: EngineInterface): Promise<boolean> {
+  const disabled = await $.env.get('WORKDESK_DISABLE_GUARDRAILS').catch(() => undefined)
+  if (disabled === '1') {
+    return true
+  }
+  const modeState = await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => undefined)
+  return modeState?.value === 'plan'
+}
+
+async function isGuardrailExempt($: EngineInterface, activity: SessionActivity): Promise<boolean> {
+  if (activity.isNonInteractive === true) {
+    return true
+  }
+  return isHardGuardrailExempt($)
+}
+
+type BuildCaps = {
+  planUpdaterByStep: Record<string, number>
+  planUpdaterTotal: number
+  unplannedHardSteps: number
+}
+
+const EMPTY_BUILD_CAPS: BuildCaps = {
+  planUpdaterByStep: {},
+  planUpdaterTotal: 0,
+  unplannedHardSteps: 0,
+}
+
+async function readBuildCaps($: EngineInterface, planId: string): Promise<BuildCaps> {
+  const raw = await $.store.get(`build-caps:${planId}`).catch(() => undefined)
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { planUpdaterByStep: {}, planUpdaterTotal: 0, unplannedHardSteps: 0 }
+  }
+  const obj = raw as Partial<BuildCaps>
+  return {
+    planUpdaterByStep:
+      obj.planUpdaterByStep !== null && typeof obj.planUpdaterByStep === 'object' && !Array.isArray(obj.planUpdaterByStep)
+        ? { ...obj.planUpdaterByStep }
+        : {},
+    planUpdaterTotal: typeof obj.planUpdaterTotal === 'number' ? obj.planUpdaterTotal : 0,
+    unplannedHardSteps: typeof obj.unplannedHardSteps === 'number' ? obj.unplannedHardSteps : 0,
+  }
+}
+
+async function writeBuildCaps($: EngineInterface, planId: string, caps: BuildCaps): Promise<void> {
+  await $.store.set(`build-caps:${planId}`, caps).catch(() => undefined)
+}
+
 async function readEffectiveUsage(
   $: EngineInterface,
   allowSpendFallback: boolean,
@@ -357,14 +445,15 @@ async function readEffectiveUsage(
     .run([`${$.plugin.root}/bin/workdesk`, 'spend', '--current', '--json'])
     .catch(() => undefined)
   const health = spend !== undefined && spend.exitCode === 0 ? parseSpendHealth(spend.stdout) : undefined
-  const fallbackWindow = 200_000
+  // Unknown window: leave percent/window at 0 so only the absolute token threshold fires
+  // instead of fabricating a 200k denominator on 1M-window sessions.
   const fallback: LiveUsage | undefined =
     health !== undefined && health.contextTokens > 0
       ? {
-          percent: Math.min(100, (health.contextTokens / fallbackWindow) * 100),
+          percent: 0,
           tokens: health.contextTokens,
           hasTokens: true,
-          window: fallbackWindow,
+          window: 0,
           totalUsd: health.totalUsd,
         }
       : undefined
@@ -402,34 +491,119 @@ async function snapshotLiveTools($: EngineInterface): Promise<void> {
     .catch(() => undefined)
 }
 
+async function maybeSuggestClearResume($: EngineInterface): Promise<void> {
+  const savedResume = (await $.store.get('clear-resume').catch(() => undefined)) as
+    | { command?: unknown; ts?: unknown; cwd?: unknown }
+    | undefined
+  if (savedResume === undefined || typeof savedResume.command !== 'string' || typeof savedResume.ts !== 'number') {
+    return
+  }
+  const now = await nowMs($)
+  if (now - savedResume.ts > CLEAR_RESUME_TTL_MS) {
+    await $.store.delete('clear-resume').catch(() => undefined)
+    return
+  }
+  const currentCwd = await $.session.cwd().catch(() => '')
+  const savedCwd = typeof savedResume.cwd === 'string' ? savedResume.cwd : ''
+  if (savedCwd !== '' && currentCwd !== '' && savedCwd !== currentCwd) {
+    return
+  }
+  await $.store.delete('clear-resume').catch(() => undefined)
+  void $.prompt.suggest({ text: savedResume.command }).catch(() => undefined)
+}
+
+function armCacheExpiryTimer(
+  $: EngineInterface,
+  expiresAt: number,
+  tokens: number,
+  timerState: { timer?: { cancel: () => void }; alertedFor?: number },
+): void {
+  timerState.timer?.cancel()
+  timerState.timer = undefined
+  if (timerState.alertedFor === expiresAt) {
+    return
+  }
+  void nowMs($).then(now => {
+    const delayMs = expiresAt - now - CACHE_EXPIRY_ALERT_MS
+    if (delayMs <= 0) {
+      return
+    }
+    timerState.timer?.cancel()
+    timerState.timer = $.clock.after(delayMs, async () => {
+      if (timerState.alertedFor === expiresAt) {
+        return
+      }
+      const [latest, nowNow] = await Promise.all([readLiveUsage($), nowMs($)])
+      if (latest?.promptCache?.isWarm !== true || latest.promptCache.ttl !== '5m') {
+        return
+      }
+      if (latest.promptCache.expiresAt !== undefined && latest.promptCache.expiresAt > expiresAt) {
+        armCacheExpiryTimer($, latest.promptCache.expiresAt, latest.tokens || tokens, timerState)
+        return
+      }
+      const remaining = expiresAt - nowNow
+      if (remaining <= 0 || remaining > CACHE_EXPIRY_ALERT_MS + 5_000) {
+        return
+      }
+      timerState.alertedFor = expiresAt
+      const roundedK = Math.round(((latest.tokens || tokens) ?? 0) / 1000)
+      const focusState = await $.state.get({ plugin: 'engine', key: 'focus' }).catch(() => undefined)
+      const msg = `5m prompt cache (~${roundedK}k tokens) expires in ~45s`
+      if (focusState?.value === 'blurred') {
+        await $.ui.notify(msg, { title: 'Workdesk' }).catch(() => undefined)
+      } else {
+        $.ui.toast(`Workdesk: ${msg}`)
+      }
+    })
+  })
+}
+
 export { continueAfterBatonClear, nextCommandForBatonPass }
 
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
   const spendUsageCache: { current: SpendUsageCache | undefined } = { current: undefined }
   const trimConfigCache: { current: TrimConfigState | undefined } = { current: undefined }
+  const cacheExpiryState: { timer?: { cancel: () => void }; alertedFor?: number } = {}
   let isBatonPassOpen = false
   const lastLoopModel = new Map<string, string>()
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
   const stepWorkerAgentIds = new Set<string>()
   const planUpdaterAgentIds = new Set<string>()
+  const planReaderAgentIds = new Set<string>()
+  const planScoutAgentIds = new Set<string>()
+  const verifierAgentIds = new Set<string>()
   const stepWorkerWatches = new Map<string, StepWorkerWatch>()
   const scoutStepIndices = new Map<string, number>()
   const verifierTelemetry = new Map<string, { inspectedCode: boolean; ranBashCommands: string[] }>()
   const builderRanCommands: string[] = []
   let buildThrash = {
     editedSinceLastBash: false,
+    hasFailedSinceTick: false,
     postEditFailedBash: 0,
     editsSinceProgress: 0,
+    editsByFile: new Map<string, number>(),
+    failSignatures: new Map<string, number>(),
+    failCommands: new Map<string, number>(),
     hasNudged: false,
   }
   const resetBuildThrash = () => {
     buildThrash = {
       editedSinceLastBash: false,
+      hasFailedSinceTick: false,
       postEditFailedBash: 0,
       editsSinceProgress: 0,
+      editsByFile: new Map<string, number>(),
+      failSignatures: new Map<string, number>(),
+      failCommands: new Map<string, number>(),
       hasNudged: false,
     }
+  }
+  const stepWorkerFailCommands = new Map<string, Map<string, number>>()
+  const stepWorkerTurnWarned = new Set<string>()
+  const cancelCacheExpiryTimer = () => {
+    cacheExpiryState.timer?.cancel()
+    cacheExpiryState.timer = undefined
   }
 
   on('session.start', async ($, e, next) => {
@@ -438,7 +612,9 @@ export const register: Register = on => {
       lasts: 'transcript',
     })
     await snapshotLiveTools($)
-    return next(e)
+    const started = await next(e)
+    await maybeSuggestClearResume($)
+    return started
   }).catch(($, e, next) => next(e))
 
   on('tool.call', async ($, e, next) => {
@@ -478,11 +654,17 @@ export const register: Register = on => {
     }
     let isStepWorkerCall = false
     let isPlanUpdaterCall = false
+    let isPlanReaderCall = false
+    let isPlanScoutCall = knownScout
     if (e.agentId !== undefined) {
       if (stepWorkerAgentIds.has(e.agentId)) {
         isStepWorkerCall = true
       } else if (planUpdaterAgentIds.has(e.agentId)) {
         isPlanUpdaterCall = true
+      } else if (planReaderAgentIds.has(e.agentId)) {
+        isPlanReaderCall = true
+      } else if (planScoutAgentIds.has(e.agentId)) {
+        isPlanScoutCall = true
       } else {
         const listedAgent = (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)
         if (listedAgent?.type === STEP_WORKER_AGENT) {
@@ -491,6 +673,26 @@ export const register: Register = on => {
         } else if (listedAgent?.type === PLAN_UPDATER_AGENT) {
           planUpdaterAgentIds.add(e.agentId)
           isPlanUpdaterCall = true
+        } else if (listedAgent?.type === PLAN_READER_AGENT) {
+          planReaderAgentIds.add(e.agentId)
+          isPlanReaderCall = true
+        } else if (listedAgent?.type === PLAN_SCOUT_AGENT) {
+          planScoutAgentIds.add(e.agentId)
+          isPlanScoutCall = true
+        }
+      }
+      if (
+        (call.tool === 'EnterWorktree' || call.tool === 'ExitWorktree') &&
+        (isStepWorkerCall || isPlanUpdaterCall || isPlanReaderCall || isPlanScoutCall || verifierTelemetry.has(e.agentId))
+      ) {
+        return { deny: WORKTREE_TOOL_DENY }
+      }
+      if (isPlanReaderCall) {
+        if ((scoutStepIndices.get(e.agentId) ?? 0) >= PLAN_READER_WRAPUP_TURN) {
+          return { deny: PLAN_READER_WRAPUP_DENY }
+        }
+        if (call.tool === 'Bash' && isPlanReaderDisallowedBash(call.command)) {
+          return { deny: PLAN_READER_MUTATING_BASH_DENY }
         }
       }
       if (isStepWorkerCall) {
@@ -510,8 +712,32 @@ export const register: Register = on => {
             }
           }
         }
+        const workerWatch = stepWorkerWatches.get(e.agentId)
+        if (
+          workerWatch !== undefined &&
+          workerWatch.cacheTtl === '5m' &&
+          workerWatch.wasWarmAtSpawn === true &&
+          FILE_CHANGING_TOOLS.includes(call.tool)
+        ) {
+          const now = await nowMs($)
+          const nearExpiry =
+            workerWatch.cacheExpiresAt !== undefined
+              ? workerWatch.cacheExpiresAt - now > 0 &&
+                workerWatch.cacheExpiresAt - now <= STEP_WORKER_URGENT_REMAINING_MS
+              : now - workerWatch.startedAt >= STEP_WORKER_URGENT_ELAPSED_MS
+          if (nearExpiry) {
+            workerWatch.stage = 2
+            return { deny: STEP_WORKER_CACHE_HARD_DENY }
+          }
+        }
       }
       if (isPlanUpdaterCall) {
+        if (
+          (scoutStepIndices.get(e.agentId) ?? 0) >= PLAN_UPDATER_WRAPUP_TURN &&
+          !(call.tool === 'Bash' && isPlanUpdaterWrapupAllowedBash(call.command))
+        ) {
+          return { deny: PLAN_UPDATER_WRAPUP_DENY }
+        }
         const disallowed = isPlanUpdaterDisallowedTool(call, activity?.activePlanId)
         if (disallowed !== undefined) {
           return {
@@ -522,7 +748,11 @@ export const register: Register = on => {
     }
     if (e.agentId === undefined) {
       const mainActivity = await read($, sessionActivity)
-      if (!mainActivity.isNonInteractive) {
+      if ((call.tool === 'EnterWorktree' || call.tool === 'ExitWorktree') && mainActivity.isBuildActive) {
+        return { deny: WORKTREE_TOOL_DENY }
+      }
+      const exempt = await isGuardrailExempt($, mainActivity)
+      if (!exempt) {
         const buildResetTargetId = mainActivity.activePlanId ?? mainActivity.activeHandoffId
         const buildResetTargetKind: 'plan' | 'handoff' = mainActivity.activePlanId !== undefined ? 'plan' : 'handoff'
         if (
@@ -556,6 +786,60 @@ export const register: Register = on => {
             })
             const existingHandoffId = await resolveAndSyncActiveHandoff($, mainActivity)
             return { deny: autoHandoffDenyMessage(existingHandoffId) }
+          }
+        }
+      }
+      if (
+        mainActivity.isBuildActive &&
+        mainActivity.buildTargetKind !== 'handoff' &&
+        call.tool === 'Bash' &&
+        MARK_VERIFIED_COMMAND_PATTERN.test(call.command.split('<<')[0] ?? '') &&
+        !/\s--clear(?:\s|$)/.test(call.command.split('<<')[0] ?? '') &&
+        mainActivity.buildVerifierOutcome !== 'passed'
+      ) {
+        const [sessionModel, modelEnv, locoHome] = await Promise.all([
+          $.session.model().catch(() => ''),
+          readModelEnv($),
+          $.env.get('LOCO_HOME').catch(() => undefined),
+        ])
+        const effectiveModel = lastLoopModel.get('main') ?? mainActivity.buildPinnedModel ?? sessionModel
+        const isLocal =
+          LOCAL_MODEL_PATTERN.test(effectiveModel) ||
+          (modelFamily(effectiveModel, modelEnv) === 'unknown' &&
+            !BEDROCK_ARN_PATTERN.test(effectiveModel) &&
+            locoHome !== undefined)
+        if (!isLocal) {
+          return { deny: MARK_VERIFIED_GATE_DENY }
+        }
+      }
+      if (
+        mainActivity.isBuildActive &&
+        mainActivity.buildTargetKind !== 'handoff' &&
+        mainActivity.activePlanId !== undefined &&
+        isDocumentEdited(call)
+      ) {
+        const targetPath = extractTargetFilePath(call) ?? ''
+        if (targetPath.includes(mainActivity.activePlanId)) {
+          const beforeText = await $.fs.read(targetPath).catch(() => undefined)
+          if (beforeText !== undefined) {
+            let afterText: string | undefined
+            if (call.tool === 'Write' && typeof call.content === 'string') {
+              afterText = call.content
+            } else if (
+              call.tool === 'Edit' &&
+              typeof call.old_string === 'string' &&
+              typeof call.new_string === 'string' &&
+              beforeText.includes(call.old_string)
+            ) {
+              const replacement = call.new_string
+              afterText =
+                call.replace_all === true
+                  ? beforeText.replaceAll(call.old_string, () => replacement)
+                  : beforeText.replace(call.old_string, () => replacement)
+            }
+            if (afterText !== undefined && normalizePlanContract(beforeText) !== normalizePlanContract(afterText)) {
+              return { deny: PLAN_CONTRACT_TAMPER_DENY }
+            }
           }
         }
       }
@@ -681,11 +965,19 @@ export const register: Register = on => {
       let verifierGuardNotes: string[] = []
 
       if (e.agentId === undefined && e.tool === 'Bash') {
-        builderRanCommands.push(e.command)
+        if (isCheckCommandExecutionSuccessful(e.command, answer)) {
+          builderRanCommands.push(e.command)
+          const runCheckInner = extractRunCheckUnderlyingCommand(e.command)
+          if (runCheckInner !== undefined) {
+            builderRanCommands.push(runCheckInner)
+          }
+        }
       } else if (
         e.agentId !== undefined &&
         !isStepWorkerCall &&
         !isPlanUpdaterCall &&
+        !isPlanReaderCall &&
+        !isPlanScoutCall &&
         !stepWorkerAgentIds.has(e.agentId) &&
         (e.tool === 'Read' || e.tool === 'Bash' || ['Grep', 'Glob'].includes(e.tool))
       ) {
@@ -699,10 +991,44 @@ export const register: Register = on => {
         }
         if (telemetry !== undefined) {
           if (e.tool === 'Bash') {
-            telemetry.ranBashCommands.push(e.command)
+            if (isCheckCommandExecutionSuccessful(e.command, answer)) {
+              telemetry.ranBashCommands.push(e.command)
+              const runCheckInner = extractRunCheckUnderlyingCommand(e.command)
+              if (runCheckInner !== undefined) {
+                telemetry.ranBashCommands.push(runCheckInner)
+              }
+            }
           } else {
             telemetry.inspectedCode = true
           }
+        }
+      }
+
+      if (
+        e.agentId === undefined &&
+        e.tool === 'Agent' &&
+        e.subagent_type === PLAN_READER_AGENT &&
+        answer.isError !== true
+      ) {
+        await update($, sessionActivity, current => ({ ...current, planReaderRan: true }), {
+          lasts: 'transcript',
+        })
+      }
+
+      if (
+        e.agentId === undefined &&
+        e.tool === 'Agent' &&
+        e.subagent_type === HARD_STEP_AGENT &&
+        extractHardStepPlanFix(answer)
+      ) {
+        const currentActivity = await read($, sessionActivity)
+        if (currentActivity.activePlanId !== undefined) {
+          await update(
+            $,
+            sessionActivity,
+            current => ({ ...current, pendingReplanId: currentActivity.activePlanId }),
+            { lasts: 'transcript' },
+          )
         }
       }
 
@@ -901,6 +1227,29 @@ export const register: Register = on => {
           afterActivity.isPlanActive === true &&
           (afterActivity.planPlainTurns ?? 0) > 0 &&
           isCandidateFileEdit
+        const planPathIdPattern = /\/Plans\/(?:[^/\s]+\/)?(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md\b/i
+        const editedTargetPath = documentEdited ? extractTargetFilePath(call) : undefined
+        const checkTargetId =
+          call.tool === 'Bash' &&
+          /\b(?:workdesk|workdesk\.mjs)["']?\s+check\b/.test(call.command.split('<<')[0] ?? '') &&
+          (answer.text ?? '').includes('follows the plan layout')
+            ? (planPathIdPattern.exec(answer.text ?? '')?.[1] ?? planPathIdPattern.exec(call.command)?.[1])
+            : undefined
+        const editedPlanId =
+          editedTargetPath !== undefined ? planPathIdPattern.exec(editedTargetPath)?.[1] : undefined
+        const activePlanForCaps = planUpdate?.activePlanId ?? afterActivity.activePlanId ?? editedPlanId ?? checkTargetId
+        if (savedPlanId !== undefined) {
+          await $.store.delete(`build-caps:${savedPlanId}`).catch(() => undefined)
+        } else if (
+          e.agentId === undefined &&
+          afterActivity.isPlanActive === true &&
+          activePlanForCaps !== undefined &&
+          answer.isError !== true &&
+          ((editedTargetPath !== undefined && editedTargetPath.includes(activePlanForCaps)) ||
+            checkTargetId !== undefined)
+        ) {
+          await $.store.delete(`build-caps:${activePlanForCaps}`).catch(() => undefined)
+        }
         const trackingUpdate: Partial<SessionActivity> = {
           ...handoffUpdate,
           ...planUpdate,
@@ -910,6 +1259,7 @@ export const register: Register = on => {
             ? {
                 isPlanActive: false,
                 planPlainTurns: 0,
+                planReaderRan: false,
                 ...(!autoHandoffInProgress ? { pendingPlanBuildId: savedPlanId } : {}),
               }
             : pivotedOffPlan
@@ -923,10 +1273,11 @@ export const register: Register = on => {
           afterActivity = { ...afterActivity, ...trackingUpdate }
         }
 
+        const afterHardExempt = await isHardGuardrailExempt($)
         const buildResetTargetId = afterActivity.activePlanId ?? afterActivity.activeHandoffId
         const buildResetTargetKind: 'plan' | 'handoff' = afterActivity.activePlanId !== undefined ? 'plan' : 'handoff'
         const hasBuildResetTarget = afterActivity.isBuildActive && buildResetTargetId !== undefined
-        if (hasBuildResetTarget) {
+        if (hasBuildResetTarget && !afterHardExempt) {
           if (afterActivity.buildResetTriggered === true) {
             if ((documentEdited || tickCommand) && afterActivity.buildResetHard !== true) {
               await update($, sessionActivity, current => ({ ...current, buildResetHard: true }), {
@@ -969,11 +1320,49 @@ export const register: Register = on => {
                 lasts: 'transcript',
               })
             }
+          } else if (documentEdited || tickCommand) {
+            const progMatch = /^Progress:\s*(\d+)\/(\d+)\s*$/m.exec(answer.text ?? '')
+            const hasRemaining =
+              progMatch !== null
+                ? Number(progMatch[1]) < Number(progMatch[2])
+                : (await read($, openChecklists)).some(
+                    item => item.id === buildResetTargetId && hasItemsLeft(item.progress),
+                  )
+            if (hasRemaining) {
+              const [usage, modelEnv, sessionModel] = await Promise.all([
+                readLiveUsage($),
+                readModelEnv($),
+                $.session.model().catch(() => ''),
+              ])
+              const activeModel = lastLoopModel.get('main') ?? afterActivity.buildPinnedModel ?? sessionModel
+              const tickBase = buildResetTickThresholdFor(activeModel, modelEnv)
+              const tickLimit = Math.max(tickBase, afterActivity.buildResetNextTokens ?? 0)
+              if (usage !== undefined && usage.hasTokens && usage.tokens >= tickLimit) {
+                await update(
+                  $,
+                  sessionActivity,
+                  current => ({
+                    ...current,
+                    buildResetTriggered: true,
+                    buildResetHard: true,
+                    buildResetGraceCalls: 0,
+                    buildResetTriggerPct: usage.percent,
+                  }),
+                  { lasts: 'transcript' },
+                )
+                return {
+                  ...answer,
+                  context: [
+                    ...(answer.context ?? []),
+                    ...verifierGuardNotes,
+                    buildResetTickedNote(buildResetTargetId, buildResetTargetKind),
+                  ],
+                }
+              }
+            }
           } else if (
             hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
             !saveCommand &&
-            !documentEdited &&
-            !tickCommand &&
             !isBuildResetSafeTool($, call)
           ) {
             const [usage, modelEnv, sessionModel] = await Promise.all([
@@ -1007,8 +1396,9 @@ export const register: Register = on => {
             }
           }
         }
+        let thrashNote: string | undefined
         if (afterActivity.isBuildActive) {
-          if (call.tool === 'Agent') {
+          if (call.tool === 'Agent' && (call.subagent_type === PLAN_UPDATER_AGENT || call.subagent_type === HARD_STEP_AGENT)) {
             resetBuildThrash()
           } else {
             const knownBuildModel = lastLoopModel.get('main') ?? afterActivity.buildPinnedModel
@@ -1017,14 +1407,46 @@ export const register: Register = on => {
               readModelEnv($),
             ])
             if (modelFamily(activeBuildModel, modelEnv) === 'haiku') {
+              let sameFileTrigger: string | undefined
+              let identicalFailTrigger: string | undefined
+              let identicalFailCount = BUILD_THRASH_IDENTICAL_FAILS
               if (isCandidateFileEdit) {
                 buildThrash.editsSinceProgress += 1
                 buildThrash.editedSinceLastBash = true
-              } else if (call.tool === 'Bash' && workCall) {
+                const editedPath = extractTargetFilePath(call)
+                if (editedPath !== undefined && editedPath !== '') {
+                  const nextCount = (buildThrash.editsByFile.get(editedPath) ?? 0) + 1
+                  buildThrash.editsByFile.set(editedPath, nextCount)
+                  if (buildThrash.hasFailedSinceTick && nextCount >= BUILD_THRASH_SAME_FILE_EDITS) {
+                    sameFileTrigger = editedPath
+                  }
+                }
+              } else if (
+                call.tool === 'Bash' &&
+                (workCall || extractRunCheckUnderlyingCommand(call.command) !== undefined) &&
+                !isThrashNoiseBash(call.command)
+              ) {
                 if (answer.isError === true) {
+                  buildThrash.hasFailedSinceTick = true
                   if (buildThrash.editedSinceLastBash) {
                     buildThrash.postEditFailedBash += 1
                     buildThrash.editedSinceLastBash = false
+                  }
+                  const sig = extractErrorSignatureFromOutput(answer.text ?? '')
+                  if (sig !== undefined) {
+                    const nextSig = (buildThrash.failSignatures.get(sig) ?? 0) + 1
+                    buildThrash.failSignatures.set(sig, nextSig)
+                    if (nextSig >= BUILD_THRASH_SIGNATURE_FAILS) {
+                      identicalFailTrigger = `error signature ${sig}`
+                      identicalFailCount = BUILD_THRASH_SIGNATURE_FAILS
+                    }
+                  } else {
+                    const normCmd = call.command.trim().replace(/\s+/g, ' ').slice(0, 120)
+                    const nextCmd = (buildThrash.failCommands.get(normCmd) ?? 0) + 1
+                    buildThrash.failCommands.set(normCmd, nextCmd)
+                    if (nextCmd >= BUILD_THRASH_IDENTICAL_FAILS) {
+                      identicalFailTrigger = normCmd
+                    }
                   }
                 } else {
                   buildThrash.postEditFailedBash = 0
@@ -1032,31 +1454,28 @@ export const register: Register = on => {
                 }
               }
               if (!buildThrash.hasNudged) {
-                if (buildThrash.postEditFailedBash >= BUILD_THRASH_FAILED_BASH) {
+                if (identicalFailTrigger !== undefined) {
                   buildThrash.hasNudged = true
-                  return {
-                    ...answer,
-                    context: [
-                      ...(answer.context ?? []),
-                      buildThrashAdvisoryNote('failed_checks', buildThrash.postEditFailedBash),
-                    ],
-                  }
-                }
-                if (buildThrash.editsSinceProgress >= BUILD_THRASH_EDITS_WITHOUT_PROGRESS) {
+                  thrashNote = buildThrashAdvisoryNote('identical_fail', identicalFailCount, identicalFailTrigger)
+                } else if (sameFileTrigger !== undefined) {
                   buildThrash.hasNudged = true
-                  return {
-                    ...answer,
-                    context: [
-                      ...(answer.context ?? []),
-                      buildThrashAdvisoryNote('edits', buildThrash.editsSinceProgress),
-                    ],
-                  }
+                  thrashNote = buildThrashAdvisoryNote(
+                    'same_file',
+                    buildThrash.editsByFile.get(sameFileTrigger) ?? BUILD_THRASH_SAME_FILE_EDITS,
+                    sameFileTrigger,
+                  )
+                } else if (buildThrash.postEditFailedBash >= BUILD_THRASH_FAILED_BASH) {
+                  buildThrash.hasNudged = true
+                  thrashNote = buildThrashAdvisoryNote('failed_checks', buildThrash.postEditFailedBash)
+                } else if (buildThrash.editsSinceProgress >= BUILD_THRASH_EDITS_WITHOUT_PROGRESS) {
+                  buildThrash.hasNudged = true
+                  thrashNote = buildThrashAdvisoryNote('edits', buildThrash.editsSinceProgress)
                 }
               }
             }
           }
         }
-        if (!hasBuildResetTarget) {
+        if (!hasBuildResetTarget && !afterHardExempt) {
           if (afterActivity.autoHandoffPhase === 'winding_down' && !isHandoffSafeTool($, call)) {
             const nextGrace = (afterActivity.autoHandoffGraceCalls ?? 0) + 1
             const usage = await readLiveUsage($)
@@ -1075,7 +1494,11 @@ export const register: Register = on => {
               const existingHandoffId = await resolveAndSyncActiveHandoff($, afterActivity)
               return {
                 ...answer,
-                context: [...(answer.context ?? []), autoHandoffGraceEndedNote(existingHandoffId)],
+                context: [
+                  ...(answer.context ?? []),
+                  autoHandoffGraceEndedNote(existingHandoffId),
+                  ...(thrashNote === undefined ? [] : [thrashNote]),
+                ],
               }
             }
 
@@ -1123,12 +1546,22 @@ export const register: Register = on => {
                 const note = immediateRequired
                   ? autoHandoffGraceEndedNote(existingHandoffId)
                   : autoHandoffWindingDownNote(usage, thresholds, existingHandoffId)
-                return { ...answer, context: [...(answer.context ?? []), note] }
+                return {
+                  ...answer,
+                  context: [...(answer.context ?? []), note, ...(thrashNote === undefined ? [] : [thrashNote])],
+                }
               }
             }
           }
         }
-      } else if (isStepWorkerCall && e.agentId !== undefined) {
+        if (thrashNote !== undefined) {
+          return {
+            ...answer,
+            context: [...(answer.context ?? []), ...verifierGuardNotes, thrashNote],
+          }
+        }
+      } else if ((isStepWorkerCall || isPlanScoutCall || isPlanReaderCall) && e.agentId !== undefined) {
+        const extraSubagentNotes: string[] = []
         const now = await nowMs($)
         let watch = stepWorkerWatches.get(e.agentId)
         if (watch === undefined) {
@@ -1138,9 +1571,36 @@ export const register: Register = on => {
         const nextStage = stepWorkerWatchdogStage(watch, now)
         if (nextStage !== 0 && nextStage > watch.stage) {
           watch.stage = nextStage
+          extraSubagentNotes.push(stepWorkerWatchdogNote(nextStage))
+        }
+        if (isStepWorkerCall) {
+          if (
+            (scoutStepIndices.get(e.agentId) ?? 0) >= STEP_WORKER_WRAPUP_TURN &&
+            !stepWorkerTurnWarned.has(e.agentId)
+          ) {
+            stepWorkerTurnWarned.add(e.agentId)
+            extraSubagentNotes.push(STEP_WORKER_WRAPUP_NOTE)
+          }
+          if (call.tool === 'Bash' && answer.isError === true) {
+            const normCmd = call.command.trim().replace(/\s+/g, ' ').slice(0, 120)
+            let fails = stepWorkerFailCommands.get(e.agentId)
+            if (fails === undefined) {
+              fails = new Map()
+              stepWorkerFailCommands.set(e.agentId, fails)
+            }
+            const count = (fails.get(normCmd) ?? 0) + 1
+            fails.set(normCmd, count)
+            if (count === 3) {
+              extraSubagentNotes.push(
+                'Workdesk step-worker loop guard: the same command failed 3 times. Stop retrying and return Result: stuck with exact error details.',
+              )
+            }
+          }
+        }
+        if (extraSubagentNotes.length > 0) {
           return {
             ...answer,
-            context: [...(answer.context ?? []), stepWorkerWatchdogNote(nextStage)],
+            context: [...(answer.context ?? []), ...extraSubagentNotes],
           }
         }
       }
@@ -1280,6 +1740,10 @@ export const register: Register = on => {
       }
     }
 
+    if (/^(?:workdesk:)?plan$/i.test(e.skill)) {
+      return { text: compactPlanSkillPrompt(result.text) }
+    }
+
     return result
   }).catch(($, e, next) => next(e))
 
@@ -1308,7 +1772,12 @@ export const register: Register = on => {
         stepWorkerWatches.delete(e.agentId)
         stepWorkerAgentIds.delete(e.agentId)
         planUpdaterAgentIds.delete(e.agentId)
+        planReaderAgentIds.delete(e.agentId)
+        planScoutAgentIds.delete(e.agentId)
+        verifierAgentIds.delete(e.agentId)
         scoutStepIndices.delete(e.agentId)
+        stepWorkerFailCommands.delete(e.agentId)
+        stepWorkerTurnWarned.delete(e.agentId)
       }
       if (activity.planScoutAgentId === e.agentId) {
         await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
@@ -1327,11 +1796,12 @@ export const register: Register = on => {
     }
 
     const activity = await read($, sessionActivity)
+    const exempt = await isGuardrailExempt($, activity)
 
     const hasBuildResetTarget =
       activity.isBuildActive && (activity.activePlanId ?? activity.activeHandoffId) !== undefined
 
-    if (!activity.isNonInteractive && hasBuildResetTarget && !activity.buildResetTriggered && !e.stop_hook_active) {
+    if (!exempt && hasBuildResetTarget && !activity.buildResetTriggered && !e.stop_hook_active) {
       const enoughActivity = hasEnoughActivity(activity, AUTO_HANDOFF_MIN_WORK_CALLS)
       const [usage, modelEnv, sessionModel] = await Promise.all([
         readLiveUsage($),
@@ -1358,7 +1828,7 @@ export const register: Register = on => {
       }
     }
 
-    if (!activity.isNonInteractive && !hasBuildResetTarget) {
+    if (!exempt && !hasBuildResetTarget) {
       if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
         if (!e.stop_hook_active) {
           await update($, sessionActivity, current => ({ ...current, autoHandoffPhase: 'required' as const }), {
@@ -1402,6 +1872,7 @@ export const register: Register = on => {
     const checklists = await read($, openChecklists)
     let resetBuildActive = false
     let completedPlanId: string | undefined
+    let completedHandoffId: string | undefined
     let openPlanIds: Set<string> = new Set()
 
     if (activity.autoHandoffPhase !== 'saved' && checklists.some(checklist => checklist.isWorkedOn || !hasItemsLeft(checklist.progress))) {
@@ -1416,7 +1887,7 @@ export const register: Register = on => {
           id !== activity.pendingReplanId && isWorkedOn && hasItemsLeft(progressNow) && progress === progressNow,
       )
 
-      if (leftUnticked.length > 0 && !e.stop_hook_active) {
+      if (!exempt && leftUnticked.length > 0 && !e.stop_hook_active) {
         const baseMessage = askToTick(leftUnticked.map(({ document }) => document))
         const block =
           activity.isBuildActive && activity.buildTargetKind !== 'handoff'
@@ -1427,6 +1898,9 @@ export const register: Register = on => {
 
       completedPlanId = stillOpen.find(
         ({ document, progressNow }) => document.kind === 'plan' && !hasItemsLeft(progressNow),
+      )?.id
+      completedHandoffId = stillOpen.find(
+        ({ document, progressNow }) => document.kind === 'handoff' && !hasItemsLeft(progressNow),
       )?.id
       const settled = stillOpen
         .filter(checklist => !leftUnticked.includes(checklist) && hasItemsLeft(checklist.progressNow))
@@ -1439,6 +1913,38 @@ export const register: Register = on => {
     }
 
     if (
+      !exempt &&
+      activity.isBuildActive &&
+      activity.buildTargetKind === 'handoff' &&
+      !activity.buildResetTriggered &&
+      activity.autoHandoffPhase !== 'saved'
+    ) {
+      const handoffId = activity.activeHandoffId ?? completedHandoffId
+      if (handoffId !== undefined && (completedHandoffId === handoffId || !openPlanIds.has(handoffId))) {
+        const [sessionModel, modelEnv, locoHome] = await Promise.all([
+          $.session.model().catch(() => ''),
+          readModelEnv($),
+          $.env.get('LOCO_HOME').catch(() => undefined),
+        ])
+        const effectiveModel = lastLoopModel.get('main') ?? activity.buildPinnedModel ?? sessionModel
+        const parentFamily = modelFamily(effectiveModel, modelEnv)
+        const isLocal =
+          LOCAL_MODEL_PATTERN.test(effectiveModel) ||
+          (parentFamily === 'unknown' && !BEDROCK_ARN_PATTERN.test(effectiveModel) && locoHome !== undefined)
+        if (!isLocal && activity.buildVerifierOutcome === undefined) {
+          resetBuildActive = false
+          if (!e.stop_hook_active) {
+            return {
+              ...answer,
+              block: `All open items of #handoff:${handoffId} are ticked, but independent Sonnet verification (\`workdesk:build-verifier\`) has not run yet. Complete Section 3 before stopping, or explain what blocks verification.`,
+            }
+          }
+        }
+      }
+    }
+
+    if (
+      !exempt &&
       activity.isBuildActive &&
       activity.buildTargetKind !== 'handoff' &&
       !activity.buildResetTriggered &&
@@ -1631,6 +2137,7 @@ export const register: Register = on => {
       }
     }
 
+    const promptExempt = await isGuardrailExempt($, activity)
     let pitStopActivityUpdate: Partial<SessionActivity> = {}
     let pitStopHandledColdCache = false
     let pitStopTriggered = false
@@ -1641,7 +2148,7 @@ export const register: Register = on => {
 
     if (
       !autoHandoffActive &&
-      !activity.isNonInteractive &&
+      !promptExempt &&
       !activity.isBuildActive &&
       !activity.pitStopSilenced &&
       hasEnoughActivity(activity, PITSTOP_MIN_WORK_CALLS) &&
@@ -1784,7 +2291,7 @@ export const register: Register = on => {
     if (
       !pitStopTriggered &&
       !autoHandoffActive &&
-      !activity.isNonInteractive &&
+      !promptExempt &&
       !activity.isBuildActive &&
       (activity.autoHandoffPhase ?? 'idle') === 'idle' &&
       !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText) &&
@@ -2289,6 +2796,16 @@ export const register: Register = on => {
         }),
         { lasts: 'transcript' },
       )
+      if (started.deny === undefined && started.agentId !== undefined) {
+        planScoutAgentIds.add(started.agentId)
+        const [live, now] = await Promise.all([readLiveUsage($), nowMs($)])
+        stepWorkerWatches.set(started.agentId, {
+          startedAt: now,
+          ...(live?.promptCache?.expiresAt !== undefined ? { cacheExpiresAt: live.promptCache.expiresAt } : {}),
+          cacheTtl: live?.promptCache?.ttl ?? activity.detectedCacheTtl ?? '5m',
+          stage: 0,
+        })
+      }
       return started
     }
 
@@ -2345,10 +2862,14 @@ export const register: Register = on => {
           stepWorkerAgentIds.add(started.agentId)
           const [live, now] = await Promise.all([readLiveUsage($), nowMs($)])
           const cacheTtl = live?.promptCache?.ttl ?? activity.detectedCacheTtl ?? '5m'
+          const wasWarmAtSpawn =
+            live?.promptCache?.isWarm === true &&
+            (live.promptCache.expiresAt === undefined || live.promptCache.expiresAt > now)
           stepWorkerWatches.set(started.agentId, {
             startedAt: now,
             ...(live?.promptCache?.expiresAt !== undefined ? { cacheExpiresAt: live.promptCache.expiresAt } : {}),
             cacheTtl,
+            wasWarmAtSpawn,
             stage: 0,
           })
         }
@@ -2397,6 +2918,21 @@ export const register: Register = on => {
       }
     }
 
+    if (e.subagentType === PLAN_READER_AGENT) {
+      const started = await next({ ...e, background: false })
+      if (started.deny === undefined && started.agentId !== undefined) {
+        planReaderAgentIds.add(started.agentId)
+        const [live, now] = await Promise.all([readLiveUsage($), nowMs($)])
+        stepWorkerWatches.set(started.agentId, {
+          startedAt: now,
+          ...(live?.promptCache?.expiresAt !== undefined ? { cacheExpiresAt: live.promptCache.expiresAt } : {}),
+          cacheTtl: live?.promptCache?.ttl ?? activityForParent?.detectedCacheTtl ?? '5m',
+          stage: 0,
+        })
+      }
+      return started
+    }
+
     if (!BUILD_AGENTS.includes(e.subagentType ?? '')) {
       return next(e)
     }
@@ -2413,6 +2949,54 @@ export const register: Register = on => {
     }
     if (e.subagentType === STEP_RECOVERY_AGENT) {
       return { deny: DO_THE_RECOVERY_HERE }
+    }
+
+    const capActivity = activityForParent ?? (await read($, sessionActivity))
+    const capPlanId = capActivity.activePlanId
+    let activeCaps: BuildCaps = EMPTY_BUILD_CAPS
+    let updaterStepKey: string | undefined
+    let isUnplannedHardStep = false
+    if (capActivity.isBuildActive && capPlanId !== undefined && e.parentAgentId === undefined) {
+      activeCaps = await readBuildCaps($, capPlanId)
+      if (e.subagentType === PLAN_UPDATER_AGENT) {
+        updaterStepKey = /\bstep\s+(\d+)\b/i.exec(e.prompt ?? '')?.[1]
+        if (activeCaps.planUpdaterTotal >= 2) {
+          return {
+            deny: 'Workdesk cap reached: 2 plan-updater replans already ran for this plan build. Stop cleanly and run /workdesk:plan to tighten the plan.',
+          }
+        }
+        if (updaterStepKey !== undefined && (activeCaps.planUpdaterByStep[updaterStepKey] ?? 0) >= 1) {
+          return {
+            deny: `Workdesk cap reached: step ${updaterStepKey} was already replanned once by plan-updater. Escalate once via hard-step or stop and run /workdesk:plan.`,
+          }
+        }
+      } else if (e.subagentType === HARD_STEP_AGENT) {
+        const promptText = e.prompt ?? ''
+        let isPlannedOrReview = /--review\b|\bsection 3\b|\b(?:focused-verifier|build-verifier)\b/i.test(promptText)
+        if (!isPlannedOrReview) {
+          const stepMatch = /\bstep\s+(\d+)\b/i.exec(promptText)?.[1]
+          if (stepMatch !== undefined) {
+            const shown = await $.process
+              .run([`${$.plugin.root}/bin/workdesk`, 'show', 'plan', capPlanId, '--step', stepMatch])
+              .catch(() => undefined)
+            if (shown?.exitCode === 0) {
+              isPlannedOrReview = /\bNeeds judgement:/i.test(shown.stdout)
+            } else {
+              isPlannedOrReview = /\bneeds judgement:/i.test(promptText)
+            }
+          } else {
+            isPlannedOrReview = /\bneeds judgement:/i.test(promptText)
+          }
+        }
+        if (!isPlannedOrReview) {
+          isUnplannedHardStep = true
+          if (activeCaps.unplannedHardSteps >= 1) {
+            return {
+              deny: 'Workdesk cap reached: 1 unplanned hard-step escalation already ran for this plan build. Stop cleanly and point to /workdesk:plan or an Opus session.',
+            }
+          }
+        }
+      }
     }
 
     if (e.subagentType === HARD_STEP_AGENT) {
@@ -2442,7 +3026,16 @@ export const register: Register = on => {
         ? { ...e, model: 'sonnet', background: false }
         : { ...e, background: false }
     const started = await next(spawnRequest)
+    if (isVerifier && started.deny === undefined && started.agentId !== undefined) {
+      verifierAgentIds.add(started.agentId)
+    }
     if (e.subagentType === BUILD_VERIFIER_AGENT && started.deny === undefined && started.agentId !== undefined) {
+      if (verifierTelemetry.size >= 50) {
+        const oldestKey = verifierTelemetry.keys().next().value
+        if (oldestKey !== undefined) {
+          verifierTelemetry.delete(oldestKey)
+        }
+      }
       verifierTelemetry.set(started.agentId, { inspectedCode: false, ranBashCommands: [] })
     }
     if (
@@ -2458,6 +3051,17 @@ export const register: Register = on => {
     if (
       e.subagentType === HARD_STEP_AGENT &&
       started.deny === undefined &&
+      isUnplannedHardStep &&
+      capPlanId !== undefined
+    ) {
+      await writeBuildCaps($, capPlanId, {
+        ...activeCaps,
+        unplannedHardSteps: activeCaps.unplannedHardSteps + 1,
+      })
+    }
+    if (
+      e.subagentType === HARD_STEP_AGENT &&
+      started.deny === undefined &&
       started.model !== undefined &&
       modelFamily(started.model, modelEnv) !== 'opus'
     ) {
@@ -2466,6 +3070,17 @@ export const register: Register = on => {
       )
     }
     if (e.subagentType === PLAN_UPDATER_AGENT && started.deny === undefined) {
+      if (capPlanId !== undefined && capActivity.isBuildActive) {
+        const nextByStep = { ...activeCaps.planUpdaterByStep }
+        if (updaterStepKey !== undefined) {
+          nextByStep[updaterStepKey] = (nextByStep[updaterStepKey] ?? 0) + 1
+        }
+        await writeBuildCaps($, capPlanId, {
+          ...activeCaps,
+          planUpdaterByStep: nextByStep,
+          planUpdaterTotal: activeCaps.planUpdaterTotal + 1,
+        })
+      }
       if (started.agentId !== undefined) {
         planUpdaterAgentIds.add(started.agentId)
       }
@@ -2593,16 +3208,321 @@ export const register: Register = on => {
   on('session.load', async ($, e, next) => {
     spendUsageCache.current = undefined
     trimConfigCache.current = undefined
+    cancelCacheExpiryTimer()
+    cacheExpiryState.alertedFor = undefined
     isBatonPassOpen = false
     lastLoopModel.clear()
     turnPinnedModel.clear()
     stepWorkerAgentIds.clear()
     planUpdaterAgentIds.clear()
+    planReaderAgentIds.clear()
+    planScoutAgentIds.clear()
+    verifierAgentIds.clear()
     stepWorkerWatches.clear()
+    stepWorkerFailCommands.clear()
+    stepWorkerTurnWarned.clear()
     scoutStepIndices.clear()
     verifierTelemetry.clear()
     builderRanCommands.length = 0
     resetBuildThrash()
+    const loaded = await next(e)
+    if (loaded.skip === undefined) {
+      await maybeSuggestClearResume($)
+    }
+    return loaded
+  }).catch(($, e, next) => next(e))
+
+  on('session.compact', async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      return next(e)
+    }
+    const activity = await read($, sessionActivity)
+    const exempt = await isGuardrailExempt($, activity)
+    if (e.trigger === 'precompute') {
+      const thresholds = await readAutoHandoffThresholds($, activity)
+      if (!exempt && !activity.autoHandoffSilenced && (thresholds.pctThreshold > 0 || thresholds.tokenThreshold > 0)) {
+        return { skip: 'Workdesk manages context via fresh-session handoff or Build Reset.' }
+      }
+      return next(e)
+    }
+    if (e.trigger === 'auto') {
+      if (!exempt && activity.isBuildActive && (activity.activePlanId ?? activity.activeHandoffId) !== undefined) {
+        await update(
+          $,
+          sessionActivity,
+          current => ({ ...current, buildResetTriggered: true, buildResetHard: true, buildResetGraceCalls: 0 }),
+          { lasts: 'transcript' },
+        )
+        return { skip: 'Workdesk build uses clean Build Reset instead of auto-compaction.' }
+      }
+      return next(e)
+    }
+    if (e.trigger === 'manual') {
+      const preserveParts = [
+        activity.activePlanId !== undefined ? `Active plan: #plan:${activity.activePlanId}` : '',
+        activity.activeHandoffId !== undefined ? `Active handoff: #handoff:${activity.activeHandoffId}` : '',
+        'Preserve exact file paths, baseline commit SHAs, test results, user constraints, and remaining checklist steps.',
+      ].filter(Boolean)
+      const instructions = [e.instructions ?? '', ...preserveParts].filter(Boolean).join('\n')
+      const compacted = await next({ ...e, instructions })
+      if (compacted.skip === undefined) {
+        await update(
+          $,
+          sessionActivity,
+          current => ({
+            ...current,
+            autoHandoffPhase: 'idle' as const,
+            autoHandoffGraceCalls: 0,
+            callsSinceCheckpoint: 0,
+            ...CLEAR_BUILD_RESET_CYCLE,
+          }),
+          { lasts: 'transcript' },
+        )
+      }
+      return compacted
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('ui.offer', { kind: 'suggestion' }, async ($, e, next) => {
+    const [useBedrock, disableSuggestions] = await Promise.all([
+      $.env.get('CLAUDE_CODE_USE_BEDROCK').catch(() => undefined),
+      $.env.get('WORKDESK_DISABLE_LLM_SUGGESTIONS').catch(() => undefined),
+    ])
+    if (useBedrock === '1' && disableSuggestions !== '0') {
+      return { isShown: false }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('session.append', { door: 'tool-result' }, async ($, e, next) => {
+    if (e.origin.kind !== 'tool' || e.origin.tool !== 'Bash') {
+      return next(e)
+    }
+    if (e.agentId !== undefined && verifierAgentIds.has(e.agentId)) {
+      return next(e)
+    }
+    const rawBudget = await $.env.get('WORKDESK_OUTPUT_BUDGET_BYTES').catch(() => undefined)
+    if (rawBudget === '0') {
+      return next(e)
+    }
+    const isHaikuSub = e.agentId !== undefined && stepWorkerAgentIds.has(e.agentId)
+    const activity = await read($, sessionActivity)
+    const defaultBudget =
+      isHaikuSub || activity.isBuildActive ? DEFAULT_OUTPUT_BUDGET_HAIKU_BYTES : DEFAULT_OUTPUT_BUDGET_OPUS_BYTES
+    const parsedBudget = parsePositiveNumber(rawBudget, defaultBudget)
+    const budgetBytes = parsedBudget > 0 ? parsedBudget : defaultBudget
+    let changed = false
+    const updatedContent = await Promise.all(
+      e.message.content.map(async block => {
+        if (block.type !== 'tool_result') {
+          return block
+        }
+        const raw = block.content
+        let text: string | undefined
+        if (typeof raw === 'string') {
+          text = raw
+        } else if (
+          Array.isArray(raw) &&
+          raw.every(
+            item =>
+              item !== null &&
+              typeof item === 'object' &&
+              (item as { type?: unknown }).type === 'text' &&
+              typeof (item as { text?: unknown }).text === 'string',
+          )
+        ) {
+          text = raw.map(item => (item as { text: string }).text).join('\n')
+        }
+        if (text === undefined || isWorkdeskStructuredOutput(text) || utf8ByteLength(text) <= budgetBytes) {
+          return block
+        }
+        let spillPath: string | undefined
+        const info = await $.session.info().catch(() => undefined)
+        const scratchDir =
+          info !== undefined && typeof (info as { scratchpadDir?: unknown }).scratchpadDir === 'string'
+            ? (info as { scratchpadDir: string }).scratchpadDir
+            : undefined
+        if (scratchDir !== undefined && scratchDir !== '') {
+          const candidate = `${scratchDir}/workdesk-tool-out-${e.uuid}.log`
+          const written = await $.fs
+            .write(candidate, text)
+            .then(() => true)
+            .catch(() => false)
+          if (written) {
+            spillPath = candidate
+          }
+        }
+        const compacted = compactToolOutput(text, budgetBytes, spillPath)
+        changed = true
+        return {
+          ...block,
+          content:
+            typeof raw === 'string'
+              ? compacted
+              : [{ type: 'text', text: compacted }],
+        }
+      }),
+    )
+    if (!changed) {
+      return next(e)
+    }
+    return next({ ...e, message: { ...e.message, content: updatedContent } })
+  }).catch(($, e, next) => next(e))
+
+  on('classic.SubagentStop', async ($, e, next) => {
+    const answer = await next(e)
+    if (answer.block !== undefined || e.stop_hook_active) {
+      return answer
+    }
+    if (e.agent_type === BUILD_VERIFIER_AGENT && isBuildVerifierPassText(e.last_assistant_message ?? '')) {
+      const telemetry = verifierTelemetry.get(e.agent_id)
+      if (telemetry !== undefined && !telemetry.inspectedCode) {
+        return {
+          ...answer,
+          block:
+            'Workdesk verification guard: you returned pass without reading changed source/test files or callers. Batch Read/Grep calls on changed files and update your report before stopping.',
+        }
+      }
+      const act = await read($, sessionActivity)
+      if (
+        telemetry !== undefined &&
+        act.isBuildActive &&
+        act.buildTargetKind !== 'handoff' &&
+        act.activePlanId !== undefined
+      ) {
+        const shown = await $.process
+          .run([`${$.plugin.root}/bin/workdesk`, 'show', 'plan', act.activePlanId, '--checks'])
+          .catch(() => undefined)
+        if (shown?.exitCode === 0 && !SHOWN_INACTIVE_OR_FOREIGN_PATTERN.test(shown.stdout)) {
+          const prog = /^Progress:\s*(\d+)\/(\d+)\s*$/m.exec(shown.stdout)
+          if (prog !== null && Number(prog[1]) === Number(prog[2]) && Number(prog[2]) > 0) {
+            const req = extractRequiredCheckCommands(shown.stdout)
+            const missing = req.length > 0 ? findMissingExecutedCommands(req, telemetry.ranBashCommands) : []
+            if (missing.length > 0) {
+              return {
+                ...answer,
+                block: `Workdesk verification guard: missing passing executions of required checks: ${missing.map(cmd => `\`${cmd}\``).join(', ')}. Run them before returning pass.`,
+              }
+            }
+          }
+        }
+      }
+    }
+    return answer
+  }).catch(($, e, next) => next(e))
+
+  on('agent.report', async ($, e, next) => {
+    let reportText = e.text
+    if (e.subagentType === BUILD_VERIFIER_AGENT || e.subagentType === FOCUSED_VERIFIER_AGENT) {
+      if (e.status !== 'completed') {
+        await update($, sessionActivity, current => ({ ...current, buildVerifierOutcome: 'not_passed' as const }), {
+          lasts: 'transcript',
+        })
+        reportText = `[Workdesk verifier warning: subagent ended with status "${e.status}" — verdict is NOT valid for mark-verified.]\n\n${reportText}`
+      }
+    } else if (e.subagentType === STEP_WORKER_AGENT) {
+      const capped =
+        utf8ByteLength(reportText) > 4096
+          ? `${reportText.slice(0, 3800)}\n... [worker report trimmed to 4 KB]`
+          : reportText
+      const [statusRes, statRes] = await Promise.all([
+        $.process.run(['git', 'status', '--short']).catch(() => undefined),
+        $.process.run(['git', 'diff', '--stat']).catch(() => undefined),
+      ])
+      const statusOut = statusRes?.exitCode === 0 ? statusRes.stdout.trim() : ''
+      const statOut = statRes?.exitCode === 0 ? statRes.stdout.trim() : ''
+      if (statusOut !== '' || statOut !== '') {
+        reportText = `${capped}\n\n[Workdesk verified working tree]\n${statusOut || '(clean)'}${statOut ? `\n${statOut}` : ''}`
+      } else {
+        reportText = capped
+      }
+    } else if (e.subagentType === PLAN_SCOUT_AGENT) {
+      reportText = trimToWordLimit(reportText, 750)
+    }
+    return reportText === e.text ? next(e) : next({ ...e, text: reportText })
+  }).catch(($, e, next) => next(e))
+
+  on('session.measure', async ($, e, next) => {
+    const activity = await read($, sessionActivity)
+    const [modelEnv, sessionModel] = await Promise.all([readModelEnv($), $.session.model().catch(() => '')])
+    const activeModel = lastLoopModel.get('main') ?? activity.buildPinnedModel ?? sessionModel
+    const family = modelFamily(activeModel, modelEnv)
+    const modelLabel =
+      family === 'haiku' ? 'Haiku' : family === 'sonnet' ? 'Sonnet' : family === 'opus' ? 'Opus' : undefined
+    const tokens = e.context.tokens
+    const limitTokens =
+      activity.isBuildActive && family === 'haiku'
+        ? buildResetTickThresholdFor(activeModel, modelEnv)
+        : undefined
+    const statusLine = formatWorkdeskStatusLine({
+      planId: activity.activePlanId,
+      handoffId: activity.activeHandoffId,
+      isBuildActive: activity.isBuildActive,
+      modelLabel,
+      tokens,
+      limitTokens,
+      cacheTtl: e.promptCache?.ttl ?? activity.detectedCacheTtl,
+      planReaderMissing: activity.pendingPlanBuildId !== undefined && activity.planReaderRan !== true,
+    })
+    if (statusLine !== undefined) {
+      $.ui.status(statusLine)
+    }
+    if (e.promptCache?.lastMissCauses && e.promptCache.lastMissCauses.length > 0) {
+      $.ui.log(`Workdesk cache miss causes: ${e.promptCache.lastMissCauses.join(', ')}`, { to: 'debug' })
+    }
+    if (
+      e.changed.includes('promptCache') &&
+      e.promptCache?.isWarm === true &&
+      e.promptCache.ttl === '5m' &&
+      e.promptCache.expiresAt !== undefined &&
+      (tokens ?? 0) >= CACHE_EXPIRY_MIN_TOKENS
+    ) {
+      armCacheExpiryTimer($, e.promptCache.expiresAt, tokens ?? 0, cacheExpiryState)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('classic.PreModelSwitch', async ($, e, next) => {
+    const answer = await next(e)
+    if (answer.permissionDecision !== undefined) {
+      return answer
+    }
+    if (e.source !== 'sdk' && e.prompt_cache_warm && e.context_tokens >= PRE_MODEL_SWITCH_MIN_TOKENS) {
+      return {
+        ...answer,
+        permissionDecision: 'ask' as const,
+        permissionDecisionReason: `Switching models forfeits a warm ~${Math.round(e.context_tokens / 1000)}k prompt cache (est. $${e.estimated_cache_write_usd.toFixed(2)} recache). Run /workdesk:handoff + /clear first, or confirm to switch anyway.`,
+      }
+    }
+    const [useBedrock, modelEnv] = await Promise.all([
+      $.env.get('CLAUDE_CODE_USE_BEDROCK').catch(() => undefined),
+      readModelEnv($),
+    ])
+    if (useBedrock === '1' && isHaiku45OrOlder(e.to_model, modelEnv)) {
+      return {
+        ...answer,
+        permissionDecision: 'ask' as const,
+        permissionDecisionReason:
+          'Target model resolves to Haiku 4.5 on Bedrock (10x pricier than Haiku 5.5 on cache reads). Pin ANTHROPIC_DEFAULT_HAIKU_MODEL to Haiku 5.5, or confirm.',
+      }
+    }
+    return answer
+  }).catch(($, e, next) => next(e))
+
+  on('session.end', { reason: 'clear' }, async ($, e, next) => {
+    cancelCacheExpiryTimer()
+    const activity = await read($, sessionActivity)
+    const targetCmd =
+      activity.activePlanId !== undefined
+        ? `/workdesk:build ${activity.activePlanId}`
+        : activity.activeHandoffId !== undefined
+          ? `/workdesk:pickup ${activity.activeHandoffId}`
+          : undefined
+    if (targetCmd !== undefined) {
+      const [now, cwd] = await Promise.all([nowMs($), $.session.cwd().catch(() => '')])
+      await $.store.set('clear-resume', { command: targetCmd, ts: now, cwd }).catch(() => undefined)
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -3031,8 +3951,11 @@ export const register: Register = on => {
       (prompt.mode === 'plan' || prompt.mode === 'build-reset') &&
       (prompt.linkedPlanId !== undefined || prompt.handoffId !== undefined)
     ) {
+      const currentAct = prompt.mode === 'plan' ? await read($, sessionActivity) : undefined
+      const teachBackNote =
+        currentAct !== undefined && currentAct.planReaderRan !== true ? ' · Teach-Back not run yet' : ''
       const isHandoffReset = prompt.mode === 'build-reset' && prompt.linkedPlanId === undefined && prompt.handoffId !== undefined
-      const summary = `${isHandoffReset ? `#handoff:${prompt.handoffId}` : `#plan:${prompt.linkedPlanId}`}${tokenNote}${usdNote}`
+      const summary = `${isHandoffReset ? `#handoff:${prompt.handoffId}` : `#plan:${prompt.linkedPlanId}`}${tokenNote}${usdNote}${teachBackNote}`
       return (
         <Box flexDirection="column">
           <Text dimColor>{summary}</Text>

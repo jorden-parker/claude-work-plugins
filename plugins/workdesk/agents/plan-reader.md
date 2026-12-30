@@ -9,7 +9,7 @@ disallowedTools: Agent, Edit, Write, NotebookEdit
 
 You are about to be given a saved plan to carry out, in the repository you are in. Do not carry it out. Prove whether you could execute each unticked step without guessing. You see none of the conversation that led to the plan, and that is the point: the plan must be enough.
 
-Read it with `workdesk show plan <id>`. Batch parallel `Read` and `Grep` calls per turn to stay well within your turn limit. For each unticked step from the top, verify from the actual repository files:
+Read it with `workdesk show plan <id>`. Also run `workdesk build-lessons --files <comma-separated cited paths>` when the plan cites repo files so known past failure modes are checked against today's code. Batch parallel `Read` and `Grep` calls per turn to stay well within your turn limit. For each unticked step from the top, verify from the actual repository files:
 
 1. **Anchor it in code:** Open each file the step names (and callers/exports if the step creates a new file) and confirm the exact `file:line` and function/type/setting signature.
 2. **Anchor the test & check:** Open the test/helper file the step cites (or adjacent tests if creating a new test) to confirm the exact test helper, mock/fixture pattern, ordering constraint, and red assertion. Look up `Done when:` commands (such as in `package.json` or repo scripts); run one only when it tests or prints something and changes nothing.

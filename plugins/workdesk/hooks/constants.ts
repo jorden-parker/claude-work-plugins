@@ -133,6 +133,25 @@ export const MAX_SCOUT_CHECKOUTS = 8
 export const PLAN_SCOUT_WRAPUP_TURN = 12
 export const PLAN_SCOUT_WRAPUP_DENY =
   'Scout read budget reached — stop calling tools now and immediately write your concise report (at most 700 words) from the evidence you already gathered.'
+export const PLAN_READER_WRAPUP_TURN = 13
+export const PLAN_READER_WRAPUP_DENY =
+  'Teach-Back read budget reached — stop calling tools now and immediately write your 3-line Teach-Back report from the evidence you already gathered.'
+export const PLAN_UPDATER_WRAPUP_TURN = 17
+export const PLAN_UPDATER_WRAPUP_DENY =
+  'plan-updater turn budget reached — stop inspecting, validate the saved plan with `workdesk check` if edited, and return your structured report now.'
+export const STEP_WORKER_WRAPUP_TURN = 32
+export const STEP_WORKER_WRAPUP_NOTE =
+  'Workdesk turn budget warning: You are at turn 32 of 40. Finish only the current check and return your concise report now rather than starting another item.'
+export const PLAN_READER_MUTATING_BASH_DENY =
+  'workdesk:plan-reader is strictly read-only. Do not modify repository files or run mutating git/repo commands.'
+export const WORKTREE_TOOL_DENY =
+  'Workdesk blocks creating or switching worktrees during active plan builds and build/verification subagents. Stay in the active checkout.'
+export const MARK_VERIFIED_GATE_DENY =
+  'Workdesk verification gate: run independent Sonnet verification (focused-verifier or build-verifier) and obtain an explicit PASS on the unchanged state before running `workdesk mark-verified`.'
+export const PLAN_CONTRACT_TAMPER_DENY =
+  'Workdesk plan contract guard: during /workdesk:build, only ticks (- [x]), subtasks (  - [ ]), and screenshots may be edited in the saved plan. Escalate plan or check changes to workdesk:plan-updater instead.'
+export const STEP_WORKER_CACHE_HARD_DENY =
+  'Workdesk cache watchdog: Parent Opus 5m prompt cache expires in <30s — stop editing and return your report immediately.'
 
 export const DO_THE_HARD_STEP_HERE =
   'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
@@ -243,12 +262,23 @@ export const PLAN_MAX_PLAIN_TURNS = 3
 export const SILENCED_AUTO_HANDOFF_CEILING_PCT = 85
 export const BUILD_RESET_HAIKU_5_5_TOKENS = 90_000
 export const BUILD_RESET_DEFAULT_TOKENS = 120_000
+export const BUILD_RESET_TICK_HAIKU_5_5_TOKENS = 70_000
+export const BUILD_RESET_TICK_DEFAULT_TOKENS = 100_000
 export const BUILD_RESET_SNOOZE_TOKENS = 40_000
 export const BUILD_RESET_SNOOZE_PCT = 15
 export const BUILD_RESET_GRACE_WORK_CALLS = 6
 export const BUILD_RESET_HARD_HEADROOM_PCT = 5
 export const BUILD_THRASH_FAILED_BASH = 3
 export const BUILD_THRASH_EDITS_WITHOUT_PROGRESS = 10
+export const BUILD_THRASH_SAME_FILE_EDITS = 4
+export const BUILD_THRASH_IDENTICAL_FAILS = 3
+export const BUILD_THRASH_SIGNATURE_FAILS = 2
+export const DEFAULT_OUTPUT_BUDGET_HAIKU_BYTES = 10_000
+export const DEFAULT_OUTPUT_BUDGET_OPUS_BYTES = 24_000
+export const CACHE_EXPIRY_ALERT_MS = 45_000
+export const CACHE_EXPIRY_MIN_TOKENS = 50_000
+export const CLEAR_RESUME_TTL_MS = 30_000
+export const PRE_MODEL_SWITCH_MIN_TOKENS = 60_000
 export const STEP_WORKER_WARN_REMAINING_MS = 90_000
 export const STEP_WORKER_URGENT_REMAINING_MS = 30_000
 export const STEP_WORKER_WARN_ELAPSED_MS = 3 * 60 * 1000
@@ -274,7 +304,7 @@ export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
   `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:save|check|list|show|template|browser|park|assign|search|tick)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
 )
 export const BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
-  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:check|list|show|tick|mark-verified|build-lessons)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
+  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:check|list|show|tick|mark-verified|build-lessons|run-check|stuck-packet|build-packet)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
 )
 export const AUTO_HANDOFF_DENY_MESSAGE =
   'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'

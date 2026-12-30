@@ -3,7 +3,7 @@ name: ui-critic
 description: Independent read-only visual design critic on Sonnet. Inspects before/after screenshots and browser check output with fresh eyes, catches AI slop and layout defects, and returns SHIP, POLISH, or REWORK.
 model: sonnet
 effort: low
-maxTurns: 3
+maxTurns: 4
 tools: Read
 disallowedTools: Agent, Bash, Edit, Write, NotebookEdit
 omitClaudeMd: true

@@ -30,11 +30,11 @@ Work through the unticked items from top to bottom (respecting `Depends on:`):
 1. Read only what the item names and directly relevant callers/tests.
 2. When the item names a test and implementation is missing, write the test first and watch it fail for the right reason.
 3. Make only the scoped change matching surrounding style.
-4. Run the item's literal `Check:` command (keeping long output trimmed to failures/tail). Retry once if the cause and fix are clear.
+4. Run the item's literal `Check:` command via `workdesk run-check "<the handoff's file>" --step <item-number> -- <command>` (use `--command '<exact command>'` when it contains shell operators like `&&`, `|`, `cd`, or quotes, and `timeout: 600000` on Bash for slow suites — keeps output bounded and stores a sanitized receipt/log for escalations). Retry once if the cause and fix are clear.
 5. Once the check passes, immediately tick the item via `workdesk tick "<the handoff's file>" <item-number>` (or Edit when also updating `## Current state` / adding an after screenshot via `workdesk browser verify` for any visible local UI change) and update `## Current state` before moving to the next item.
 
 **Escalation rule:**
-- If an item fails its check twice or requires an unexpected design choice, escalate the **first** stuck item to `workdesk:hard-step` (foreground Opus subagent, no model override, no extra worktree), passing the handoff id, step number, existing edits, attempts, and exact error. Run the check yourself after it returns and tick only when it passes.
+- If an item fails its check twice or requires an unexpected design choice, assemble `workdesk stuck-packet "<the handoff's file>" --step <item-number> --from-ledger` and escalate the **first** stuck item to `workdesk:hard-step` (foreground Opus subagent, no model override, no extra worktree), passing the `Packet:` path, handoff id, step number, existing edits, attempts, and exact error. Run the check yourself after it returns and tick only when it passes.
 - If a **second** item gets stuck in the same run, keep finished edits, leave it unticked with `  - [ ] ` subtasks, update `## Current state`, and stop — tell the user to resume with `/workdesk:pickup` on Opus.
 - Never weaken, skip, or delete a test. Never delegate code edits to Sonnet.
 

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { findSavedPlan, isFromRemovedCheckoutOf } from './build-lessons.mjs'
+import { computeWorkingTreeHash, normalizeCommandForMatch, readCheckLedger, validateReceiptLog } from './check-runner.mjs'
 import { documentProgress, extractPlanChecks, isActive, isPlanCommand, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf } from './documents.mjs'
 import type { DocumentRecord, ParsedSection } from './types.mjs'
 
@@ -13,14 +14,20 @@ const MAX_PACKET_BYTES = 56 * 1024
 const MAX_PACKET_LINES = 1600
 const MAX_PLAN_BYTES = 20 * 1024
 const MAX_LOG_BYTES = 8 * 1024
+const MAX_RAW_LOG_BYTES = 64 * 1024
+const MAX_LOG_HEAD_BYTES = 2 * 1024
+const MAX_LOG_TAIL_BYTES = 6 * 1024
 const MAX_INPUT_BYTES = 32 * 1024
 const MAX_CODE_BYTES = 512 * 1024
 const MAX_CONTEXT_FILE_BYTES = 12 * 1024
 const MAX_PATHS = 16
 const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const SECRET_TEXT = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/i
-const SECRET_ASSIGNMENT = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*['"][^'"\s]{8,}['"]/i
-const SAFE_CODE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|sh|fish|zsh|sql|md|txt|html|css|scss|json|toml|ya?ml)$/i
+const SECRET_ASSIGNMENT = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*['"](?!\[REDACTED\]['"])[^'"\s]{8,}['"]/i
+const SAFE_CODE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|sh|fish|zsh|sql|md|mdx|txt|html|css|scss|less|json|toml|ya?ml|svelte|vue|astro|prisma|graphql|gql|proto|tf|svg|xml|lua|exs?|scala)$/i
+const SAFE_DOT_SEGMENTS = new Set(['.claude-plugin', '.github', '.githooks'])
+const SAFE_DOT_FILES = /^(?:\.eslintrc(?:\.(?:json|js|cjs|ya?ml))?|\.prettierrc(?:\.(?:json|js|cjs|ya?ml))?|\.oxlintrc\.json|\.nvmrc|\.editorconfig|\.gitignore)$/
+const TEST_FILE_PATH = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i
 const RISKY_PATH = /(?:^|[/._ -])(?:auth(?:entication|orization)?|security|secrets?|credentials?|passwords?|(?:auth|access|refresh|session|api)[._ -]?tokens?|permissions?|crypto(?:graphy)?|migrations?|deploy(?:ment)?|infra(?:structure)?|payments?|billing|lockfiles?)(?:$|[/._ -])|(?:^|\/)(?:package-lock\.json|Cargo\.lock|go\.sum|Dockerfile|Makefile)$/i
 const RISKY_CHANGE = /\b(?:needs judgement|production database|authentication|authorization|encryption|credentials?|passwords?|secrets?|payment processing|schema migration|delete (?:data|records)|send (?:email|messages)|post (?:messages|publicly))\b/i
 const RISKY_DIFF_LINE = /^\+(?!\+\+).*(?:\b(?:DROP|ALTER|TRUNCATE)\s+TABLE\b|\bDELETE\s+FROM\b|\brejectUnauthorized\s*:\s*false\b|\bdangerouslySetInnerHTML\b|\bcreateCipher\b|\bbypassPermissions\b)/i
@@ -31,6 +38,7 @@ export interface BuildPacketOptions {
   revision: string
   baseline: string
   fingerprintOnly?: boolean
+  fromLedger?: boolean
   input?: unknown
 }
 
@@ -129,11 +137,52 @@ const disableGitFilters = (root: string): void => {
   ]))
 }
 const splitNul = (text: string): string[] => text.split('\0').filter(Boolean)
-const safePath = (path: string): boolean =>
+const safePath = (path: string): boolean => {
   // oxlint-disable-next-line no-control-regex
-  !isAbsolute(path) && !/[\u0000-\u001f\u007f\ufffd\\:]/u.test(path) &&
-  path.split('/').every(part => part !== '' && !part.startsWith('.')) &&
-  SAFE_CODE_EXTENSION.test(path) && !RISKY_PATH.test(path)
+  if (isAbsolute(path) || /[\u0000-\u001f\u007f\ufffd\\:]/u.test(path)) return false
+  const parts = path.split('/')
+  const validParts = parts.every((part, index) => {
+    if (part === '') return false
+    if (!part.startsWith('.')) return true
+    if (SAFE_DOT_SEGMENTS.has(part)) return true
+    return index === parts.length - 1 && SAFE_DOT_FILES.test(part)
+  })
+  if (!validParts) return false
+  const last = parts[parts.length - 1] ?? ''
+  if (!SAFE_CODE_EXTENSION.test(path) && !SAFE_DOT_FILES.test(last)) return false
+  if (RISKY_PATH.test(path) && !TEST_FILE_PATH.test(path)) return false
+  return true
+}
+
+const excerptLogBytes = (text: string): string => {
+  const totalBytes = Buffer.byteLength(text, 'utf8')
+  if (totalBytes <= MAX_LOG_BYTES) return text
+  const buf = Buffer.from(text, 'utf8')
+  let head = buf.subarray(0, MAX_LOG_HEAD_BYTES).toString('utf8')
+  while (head.endsWith('\uFFFD')) head = head.slice(0, -1)
+  const headNl = head.lastIndexOf('\n')
+  if (headNl > 0) head = head.slice(0, headNl)
+  let tail = buf.subarray(Math.max(0, buf.length - MAX_LOG_TAIL_BYTES)).toString('utf8')
+  while (tail.startsWith('\uFFFD')) tail = tail.slice(1)
+  const tailNl = tail.indexOf('\n')
+  if (tailNl !== -1 && tailNl < tail.length - 1) tail = tail.slice(tailNl + 1)
+  const omitted = Math.max(0, totalBytes - Buffer.byteLength(head, 'utf8') - Buffer.byteLength(tail, 'utf8'))
+  return `${head}\n... [truncated ${omitted} bytes] ...\n${tail}`
+}
+
+const isPairedGeneratedArtifact = (path: string, instructions: string[], checksText: string): boolean => {
+  const scriptMatch = /^(.*\/)?scripts\/([^/]+)\.mjs$/.exec(path)
+  if (scriptMatch !== null) {
+    const srcCandidate = `${scriptMatch[1] ?? ''}src/${scriptMatch[2]}.mts`
+    if (instructions.some(line => mentions(line, srcCandidate))) return true
+  }
+  const webMatch = /^(.*\/)?web\/.+/.exec(path)
+  if (webMatch !== null) {
+    const appDir = `${webMatch[1] ?? ''}app/`
+    if (instructions.some(line => line.includes(appDir))) return true
+  }
+  return checksText !== '' && mentions(checksText, path)
+}
 
 const checkedPath = (root: string, path: string): { absolute: string; stats: Stats | undefined } => {
   requireFocused(safePath(path), 'A changed or named path is sensitive, high-risk or unsupported.')
@@ -227,7 +276,7 @@ const planDetails = (plan: DocumentRecord): PlanDetails => {
 
 const DIFF_OPTIONS = ['--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--unified=6']
 
-const candidateSnapshot = (root: string, base: string, instructions: string[]): CandidateSnapshot => {
+const candidateSnapshot = (root: string, base: string, instructions: string[], checksText: string): CandidateSnapshot => {
   const head = gitText(root, 'rev-parse', '--verify', 'HEAD^{commit}').trim()
   requireFocused(COMMIT.test(head) && gitAt(root, ['merge-base', '--is-ancestor', base, head], { allowed: [0, 1] }).status === 0,
     'The plan baseline is not an ancestor of this checkout.')
@@ -240,7 +289,10 @@ const candidateSnapshot = (root: string, base: string, instructions: string[]): 
     ...status.map(entry => entry.slice(3)),
   ])].sort()
   requireFocused(names.length > 0 && names.length <= MAX_PATHS, 'There are no reviewable changes or too many changed files.')
-  requireFocused(names.every(path => instructions.some(line => mentions(line, path))), 'A changed file is outside the explicit step scope.')
+  requireFocused(
+    names.every(path => instructions.some(line => mentions(line, path)) || isPairedGeneratedArtifact(path, instructions, checksText)),
+    'A changed file is outside the explicit step scope.',
+  )
 
   const patches: string[] = []
   const intermediate: IntermediateDiff[] = []
@@ -326,18 +378,21 @@ const checkOutput = (entry: CheckEntryInput): string => {
   requireFocused(privateDirectory && fileStats?.isFile() && fileStats.nlink === 1 && (fileStats.mode & 0o077) === 0 &&
     (process.getuid === undefined || (directoryStats.uid === process.getuid() && fileStats.uid === process.getuid())),
     'A check output file is not in a private, regular temporary log.')
-  return readText(entry.outputFile, MAX_LOG_BYTES)
+  return readText(entry.outputFile, MAX_RAW_LOG_BYTES)
 }
 
 // A filtered Node run can report a passing test file even when no test matched.
-// Only recognize complete native spec/TAP evidence here. Other formats need a full review.
+// Validate against full sanitized output (up to 64 KB) before excerpting to 8 KB.
 const checkNodeEvidence = ({ command, exitCode, output }: CheckReport): void => {
   if (!/^node\s+--test(?:\s|$)/.test(command)) return
   const summaries = [...output.matchAll(/^[ℹ#] tests (\d+)\r?\n[ℹ#] suites \d+\r?\n[ℹ#] pass (\d+)\r?\n[ℹ#] fail (\d+)\r?\n[ℹ#] cancelled (\d+)\r?\n[ℹ#] skipped (\d+)\r?\n[ℹ#] todo (\d+)\r?\n[ℹ#] duration_ms [\d.]+\r?$/gm)]
   requireFocused(summaries.length === 1, 'The Node test output has no unique complete test-count summary.')
   const [tests, passed, failed, cancelled, skipped, todo] = summaries[0].slice(1).map(Number)
   const fileResult = /^(?:[✔✖] |(?:not )?ok \d+ - )[^\r\n]+\.(?:[cm]?[jt]sx?)(?: \([\d.]+ms\))?\r?$/m
-  requireFocused(tests > 0 && !fileResult.test(output) && !/^1\.\.0\s*$/m.test(output),
+  const failFileResult = /^(?:✖ |not ok \d+ - )[^\r\n]+\.(?:[cm]?[jt]sx?)(?: \([\d.]+ms\))?\r?$/m
+  const hasBadFileResult = exitCode === 0 ? failFileResult.test(output) : (fileResult.test(output) && passed === 0 && failed === 1)
+  const hasOnlyFilePass = exitCode === 0 && fileResult.test(output) && tests === 1 && passed === 1 && !/^\s*(?:[✔] |ok \d+ - )(?!.*\.(?:[cm]?[jt]sx?)(?: \([\d.]+ms\))?\s*$)/m.test(output)
+  requireFocused(tests > 0 && !hasBadFileResult && !hasOnlyFilePass && !/^1\.\.0\s*$/m.test(output),
     'The Node test output may contain only a file result or an empty selection.')
   requireFocused(cancelled === 0 && skipped === 0 && todo === 0 && tests === passed + failed,
     'The Node test output has skipped, cancelled, todo or inconsistent test counts.')
@@ -390,12 +445,12 @@ const checkEvidence = (input: unknown, { commands, redCommands }: PlanDetails): 
       throw new FullReview('A check result does not match an explicit plan command.')
     }
     const output = checkOutput(entry)
-    requireFocused(output.trim() !== '' && Buffer.byteLength(output) <= MAX_LOG_BYTES && safeText(output),
+    requireFocused(output.trim() !== '' && Buffer.byteLength(output) <= MAX_RAW_LOG_BYTES && safeText(output),
       'A check has empty, oversized or potentially sensitive output.')
     const report: CheckReport = { command: entry.command, exitCode: entry.exitCode, output }
     checkNodeEvidence(report)
     checkBrowserEvidence(report)
-    return report
+    return { ...report, output: excerptLogBytes(output) }
   })
   for (const command of commands) {
     const results = reports.filter(report => report.command === command)
@@ -407,7 +462,63 @@ const checkEvidence = (input: unknown, { commands, redCommands }: PlanDetails): 
   return reports.map(({ command, exitCode, output }) => `Command: ${command}\nExit code: ${exitCode}\nOutput:\n${output}`).join('\n\n')
 }
 
-const createSnapshot = ({ file, revision, baseline }: { file: string; revision: string; baseline: string }): PacketSnapshot => {
+const checkEvidenceFromLedger = (docPath: string, root: string, { commands, redCommands }: PlanDetails): string => {
+  const ledger = readCheckLedger(docPath)
+  requireFocused(ledger !== undefined && ledger.receipts.length > 0, 'No run-check receipts exist for this plan yet.')
+  const { treeHash } = computeWorkingTreeHash(root)
+  const selected: CheckReport[] = []
+  for (const command of commands) {
+    const normalizedWanted = normalizeCommandForMatch(command)
+    const matching = ledger.receipts.filter(
+      receipt => receipt.manualReason === undefined && normalizeCommandForMatch(receipt.command) === normalizedWanted,
+    )
+    const latestOnTree = [...matching].reverse().find(receipt => receipt.treeHash === treeHash)
+    requireFocused(
+      latestOnTree !== undefined && latestOnTree.exitCode === 0,
+      `No current passing receipt matches the working tree for: ${command}`,
+    )
+    if (redCommands.includes(command)) {
+      const redCandidates = matching
+        .filter(receipt => receipt.seq < latestOnTree.seq && receipt.exitCode !== 0)
+        .sort((a, b) => Number(b.red) - Number(a.red) || b.seq - a.seq)
+      let acceptedRed: CheckReport | undefined
+      for (const redReceipt of redCandidates) {
+        const redLog = validateReceiptLog(redReceipt, docPath)
+        if (!redLog.valid || redLog.raw === undefined || !safeText(redLog.raw)) {
+          continue
+        }
+        const candidateReport: CheckReport = { command, exitCode: redReceipt.exitCode, output: redLog.raw }
+        try {
+          checkNodeEvidence(candidateReport)
+          checkBrowserEvidence(candidateReport)
+          acceptedRed = { ...candidateReport, output: excerptLogBytes(redLog.raw) }
+          break
+        } catch (error) {
+          if (!(error instanceof FullReview)) {
+            throw error
+          }
+        }
+      }
+      requireFocused(
+        acceptedRed !== undefined,
+        'The plan requires earlier failing regression-check evidence in the receipt ledger.',
+      )
+      selected.push(acceptedRed)
+    }
+    const passLog = validateReceiptLog(latestOnTree, docPath)
+    requireFocused(passLog.valid && passLog.raw !== undefined && passLog.raw.trim() !== '' && safeText(passLog.raw),
+      'A passing receipt log failed integrity validation.')
+    const passReport: CheckReport = { command, exitCode: 0, output: passLog.raw }
+    checkNodeEvidence(passReport)
+    checkBrowserEvidence(passReport)
+    selected.push({ ...passReport, output: excerptLogBytes(passLog.raw) })
+  }
+  return selected
+    .map(({ command, exitCode, output }) => `Command: ${command}\nExit code: ${exitCode}\nOutput:\n${output}`)
+    .join('\n\n')
+}
+
+const createSnapshot = ({ file, revision, baseline }: { file: string; revision: string; baseline: string }): PacketSnapshot & { root: string; planPath: string } => {
   const saved = findSavedPlan(file)
   const { plan } = saved
   requireFocused(saved.revision === revision && isActive(plan), 'The saved plan changed, was replaced or is archived.')
@@ -429,21 +540,35 @@ const createSnapshot = ({ file, revision, baseline }: { file: string; revision: 
   const { body } = splitFrontMatter(text)
   requireFocused(!RISKY_INSTRUCTION.test(body), 'The plan needs a visual, linked-document or wider review.')
   const details = planDetails(plan)
-  const candidate = candidateSnapshot(root, baseline, details.instructions)
+  const checksText = sectionOf(plan, 'Checks')?.body ?? ''
+  const candidate = candidateSnapshot(root, baseline, details.instructions, checksText)
   const context = contextFor(root, baseline, body, candidate.names)
   requireFocused(revisionOf(plan.path) === revision, 'The plan changed while evidence was being collected.')
-  return { body, details, candidate, context, fingerprint: hash(JSON.stringify([revision, candidate.fingerprint, context])) }
+  return { root, planPath: plan.path, body, details, candidate, context, fingerprint: hash(JSON.stringify([revision, candidate.fingerprint, context])) }
 }
 
-export const buildPacket = ({ file, revision, baseline, fingerprintOnly = false, input }: BuildPacketOptions): BuildPacketResult => {
+export const buildPacket = ({ file, revision, baseline, fingerprintOnly = false, fromLedger = false, input }: BuildPacketOptions): BuildPacketResult => {
   let directory: string | undefined
   try {
     const args = { file, revision, baseline }
     const snapshot = createSnapshot(args)
-    const { body, details, candidate, context, fingerprint } = snapshot
-    const evidence = fingerprintOnly ? '' : checkEvidence(input, details)
+    const { root, planPath, body, details, candidate, context, fingerprint } = snapshot
+    const evidence = fingerprintOnly
+      ? ''
+      : fromLedger
+        ? checkEvidenceFromLedger(planPath, root, details)
+        : checkEvidence(input, details)
+    const riskFiles = candidate.names.filter(name => RISKY_PATH.test(name))
+    const riskChecklist =
+      riskFiles.length > 0
+        ? [
+            '# Risk focus checklist',
+            `Verify edge cases, access boundaries, and failure handling in: ${riskFiles.join(', ')}.`,
+          ]
+        : []
     const sections = [
       '# Saved plan (current complete body)', body.trim(),
+      ...riskChecklist,
       '# Candidate checkout', `Plan revision: ${revision}\nBaseline commit: ${baseline}\nCurrent HEAD: ${candidate.head}\nChanged files (repository-relative):\n${candidate.names.join('\n')}`,
       '# Complete candidate Git diff (including tests and new files)', candidate.diff,
       ...candidate.intermediate.flatMap(({ label, diff }) => [`# ${label} changes differing from the final candidate`, diff]),

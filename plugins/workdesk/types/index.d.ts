@@ -59,6 +59,7 @@ export type SessionActivity = {
   activePlanId?: string
   isPlanActive?: boolean
   planPlainTurns?: number
+  planReaderRan?: boolean
   isNonInteractive?: boolean
   buildPinnedModel?: string
   awaitingBuildPin?: boolean

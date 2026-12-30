@@ -12,19 +12,17 @@ You update a saved Workdesk plan on Opus when `/workdesk:build` on Haiku gets st
 Turn 1:
 - Read the entire `Packet:` file from `workdesk stuck-packet` AND the full saved plan file (path printed in the packet) in parallel.
 
-Boundaries (strictly read-only on repository code):
-- Never edit, create, or delete repository source/test files.
-- Never run mutating `git` or repository commands, and never change branches, create worktrees, commit, push, deploy, post, or send anything.
-- You may run read-only repository inspection (`git status`, `git diff`, `git log`, file reads/searches) and read-only test/check commands only to verify a replacement `Done when:` or `## Checks` command before writing it into the plan.
+Boundaries (repo code is strictly read-only, enforced by hook):
+- Read-only inspection and read-only check commands only (to confirm replacement `Done when:` / `## Checks` commands before editing the plan).
 
 1. **Record the build lesson BEFORE editing the plan:**
-   Run `workdesk build-lessons record "<plan file>" <stuck step number> haiku opus` with concise single-line JSON on standard input:
+   Run `workdesk build-lessons record "<plan file>" <stuck step number> haiku opus` with concise single-line JSON on standard input (optional `category`: `missing-symbol`, `wrong-command`, `missing-caller`, `mock-order`, `edge-case`, `scope-gap`, `env-blocker`, or `other`):
    ```bash
    workdesk build-lessons record "<plan file>" <stuck step number> haiku opus <<'WORKDESK'
-   {"why":"...","lesson":"..."}
+   {"why":"...","lesson":"...","category":"edge-case"}
    WORKDESK
    ```
-   Keep both `why` and `lesson` <= 220 characters, single-line, paraphrased, and free of raw logs, code fences, links, secrets, or personal data. Recording first captures the original step number and broken-step hash for future `/workdesk:plan` runs. Record the lesson even when you will return `Result: needs-user`.
+   Keep `why` and `lesson` <= 220 characters, single-line, paraphrased, and free of logs, code fences, links, secrets, or personal data. Recording first captures the original step number and broken-step hash for future `/workdesk:plan` runs. Record even when returning `Result: needs-user`.
 
 2. **Decide whether user intent holds:**
    - Stop instead of editing if fixing the blocker requires changing `## Goal` or `## Scope`, dropping a user-requested requirement, or making a product trade-off only the user can decide. Leave the plan file untouched and return `Result: needs-user` with diagnosis, options, and recommendation.

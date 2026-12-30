@@ -484,13 +484,14 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
 | `workdesk archive <kind> <id>` | Archive a saved document without deleting it (`--restore` to unarchive; also accepts `#<kind>:<id>` or a file path) |
-| `workdesk tick <file\|#kind:id> <step...>` | Tick or untick (`--undo`) top-level checklist steps in a saved document and print updated `Progress:` (and `Revision:` for plans) |
+| `workdesk tick <file\|#kind:id> <step...>` | Tick or untick (`--undo`) top-level checklist steps (`--force`, `--manual <reason>`, `--require-receipt`), enforcing `Depends on:` and saving private git checkpoints |
+| `workdesk run-check <file> -- <cmd...>` | Run a check command, save its sanitized log and receipt with working-tree hash, and print a bounded summary (`--step <N>`, `--red`, `--command <cmd>`) |
 | `workdesk search <query>` | Search saved documents by text, title, branch or repository (`--kind <kind>`, `--archived`) |
 | `workdesk show plan <id> --step <n>` | Focus a saved plan on step `n` and its dependencies             |
 | `workdesk mark-verified <file\|#plan:id> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
 | `workdesk build-lessons [plan file]` | Show recent planning lessons from this repository, prioritizing a named plan and its earlier versions |
-| `workdesk build-packet <plan file>` | Prepare evidence for a focused independent review, with the plan revision, Git baseline and actual check logs |
-| `workdesk stuck-packet <plan file>` | Prepare a bounded `<=48 KB` cold-safe diagnostic packet (`--step <N>` or `--review`) with diff, redacted log excerpt, and `±40`-line stack-trace slices for `workdesk:hard-step` |
+| `workdesk build-packet <plan file>` | Prepare evidence for a focused independent review (`--from-ledger` or check logs JSON on stdin), with plan revision and Git baseline |
+| `workdesk stuck-packet <plan or handoff file>` | Prepare a bounded `<=48 KB` cold-safe diagnostic packet (`--step <N>` or `--review`, `--from-ledger`) with diff, redacted log excerpt, and `±40`-line stack-trace slices for Opus escalations |
 | `workdesk browser <verify\|start\|...>` | Verify or interactively drive a local loopback web app in a sandboxed Chromium browser (`--remote-debugging-pipe`, no TCP port) |
 | `workdesk park <text>` | Append a quick thought to the Parking Lot without starting Claude (`--list` shows open items) |
 | `workdesk collect-day` | Collect today's Workdesk docs, parked items, git commits and GitHub activity in one command |
@@ -668,9 +669,11 @@ workdesk search <query> [--kind <kind>] [--archived]
 workdesk mark-verified <file|#plan:id> [commit]
 workdesk mark-verified <file|#plan:id> --clear
 workdesk mark-verified <file|#plan:id> --revision <revision>
-workdesk tick <file|#kind:id> <step...> [--undo]
+workdesk tick <file|#kind:id> <step...> [--undo] [--force] [--manual "<reason>"] [--require-receipt]
+workdesk run-check <file> [--step <N>] [--red] -- <command...>
 workdesk build-lessons [plan file]
 workdesk build-lessons record <plan file> <step number or review> <from> <to> < lesson.json
+workdesk build-packet <plan file> --revision <revision> --baseline <full commit> --from-ledger
 workdesk build-packet <plan file> --revision <revision> --baseline <full commit> < checks.json
 workdesk build-packet <plan file> --revision <revision> --baseline <full commit> --fingerprint
 workdesk browser verify <url> [--spec <file|->] [--viewport <WxH>] [--theme <light|dark>] [--screenshot] [--before <file.png>] [--expect-change]

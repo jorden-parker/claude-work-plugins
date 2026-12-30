@@ -991,6 +991,7 @@ export const COMMAND_NAMES = [
   'save',
   'check',
   'tick',
+  'run-check',
   'assign',
   'archive',
   'mark-verified',

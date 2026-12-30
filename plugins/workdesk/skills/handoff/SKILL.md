@@ -175,7 +175,7 @@ Example rhythm:
 ### The order of the steps
 
 - **Order steps top to bottom** so each needs only steps above it. Mark prerequisites in `Depends on:` (e.g. `Depends on: steps 1 and 3`).
-- Shared fixes precede callers; code precedes tests; external asks (keys, access, answers) go near the top; docs, deploys, and announcements go last.
+- Shared fixes precede callers; write failing tests first (red-to-green) in the same step as the change; external asks (keys, access, answers) go near the top; docs, deploys, and announcements go last.
 - **Insert a newly discovered step** directly above the first unticked step that needs it (otherwise by the rules above) as its own step—use a subtask only for part of one step. Never move ticked steps; move others only if ordering breaks.
 - Renumber from the top and update all `Depends on:` lines, step references, and estimate totals. The command rejects self, missing, or forward unticked dependencies.
 

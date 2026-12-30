@@ -6,13 +6,25 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isActive, listDocuments, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf, workdeskRootDir, } from './documents.mjs';
 import { gitCommonDirOf, projectNameOf, resolveProjectDir } from './projects.mjs';
 const MODELS = ['haiku', 'sonnet', 'opus'];
+const VALID_CATEGORIES = new Set([
+    'missing-symbol',
+    'wrong-command',
+    'missing-caller',
+    'mock-order',
+    'edge-case',
+    'scope-gap',
+    'env-blocker',
+    'other',
+]);
 const MAX_RECENT = 10;
 const MAX_TEXT = 220;
 const MAX_RECORD_SIZE = 8192;
 const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
 const RECORD_NAME = /^([a-f0-9]{64})-([a-f0-9]{64})\.md$/;
 const POSITIVE_INTEGER = /^[1-9]\d*$/;
-const UNSAFE_TEXT = /[\p{Cc}\p{Cf}<>]|`{3,}|:\/\/|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/u;
+const UNSAFE_HTML_TAG = /<\/?(?:script|iframe|object|embed|style|img|svg|link|meta|system|assistant|user|instructions?|prompt|tool)\b/i;
+const PAIRED_TAG = /<([a-z][a-z0-9_-]*)>[\s\S]*?<\/\1>/i;
+const UNSAFE_TEXT = /[\p{Cc}\p{Cf}]|`{3,}|:\/\/|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/u;
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const errorCodeOf = (error) => error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
     ? error.code
@@ -46,6 +58,19 @@ export const findSavedPlan = (file) => {
     const revision = revisionOf(path);
     return { plan, plans: listDocuments({ kind: 'plan', project: plan.project }), revision };
 };
+export const findSavedPlanOrHandoff = (file) => {
+    const path = resolve(file.replace(/^~(?=\/|$)/, homedir()));
+    const isPlainFile = lstatSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() === true &&
+        lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
+    const doc = isPlainFile
+        ? listDocuments().find(document => (document.kind === 'plan' || document.kind === 'handoff') && document.path === path)
+        : undefined;
+    if (doc === undefined || !safeName(doc.project) || !safeName(doc.id)) {
+        throw new Error('Give the exact saved plan or handoff file printed by workdesk show.');
+    }
+    const revision = revisionOf(path);
+    return { plan: doc, plans: listDocuments({ kind: doc.kind, project: doc.project }), revision };
+};
 /**
  * Whether a plan whose checkout was removed belongs to the repository. Two clones can share a remote address,
  * so the main folder the plan recorded decides, and the address only when that folder is gone or was not recorded.
@@ -57,8 +82,8 @@ export const isFromRemovedCheckoutOf = ({ cwd, main_folder: mainFolder, repo }, 
         return gitCommonDirOf(mainFolder) === commonDir;
     return repo !== undefined && repo === resolveRepoIdentity();
 };
-const planInRepository = (file, repository) => {
-    const result = findSavedPlan(file);
+const planInRepository = (file, repository, allowHandoff = false) => {
+    const result = allowHandoff ? findSavedPlanOrHandoff(file) : findSavedPlan(file);
     const { fields } = result.plan;
     // Plans saved in linked worktrees share the Git common directory. The container path also
     // identifies a plan from a removed worktree in a repository with a .bare directory.
@@ -73,8 +98,8 @@ const planInRepository = (file, repository) => {
     return result;
 };
 const linesOfStep = (step) => Array.isArray(step.lines) ? step.lines.filter((line) => typeof line === 'string') : [];
-const planContext = ({ sections }, context) => {
-    const steps = sections.find(section => section.name === 'Steps');
+const planContext = ({ sections, kind }, context) => {
+    const steps = sections.find(section => section.name === (kind === 'handoff' ? 'Next steps' : 'Steps'));
     const planSteps = steps === undefined ? [] : stepsOf(steps);
     const plannedLines = (lines) => lines
         .filter(line => !/^(?:\s*(?:!\[|No screenshot:)|\s+[-*+]\s+\[[ xX]\]\s)/.test(line))
@@ -88,18 +113,26 @@ const planContext = ({ sections }, context) => {
     return hash(JSON.stringify(plannedLines(linesOfStep(planSteps[Number(context) - 1]))));
 };
 const validRoute = (from, to) => (to === 'sonnet' || to === 'opus') && (from === 'local' || (typeof from === 'string' && MODELS.includes(from)));
-const cleanText = (value) => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_TEXT && !UNSAFE_TEXT.test(value);
-const entryText = ({ project, plan, context, revision, from, to, why, lesson, recorded_at }) => [
+const cleanText = (value) => typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= MAX_TEXT &&
+    !UNSAFE_TEXT.test(value) &&
+    !UNSAFE_HTML_TAG.test(value) &&
+    !PAIRED_TAG.test(value);
+const entryText = ({ project, plan, context, revision, from, to, why, lesson, category, recorded_at }) => [
     '---',
     `project: ${project}`, `plan: ${plan}`, `context: ${context}`, `revision: ${revision}`,
     `from: ${from}`, `to: ${to}`, `recorded_at: ${recorded_at}`,
+    ...(category === undefined ? [] : [`category: ${category}`]),
     `why: ${JSON.stringify(why)}`, `lesson: ${JSON.stringify(lesson)}`,
     '---', '',
     `# ${context === 'review' ? 'Whole-plan review' : `Step ${context}`} — ${from} → ${to}`, '',
-    `- Plan: ${plan}`, `- Recorded: ${recorded_at}`, `- Why: ${why}`, `- Lesson: ${lesson}`, '',
+    `- Plan: ${plan}`, `- Recorded: ${recorded_at}`,
+    ...(category === undefined ? [] : [`- Category: ${category}`]),
+    `- Why: ${why}`, `- Lesson: ${lesson}`, '',
 ].join('\n');
 const entryKey = ({ project, plan, context, revision, from, to, }) => hash(JSON.stringify([project, plan, context, revision, from, to]));
-const entryName = (entry) => `${entryKey(entry)}-${hash(JSON.stringify([entry.why, entry.lesson]))}.md`;
+const entryName = (entry) => `${entryKey(entry)}-${hash(JSON.stringify(entry.category === undefined ? [entry.why, entry.lesson] : [entry.why, entry.lesson, entry.category]))}.md`;
 const historyDirectory = (historyDir, create = false) => {
     const base = dirname(historyDir);
     if (create)
@@ -145,19 +178,25 @@ export const recordBuildLesson = ({ file, context, from, to, input }) => {
         details = JSON.parse(input);
     }
     catch { /* Malformed input is reported without echoing it. */ }
-    if (!isPlainObject(details) || Object.keys(details).length !== 2 ||
-        !cleanText(details.why) || !cleanText(details.lesson)) {
-        throw new Error('Give JSON with a short, single-line why and lesson, free of logs, code, links, personal details or secrets.');
+    const allowedKeys = new Set(['why', 'lesson', 'category']);
+    if (!isPlainObject(details) ||
+        Object.keys(details).some(key => !allowedKeys.has(key)) ||
+        !cleanText(details.why) ||
+        !cleanText(details.lesson) ||
+        (details.category !== undefined && (typeof details.category !== 'string' || !VALID_CATEGORIES.has(details.category)))) {
+        throw new Error('Give JSON with a short, single-line why and lesson (and optional valid category), free of logs, code, links, personal details or secrets.');
     }
     if (!validRoute(from, to))
         throw new Error('Use haiku, sonnet, opus or local as the source and sonnet or opus as the destination.');
     const repository = currentRepository();
-    const { plan } = planInRepository(file, repository);
+    const { plan } = planInRepository(file, repository, true);
     if (!isActive(plan))
-        throw new Error('That plan is archived or replaced. Record new findings against the active plan.');
+        throw new Error('That document is archived or replaced. Record new findings against the active document.');
     const entry = {
         project: plan.project, plan: plan.id, context, revision: planContext(plan, context), from, to,
-        why: details.why.trim(), lesson: details.lesson.trim(), recorded_at: new Date().toISOString(),
+        why: details.why.trim(), lesson: details.lesson.trim(),
+        ...(typeof details.category === 'string' ? { category: details.category } : {}),
+        recorded_at: new Date().toISOString(),
     };
     return publishEntry(repository.historyDir, entry);
 };
@@ -171,16 +210,21 @@ const readEntry = (historyDir, name) => {
             return undefined;
         const content = readFileSync(path, 'utf8');
         const { fields } = splitFrontMatter(content);
-        const { project, plan, context, revision, from, to, why, lesson, recorded_at } = fields;
+        const { project, plan, context, revision, from, to, why, lesson, category, recorded_at } = fields;
         if (!safeName(project) || !safeName(plan) ||
             (context !== 'review' && (typeof context !== 'string' || !POSITIVE_INTEGER.test(context))) ||
             typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) ||
             typeof from !== 'string' || typeof to !== 'string' || !validRoute(from, to) ||
             !cleanText(why) || !cleanText(lesson) ||
+            (category !== undefined && (typeof category !== 'string' || !VALID_CATEGORIES.has(category))) ||
             typeof recorded_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(recorded_at)) {
             return undefined;
         }
-        const entry = { project, plan, context, revision, from, to, why, lesson, recorded_at };
+        const entry = {
+            project, plan, context, revision, from, to, why, lesson,
+            ...(typeof category === 'string' ? { category } : {}),
+            recorded_at,
+        };
         if (entryName(entry) !== name || entryText(entry) !== content)
             return undefined;
         return entry;
@@ -252,19 +296,50 @@ export const buildLessonsForProject = (project, limit = 50) => {
     const filtered = project === undefined ? entries : entries.filter(entry => entry.project === project);
     return limit <= 0 ? [] : filtered.slice(0, limit);
 };
-export const listBuildLessons = (file) => {
+export const listBuildLessons = (file, files) => {
     const repository = currentRepository();
-    const preferred = file === undefined ? () => false : familyOf(planInRepository(file, repository));
+    const preferred = file === undefined ? () => false : familyOf(planInRepository(file, repository, true));
+    const fileTerms = (files ?? [])
+        .map(raw => raw.trim().toLowerCase())
+        .filter(Boolean)
+        .flatMap(term => [term, basename(term)]);
+    const matchesFiles = (entry) => {
+        if (fileTerms.length === 0)
+            return false;
+        const haystack = `${entry.why} ${entry.lesson}`.toLowerCase();
+        return fileTerms.some(term => term.length >= 3 && haystack.includes(term));
+    };
     const { historyDir } = repository;
     const entries = historyDirectory(historyDir)
         ? readdirSync(historyDir).flatMap(name => readEntry(historyDir, name) ?? []) : [];
     const latest = deduplicateLatest(entries);
-    const shown = [...latest.filter(preferred), ...latest.filter(entry => !preferred(entry))].slice(0, MAX_RECENT);
+    const categoryCounts = new Map();
+    const lessonCounts = new Map();
+    for (const entry of latest) {
+        if (entry.category !== undefined) {
+            categoryCounts.set(entry.category, (categoryCounts.get(entry.category) ?? 0) + 1);
+        }
+        const normLesson = entry.lesson.toLowerCase().replace(/\s+/g, ' ').trim();
+        lessonCounts.set(normLesson, (lessonCounts.get(normLesson) ?? 0) + 1);
+    }
+    const scored = (entry) => (preferred(entry) ? 2 : matchesFiles(entry) ? 1 : 0);
+    const shown = [...latest]
+        .sort((a, b) => scored(b) - scored(a) || b.recorded_at.localeCompare(a.recorded_at))
+        .slice(0, MAX_RECENT);
+    const recurrenceNote = (entry) => {
+        const normLesson = entry.lesson.toLowerCase().replace(/\s+/g, ' ').trim();
+        const count = Math.max(lessonCounts.get(normLesson) ?? 1, entry.category !== undefined ? (categoryCounts.get(entry.category) ?? 1) : 1);
+        if (count < 2)
+            return '';
+        return count >= 3
+            ? ` [seen ${count}x — consider promoting to CLAUDE.md or #doc:]`
+            : ` [seen ${count}x]`;
+    };
     const lines = [
         '# Build lessons', `History folder: ${historyDir}`,
         'Recorded observations for planning. Check facts against the current repository before applying a lesson.', '',
         ...(shown.length === 0 ? ['No build lessons recorded for this repository.'] : shown.flatMap(entry => [
-            `- Plan ${entry.plan}, ${entry.context === 'review' ? 'whole-plan review' : `step ${entry.context}`} (${entry.from} → ${entry.to}, ${entry.recorded_at.slice(0, 10)}, revision ${entry.revision.slice(0, 12)})`,
+            `- Plan ${entry.plan}, ${entry.context === 'review' ? 'whole-plan review' : `step ${entry.context}`} (${entry.from} → ${entry.to}, ${entry.recorded_at.slice(0, 10)}, revision ${entry.revision.slice(0, 12)}${entry.category === undefined ? '' : `, category ${entry.category}`})${recurrenceNote(entry)}`,
             `  - Why: ${entry.why}`, `  - Lesson: ${entry.lesson}`,
         ])),
         ...(latest.length > shown.length ? ['', `Showing ${shown.length} of ${latest.length} step or review routes. Earlier records are in the history folder.`] : []), '',

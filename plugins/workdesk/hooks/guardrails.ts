@@ -21,6 +21,8 @@ import {
   BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN,
   BUILD_RESET_SNOOZE_PCT,
   BUILD_RESET_SNOOZE_TOKENS,
+  BUILD_RESET_TICK_DEFAULT_TOKENS,
+  BUILD_RESET_TICK_HAIKU_5_5_TOKENS,
   BUILD_VERIFIER_AGENT,
   DEFAULT_AUTO_HANDOFF_PCT,
   DEFAULT_AUTO_HANDOFF_TOKENS,
@@ -154,6 +156,11 @@ export const buildResetThresholdFor = (modelId: string | undefined, env?: ModelE
   modelFamily(modelId, env) === 'haiku' && isHaiku55OrNewer(modelId)
     ? BUILD_RESET_HAIKU_5_5_TOKENS
     : BUILD_RESET_DEFAULT_TOKENS
+
+export const buildResetTickThresholdFor = (modelId: string | undefined, env?: ModelEnv): number =>
+  modelFamily(modelId, env) === 'haiku' && isHaiku55OrNewer(modelId)
+    ? BUILD_RESET_TICK_HAIKU_5_5_TOKENS
+    : BUILD_RESET_TICK_DEFAULT_TOKENS
 
 export const evaluateHaiku55Gate = (params: {
   workerEnv?: string
@@ -371,13 +378,13 @@ export const compactHandoffSkillPrompt = (text: string, existingHandoffId?: stri
 
 export const autoHandoffDenyMessage = (existingHandoffId?: string): string =>
   existingHandoffId === undefined
-    ? AUTO_HANDOFF_DENY_MESSAGE
-    : `Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` (ticking any finished plan steps), then stop.`
+    ? `${AUTO_HANDOFF_DENY_MESSAGE} If you already have a complete answer or report ready from gathered evidence, deliver it cleanly after saving.`
+    : `Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. If you already have a complete answer ready, deliver it cleanly; otherwise run /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` (ticking any finished plan steps), then stop.`
 
 export const autoHandoffGraceEndedNote = (existingHandoffId?: string): string =>
   existingHandoffId === undefined
-    ? 'Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. Run /workdesk:handoff and save via `workdesk save`, then stop.'
-    : `Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. Run /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\`, then stop.`
+    ? 'Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. If you can already answer from gathered evidence, give the full answer now; otherwise run /workdesk:handoff and save via `workdesk save`, then stop.'
+    : `Workdesk Auto-Handoff: Grace window ended. Stop all implementation work immediately. Non-handoff edits and commands are now blocked. If you can already answer from gathered evidence, give the full answer now; otherwise run /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\`, then stop.`
 
 export const autoHandoffWindingDownNote = (
   usage: LiveUsage,
@@ -401,13 +408,13 @@ export const autoHandoffStopBlockMessage = (
 ): string => {
   if (kind === 'existing') {
     return existingHandoffId === undefined
-      ? 'Workdesk Auto-Handoff: Context reached the auto-handoff limit and no handoff was saved yet. Immediately invoke /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then reply with a 2-line summary and stop.'
-      : `Workdesk Auto-Handoff: Context reached the auto-handoff limit and #handoff:${existingHandoffId} was not updated yet. Immediately invoke /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` (ticking any finished plan steps), then reply with a 2-line summary and stop.`
+      ? 'Workdesk Auto-Handoff: Context reached the auto-handoff limit and no handoff was saved yet. Immediately invoke /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop (keeping any finished answer visible above).'
+      : `Workdesk Auto-Handoff: Context reached the auto-handoff limit and #handoff:${existingHandoffId} was not updated yet. Immediately invoke /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` (ticking any finished plan steps), then stop (keeping any finished answer visible above).`
   }
   const rounded = Math.round(percent ?? 0)
   return existingHandoffId === undefined
-    ? `Workdesk Auto-Handoff: Context reached ${rounded}%. Immediately invoke /workdesk:handoff to save a handoff for a fresh session, then reply with a 2-line summary and stop.`
-    : `Workdesk Auto-Handoff: Context reached ${rounded}%. Immediately invoke /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` for a fresh session, then reply with a 2-line summary and stop.`
+    ? `Workdesk Auto-Handoff: Context reached ${rounded}%. Immediately invoke /workdesk:handoff to save a handoff for a fresh session, then stop (keeping any finished answer visible above).`
+    : `Workdesk Auto-Handoff: Context reached ${rounded}%. Immediately invoke /workdesk:handoff to update #handoff:${existingHandoffId} via \`workdesk save --replaces ${existingHandoffId}\` for a fresh session, then stop (keeping any finished answer visible above).`
 }
 
 export const pitStopHandoffNote = (
@@ -895,6 +902,12 @@ export const isBashRepoMutating = (command: string, depth = 0): boolean => {
       if (SONNET_DISALLOWED_WORKDESK_SUBCOMMANDS.has(subcmd)) {
         return true
       }
+      if (subcmd === 'run-check') {
+        const inner = extractRunCheckUnderlyingCommand(unwrapped)
+        if (inner !== undefined && (depth >= 3 || isBashRepoMutating(inner, depth + 1))) {
+          return true
+        }
+      }
       continue
     }
     if (cmd === 'sh' || cmd === 'bash' || cmd === 'zsh') {
@@ -1222,6 +1235,30 @@ const hasDisallowedPlanUpdaterWorkdeskCli = (command: string, depth = 0): boolea
   return false
 }
 
+export const isPlanUpdaterWrapupAllowedBash = (command: string): boolean => {
+  if (splitHandoffHeredoc(command) !== undefined || isBashRepoMutating(command)) {
+    return false
+  }
+  const scanned = scanShellCommand(command)
+  if (
+    scanned.hasCommandSubstitution ||
+    scanned.hasBackgroundOp ||
+    scanned.unsafeRedirects.length > 0 ||
+    scanned.segments.length !== 1
+  ) {
+    return false
+  }
+  const seg = scanned.segments[0]
+  if (seg === undefined) return false
+  const unwrapped = seg.text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+  const { cmd, args } = stripShellWrappers(tokenizeSegmentArgs(unwrapped))
+  if (cmd !== 'workdesk' && cmd !== 'workdesk.mjs') {
+    return false
+  }
+  const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+  return subcmd === 'check' || subcmd === 'build-lessons'
+}
+
 export const isPlanUpdaterDisallowedTool = (
   call: ToolCallInput,
   activePlanId?: string,
@@ -1358,7 +1395,10 @@ const isBuildResetSafeBash = (command: string): boolean => {
     return false
   }
   return scanned.segments.every(
-    segment => BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN.test(segment.text) && isReadOnlyGitSegment(segment.text),
+    segment =>
+      BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN.test(segment.text) &&
+      isReadOnlyGitSegment(segment.text) &&
+      !(/\b(?:workdesk|workdesk\.mjs)["']?\s+run-check\b/.test(segment.text) && isBashRepoMutating(segment.text)),
   )
 }
 
@@ -1564,6 +1604,9 @@ export const extractPlanTrackingUpdate = (
   return undefined
 }
 
+export const isBuildVerifierPassText = (text: string): boolean =>
+  /^\s*(?:[-*]\s*)?\*{0,2}Result:\*{0,2}\s*`?pass`?\b/im.test(text)
+
 export const classifyVerifierOutcome = (
   subagentType: string,
   answer: { isError?: boolean; text?: string; result?: unknown },
@@ -1600,7 +1643,7 @@ export const classifyVerifierOutcome = (
     return /^\s*PASS(?:\b|$)/.test(text) ? 'passed' : 'not_passed'
   }
   if (subagentType === BUILD_VERIFIER_AGENT) {
-    return /^\s*(?:[-*]\s*)?\*{0,2}Result:\*{0,2}\s*`?pass`?\b/im.test(text) ? 'passed' : 'not_passed'
+    return isBuildVerifierPassText(text) ? 'passed' : 'not_passed'
   }
   return 'not_passed'
 }
@@ -2031,15 +2074,258 @@ export const extractArchivedDocument = (
   return { kind: match[1], id: match[2] }
 }
 
-export const buildThrashAdvisoryNote = (reason: 'failed_checks' | 'edits', count: number): string =>
-  reason === 'failed_checks'
+export const buildThrashAdvisoryNote = (
+  reason: 'failed_checks' | 'edits' | 'same_file' | 'identical_fail',
+  count: number,
+  detail?: string,
+): string => {
+  if (reason === 'same_file') {
+    return `Workdesk build thrash check: ${count} edits to ${detail ?? 'the same file'} without ticking a step. Stop patching blindly — run the step's check via \`workdesk run-check\`, or assemble \`workdesk stuck-packet --from-ledger\` and escalate to \`workdesk:plan-updater\`.`
+  }
+  if (reason === 'identical_fail') {
+    return `Workdesk build thrash check: the same check failure repeated ${count} times${detail ? ` (${detail})` : ''}. Pause and assemble \`workdesk stuck-packet --from-ledger\` for \`workdesk:plan-updater\` (or fall back to \`workdesk:hard-step\` / \`/workdesk:plan\`).`
+  }
+  return reason === 'failed_checks'
     ? `Workdesk build thrash check: ${count} post-edit check runs have failed without ticking a step. Pause and classify the failure (code bug vs check/plan bug vs env/tool blocker vs flaky). After two genuine failures, run \`workdesk stuck-packet\` and spawn \`workdesk:plan-updater\` to repair the plan/check facts — or fall back to \`workdesk:hard-step\` (within the 1-unplanned-escalation cap) or \`/workdesk:plan\` if needed.`
     : `Workdesk build thrash check: ${count} repo file edits since the last checklist tick. Run the current step's \`Done when:\` check now and tick it if passing, or use \`workdesk stuck-packet\` + \`workdesk:plan-updater\` (falling back to \`workdesk:hard-step\` or \`/workdesk:plan\` if needed) if blocked.`
+}
+
+export const compactPlanSkillPrompt = (text: string): string => {
+  if (!/^The work to plan:/m.test(text) || !/^## 7\. Change a saved plan\b/m.test(text)) {
+    return text
+  }
+  const trimmedArgs = (/^The work to plan:[ \t]*(.*)$/m.exec(text)?.[1] ?? '').trim()
+  if (trimmedArgs === '') {
+    return text
+  }
+  const isSimplify = /^simplify(?:\s|$)/i.test(trimmedArgs)
+  const isEditExisting =
+    !isSimplify &&
+    (/#plan:/i.test(trimmedArgs) ||
+      /\b\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+\b/i.test(trimmedArgs) ||
+      /\b(?:change|edit|update|amend|revise|modify|rework|fix|tweak|step\s+\d+|existing\s+plan|saved\s+plan|this\s+plan|the\s+\S+\s+plan)\b/i.test(
+        trimmedArgs,
+      ))
+  if (isEditExisting) {
+    return text
+  }
+  let compacted = text
+  if (isSimplify) {
+    compacted = compacted.replace(/(?:^|\r?\n)## 1\. Settle the facts first[\s\S]*?(?=\r?\n## 3\. )/, '\n\n')
+    compacted = compacted.replace(/(?:^|\r?\n)## 7\. Change a saved plan[\s\S]*?(?=\r?\n## 8\. )/, '\n\n')
+  } else {
+    compacted = compacted.replace(/(?:^|\r?\n)## 7\. Change a saved plan[\s\S]*$/, '')
+    compacted = compacted.replace(/(?:^|\r?\n)### Tick each item when it is done[\s\S]*?(?=\r?\n##[#]?\s|$)/, '')
+  }
+  return compacted.replace(/(?:\r?\n){3,}/g, '\n\n').trim()
+}
+
+const UTF8_ENCODER = new TextEncoder()
+const UTF8_DECODER = new TextDecoder()
+
+export const utf8ByteLength = (text: string): number => UTF8_ENCODER.encode(text).length
+
+export const isCheckCommandExecutionSuccessful = (
+  command: string,
+  answer: { isError?: boolean; text?: string },
+): boolean => {
+  if (answer.isError !== true) {
+    return true
+  }
+  const trimmedOutput = (answer.text ?? '').trim()
+  return trimmedOutput === '' && /^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:rg|grep)\b/.test(command.trim())
+}
+
+export const normalizePlanContract = (markdown: string): string => {
+  const normalized = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '')
+  const body = normalized.replace(/^---\n[\s\S]*?\n---\n*/, '')
+  return body
+    .split('\n')
+    .filter(line => line.trim() !== '' && !/^(?:\s*(?:!\[|No screenshot:)|\s+[-*+]\s+\[[ xX]\]\s)/.test(line))
+    .map(line => line.replace(/^([-*+]\s+)\[[ xX]\]/, '$1[ ]').trimEnd())
+    .join('\n')
+    .trim()
+}
+
+const sliceUtf8Head = (text: string, maxBytes: number): string => {
+  if (maxBytes <= 0 || text === '') return ''
+  if (utf8ByteLength(text) <= maxBytes) return text
+  const bytes = UTF8_ENCODER.encode(text)
+  return UTF8_DECODER.decode(bytes.subarray(0, maxBytes)).replace(/\uFFFD+$/, '')
+}
+
+const sliceUtf8Tail = (text: string, maxBytes: number): string => {
+  if (maxBytes <= 0 || text === '') return ''
+  if (utf8ByteLength(text) <= maxBytes) return text
+  const bytes = UTF8_ENCODER.encode(text)
+  return UTF8_DECODER.decode(bytes.subarray(Math.max(0, bytes.length - maxBytes))).replace(/^\uFFFD+/, '')
+}
+
+const TOOL_OUTPUT_ERROR_LINE =
+  /(?:^\s*(?:✖|FAIL\b|ERROR\b|Error:|TypeError:|ReferenceError:|AssertionError|SyntaxError:|FAILED\b|Traceback|panic:|not ok\b|error TS\d+|error\[E\d+\])|\b(?:AssertionError|Expected|Received|\d+ failed)\b)/i
+
+export const isWorkdeskStructuredOutput = (text: string): boolean =>
+  /^(?:Saved |File:|Progress:|Receipt:|Required checks \(\d+\):|Mode: (?:focused|full)|Packet:|Browser verification:|Recorded build lesson:|# (?:Build lessons|Plan|Handoff))/m.test(
+    text.trimStart().slice(0, 400),
+  )
+
+export const compactToolOutput = (text: string, budgetBytes: number, spillPath?: string): string => {
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const totalBytes = utf8ByteLength(normalized)
+  if (totalBytes <= budgetBytes) {
+    return text
+  }
+  const lines = normalized.split('\n')
+  const head = lines.slice(0, 20)
+  const tail = lines.slice(-35)
+  const middleErrors = lines
+    .slice(20, Math.max(20, lines.length - 35))
+    .filter(line => TOOL_OUTPUT_ERROR_LINE.test(line))
+    .slice(0, 20)
+  const sizeKb = (totalBytes / 1024).toFixed(1)
+  const spillNote =
+    spillPath === undefined
+      ? `[Output trimmed from ${sizeKb} KB to stay within context budget.]`
+      : `[Output trimmed from ${sizeKb} KB to stay within context budget. Full log: ${spillPath}]`
+  const assembled = [
+    ...head,
+    ...(middleErrors.length > 0 ? ['... [matched errors] ...', ...middleErrors] : []),
+    `... [${Math.max(0, lines.length - head.length - tail.length)} lines omitted] ...`,
+    ...tail,
+    '',
+    spillNote,
+  ].join('\n')
+  const maxAllowed = Math.max(512, budgetBytes)
+  if (utf8ByteLength(assembled) <= maxAllowed) {
+    return assembled
+  }
+  const suffix = `\n\n${spillNote}`
+  const marker = '\n... [content trimmed] ...\n'
+  const bodyBudget = Math.max(128, maxAllowed - utf8ByteLength(suffix) - utf8ByteLength(marker))
+  if (middleErrors.length > 0) {
+    const headText = sliceUtf8Head(head.join('\n'), Math.floor(bodyBudget * 0.25))
+    const errText = sliceUtf8Head(middleErrors.join('\n'), Math.floor(bodyBudget * 0.3))
+    const errMarker = '\n... [matched errors] ...\n'
+    const tailBudget = Math.max(64, bodyBudget - utf8ByteLength(headText) - utf8ByteLength(errText) - utf8ByteLength(errMarker))
+    const tailText = sliceUtf8Tail(tail.join('\n'), tailBudget)
+    const candidate = `${headText}${errMarker}${errText}${marker}${tailText}${suffix}`
+    if (utf8ByteLength(candidate) <= maxAllowed) {
+      return candidate
+    }
+  }
+  const headBudget = Math.floor(bodyBudget * 0.3)
+  const tailBudget = Math.max(64, bodyBudget - headBudget)
+  const headText = sliceUtf8Head(normalized, headBudget)
+  const tailText = sliceUtf8Tail(normalized, tailBudget)
+  return `${headText}${marker}${tailText}${suffix}`
+}
+
+export const extractRunCheckUnderlyingCommand = (bashCommand: string): string | undefined => {
+  const firstLine = (bashCommand.split('<<')[0] ?? '').trim()
+  if (!/\b(?:workdesk|workdesk\.mjs)["']?\s+run-check\b/.test(firstLine)) {
+    return undefined
+  }
+  const cmdFlag = /--command(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(firstLine)
+  if (cmdFlag !== null) {
+    return (cmdFlag[1] ?? cmdFlag[2] ?? cmdFlag[3] ?? '').trim() || undefined
+  }
+  const sepIdx = firstLine.indexOf(' -- ')
+  if (sepIdx !== -1) {
+    return firstLine.slice(sepIdx + 4).trim() || undefined
+  }
+  return undefined
+}
+
+export const extractErrorSignatureFromOutput = (output: string): string | undefined => {
+  const match = /^Error signature:\s*([a-f0-9]{8,64})\s*$/m.exec(output)
+  return match?.[1]
+}
+
+export const isThrashNoiseBash = (command: string): boolean => {
+  const first = (command.split('<<')[0] ?? '').trim()
+  return /^(?:mktemp\b|cd(?:\s|$)|pwd\b|git\s+(?:status|diff|log|rev-parse|branch|show)\b|(?:node\s+)?["']?(?:[^;\s"'|&]+\/)?(?:workdesk|workdesk\.mjs)["']?\s+(?:show|list|check|tick|plan-draft|build-lessons|stuck-packet|build-packet|park)\b)/.test(
+    first,
+  )
+}
+
+export const isPlanReaderDisallowedBash = (command: string): boolean => isBashRepoMutating(command)
+
+export const extractHardStepPlanFix = (answer: { text?: string; result?: unknown; isError?: boolean }): boolean => {
+  if (answer.isError === true) {
+    return false
+  }
+  const text =
+    typeof answer.text === 'string' && answer.text !== ''
+      ? answer.text
+      : typeof answer.result === 'string'
+        ? answer.result
+        : ''
+  return /(?:^|\n)\s*[-*]?\s*\**Plan fix:\**\s+\S+/i.test(text)
+}
+
+export const extractTargetFilePath = (call: ToolCallInput): string | undefined => {
+  if (call.tool === 'Edit' || call.tool === 'Write') {
+    return typeof call.file_path === 'string' ? call.file_path : undefined
+  }
+  if (call.tool === 'NotebookEdit' && 'notebook_path' in call && typeof call.notebook_path === 'string') {
+    return call.notebook_path
+  }
+  return undefined
+}
+
+export const trimToWordLimit = (text: string, maxWords: number): string => {
+  const words = text.split(/\s+/).filter(Boolean)
+  if (words.length <= maxWords) {
+    return text
+  }
+  return `${words.slice(0, maxWords).join(' ')}\n\n[trimmed to ${maxWords}-word scout budget]`
+}
+
+export const formatWorkdeskStatusLine = (params: {
+  planId?: string
+  handoffId?: string
+  isBuildActive?: boolean
+  modelLabel?: string
+  tokens?: number
+  limitTokens?: number
+  cacheTtl?: '5m' | '1h'
+  planReaderMissing?: boolean
+}): string | undefined => {
+  const docTag =
+    params.planId !== undefined
+      ? `#plan:${params.planId.slice(-18)}`
+      : params.handoffId !== undefined
+        ? `#handoff:${params.handoffId.slice(-18)}`
+        : undefined
+  if (docTag === undefined && !params.isBuildActive) {
+    return undefined
+  }
+  const parts = ['Workdesk']
+  if (docTag !== undefined) parts.push(docTag)
+  if (params.tokens !== undefined && params.tokens > 0) {
+    const k = Math.round(params.tokens / 1000)
+    const tok =
+      params.limitTokens !== undefined && params.limitTokens > 0
+        ? `${k}k/${Math.round(params.limitTokens / 1000)}k`
+        : `${k}k`
+    parts.push(params.modelLabel ? `${params.modelLabel} ${tok}` : tok)
+  } else if (params.modelLabel) {
+    parts.push(params.modelLabel)
+  }
+  if (params.cacheTtl !== undefined) {
+    parts.push(`${params.cacheTtl} cache`)
+  }
+  if (params.planReaderMissing) {
+    parts.push('Teach-Back pending')
+  }
+  return parts.join(' · ')
+}
 
 export type StepWorkerWatch = {
   startedAt: number
   cacheExpiresAt?: number
   cacheTtl: '5m' | '1h'
+  wasWarmAtSpawn?: boolean
   stage: 0 | 1 | 2
 }
 

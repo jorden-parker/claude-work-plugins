@@ -53,13 +53,14 @@ const COMMAND_GUIDE: CommandGuideEntry[] = [
   { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
   { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics and tools (--all: every project, --for <epic or tool>: what belongs to it, --since <day>, --history: replaced and archived ones too, --fast: skip change logs and misplaced files)" },
   { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
-  { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies, --checks: print plan progress, revision and required checks)" },
+  { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies, --next: focus on the first unticked step, --checks: print plan progress, revision and required checks)" },
   { name: 'search', takes: '<query>', purpose: 'search saved documents by text, title, branch or repository (--kind <kind>, --archived)' },
   { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
   { name: 'plan-draft', takes: '--in <folder>', purpose: 'allocate a private temporary plan file path for writing a plan once before saving' },
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --keep-checkout: with the branch, commit and folder of that earlier one, --for <epic or tool>: as part of that one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
-  { name: 'tick', takes: '<file|#kind:id> <step...>', purpose: 'tick or untick top-level checklist steps in a saved document (--undo: untick)' },
+  { name: 'tick', takes: '<file|#kind:id> <step...>', purpose: 'tick or untick top-level checklist steps in a saved document (--undo: untick, --force: bypass dependency or receipt checks, --manual <reason>: record manual attestation receipt, --require-receipt: require a passing run-check receipt)' },
+  { name: 'run-check', takes: '<file> -- <cmd...>', purpose: 'run a check command, save its sanitized log and receipt with working-tree hash, and print a bounded summary (--step <N>, --red, --command <cmd>)' },
   { name: 'assign', takes: '<kind> <id> <epic or tool>', purpose: 'say which epic or tool a saved document belongs to, or none' },
   { name: 'archive', takes: '<kind> <id>', purpose: 'archive a saved document without deleting it, or restore it (--restore; also accepts #<kind>:<id> or a file path)' },
   { name: 'mark-verified', takes: '<file|#plan:id> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
@@ -130,6 +131,7 @@ const SPEND_USAGE =
   'spend takes optional --days <number>, --project <name or path such as . or ./feature>, --top [limit], --audit, --current [--json], or an optional document id.\n'
 const SHOW_OPTIONS = {
   step: { type: 'string' },
+  next: { type: 'boolean' },
   checks: { type: 'boolean' },
 } as const
 const SEARCH_OPTIONS = {
@@ -143,23 +145,41 @@ const MARK_VERIFIED_USAGE = 'mark-verified takes <file or #plan:id> and an optio
 const MARK_VERIFIED_OPTIONS = { clear: { type: 'boolean' }, revision: { type: 'string' } } as const
 const TICK_OPTIONS = {
   undo: { type: 'boolean', purpose: 'untick the named steps instead of ticking them' },
+  force: { type: 'boolean', purpose: 'bypass dependency and receipt checks when ticking' },
+  manual: { type: 'string', purpose: 'record a manual check attestation reason for the ticked step' },
+  'require-receipt': { type: 'boolean', purpose: 'require a matching passing run-check receipt on the current working tree' },
 } as const
 const TICK_FLAGS = Object.keys(TICK_OPTIONS).map(optionName => `--${optionName}`)
-const TICK_USAGE = 'tick takes <file> or #<kind>:<id>, one or more 1-based step numbers, and optional --undo.\n'
+const TICK_USAGE = 'tick takes <file> or #<kind>:<id>, one or more 1-based step numbers, and optional --undo, --force, --manual <reason>, or --require-receipt.\n'
+const RUN_CHECK_OPTIONS = {
+  step: { type: 'string' },
+  red: { type: 'boolean' },
+  command: { type: 'string' },
+} as const
+const RUN_CHECK_USAGE = 'run-check takes <plan or handoff file>, optional --step <N>, --red, --command "<cmd>", and -- <command...>.\n'
 const PLAN_REF_OR_ID_PATTERN = /^(?:#?plan:)?(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)$/
-const BUILD_PACKET_USAGE = 'build-packet takes <plan file> --revision <revision> --baseline <full commit> and check-result JSON on standard input, or --fingerprint without check evidence.\n'
-const BUILD_PACKET_OPTIONS = { revision: { type: 'string' }, baseline: { type: 'string' }, fingerprint: { type: 'boolean' } } as const
-const STUCK_PACKET_USAGE = 'stuck-packet takes <plan file> and either --step <N> or --review, plus optional --baseline <commit>, --command <cmd>, --exit-code <n>, --log <file>, and --finding <text>.\n'
+const BUILD_PACKET_USAGE = 'build-packet takes <plan file> --revision <revision> --baseline <full commit> and either --from-ledger or check-result JSON on standard input, or --fingerprint without check evidence.\n'
+const BUILD_PACKET_OPTIONS = {
+  revision: { type: 'string' },
+  baseline: { type: 'string' },
+  fingerprint: { type: 'boolean' },
+  'from-ledger': { type: 'boolean' },
+} as const
+const STUCK_PACKET_USAGE = 'stuck-packet takes <plan or handoff file> and either --step <N> or --review, plus optional --baseline <commit>, --from-ledger, --command <cmd>, --exit-code <n>, --log <file>, and --finding <text>.\n'
 const STUCK_PACKET_OPTIONS = {
   step: { type: 'string' },
   review: { type: 'boolean' },
   baseline: { type: 'string' },
+  'from-ledger': { type: 'boolean' },
   command: { type: 'string' },
   'exit-code': { type: 'string' },
   log: { type: 'string' },
   finding: { type: 'string' },
 } as const
-const BUILD_LESSONS_USAGE = 'build-lessons takes an optional plan file, or record <plan file> <step number or review> <from> <to> with why/lesson JSON on standard input.\n'
+const BUILD_LESSONS_USAGE = 'build-lessons takes an optional plan or handoff file and --files <csv>, or record <plan or handoff file> <step number or review> <from> <to> with why/lesson JSON on standard input.\n'
+const BUILD_LESSONS_OPTIONS = {
+  files: { type: 'string' },
+} as const
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/
 const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic and tool.\n'
 const EVERY_PROJECT_HEADING = 'For every project:'
@@ -621,23 +641,24 @@ const hasBacktickedFilePath = (textWithoutCheck: string): boolean => {
     if (
       token === '' ||
       token.startsWith('-') ||
+      token.startsWith('/') ||
       token.includes('://') ||
       /^v?\d+(?:\.\d+)+$/i.test(token)
     ) {
       continue
     }
-    if (/[/\\]/.test(token)) {
-      return true
-    }
     const extMatch = /\.([A-Za-z][A-Za-z0-9]{0,7})$/.exec(token)
     if (extMatch?.[1] !== undefined && KNOWN_SLASHLESS_FILE_EXTS.has(extMatch[1].toLowerCase())) {
+      return true
+    }
+    if (/[/\\]/.test(token) && !token.endsWith('/') && existsSync(join(process.cwd(), token))) {
       return true
     }
   }
   return false
 }
 
-const countHandoffHaikuReady = (body: string): { ready: number; open: number } => {
+const countHandoffHaikuReady = (body: string, isPlanCommandFn: (cmd: string) => boolean): { ready: number; open: number } => {
   const start = body.search(/^## Next steps\s*$/m)
   if (start === -1) return { ready: 0, open: 0 }
   const after = body.slice(start).replace(/^## Next steps[^\n]*\r?\n?/, '')
@@ -660,10 +681,13 @@ const countHandoffHaikuReady = (body: string): { ready: number; open: number } =
   for (const item of items) {
     if (item.checked) continue
     open += 1
+    const checkMatch = HANDOFF_CHECK_COMMAND_PATTERN.exec(item.text)
+    const checkCmd = checkMatch === null ? undefined : /`([^`\n]+)`/.exec(checkMatch[0])?.[1]
     if (
       !HANDOFF_NEEDS_OPUS_PATTERN.test(item.text) &&
       !HANDOFF_LINKED_PLAN_PATTERN.test(item.text) &&
-      HANDOFF_CHECK_COMMAND_PATTERN.test(item.text) &&
+      checkCmd !== undefined &&
+      isPlanCommandFn(checkCmd) &&
       hasBacktickedFilePath(item.text.replace(/\bCheck:\s*`[^`\n]+`/gi, ''))
     ) {
       ready += 1
@@ -789,7 +813,7 @@ const save = async (...saveArguments: string[]): Promise<void> => {
     const haikuReadyLine =
       layout.kind === 'handoff' && savedDocument !== undefined
         ? (() => {
-            const counts = countHandoffHaikuReady(savedDocument.body)
+            const counts = countHandoffHaikuReady(savedDocument.body, documentsMod.isPlanCommand)
             return counts.open > 0 ? `Haiku-ready: ${counts.ready}/${counts.open}\n` : ''
           })()
         : ''
@@ -885,19 +909,24 @@ const check = async (...checkArguments: string[]): Promise<void> => {
   process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${progressLine}${revisionLine}${requiredChecksBlock}${describeWarnings(warnings)}${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`)
 }
 
+const shellSingleQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`
+
 const tickCommand = async (...tickArguments: string[]): Promise<void> => {
   const {
-    values: { undo: isUndoing = false },
+    values: { undo: isUndoing = false, force = false, manual, 'require-receipt': requireReceipt = false },
     positionals: [target, ...stepArgs],
   } = readOptions(tickArguments, TICK_OPTIONS, TICK_USAGE)
 
   if (target === undefined || stepArgs.length === 0 || !stepArgs.every(arg => POSITIVE_INT_PATTERN.test(arg.trim()))) {
     exitWith(2, TICK_USAGE)
   }
+  if (isUndoing && (manual !== undefined || requireReceipt)) {
+    exitWith(2, TICK_USAGE)
+  }
 
   await refresh()
 
-  const [{ documentProgress, isActive, listDocuments, resolveRepoIdentity, revisionOf, setStepsDone }, { recordChanges }] = await Promise.all([
+  const [{ allKinds, documentProgress, extractPlanChecks, isActive, listDocuments, resolveRepoIdentity, revisionOf, setStepsDone }, { recordChanges }] = await Promise.all([
     import('./documents.mjs'),
     import('./changes.mjs'),
   ])
@@ -942,14 +971,50 @@ const tickCommand = async (...tickArguments: string[]): Promise<void> => {
   }
 
   const stepNumbers = stepArgs.map(arg => Number(arg.trim()))
+  let realGitRoot: string | undefined
+  if (!isUndoing) {
+    const topLevel = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' })
+    if (topLevel.status === 0 && topLevel.stdout.trim() !== '') {
+      realGitRoot = realpathSync(topLevel.stdout.trim())
+    }
+  }
+  if (!isUndoing && requireReceipt && !force && manual === undefined) {
+    if (realGitRoot === undefined) {
+      exitWith(1, 'Cannot verify check receipt outside a Git checkout (use --manual "<reason>" or --force).\n')
+    }
+    const { computeWorkingTreeHash, findPassingReceipt } = await import('./check-runner.mjs')
+    const { treeHash } = computeWorkingTreeHash(realGitRoot)
+    const checks = document.kind === 'plan' ? extractPlanChecks(document) : undefined
+    for (const stepNumber of new Set(stepNumbers)) {
+      const stepCommands = (checks?.commands ?? []).filter(entry => entry.sources.includes(`Step ${stepNumber}`))
+      for (const entry of stepCommands) {
+        if (findPassingReceipt(document.path, entry.command, treeHash) === undefined) {
+          exitWith(
+            1,
+            `Step ${stepNumber} has no passing run-check receipt on the current working tree for \`${entry.command}\`. Run \`workdesk run-check "${document.path}" --step ${stepNumber} --command ${shellSingleQuote(entry.command)}\` first.\n`,
+          )
+        }
+      }
+    }
+  }
+  if (!isUndoing && manual !== undefined && manual.trim() !== '' && realGitRoot !== undefined) {
+    const { recordManualCheckReceipt } = await import('./check-runner.mjs')
+    for (const stepNumber of new Set(stepNumbers)) {
+      recordManualCheckReceipt(document.path, realGitRoot, stepNumber, manual)
+    }
+  }
   recordChanges(document)
-  const result = setStepsDone(document.kind, document.project, document.id, stepNumbers, !isUndoing)
+  const result = setStepsDone(document.kind, document.project, document.id, stepNumbers, !isUndoing, allKinds(), { force })
 
   if ('error' in result) {
     exitWith(1, `${result.error}\n`)
   }
   const { document: updated, warnings } = result
   recordChanges(updated)
+  if (!isUndoing && realGitRoot !== undefined && result.changed.length > 0) {
+    const { recordStepCheckpoint } = await import('./check-runner.mjs')
+    recordStepCheckpoint(updated.path, realGitRoot, Math.max(...result.changed))
+  }
 
   const progress = documentProgress(updated)
   const progressText = progress === undefined ? '' : ` [${progress.done}/${progress.total}]`
@@ -962,6 +1027,42 @@ const tickCommand = async (...tickArguments: string[]): Promise<void> => {
   process.stdout.write(
     `${verb} ${label} in #${updated.kind}:${updated.id}${progressText}\nFile: ${updated.path}\n${progressLine}${revisionLine}${warningLines}`,
   )
+}
+
+const runCheckCommand = async (...rawArgs: string[]): Promise<void> => {
+  const sepIndex = rawArgs.indexOf('--')
+  const flagArgs = sepIndex === -1 ? rawArgs : rawArgs.slice(0, sepIndex)
+  const cmdArgs = sepIndex === -1 ? [] : rawArgs.slice(sepIndex + 1)
+  const {
+    values: { step: stepRaw, red = false, command },
+    positionals: [file, ...extra],
+  } = readOptions(flagArgs, RUN_CHECK_OPTIONS, RUN_CHECK_USAGE)
+
+  if (
+    file === undefined ||
+    extra.length > 0 ||
+    (command === undefined && cmdArgs.length === 0) ||
+    (command !== undefined && cmdArgs.length > 0)
+  ) {
+    exitWith(2, RUN_CHECK_USAGE)
+  }
+  let step: number | undefined
+  if (stepRaw !== undefined) {
+    if (!POSITIVE_INT_PATTERN.test(stepRaw.trim())) {
+      exitWith(2, RUN_CHECK_USAGE)
+    }
+    step = Number(stepRaw.trim())
+  }
+  try {
+    const { runCheck } = await import('./check-runner.mjs')
+    const { receipt, summary } = runCheck({ file, step, red, command, commandArgs: cmdArgs })
+    process.stdout.write(summary)
+    if (receipt.exitCode !== 0) {
+      process.exitCode = receipt.exitCode
+    }
+  } catch (error) {
+    exitWith(2, `${errorMessageOf(error)}\n`)
+  }
 }
 
 const findLayoutsToTidy = async (): Promise<Layout[]> => {
@@ -1254,8 +1355,10 @@ const show = async (...showArguments: string[]): Promise<void> => {
     allKinds,
     documentProgress,
     findReferencedDocument,
+    firstUntickedStepOf,
     formatPlanChecks,
     isKind,
+    isPlanCommand,
     listDocuments,
     listSavedImages,
     projectDocumentStep,
@@ -1263,9 +1366,9 @@ const show = async (...showArguments: string[]): Promise<void> => {
     splitByProject,
     verifiedCommitOf,
   } = await import('./documents.mjs')
-  const showUsage = `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest, and optional --step <N> or --checks.\n`
+  const showUsage = `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest, and optional --step <N>, --next or --checks.\n`
   const {
-    values: { step: stepOption, checks: isChecksOnly = false },
+    values: { step: stepOption, next: isNextOnly = false, checks: isChecksOnly = false },
     positionals: [kind, idPart = '', ...unexpectedArguments],
   } = readOptions(showArguments, SHOW_OPTIONS, showUsage)
 
@@ -1277,8 +1380,11 @@ const show = async (...showArguments: string[]): Promise<void> => {
   if (isChecksOnly && kind !== 'plan') {
     exitWith(2, '--checks only applies to plans.\n')
   }
-  if (isChecksOnly && stepOption !== undefined) {
-    exitWith(2, '--checks cannot be combined with --step.\n')
+  if (isChecksOnly && (stepOption !== undefined || isNextOnly)) {
+    exitWith(2, '--checks cannot be combined with --step or --next.\n')
+  }
+  if (isNextOnly && stepOption !== undefined) {
+    exitWith(2, '--next cannot be combined with --step.\n')
   }
 
   let stepNumber: number | undefined
@@ -1332,9 +1438,11 @@ const show = async (...showArguments: string[]): Promise<void> => {
     : ''
   const fileText = readFileSync(path, 'utf8')
   let bodyToPrint = fileText
+  const effectiveStepNumber =
+    stepNumber !== undefined ? stepNumber : isNextOnly ? firstUntickedStepOf(document, kinds[kind]) : undefined
 
-  if (stepNumber !== undefined) {
-    const projected = projectDocumentStep(fileText, kinds[kind], document, stepNumber)
+  if (effectiveStepNumber !== undefined) {
+    const projected = projectDocumentStep(fileText, kinds[kind], document, effectiveStepNumber)
 
     if (projected.error !== undefined) {
       exitWith(2, `${projected.error}\n`)
@@ -1389,13 +1497,21 @@ const show = async (...showArguments: string[]): Promise<void> => {
   const haikuReadyLine =
     kind === 'handoff'
       ? (() => {
-          const counts = countHandoffHaikuReady(document.body)
+          const counts = countHandoffHaikuReady(document.body, isPlanCommand)
           return counts.open > 0 ? `Haiku-ready: ${counts.ready}/${counts.open}\n` : ''
         })()
       : ''
+  let ledgerLine = ''
+  if (kind === 'plan' || kind === 'handoff') {
+    const { checkLedgerDirOf, readCheckLedger } = await import('./check-runner.mjs')
+    const ledger = readCheckLedger(path)
+    if (ledger !== undefined && ledger.receipts.length > 0) {
+      ledgerLine = `Check ledger: ${checkLedgerDirOf(path)} (${ledger.receipts.length} receipt${ledger.receipts.length === 1 ? '' : 's'})\n`
+    }
+  }
 
   process.stdout.write(
-    `File: ${path}\n${misplacedLine}${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${continuedByLine}${haikuReadyLine}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
+    `File: ${path}\n${misplacedLine}${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${continuedByLine}${haikuReadyLine}${ledgerLine}${owner === undefined ? '' : `Belongs to: ${describeOwner(owner)}\n`}${fields.repo === undefined ? '' : `Repo: ${fields.repo}\n`}${repoMismatch}${verificationLine}${revisionLine}${[...imagePaths].map(imagePath => `Image: ${imagePath}\n`).join('')}\n${bodyToPrint}`,
   )
 }
 
@@ -1753,15 +1869,8 @@ const spendCommand = async (...spendArguments: string[]): Promise<void> => {
       ]
         .filter(([, value]) => !value || value.trim() === '')
         .map(([name]) => name)
-      if (missingPins.length > 0 || report.detectedCacheTtl === '5m') {
-        const parts: string[] = []
-        if (missingPins.length > 0) {
-          parts.push(`pin ${missingPins.join(', ')} (e.g. global.anthropic.claude-haiku-5-5 for Haiku)`)
-        }
-        if (report.detectedCacheTtl === '5m') {
-          parts.push('set "promptCacheTtl": "1h" in Claude settings to avoid 5m cache rewrites')
-        }
-        tips.push(`Tip (Bedrock): ${parts.join('; ')}.`)
+      if (missingPins.length > 0) {
+        tips.push(`Tip (Bedrock): pin ${missingPins.join(', ')} (e.g. global.anthropic.claude-haiku-5-5 for Haiku).`)
       }
     }
     const ttlLabel = report.detectedCacheTtl === null ? '' : `, ${report.detectedCacheTtl} TTL`
@@ -1844,8 +1953,8 @@ const markVerified = async (...markArguments: string[]): Promise<void> => {
     if (!isActive(plan)) throw new Error('That plan is archived or replaced.')
     if (plan.fields.repo !== undefined && plan.fields.repo !== resolveRepoIdentity()) throw new Error('That plan belongs to a different repository.')
     if (clear) {
-      if (plan.fields.verified_commit !== undefined || plan.fields.verified_revision !== undefined) {
-        setFrontMatterFields(plan.path, { verified_commit: undefined, verified_revision: undefined }, expectedRevision)
+      if (plan.fields.verified_commit !== undefined || plan.fields.verified_revision !== undefined || plan.fields.verified_tree !== undefined) {
+        setFrontMatterFields(plan.path, { verified_commit: undefined, verified_revision: undefined, verified_tree: undefined }, expectedRevision)
       }
       process.stdout.write('Verification: pending\n')
       return
@@ -1853,13 +1962,23 @@ const markVerified = async (...markArguments: string[]): Promise<void> => {
     const progress = documentProgress(plan)
     if (progress === undefined || progress.done !== progress.total) throw new Error('Finish and check every plan step before marking verification.')
     let commit = commitArg
+    let verifiedTree: string | undefined
+    const topLevel = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' })
+    if (topLevel.status === 0 && topLevel.stdout.trim() !== '') {
+      const { computeWorkingTreeHash } = await import('./check-runner.mjs')
+      verifiedTree = computeWorkingTreeHash(realpathSync(topLevel.stdout.trim())).treeHash.slice(0, 16)
+    }
 
     if (!commit) {
       const ran = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' })
       commit = ran.status === 0 && ran.stdout.trim() !== '' ? ran.stdout.trim() : 'verified'
     }
 
-    setFrontMatterFields(plan.path, { verified_commit: commit, verified_revision: plan.bodyRevision }, expectedRevision)
+    setFrontMatterFields(
+      plan.path,
+      { verified_commit: commit, verified_revision: plan.bodyRevision, verified_tree: verifiedTree },
+      expectedRevision,
+    )
     process.stdout.write(`Verified: ${commit}\n`)
   } catch (error) {
     exitWith(2, `${errorMessageOf(error)}\n`)
@@ -1873,8 +1992,16 @@ const buildLessonsCommand = async (...args: string[]): Promise<void> => {
       const [, file, context, from, to] = args
       const lesson = recordBuildLesson({ file, context, from, to, input: readFileSync(0, 'utf8') })
       process.stdout.write(`${lesson.created ? 'Recorded' : 'Already recorded'} build lesson: ${lesson.path}\n`)
-    } else if (args.length <= 1 && args[0] !== 'record') {
-      process.stdout.write(listBuildLessons(args[0]))
+    } else if (args[0] !== 'record') {
+      const {
+        values: { files: filesCsv },
+        positionals: [file, ...extra],
+      } = readOptions(args, BUILD_LESSONS_OPTIONS, BUILD_LESSONS_USAGE)
+      if (extra.length > 0) {
+        exitWith(2, BUILD_LESSONS_USAGE)
+      }
+      const files = filesCsv?.split(',').map(item => item.trim()).filter(Boolean)
+      process.stdout.write(listBuildLessons(file, files))
     } else {
       exitWith(2, BUILD_LESSONS_USAGE)
     }
@@ -1884,7 +2011,10 @@ const buildLessonsCommand = async (...args: string[]): Promise<void> => {
 }
 
 const buildPacketCommand = async (...args: string[]): Promise<void> => {
-  const { values: { revision, baseline, fingerprint = false }, positionals: [file, ...extra] } = readOptions(args, BUILD_PACKET_OPTIONS, BUILD_PACKET_USAGE)
+  const {
+    values: { revision, baseline, fingerprint = false, 'from-ledger': fromLedger = false },
+    positionals: [file, ...extra],
+  } = readOptions(args, BUILD_PACKET_OPTIONS, BUILD_PACKET_USAGE)
   if (
     file === undefined ||
     extra.length > 0 ||
@@ -1896,7 +2026,14 @@ const buildPacketCommand = async (...args: string[]): Promise<void> => {
     exitWith(2, BUILD_PACKET_USAGE)
   }
   const { buildPacket } = await import('./build-packet.mjs')
-  const result = buildPacket({ file, revision, baseline, fingerprintOnly: fingerprint, input: fingerprint ? undefined : readFileSync(0, 'utf8') })
+  const result = buildPacket({
+    file,
+    revision,
+    baseline,
+    fingerprintOnly: fingerprint,
+    fromLedger,
+    input: fingerprint || fromLedger ? undefined : readFileSync(0, 'utf8'),
+  })
   process.stdout.write(result.mode === 'full'
     ? `Mode: full\nReason: ${result.reason}\n`
     : `Mode: focused\n${result.path === undefined ? '' : `Packet: ${result.path}\n`}Fingerprint: ${result.fingerprint}\n`)
@@ -1904,7 +2041,7 @@ const buildPacketCommand = async (...args: string[]): Promise<void> => {
 
 const stuckPacketCommand = async (...args: string[]): Promise<void> => {
   const {
-    values: { step: stepRaw, review = false, baseline, command, 'exit-code': exitCodeRaw, log: logFile, finding },
+    values: { step: stepRaw, review = false, baseline, 'from-ledger': fromLedger = false, command, 'exit-code': exitCodeRaw, log: logFile, finding },
     positionals: [file, ...extra],
   } = readOptions(args, STUCK_PACKET_OPTIONS, STUCK_PACKET_USAGE)
 
@@ -1937,6 +2074,7 @@ const stuckPacketCommand = async (...args: string[]): Promise<void> => {
       step,
       review,
       baseline,
+      fromLedger,
       command,
       exitCode,
       logFile,
@@ -2327,7 +2465,7 @@ const OPTIONS_THAT_NAME_A_PROJECT: Record<string, string[]> = {
 }
 
 const stopWithoutProject = (commandName: string, commandArguments: string[], { folder, mainFolder }: LeftRemovedFolder): void => {
-  if (commandName === 'build-packet' || commandName === 'stuck-packet') {
+  if (commandName === 'build-packet' || commandName === 'stuck-packet' || commandName === 'run-check') {
     exitWith(1, `${folder} was removed, so it has no changes to review. Run this in a checkout that is there.\n`)
   }
 
@@ -2349,6 +2487,7 @@ const COMMANDS: Record<string, (...args: string[]) => void | Promise<void>> = {
   template: printTemplate,
   check,
   tick: tickCommand,
+  'run-check': runCheckCommand,
   'mark-verified': markVerified,
   'build-lessons': buildLessonsCommand,
   'build-packet': buildPacketCommand,

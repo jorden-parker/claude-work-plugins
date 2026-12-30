@@ -3,7 +3,8 @@ import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, re
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { findSavedPlan, isFromRemovedCheckoutOf } from './build-lessons.mjs'
+import { findSavedPlanOrHandoff, isFromRemovedCheckoutOf } from './build-lessons.mjs'
+import { latestFailingReceipt, latestStepCheckpoint } from './check-runner.mjs'
 import { allKinds, isActive, projectDocumentStep, readLayout, resolveRepoIdentity, splitFrontMatter } from './documents.mjs'
 
 const MAX_PACKET_BYTES = 48 * 1024
@@ -40,6 +41,7 @@ export interface StuckPacketOptions {
   exitCode?: number
   logFile?: string
   finding?: string
+  fromLedger?: boolean
   pluginDir?: string
 }
 
@@ -450,7 +452,8 @@ const resolveBaseline = (realRoot: string, requestedBaseline: string | undefined
 }
 
 export const createStuckPacket = (options: StuckPacketOptions): StuckPacketResult => {
-  const { file, step, review = false, baseline: requestedBaseline, command, exitCode, logFile, finding, pluginDir } = options
+  const { file, step, review = false, baseline: requestedBaseline, fromLedger = false, finding, pluginDir } = options
+  let { command, exitCode, logFile } = options
   if ((step === undefined) === !review) {
     throw new Error('Pass either --step <N> or --review (not both).')
   }
@@ -461,9 +464,9 @@ export const createStuckPacket = (options: StuckPacketOptions): StuckPacketResul
     throw new Error('--exit-code takes an integer between 0 and 255.')
   }
 
-  const { plan } = findSavedPlan(file)
+  const { plan } = findSavedPlanOrHandoff(file)
   if (!isActive(plan)) {
-    throw new Error('That plan is archived or replaced. Use the active plan.')
+    throw new Error('That plan or handoff is archived or replaced. Use the active document.')
   }
   if (plan.fields.repo !== undefined && plan.fields.repo !== resolveRepoIdentity()) {
     throw new Error('The plan belongs to a different repository.')
@@ -492,22 +495,35 @@ export const createStuckPacket = (options: StuckPacketOptions): StuckPacketResul
     throw new Error('The saved plan does not belong to this repository checkout.')
   }
 
-  const planText = readFileSync(plan.path, 'utf8')
+  const docText = readFileSync(plan.path, 'utf8')
   let planFocus: string
   if (step !== undefined) {
-    const planLayout =
-      allKinds().plan ??
-      (pluginDir !== undefined ? readLayout(join(pluginDir, 'layouts', 'plan.json')) : undefined)
-    const projected = projectDocumentStep(planText, planLayout, plan, step)
+    const docLayout =
+      allKinds()[plan.kind] ??
+      (pluginDir !== undefined ? readLayout(join(pluginDir, 'layouts', `${plan.kind}.json`)) : undefined)
+    const projected = projectDocumentStep(docText, docLayout, plan, step)
     if (projected.error !== undefined) {
       throw new Error(projected.error)
     }
-    planFocus = truncateBytes(sanitizeText(splitFrontMatter(projected.text ?? planText).body.trim()), MAX_PLAN_STEP_BYTES)
+    planFocus = truncateBytes(sanitizeText(splitFrontMatter(projected.text ?? docText).body.trim()), MAX_PLAN_STEP_BYTES)
   } else {
-    planFocus = truncateBytes(sanitizeText(splitFrontMatter(planText).body.trim()), MAX_PLAN_REVIEW_BYTES)
+    planFocus = truncateBytes(sanitizeText(splitFrontMatter(docText).body.trim()), MAX_PLAN_REVIEW_BYTES)
   }
 
-  const baseline = resolveBaseline(realRoot, requestedBaseline, plan.fields.commit)
+  if (fromLedger && (command === undefined || logFile === undefined || exitCode === undefined)) {
+    const receipt = latestFailingReceipt(plan.path, step)
+    if (receipt !== undefined) {
+      command = command ?? receipt.command
+      exitCode = exitCode ?? receipt.exitCode
+      logFile = logFile ?? receipt.logFile
+    }
+  }
+
+  const checkpointRef =
+    requestedBaseline === undefined && step !== undefined
+      ? latestStepCheckpoint(plan.path, step)?.snapshotRef
+      : undefined
+  const baseline = resolveBaseline(realRoot, requestedBaseline ?? checkpointRef, plan.fields.commit)
   const head = runGit(realRoot, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim()
   const statusShort = sanitizeText(runGit(realRoot, ['status', '--short', '--branch']).stdout.trim())
   const diffStat = sanitizeText(runGit(realRoot, ['diff', '--stat', baseline, '--']).stdout.trim())

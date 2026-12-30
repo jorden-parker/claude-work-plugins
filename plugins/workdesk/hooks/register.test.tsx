@@ -5,6 +5,12 @@ import type { Engine } from 'claude-code/testing'
 import {
   buildThrashAdvisoryNote,
   compactHandoffSkillPrompt,
+  compactPlanSkillPrompt,
+  compactToolOutput,
+  isBashRepoMutating,
+  isBuildVerifierPassText,
+  isPlanUpdaterWrapupAllowedBash,
+  normalizePlanContract,
   continueAfterReplanClear,
   extractLinkedPlanId,
   extractShownHandoff,
@@ -7016,3 +7022,573 @@ for (const typedBefore of ['/workdesk:trim ', '/trim ']) {
     expect((await suggestionsWhileTyping($, 'r', typedBefore)).map(suggestion => suggestion.text)).toEqual(['reset'])
   })
 }
+
+test('plan mode and WORKDESK_DISABLE_GUARDRAILS=1 exempt sessions from Auto-Handoff and Stop askToTick', async ($, on) => {
+  on('state.get', (_, e) =>
+    ((e as { key: string }).key === 'mode' ? { value: 'plan', version: 1 } : { value: undefined, version: 0 }) as never,
+  )
+  on('session.usage', () => liveUsage(70, 140_000, 200_000))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('classic.Stop', () => ({}))
+  on('process.run', () => exitedWith(0, planListedAt('0/2')))
+
+  await $.tool.call({ tool: 'Read', file_path: PLAN_PATH })
+  for (let i = 0; i < 6; i += 1) {
+    const res = await $.tool.call(READ_CODE)
+    expect(res.deny).toBeUndefined()
+    expect(res.context ?? []).toEqual([])
+  }
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopped.block).toBeUndefined()
+})
+
+test('spend fallback leaves percent/window unknown so 105k does not falsely trigger 50% on 1M windows', async ($, on) => {
+  let reportedTokens = 105_000
+  let clock = 1_000_000
+  on('clock.now', () => ({ value: clock }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json'
+      ? exitedWith(0, spendJson({ contextTokens: reportedTokens, totalUsd: 1.5, turns: 10 }))
+      : exitedWith(0, ''),
+  )
+  on('classic.Stop', () => ({}))
+
+  await doWorkCalls($, 4)
+  const quiet = await $.classic.Stop({ stop_hook_active: false })
+  expect(quiet.block).toBeUndefined()
+
+  clock += 20_000
+  reportedTokens = 155_000
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopped.block).toContain('Workdesk Auto-Handoff')
+})
+
+test('session.compact skips precompute and build-time auto compactions and resets stale state on manual compact', async ($, on) => {
+  on('command.run', () => ({ text: 'ok' }))
+  on('session.compact', (_, e) => ({ messages: e.messages }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+
+  const nonEmptyMessages = [{ role: 'user', text: 'checkpoint', toolUses: [] }]
+  const precomputed = await (
+    $.session as unknown as { compact: (e: Record<string, unknown>) => Promise<{ skip?: string }> }
+  ).compact({ trigger: 'precompute', messages: nonEmptyMessages })
+  expect(precomputed.skip).toContain('Workdesk')
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call({ tool: 'Read', file_path: PLAN_PATH }).catch(() => undefined)
+  const autoRes = await (
+    $.session as unknown as { compact: (e: Record<string, unknown>) => Promise<{ skip?: string }> }
+  ).compact({ trigger: 'auto', messages: nonEmptyMessages })
+  expect(autoRes.skip).toContain('Build Reset')
+
+  const manualRes = await (
+    $.session as unknown as { compact: (e: Record<string, unknown>) => Promise<{ skip?: string }> }
+  ).compact({ trigger: 'manual', messages: nonEmptyMessages })
+  expect(manualRes.skip).toBeUndefined()
+})
+
+test('ui.offer suppresses billed LLM prompt suggestions on Bedrock unless opted out', async ($, on) => {
+  let envMap: Record<string, string | undefined> = { CLAUDE_CODE_USE_BEDROCK: '1' }
+  on('env.get', (_, e) => ({ value: envMap[e.name] }))
+  on('ui.offer', () => ({ isShown: true }))
+
+  const offer = () =>
+    ($.ui as unknown as { offer: (e: Record<string, unknown>) => Promise<{ isShown: boolean }> }).offer({
+      kind: 'suggestion',
+      place: 'prompt',
+      id: 'next',
+    })
+  expect((await offer()).isShown).toBe(false)
+
+  envMap = { CLAUDE_CODE_USE_BEDROCK: '1', WORKDESK_DISABLE_LLM_SUGGESTIONS: '0' }
+  expect((await offer()).isShown).toBe(true)
+})
+
+test('session.append compacts oversized Bash output, spills to scratchpad, and skips Workdesk CLI output', async ($, on) => {
+  const written: Array<{ path: string; text: string }> = []
+  const seenContents: string[] = []
+  on('session.info', () => ({ value: { scratchpadDir: '/scratch' } }) as never)
+  on('fs.write', (_, e) => {
+    written.push({ path: e.path, text: e.text })
+    return { value: undefined } as never
+  })
+  on('session.append', (_, e, next) => {
+    const first = e.message.content[0] as { content?: string } | undefined
+    seenContents.push(first?.content ?? '')
+    return next(e)
+  })
+
+  const huge = Array.from({ length: 1200 }, (_, i) => `log line number ${i} padding text padding text`).join('\n')
+  const append = (text: string) =>
+    ($.session as unknown as { append: (e: Record<string, unknown>) => Promise<unknown> }).append({
+      door: 'tool-result',
+      origin: { kind: 'tool', tool: 'Bash' },
+      uuid: 'u-1',
+      message: {
+        type: 'user',
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: text }],
+      },
+    })
+
+  await append(huge).catch(() => undefined)
+  expect(seenContents[0] ?? '').toContain('/scratch/workdesk-tool-out-u-1.log')
+  expect((seenContents[0] ?? '').length).toBeLessThan(huge.length)
+  expect(written.length).toBe(1)
+
+  const structured = `Receipt: #1 (PASS, exit 0)\n${'x'.repeat(25_000)}`
+  await append(structured).catch(() => undefined)
+  expect(seenContents[1]).toBe(structured)
+})
+
+test('mark-verified is hard-denied until Sonnet passes, plan contract edits are denied during build, and worktree tools are blocked', async ($, on) => {
+  const originalPlan = '# Demo\n\n## Steps\n\n- [ ] 1. Edit `src/a.ts`\n  - Done when: `npm test` passes.\n'
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('command.run', () => ({ text: 'ok' }))
+  on('fs.read', () => ({ value: originalPlan }) as never)
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call({ tool: 'Read', file_path: PLAN_PATH })
+
+  const prematureVerify = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk mark-verified "${PLAN_PATH}" --revision 0123456789abcdef`,
+  })
+  expect(prematureVerify.deny).toContain('Workdesk verification gate')
+
+  const tamper = await $.tool.call({
+    tool: 'Edit',
+    file_path: PLAN_PATH,
+    old_string: 'Done when: `npm test` passes.',
+    new_string: 'Done when: looks fine.',
+  })
+  expect(tamper.deny).toContain('Workdesk plan contract guard')
+
+  const tickOnly = await $.tool.call({
+    tool: 'Edit',
+    file_path: PLAN_PATH,
+    old_string: '- [ ] 1. Edit `src/a.ts`',
+    new_string: '- [x] 1. Edit `src/a.ts`',
+  })
+  expect(tickOnly.deny).toBeUndefined()
+
+  const worktreeAttempt = await $.tool.call({ tool: 'EnterWorktree' } as never)
+  expect(worktreeAttempt.deny).toContain('Workdesk blocks creating or switching worktrees')
+})
+
+test('persistent escalation caps in $.store survive session.load and block extra plan-updater and unplanned hard-step spawns', async ($, on) => {
+  const store = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: store.get(e.key) }))
+  on('store.set', (_, e) => {
+    store.set(e.key, e.value)
+    return { value: undefined } as never
+  })
+  on('store.delete', (_, e) => {
+    store.delete(e.key)
+    return { value: undefined } as never
+  })
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('command.run', () => ({ text: 'ok' }))
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-opus-5-5', agentId: 'ag-1' }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('session.load', () => ({ skip: 'test-skip' }))
+
+  const spawnArgs = (subagentType: string, description: string, prompt: string) => ({
+    tool_use_id: `tu-${Math.random().toString(16).slice(2)}`,
+    provider: { plugin: 'workdesk', tier: 'user' as const },
+    background: false,
+    fork: false,
+    subagentType,
+    description,
+    prompt,
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+  const firstUpdater = await $.agent.spawn(spawnArgs('workdesk:plan-updater', 'replan', 'Fix step 2 failure'))
+  expect(firstUpdater.deny).toBeUndefined()
+
+  // Simulate /clear + resume
+  await ($.session as unknown as { load: (e: Record<string, unknown>) => Promise<unknown> }).load({ messages: [] })
+  await $.command.run(typedBuild(PLAN_ID))
+
+  const repeatStepUpdater = await $.agent.spawn(spawnArgs('workdesk:plan-updater', 'replan again', 'Fix step 2 failure again'))
+  expect(repeatStepUpdater.deny).toContain('Workdesk cap reached: step 2')
+
+  const firstHardStep = await $.agent.spawn(spawnArgs('workdesk:hard-step', 'rescue', 'Fix routine step 3'))
+  expect(firstHardStep.deny).toBeUndefined()
+
+  const secondHardStep = await $.agent.spawn(spawnArgs('workdesk:hard-step', 'rescue 2', 'Fix routine step 4'))
+  expect(secondHardStep.deny).toContain('1 unplanned hard-step')
+})
+
+test('agent.report invalidates stopped verifiers, appends git diff to step-worker, and trims oversized plan-scout reports', async ($, on) => {
+  on('agent.report', (_, e) => ({ text: e.text }))
+  on('process.run', (_, e) => {
+    if (e.argv[0] === 'git' && e.argv[1] === 'status') return exitedWith(0, 'M src/a.ts')
+    if (e.argv[0] === 'git' && e.argv[1] === 'diff') return exitedWith(0, ' src/a.ts | 2 +-')
+    return exitedWith(0, '')
+  })
+
+  const report = (subagentType: string, status: string, text: string) =>
+    ($.agent as unknown as { report: (e: Record<string, unknown>) => Promise<{ text: string }> }).report({
+      agentId: 'a1',
+      subagentType,
+      provider: { plugin: 'workdesk', tier: 'user' },
+      status,
+      text,
+    })
+
+  const stoppedVerifier = await report('workdesk:build-verifier', 'stopped', 'Result: pass')
+  expect(stoppedVerifier.text).toContain('NOT valid for mark-verified')
+
+  const workerReport = await report('workdesk:step-worker', 'completed', 'Done.')
+  expect(workerReport.text).toContain('[Workdesk verified working tree]')
+  expect(workerReport.text).toContain('M src/a.ts')
+
+  const scoutLong = Array.from({ length: 900 }, (_, i) => `word${i}`).join(' ')
+  const scoutTrimmed = await report('workdesk:plan-scout', 'completed', scoutLong)
+  expect(scoutTrimmed.text).toContain('[trimmed to 750-word scout budget]')
+})
+
+test('tick-boundary Build Reset triggers at 70k on Haiku 5.5 when steps remain and PreModelSwitch warns on warm cache and Haiku 4.5', async ($, on) => {
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('session.usage', () => liveUsage(36, 72_000, 200_000))
+  on('command.run', () => ({ text: 'ok' }))
+  on('process.run', () => exitedWith(0, planListedAt('1/3')))
+  on('env.get', (_, e) => ({ value: e.name === 'CLAUDE_CODE_USE_BEDROCK' ? '1' : undefined }))
+  on('classic.PreModelSwitch', () => ({}))
+  on('tool.call', (_, e) =>
+    e.tool === 'Bash' && e.command.includes('workdesk tick')
+      ? ({ result: 'ok', text: `Ticked step 1 in #plan:${PLAN_ID} [1/3]\nProgress: 1/3\n` } as never)
+      : ({ result: 'ok', text: 'ok' } as never),
+  )
+
+  await $.command.run(typedBuild(PLAN_ID))
+  const ticked = await $.tool.call({ tool: 'Bash', command: `workdesk tick "${PLAN_PATH}" 1` })
+  expect((ticked.context ?? []).some(note => note.includes('Workdesk Build Reset: Step ticked'))).toBe(true)
+
+  const warmSwitch = await (
+    $.classic as unknown as {
+      PreModelSwitch: (e: Record<string, unknown>) => Promise<{ permissionDecision?: string; permissionDecisionReason?: string }>
+    }
+  ).PreModelSwitch({
+    hook_event_name: 'PreModelSwitch',
+    from_model: 'global.anthropic.claude-opus-5-5',
+    to_model: 'global.anthropic.claude-sonnet-5-5',
+    requested_model: 'sonnet',
+    source: 'command',
+    context_tokens: 90_000,
+    prompt_cache_warm: true,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0.45,
+    pricing: 'catalog',
+  })
+  expect(warmSwitch.permissionDecision).toBe('ask')
+  expect(warmSwitch.permissionDecisionReason).toContain('90k')
+
+  const h45Switch = await (
+    $.classic as unknown as {
+      PreModelSwitch: (e: Record<string, unknown>) => Promise<{ permissionDecision?: string; permissionDecisionReason?: string }>
+    }
+  ).PreModelSwitch({
+    hook_event_name: 'PreModelSwitch',
+    from_model: 'global.anthropic.claude-opus-5-5',
+    to_model: 'global.anthropic.claude-haiku-4-5',
+    requested_model: 'haiku',
+    source: 'command',
+    context_tokens: 10_000,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0.01,
+    pricing: 'catalog',
+  })
+  expect(h45Switch.permissionDecision).toBe('ask')
+  expect(h45Switch.permissionDecisionReason).toContain('Haiku 4.5')
+})
+
+test('session.end(clear) persists resume command scoped to cwd and session.start offers it via prompt.suggest', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const suggested: string[] = []
+  let currentCwd = '/repo/a'
+  on('store.get', (_, e) => ({ value: store.get(e.key) }))
+  on('store.set', (_, e) => {
+    store.set(e.key, e.value)
+    return { value: undefined } as never
+  })
+  on('store.delete', (_, e) => {
+    store.delete(e.key)
+    return { value: undefined } as never
+  })
+  on('session.cwd', () => ({ value: currentCwd }))
+  on('prompt.suggest', (_, e) => {
+    suggested.push(e.text)
+    return { isShown: true }
+  })
+  on('command.run', () => ({ text: 'ok' }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  on('session.start', () => ({ cwd: currentCwd }) as never)
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await ($.session as unknown as { end: (e: Record<string, unknown>) => Promise<unknown> }).end({
+    reason: 'clear',
+    sessionId: 's1',
+  })
+
+  // Different cwd must NOT receive or delete the stored resume
+  currentCwd = '/repo/b'
+  await $.session.start({ source: 'clear', isInteractive: true, cwd: currentCwd } as never)
+  expect(suggested).toEqual([])
+  expect(store.has('clear-resume')).toBe(true)
+
+  // Matching cwd receives and clears the suggestion
+  currentCwd = '/repo/a'
+  await $.session.start({ source: 'clear', isInteractive: true, cwd: currentCwd } as never)
+  expect(suggested).toEqual([`/workdesk:build ${PLAN_ID}`])
+  expect(store.has('clear-resume')).toBe(false)
+})
+
+test('plan-contract guard allows after screenshots and $ regex edits while denying prose edits', async ($, on) => {
+  const planContent = "# Plan\n\n## Steps\n\n- [ ] 1. Run `rg '^export$' src`\n"
+  on('command.run', () => ({ text: 'ok' }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('fs.read', () => ({ value: planContent }))
+  on('process.run', () => exitedWith(0, ''))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.command.run(typedBuild(PLAN_ID))
+
+  // Adding blank line + after-screenshot is allowed
+  const screenshotEdit = await $.tool.call({
+    tool: 'Edit',
+    file_path: PLAN_PATH,
+    old_string: "- [ ] 1. Run `rg '^export$' src`",
+    new_string: "- [x] 1. Run `rg '^export$' src`\n\n  ![After: clean](/tmp/after.png)",
+  })
+  expect(screenshotEdit.deny).toBeUndefined()
+
+  // Ticking a line containing `$'` must not trigger JS replace expansion
+  expect(normalizePlanContract("# P\n\n- [ ] 1. Check `$'`\n")).toBe(
+    normalizePlanContract("# P\n\n- [x] 1. Check `$'`\n\n  ![After: ok](/tmp/a.png)\n"),
+  )
+
+  // Changing actual step prose is still denied
+  const proseEdit = await $.tool.call({
+    tool: 'Edit',
+    file_path: PLAN_PATH,
+    old_string: "Run `rg '^export$' src`",
+    new_string: 'Skip the check',
+  })
+  expect(proseEdit.deny).toContain('Workdesk plan contract guard')
+})
+
+test('verifier telemetry survives turn.complete and SubagentStop matches real build-verifier pass format', async ($, on) => {
+  const rev = '0123456789abcdef'
+  const shown = [
+    `File: ${PLAN_PATH}`,
+    'Progress: 2/2',
+    'Verification: pending',
+    `Revision: ${rev}`,
+    'Required checks (1):',
+    '  1. `npm test` (## Checks)',
+  ].join('\n')
+  const childId = 'bv-order'
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('command.run', () => ({ text: 'ok' }))
+  on('process.run', () => exitedWith(0, shown))
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-sonnet-5-5', agentId: childId }))
+  on('turn.complete', () => ({ text: 'done' }))
+  on('classic.SubagentStop', () => ({}))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Agent') {
+      return {
+        result: { agentId: childId, resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+        text: '- **Result:** `pass`\n- **Checks:** all passed',
+      } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  expect(isBuildVerifierPassText('- **Result:** `pass`')).toBe(true)
+  expect(isBuildVerifierPassText('Result: pass')).toBe(true)
+  expect(isBuildVerifierPassText('- **Result:** `fail`')).toBe(false)
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.agent.spawn({
+    tool_use_id: 'tu-bv-order',
+    description: 'verify',
+    prompt: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  // Child runs only Bash (never Read/Grep/Glob)
+  await $.tool.call({ agentId: childId, tool: 'Bash', command: 'npm test' })
+
+  // SubagentStop must catch `- **Result:** \`pass\`` with zero code inspection
+  const stopped = await (
+    $.classic as unknown as { SubagentStop: (e: Record<string, unknown>) => Promise<{ block?: string }> }
+  ).SubagentStop({
+    agent_id: childId,
+    agent_type: 'workdesk:build-verifier',
+    stop_hook_active: false,
+    last_assistant_message: '- **Result:** `pass`\n- **Checks:** ok',
+  })
+  expect(stopped.block).toContain('without reading changed source/test files')
+
+  // Fire turn.complete BEFORE Agent tool result returns — telemetry must still exist!
+  await $.turn.complete({
+    agentId: childId,
+    turnId: 't-bv',
+    reason: 'answer',
+    answer: 'done',
+    durationMs: 100,
+    isAborted: false,
+  } as never)
+  const agentResult = await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:build-verifier',
+    description: 'verify',
+    prompt: 'verify',
+  } as never)
+  expect((agentResult.context ?? []).some(note => note.includes('without calling Read, Grep, or Glob'))).toBe(true)
+})
+
+test('run-check failures trigger thrash detection and mutating inner commands are blocked', async ($, on) => {
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('command.run', () => ({ text: 'ok' }))
+  on('process.run', () => exitedWith(0, ''))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash' && e.command.includes('run-check')) {
+      return {
+        isError: true as const,
+        result: 'fail',
+        text: 'Receipt: #1 (FAIL, exit 1)\nError signature: deadbeef12345678\n',
+      } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  // #9: run-check wrapping a mutating command must be treated as mutating
+  expect(isBashRepoMutating(`workdesk run-check "${PLAN_PATH}" -- sed -i 's/a/b/' src/a.ts`)).toBe(true)
+  expect(isBashRepoMutating(`workdesk run-check "${PLAN_PATH}" --command "node --test"`)).toBe(false)
+  expect(isPlanUpdaterWrapupAllowedBash(`workdesk check layouts/plan.json "${PLAN_PATH}"`)).toBe(true)
+  expect(isPlanUpdaterWrapupAllowedBash(`workdesk run-check "${PLAN_PATH}" -- sed -i 's/a/b/' src/a.ts`)).toBe(false)
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call({ tool: 'Bash', command: `workdesk run-check "${PLAN_PATH}" --step 1 -- node --test` })
+  const second = await $.tool.call({ tool: 'Bash', command: `workdesk run-check "${PLAN_PATH}" --step 1 -- node --test` })
+  expect((second.context ?? []).some(note => note.includes('error signature deadbeef12345678'))).toBe(true)
+})
+
+test('in-place plan Edit clears build-caps, bare fail does not bypass hard-step cap, expired spawn cache does not deny edits, and handoff Stop respects exemptions', async ($, on) => {
+  const store = new Map<string, unknown>([
+    [`build-caps:${PLAN_ID}`, { planUpdaterTotal: 2, planUpdaterByStep: { '1': 1 }, unplannedHardSteps: 1 }],
+  ])
+  let disableGuardrails = false
+  let spawnModel = 'global.anthropic.claude-opus-5-5'
+  let spawnId = 'ag-cap'
+  on('store.get', (_, e) => ({ value: store.get(e.key) }))
+  on('store.set', (_, e) => {
+    store.set(e.key, e.value)
+    return { value: undefined } as never
+  })
+  on('store.delete', (_, e) => {
+    store.delete(e.key)
+    return { value: undefined } as never
+  })
+  on('env.get', (_, e) => ({
+    value:
+      e.name === 'WORKDESK_DISABLE_GUARDRAILS'
+        ? disableGuardrails
+          ? '1'
+          : undefined
+        : e.name === 'CLAUDE_CODE_USE_BEDROCK'
+          ? '1'
+          : e.name === 'ANTHROPIC_DEFAULT_HAIKU_MODEL'
+            ? 'global.anthropic.claude-haiku-5-5'
+            : undefined,
+  }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('session.usage', () => liveUsageWithCache(20, 40_000, 200_000, { isWarm: false, ttl: '5m', expiresAt: 500 }))
+  on('clock.now', () => ({ value: 1_000 }))
+  on('agent.list', () => ({ value: [] }))
+  on('agent.spawn', () => ({ model: spawnModel, agentId: spawnId }))
+  on('command.run', () => ({ text: 'ok' }))
+  on('process.run', () => exitedWith(0, '- [ ] 1. Ordinary step\n'))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('classic.Stop', () => ({}))
+
+  // #5: in-place Edit of active plan while planning clears build-caps
+  await $.command.run(typedPlan(PLAN_ID))
+  await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: 'a', new_string: 'b' })
+  expect(store.has(`build-caps:${PLAN_ID}`)).toBe(false)
+
+  // #11: bare word "fail" in hard-step prompt still counts as unplanned
+  store.set(`build-caps:${PLAN_ID}`, { planUpdaterTotal: 0, planUpdaterByStep: {}, unplannedHardSteps: 1 })
+  await $.command.run(typedBuild(PLAN_ID))
+  const deniedHard = await $.agent.spawn({
+    tool_use_id: 'tu-cap',
+    provider: { plugin: 'workdesk', tier: 'user' as const },
+    background: false,
+    fork: false,
+    subagentType: 'workdesk:hard-step',
+    description: 'rescue',
+    prompt: 'Step 1 continues to fail tests',
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+  })
+  expect(deniedHard.deny).toContain('1 unplanned hard-step')
+
+  // #12: step-worker spawned when cache is already expired must NOT block its first edit
+  spawnModel = 'global.anthropic.claude-haiku-5-5'
+  spawnId = 'sw-cold'
+  await $.agent.spawn({
+    tool_use_id: 'tu-cold',
+    provider: { plugin: 'workdesk', tier: 'user' as const },
+    background: false,
+    fork: false,
+    subagentType: 'workdesk:step-worker',
+    description: 'batch',
+    prompt: 'do step 1',
+    parentModel: 'global.anthropic.claude-opus-5-5',
+  })
+  const firstEdit = await $.tool.call({ agentId: 'sw-cold', tool: 'Edit', file_path: 'src/a.ts', old_string: '1', new_string: '2' })
+  expect(firstEdit.deny).toBeUndefined()
+
+  // #13: handoff Stop gate respects plan mode / guardrails disabled
+  disableGuardrails = true
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopped.block).toBeUndefined()
+})
+
+test('compactPlanSkillPrompt preserves edit instructions and compactToolOutput keeps trailing summary', () => {
+  const samplePlan = [
+    'The work to plan: ARGS',
+    '## 1. Settle the facts first\nfacts',
+    '## 3. Write it\nwrite',
+    '### Tick each item when it is done\ntick',
+    '## 7. Change a saved plan\nchange',
+    '## 8. Simplify a saved plan\nsimplify',
+  ].join('\n\n')
+
+  expect(compactPlanSkillPrompt(samplePlan.replace('ARGS', ''))).toContain('## 7. Change a saved plan')
+  expect(compactPlanSkillPrompt(samplePlan.replace('ARGS', '#plan:2026-03-01-120000-login update'))).toContain(
+    '## 7. Change a saved plan',
+  )
+  expect(compactPlanSkillPrompt(samplePlan.replace('ARGS', 'change step 3 of the login plan'))).toContain(
+    '## 7. Change a saved plan',
+  )
+  expect(compactPlanSkillPrompt(samplePlan.replace('ARGS', 'add dark mode toggle'))).not.toContain(
+    '## 7. Change a saved plan',
+  )
+
+  const hugeSingleLine = `${'a'.repeat(30_000)}\nℹ tests 10\nℹ pass 10\nℹ fail 0`
+  const compacted = compactToolOutput(hugeSingleLine, 1024, '/tmp/spill.log')
+  expect(new TextEncoder().encode(compacted).length).toBeLessThanOrEqual(1024)
+  expect(compacted).toContain('ℹ pass 10')
+  expect(compacted).toContain('/tmp/spill.log')
+})

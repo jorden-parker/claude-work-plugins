@@ -409,3 +409,46 @@ test('focused review extracts env-prefixed, cd, .bin and fenced ## Checks comman
   const manualRes = packet(manualFile, [log(nodeResult())], { rev: revision(manualFile) })
   assert.match(manualRes.output, /^Mode: full[\s\S]*manual or unrecognized verification/m, manualRes.output)
 })
+
+test('focused review validates 64 KB logs before excerpting, allows safe dotfiles and paired scripts outputs, and exempts test files from RISKY_PATH with risk checklist', t => {
+  const { root, git, put, save, packet, log, revision } = fixture(t)
+
+  // Large valid Node log (>8 KB, <64 KB) stays focused and excerpts to <=8 KB in packet
+  const bigOutput = `${'ok - filler line for realistic test log\n'.repeat(300)}${nodeResult('big suite')}`
+  assert.ok(Buffer.byteLength(bigOutput, 'utf8') > 9000)
+  const file = save()
+  put('src/source.mjs', 'export const result = 2\n')
+  put(TEST, 'test("result", () => true)\n')
+  const bigRes = packet(file, [log(bigOutput)], { rev: revision(file) })
+  assert.match(bigRes.output, /^Mode: focused/m, bigRes.output)
+  assert.match(bigRes.content, /\[\.\.\.truncated|truncated \d+ bytes/)
+
+  // Safe dotfile (.github/workflows/ci.yml) and paired scripts/*.mjs stay focused
+  git(root, 'checkout', '--', 'src/source.mjs')
+  rmSync(join(root, TEST))
+  const pairedPlan = save({
+    steps: [
+      '- [ ] 1. Update `plugins/workdesk/src/helper.mts` (about 5 minutes)',
+      `  - Done when: \`${COMMAND}\` passes.`,
+      '- [ ] 2. Update `.github/workflows/ci.yml` (about 5 minutes)',
+      `  - Done when: \`${COMMAND}\` passes.`,
+    ].join('\n'),
+  })
+  put('plugins/workdesk/src/helper.mts', 'export const a = 1\n')
+  put('plugins/workdesk/scripts/helper.mjs', 'export const a = 1\n')
+  put('.github/workflows/ci.yml', 'name: ci\n')
+  const pairedRes = packet(pairedPlan, [log(nodeResult())], { rev: revision(pairedPlan) })
+  assert.match(pairedRes.output, /^Mode: focused/m, pairedRes.output)
+
+  // Test file matching RISKY_PATH stays focused and adds Risk focus checklist
+  rmSync(join(root, 'plugins/workdesk/src/helper.mts'))
+  rmSync(join(root, 'plugins/workdesk/scripts/helper.mjs'))
+  rmSync(join(root, '.github/workflows/ci.yml'))
+  const authTestPlan = save({
+    steps: `- [ ] 1. Add \`src/auth.test.mjs\` (about 5 minutes)\n  - Done when: \`${COMMAND}\` passes.`,
+  })
+  put('src/auth.test.mjs', 'import { test } from "node:test"\ntest("auth", () => {})\n')
+  const authTestRes = packet(authTestPlan, [log(nodeResult())], { rev: revision(authTestPlan) })
+  assert.match(authTestRes.output, /^Mode: focused/m, authTestRes.output)
+  assert.match(authTestRes.content, /# Risk focus checklist/)
+})
