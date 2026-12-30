@@ -130,6 +130,8 @@ export const STEP_WORKER_CONCURRENT_DENY =
   'Another workdesk:step-worker is already running. Run at most one step-worker at a time in the foreground.'
 export const STEP_WORKER_ISOLATION_DENY =
   'workdesk:step-worker must edit in the active checkout (never with worktree isolation). Retry without isolation or do the item here.'
+export const BUILD_AGENT_ISOLATION_DENY =
+  'Workdesk build helpers and verifiers must run in the active checkout (never with worktree isolation). Retry without isolation.'
 export const STEP_WORKER_DOC_DENY =
   'workdesk:step-worker must never edit Workdesk documents. Return your report so the parent Opus session can verify evidence and tick the item.'
 export const STEP_WORKER_CLI_DENY =
@@ -153,13 +155,15 @@ export const DOCUMENT_PATH_PATTERN = /\/(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md
 export const PLAN_DRAFT_PATH_PATTERN =
   /^(?:\/|[A-Za-z]:[\\/])(?:[^\\/]+[\\/])*workdesk-plan-draft-[A-Za-z0-9]{6}[\\/]plan\.md$/
 export const OPENED_LINE_PATTERN = /^(?:File|Saved [a-z-]+): .*\/([^/]+)\.md$/gm
-export const OPENING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:show|save)\b/
-export const SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+save\b/
-export const ARCHIVING_COMMAND_PATTERN = /\bworkdesk["']?\s+archive\b/
-export const CHECKING_OR_SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:save|check|archive)\b/
+export const OPENING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:show|save|tick)\b/
+export const SAVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+save\b/
+export const ARCHIVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+archive\b/
+export const CHECKING_OR_SAVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:save|check|archive|tick)\b/
+export const TICKING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+tick\b/
+export const MARK_VERIFIED_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+mark-verified\b/
 export const ARCHIVED_DOC_LINE_PATTERN = /^(?:Archived|Already archived:) #([a-z][a-z0-9-]*):([a-z0-9-]+)$/m
 export const RECORD_KEEPING_COMMAND_PATTERN =
-  /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b|^\s*cd(?:\s|$)/
+  /\b(?:workdesk|workdesk\.mjs)["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b|^\s*cd(?:\s|$)/
 export const PARK_LIST_FLAGS_PATTERN = /^--(?:list|all)(?:\s+--(?:list|all))*$/
 export const BUILD_COMMAND_TEXT_PATTERN = /^\/(?:workdesk:)?build(?:\s|$)/
 export const FILE_CHANGING_TOOLS = ['Edit', 'Write', 'NotebookEdit']
@@ -228,7 +232,7 @@ export const NEW_HANDOFF_ARG_PATTERN = /^--new(?:\s|$)/i
 const SHELL_ENV_PREFIX = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\\s;&|]+)\\s+)*`
 const WORKDESK_CMD_PREFIX = `(?:node\\s+)?["']?(?:\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\\/)?(?:[^;\\s"'|&]+\\/)?(?:workdesk|workdesk\\.mjs)["']?`
 export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
-  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:save|check|list|show|template|browser|park|assign|search)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
+  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:save|check|list|show|template|browser|park|assign|search|tick)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
 )
 export const AUTO_HANDOFF_DENY_MESSAGE =
   'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'

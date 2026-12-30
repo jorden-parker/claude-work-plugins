@@ -607,10 +607,148 @@ test('check says whether a saved file still follows its layout', () => {
   const missing = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, join(sandbox.dir, 'no-such-plan.md')])
 
   assert.equal(followed.status, 0, followed.stderr)
-  assert.equal(followed.stdout, `${planFile} follows the plan layout.\n`)
+  assert.match(followed.stdout, new RegExp(`^${planFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} follows the plan layout\\.\\nProgress: 0/2\\nRevision: [a-f0-9]{16}\\nRequired checks \\(1\\):\\n  1\\. \`npm test\` \\(Step 1, Step 2, ## Checks\\)\\n$`))
   assert.equal(broken.status, 1)
   assert.match(broken.stderr, /^- missing section: ## Risks$/m)
   assert.equal(missing.status, 2)
+})
+
+test('tick toggles top-level checklist steps across plan, handoff and log, warns on unticked subtasks, and rejects unsafe targets', () => {
+  const planBody = planWithExactSteps(
+    '- [ ] First step',
+    '  - [ ] Nested subtask',
+    '  - Done when: check 1 passes.',
+    '- [ ] Second step',
+    '  - Done when: check 2 passes.',
+  )
+  const planFile = savedFileOf(save('plan', planBody))
+  const [planId] = savedIdsOf('plan')
+  const handoffFile = savedFileOf(save('handoff', VALID_HANDOFF))
+  const [handoffId] = handoffIdsOf()
+  const logFile = savedFileOf(save('log', VALID_LOG))
+  const [logId] = savedIdsOf('log')
+
+  // Ticking top-level step 1 warns about unticked subtask, prints Progress and Revision
+  const ticked1 = runWorkdesk(['tick', planFile, '1'])
+  assert.equal(ticked1.status, 0, ticked1.stderr)
+  assert.match(ticked1.stdout, new RegExp(`Ticked step 1 in #plan:${planId} \\[1/3\\]`))
+  assert.match(ticked1.stdout, /^Progress: 1\/3$/m)
+  assert.match(ticked1.stdout, /^Revision: [a-f0-9]{16}$/m)
+  assert.match(ticked1.stdout, /^Warning: Step 1 still has 1 unticked subtask\.$/m)
+  assert.match(readFileSync(planFile, 'utf8'), /- \[x\] 1\. First step\n  - \[ \] Nested subtask/)
+
+  // Ticking step 2 via #plan:<id> does NOT target the subtask of step 1
+  const ticked2 = runWorkdesk(['tick', `#plan:${planId}`, '2'])
+  assert.equal(ticked2.status, 0, ticked2.stderr)
+  assert.match(readFileSync(planFile, 'utf8'), /- \[x\] 2\. Second step/)
+  assert.match(readFileSync(planFile, 'utf8'), /  - \[ \] Nested subtask/)
+
+  // --undo unticks step 2
+  const undone = runWorkdesk(['tick', planFile, '2', '--undo'])
+  assert.equal(undone.status, 0, undone.stderr)
+  assert.match(undone.stdout, /Unticked step 2/)
+  assert.match(undone.stdout, /^Progress: 1\/3$/m)
+  assert.match(readFileSync(planFile, 'utf8'), /- \[ \] 2\. Second step/)
+
+  // Works on handoff and log (no Revision line for non-plan kinds)
+  const tickedHandoff = runWorkdesk(['tick', `#handoff:${handoffId}`, '1'])
+  assert.equal(tickedHandoff.status, 0, tickedHandoff.stderr)
+  assert.doesNotMatch(tickedHandoff.stdout, /^Revision:/m)
+  assert.ok(readFileSync(handoffFile, 'utf8').includes('- [x] 1.'))
+
+  const tickedLog = runWorkdesk(['tick', logFile, '1'])
+  assert.equal(tickedLog.status, 0, tickedLog.stderr)
+  assert.doesNotMatch(tickedLog.stdout, /^Revision:/m)
+  assert.ok(readFileSync(logFile, 'utf8').includes('- [x] 1.'))
+
+  // Change log records the tick
+  const changesPath = join(sandbox.storeDir, '.changes', 'log', 'acme-api', `${logId}.json`)
+  const { entries } = JSON.parse(readFileSync(changesPath, 'utf8'))
+  assert.ok(entries.some(entry => entry.changes.some(change => change.startsWith('Ticked:'))))
+
+  // Out-of-range step, symlink, archived, and foreign repo rejected
+  assert.equal(runWorkdesk(['tick', planFile, '9']).status, 1)
+  const linkPath = join(sandbox.storeDir, 'linked-plan.md')
+  symlinkSync(planFile, linkPath)
+  assert.equal(runWorkdesk(['tick', linkPath, '1']).status, 1)
+
+  const archived = runWorkdesk(['archive', `#plan:${planId}`])
+  assert.equal(archived.status, 0, archived.stderr)
+  assert.equal(runWorkdesk(['tick', planFile, '1']).status, 1)
+
+  const otherRepo = join(sandbox.dir, 'other-api')
+  createRepository(otherRepo)
+  const plan2File = savedFileOf(save('plan', VALID_PLAN))
+  assert.equal(runWorkdesk(['tick', plan2File, '1'], { cwd: otherRepo }).status, 1)
+})
+
+test('show plan --checks prints compact progress, revision and numbered required checks including fenced and env-prefixed commands', () => {
+  const planBody = `# Verify checks manifest
+
+## Goal
+
+Ensure all checks are listed.
+
+## Background
+
+Repository uses npm scripts and local binaries.
+
+## Scope
+
+Check listing only.
+
+## Approach
+
+Parse steps and checks deterministically.
+
+## Steps
+
+About 10 minutes in all.
+
+- [ ] 1. Update parser (about 5 minutes)
+  - Done when: \`CI=1 npm test -- parser\` passes.
+- [ ] 2. Update CLI (about 5 minutes)
+  - Done when: \`cd plugins/workdesk && npm run lint\` passes.
+
+## Risks
+
+None.
+
+## Checks
+
+Run these checks:
+
+\`\`\`sh
+plugins/workdesk/app/node_modules/.bin/tsc -p plugins/workdesk
+# comment ignored
+npm run typecheck
+\`\`\`
+
+- Verify dark mode contrast in browser.
+
+## Open questions
+
+None.
+`
+  const planFile = savedFileOf(save('plan', planBody))
+  const [planId] = savedIdsOf('plan')
+  const shown = runWorkdesk(['show', 'plan', planId, '--checks'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, new RegExp(`^File: ${planFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n`))
+  assert.match(shown.stdout, /^Progress: 0\/2$/m)
+  assert.match(shown.stdout, /^Revision: [a-f0-9]{16}$/m)
+  assert.match(shown.stdout, /^Required checks \(5\):$/m)
+  assert.match(shown.stdout, /1\. `CI=1 npm test -- parser` \(Step 1\)/)
+  assert.match(shown.stdout, /2\. `cd plugins\/workdesk && npm run lint` \(Step 2\)/)
+  assert.match(shown.stdout, /3\. `plugins\/workdesk\/app\/node_modules\/\.bin\/tsc -p plugins\/workdesk` \(## Checks\)/)
+  assert.match(shown.stdout, /4\. `npm run typecheck` \(## Checks\)/)
+  assert.match(shown.stdout, /5\. \[manual\] Verify dark mode contrast in browser\. \(## Checks\)/)
+  assert.doesNotMatch(shown.stdout, /## Goal/)
+
+  // Rejects --checks on non-plan or combined with --step
+  save('handoff', VALID_HANDOFF)
+  assert.equal(runWorkdesk(['show', 'handoff', '--checks']).status, 2)
+  assert.equal(runWorkdesk(['show', 'plan', planId, '--checks', '--step', '1']).status, 2)
 })
 
 test('a hidden folder, or one named like a built-in kind, is not a kind, and an empty one has no command', async t => {
@@ -645,6 +783,7 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'search', '--kind', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'archive', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'archive', '--'), ['--restore'])
+  assert.deepEqual(completeInBash('workdesk', 'tick', '--'), ['--undo'])
 })
 
 test('fish completes the commands, the kinds and the shells', { skip: !hasShell('fish') }, () => {
@@ -670,6 +809,7 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk search --kind '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk archive '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk archive --'), ['--restore'])
+  assert.deepEqual(completeInFish('workdesk tick --'), ['--undo'])
   assert.ok(
     completeInFish(`workdesk template ${LAYOUT_FILES.plan.slice(0, -3)}`).some(completion =>
       completion.endsWith('plan.json'),

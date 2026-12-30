@@ -138,6 +138,216 @@ const READ_DETAIL_PATTERN = /^\s+[-*+]\s+\**read:/i
 const NAMED_FILE_PATTERN = /`((?:[^\s`/~<>*{}:]+\/)+[^\s`/<>*{}:]+\.[A-Za-z0-9]+)(?::\d+(?:-\d+)?)?`/g
 const ID_TIMESTAMP_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}-\d{6}/
 const NO_BRANCH_NAMES = ['none', 'unknown', 'detached']
+const LEADING_ENV_ASSIGNMENT_PATTERN = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/
+const LEADING_CD_AND_PATTERN = /^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*&&\s*/
+const PLAN_COMMAND_PATTERN =
+  /^(?:node|npm|npx|pnpm|yarn|bun|bunx|pnpx|deno|python3?|uv|pytest|poetry|pipenv|go|cargo|rustc|make|cmake|ctest|meson|ninja|swift|xcodebuild|dotnet|mvn|gradle|ruby|bundle|rake|rspec|php|composer|dart|flutter|bash|sh|zsh|fish|shellcheck|git|rg|grep|test|find|jq|vitest|jest|ruff|eslint|tsc|mypy|tox|nox|workdesk|just|mise|nx|turbo|biome|oxlint|playwright|cypress|curl|gh|docker|terraform|helm|kubectl|mix|elixir|sbt|lein|zig|pre-commit|prek|awk|sed|diff|ls|wc|env|timeout|\.\/[\w./-]+|(?:[\w.-]+\/)*(?:bin|\.bin|scripts)\/[\w./-]+)(?:\s|$)/
+
+export const isPlanCommand = (text: string): boolean => {
+  let trimmed = text.trim()
+  if (trimmed === '' || trimmed.includes('\n')) {
+    return false
+  }
+  let changed = true
+  while (changed) {
+    changed = false
+    const withoutEnv = trimmed.replace(LEADING_ENV_ASSIGNMENT_PATTERN, '')
+    if (withoutEnv !== trimmed) {
+      trimmed = withoutEnv.trimStart()
+      changed = true
+    }
+    const withoutCd = trimmed.replace(LEADING_CD_AND_PATTERN, '')
+    if (withoutCd !== trimmed) {
+      trimmed = withoutCd.trimStart()
+      changed = true
+    }
+  }
+  return PLAN_COMMAND_PATTERN.test(trimmed)
+}
+
+export interface PlanCheckEntry {
+  command: string
+  sources: string[]
+  fromFinalChecks: boolean
+  requiresRed: boolean
+}
+
+export interface PlanChecksSummary {
+  commands: PlanCheckEntry[]
+  stepCommands: string[]
+  finalCommands: string[]
+  unparsedFinalChecks: string[]
+  stepsMissingCommand: number[]
+  stepsAmbiguousRed: number[]
+}
+
+const inlineCodeSpansOf = (text: string): string[] =>
+  Array.from(text.matchAll(/`([^`\n]+)`/g), match => match[1])
+
+const fencedLinesOf = (text: string): string[] => {
+  const result: string[] = []
+  let buffer = ''
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = buffer === '' ? rawLine.trim() : `${buffer} ${rawLine.trim()}`
+    if (/(?<!\\)\\$/.test(line)) {
+      buffer = line.slice(0, -1).trimEnd()
+      continue
+    }
+    buffer = ''
+    if (line !== '' && !line.startsWith('#')) {
+      result.push(line)
+    }
+  }
+  if (buffer !== '' && !buffer.startsWith('#')) {
+    result.push(buffer)
+  }
+  return result
+}
+
+export const extractPlanChecks = (plan: Pick<DocumentRecord, 'sections'>): PlanChecksSummary => {
+  const byCommand = new Map<string, PlanCheckEntry>()
+  const addCommand = (command: string, source: string, fromFinalChecks: boolean, requiresRed: boolean): void => {
+    const existing = byCommand.get(command)
+    if (existing !== undefined) {
+      if (!existing.sources.includes(source)) {
+        existing.sources.push(source)
+      }
+      if (fromFinalChecks) existing.fromFinalChecks = true
+      if (requiresRed) existing.requiresRed = true
+    } else {
+      byCommand.set(command, { command, sources: [source], fromFinalChecks, requiresRed })
+    }
+  }
+
+  const stepsMissingCommand: number[] = []
+  const stepsAmbiguousRed: number[] = []
+  const stepCommands: string[] = []
+  const finalCommands: string[] = []
+  const unparsedFinalChecks: string[] = []
+
+  const stepsSection = plan.sections.find(section => section.name === 'Steps')
+  if (stepsSection !== undefined) {
+    for (const step of stepsOf(stepsSection)) {
+      const stepLines = Array.isArray(step.lines)
+        ? step.lines.filter((line): line is string => typeof line === 'string')
+        : []
+      const doneWhenLines = stepLines.filter(line => /\bDone when(?::|\s+`)/i.test(line))
+      const commands = [...new Set(doneWhenLines.flatMap(inlineCodeSpansOf).filter(isPlanCommand))]
+      if (commands.length === 0) {
+        stepsMissingCommand.push(step.number)
+      }
+      const hasTest = stepLines.some(line => /^\s*[-*+]\s+\**Test:/i.test(line))
+      const explicitRed = doneWhenLines.some(line => /\bfail(?:s|ed)?\b.*\bbefore\b/i.test(line))
+      const requiresRed = hasTest || explicitRed
+      if (requiresRed && commands.length !== 1) {
+        stepsAmbiguousRed.push(step.number)
+      }
+      for (const command of commands) {
+        if (!stepCommands.includes(command)) {
+          stepCommands.push(command)
+        }
+        addCommand(command, `Step ${step.number}`, false, requiresRed)
+      }
+    }
+  }
+
+  const checksSection = plan.sections.find(section => section.name === 'Checks')
+  const checksBody = checksSection?.body.trim() ?? ''
+  if (checksBody !== '' && checksBody !== NOTHING_TO_RECORD) {
+    const blocks: Array<{ type: 'fence'; lines: string[] } | { type: 'line'; text: string }> = []
+    const fences = createFenceTracker()
+    let currentFence: string[] | undefined
+
+    for (const rawLine of checksBody.split(/\r?\n/)) {
+      const { isFenceLine, isInFence } = fences.step(rawLine)
+      if (isFenceLine) {
+        if (currentFence !== undefined) {
+          blocks.push({ type: 'fence', lines: currentFence })
+          currentFence = undefined
+        } else {
+          currentFence = []
+        }
+        continue
+      }
+      if (isInFence) {
+        currentFence?.push(rawLine)
+        continue
+      }
+      const trimmed = rawLine.trim()
+      if (trimmed !== '') {
+        blocks.push({ type: 'line', text: trimmed })
+      }
+    }
+    if (currentFence !== undefined && currentFence.length > 0) {
+      blocks.push({ type: 'fence', lines: currentFence })
+    }
+
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i]
+      if (block.type === 'fence') {
+        for (const cmdLine of fencedLinesOf(block.lines.join('\n'))) {
+          if (isPlanCommand(cmdLine)) {
+            if (!finalCommands.includes(cmdLine)) {
+              finalCommands.push(cmdLine)
+            }
+            addCommand(cmdLine, '## Checks', true, false)
+          }
+        }
+        continue
+      }
+      const line = block.text
+      if (/^#{3,}\s/.test(line) || line === NOTHING_TO_RECORD) {
+        continue
+      }
+      const foundCommands = inlineCodeSpansOf(line).filter(isPlanCommand)
+      if (foundCommands.length > 0) {
+        for (const command of foundCommands) {
+          if (!finalCommands.includes(command)) {
+            finalCommands.push(command)
+          }
+          addCommand(command, '## Checks', true, false)
+        }
+      } else {
+        const nextIsFence = blocks[i + 1]?.type === 'fence'
+        if (nextIsFence && line.endsWith(':')) {
+          continue
+        }
+        const cleaned = line.replace(/^[-*+]\s+/, '').trim()
+        if (cleaned !== '' && cleaned !== NOTHING_TO_RECORD) {
+          unparsedFinalChecks.push(cleaned)
+        }
+      }
+    }
+  }
+
+  return {
+    commands: [...byCommand.values()],
+    stepCommands,
+    finalCommands,
+    unparsedFinalChecks,
+    stepsMissingCommand,
+    stepsAmbiguousRed,
+  }
+}
+
+export const formatPlanChecks = (plan: Pick<DocumentRecord, 'sections'>): string => {
+  const { commands, unparsedFinalChecks } = extractPlanChecks(plan)
+  const total = commands.length + unparsedFinalChecks.length
+  if (total === 0) {
+    return ''
+  }
+  const lines: string[] = [`Required checks (${total}):`]
+  let index = 1
+  for (const entry of commands) {
+    lines.push(`  ${index}. \`${entry.command}\` (${entry.sources.join(', ')})`)
+    index += 1
+  }
+  for (const manual of unparsedFinalChecks) {
+    lines.push(`  ${index}. [manual] ${manual} (## Checks)`)
+    index += 1
+  }
+  return `${lines.join('\n')}\n`
+}
 
 export interface StoredDocument extends DocumentRecord {
   location: DocumentLocation
@@ -827,6 +1037,126 @@ export const setTaskDone = (
   }
 
   return undefined
+}
+
+export type SetStepsDoneResult =
+  | { document: StoredDocument; changed: number[]; warnings: string[] }
+  | { error: string }
+
+export const setStepsDone = (
+  kind: string,
+  project: string,
+  id: string,
+  stepNumbers: number[],
+  isDone: boolean,
+  kinds: Record<string, Layout> = allKinds(),
+): SetStepsDoneResult => {
+  const document = readDocument(kind, project, id, kinds)
+
+  if (document === undefined) {
+    return { error: `Document not found: #${kind}:${id}` }
+  }
+
+  const checklistNames = new Set(
+    (kinds[kind]?.sections ?? []).filter(section => section.isChecklist).map(section => section.name),
+  )
+
+  if (checklistNames.size === 0) {
+    return { error: `${kind} has no checklist section.` }
+  }
+
+  const fileText = readFileSync(document.path, 'utf8')
+  const lines = fileText.split('\n')
+  const bodyStart = (RAW_FRONT_MATTER_PATTERN.exec(fileText)?.[0] ?? '').length
+  const fences = createFenceTracker()
+  const topLevelSteps: Array<{ number: number; lineIndex: number; endIndex: number }> = []
+  let lineStart = 0
+  let inChecklistSection = false
+
+  for (const [position, line] of lines.entries()) {
+    const isInBody = lineStart >= bodyStart
+    lineStart += line.length + 1
+
+    if (!isInBody) {
+      continue
+    }
+    const trimmedEnd = line.trimEnd()
+    const { isFenceLine, isInFence } = fences.step(trimmedEnd)
+    if (isFenceLine || isInFence) {
+      continue
+    }
+    const sectionMatch = SECTION_LINE_PATTERN.exec(trimmedEnd)
+    if (sectionMatch !== null) {
+      if (topLevelSteps.length > 0 && topLevelSteps[topLevelSteps.length - 1].endIndex === -1) {
+        topLevelSteps[topLevelSteps.length - 1].endIndex = position
+      }
+      inChecklistSection = checklistNames.has(sectionMatch[1].trim())
+      continue
+    }
+    if (inChecklistSection && CHECKLIST_ITEM_PATTERN.test(line)) {
+      if (topLevelSteps.length > 0 && topLevelSteps[topLevelSteps.length - 1].endIndex === -1) {
+        topLevelSteps[topLevelSteps.length - 1].endIndex = position
+      }
+      topLevelSteps.push({ number: topLevelSteps.length + 1, lineIndex: position, endIndex: -1 })
+    }
+  }
+  if (topLevelSteps.length > 0 && topLevelSteps[topLevelSteps.length - 1].endIndex === -1) {
+    topLevelSteps[topLevelSteps.length - 1].endIndex = lines.length
+  }
+
+  const uniqueSteps = [...new Set(stepNumbers)]
+  for (const stepNumber of uniqueSteps) {
+    if (stepNumber < 1 || stepNumber > topLevelSteps.length) {
+      return {
+        error: `Step ${stepNumber} does not exist (this document has ${topLevelSteps.length} step${topLevelSteps.length === 1 ? '' : 's'}).`,
+      }
+    }
+  }
+
+  const wantedMark = isDone ? 'x' : ' '
+  const changed: number[] = []
+  const warnings: string[] = []
+
+  for (const stepNumber of uniqueSteps) {
+    const step = topLevelSteps[stepNumber - 1]
+    const line = lines[step.lineIndex]
+    const match = TASK_LINE_PATTERN.exec(line)
+    const currentMark = match?.[2]
+
+    if (currentMark !== undefined && (currentMark !== ' ') !== isDone) {
+      lines[step.lineIndex] = line.replace(TASK_LINE_PATTERN, `$1${wantedMark}$3`)
+      changed.push(stepNumber)
+    }
+
+    if (isDone) {
+      const subFences = createFenceTracker()
+      let untickedSubtasks = 0
+      for (let i = step.lineIndex + 1; i < step.endIndex; i += 1) {
+        const subLine = lines[i]
+        const { isFenceLine, isInFence } = subFences.step(subLine.trimEnd())
+        if (isFenceLine || isInFence) {
+          continue
+        }
+        if (/^\s+[-*+]\s+\[ \]\s/.test(subLine)) {
+          untickedSubtasks += 1
+        }
+      }
+      if (untickedSubtasks > 0) {
+        warnings.push(`Step ${stepNumber} still has ${untickedSubtasks} unticked subtask${untickedSubtasks === 1 ? '' : 's'}.`)
+      }
+    }
+  }
+
+  if (changed.length > 0) {
+    writeFileAtomic(document.path, lines.join('\n'))
+    invalidateDocumentCache(document.path)
+  }
+
+  return {
+    document: readDocument(kind, project, id, kinds) ?? document,
+    changed,
+    warnings,
+  }
 }
 
 export const setFrontMatterFields = (

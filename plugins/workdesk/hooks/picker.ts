@@ -19,6 +19,7 @@ import {
   PLAN_SCOUT_AGENT,
   RECORD_KEEPING_COMMAND_PATTERN,
   SAVING_COMMAND_PATTERN,
+  TICKING_COMMAND_PATTERN,
 } from './constants'
 
 export const describeSavedAt = (documentId: string): string =>
@@ -66,6 +67,19 @@ export const isSaveCommand = (e: ToolCallInput): boolean =>
 
 export const isSaveOrCheckCommand = (e: ToolCallInput): boolean =>
   e.tool === 'Bash' && CHECKING_OR_SAVING_COMMAND_PATTERN.test(pathOrCommandOf(e))
+
+export const isTickCommand = (e: ToolCallInput): boolean =>
+  e.tool === 'Bash' && TICKING_COMMAND_PATTERN.test(pathOrCommandOf(e))
+
+export const editedDocumentIdsOf = (e: ToolCallInput, output: string): string[] => {
+  const pathOrCommand = pathOrCommandOf(e)
+  return [
+    ...new Set([
+      ...idsNamedIn(pathOrCommand, DOCUMENT_PATH_PATTERN),
+      ...(isTickCommand(e) ? idsNamedIn(output, OPENED_LINE_PATTERN) : []),
+    ]),
+  ]
+}
 
 const isRecordKeepingBash = (command: string): boolean => {
   const head = command.split('<<')[0] ?? ''

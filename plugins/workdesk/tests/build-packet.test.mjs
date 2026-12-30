@@ -368,3 +368,44 @@ test('focused review accepts persistent per-plan check log directories, scans ri
   const riskyDiff = packet(benignFile, [{ command: COMMAND, exitCode: 0, outputFile: persistentLog }], { rev: revision(benignFile) })
   assert.match(riskyDiff.output, /^Mode: full[\s\S]*high-risk/m, riskyDiff.output)
 })
+
+test('focused review rejects a plan with an unticked indented subtask under a ticked step', t => {
+  const { put, save, packet, revision } = fixture(t)
+  const file = save({
+    steps: `- [ ] 1. Update \`src/source.mjs\` (about 5 minutes)\n  - [ ] Confirm edge case\n  - Done when: \`${COMMAND}\` passes.`,
+  })
+  // save()'s helper only ticks top-level `- [ ]`, leaving the indented subtask unticked.
+  put('src/source.mjs', 'export const result = 2\n')
+  const result = packet(file, undefined, { rev: revision(file) })
+  assert.match(result.output, /^Mode: full[\s\S]*step and subtask to be completed/m, result.output)
+})
+
+test('focused review extracts env-prefixed, cd, .bin and fenced ## Checks commands and rejects manual checks', t => {
+  const { put, save, packet, log, revision } = fixture(t)
+  const envCmd = 'CI=1 npm test'
+  const cdCmd = 'cd sub && npm run lint'
+  const binCmd = 'plugins/workdesk/app/node_modules/.bin/tsc --noEmit'
+  const fencedCmd = 'oxlint src'
+  const file = save({
+    steps: `- [ ] 1. Update \`src/source.mjs\` (about 5 minutes)\n  - Done when: \`${envCmd}\` passes.`,
+    checks: `Run these:\n\n\`\`\`sh\n${cdCmd}\n${fencedCmd}\n\`\`\`\n\n- \`${binCmd}\` passes.`,
+  })
+  put('src/source.mjs', 'export const result = 2\n')
+
+  // Omitting any one extracted check falls back to full review
+  const partialLogs = [log('ok', envCmd), log('ok', cdCmd), log('ok', fencedCmd)]
+  assert.match(packet(file, partialLogs, { rev: revision(file) }).output, /^Mode: full[\s\S]*missing or has no final successful result/m)
+
+  // Providing all 4 extracted checks stays focused
+  const allLogs = [...partialLogs, log('ok', binCmd)]
+  const focused = packet(file, allLogs, { rev: revision(file) })
+  assert.match(focused.output, /^Mode: focused/m, focused.output)
+
+  // Manual/unrecognized bullet in ## Checks falls back to full review instead of being dropped
+  const manualFile = save({
+    steps: `- [ ] 1. Update \`src/source.mjs\` (about 5 minutes)\n  - Done when: \`${COMMAND}\` passes.`,
+    checks: `- \`${COMMAND}\` passes.\n- Visually confirm spacing matches the design spec.`,
+  })
+  const manualRes = packet(manualFile, [log(nodeResult())], { rev: revision(manualFile) })
+  assert.match(manualRes.output, /^Mode: full[\s\S]*manual or unrecognized verification/m, manualRes.output)
+})

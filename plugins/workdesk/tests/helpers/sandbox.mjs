@@ -989,6 +989,7 @@ export const COMMAND_NAMES = [
   'plan-draft',
   'save',
   'check',
+  'tick',
   'assign',
   'archive',
   'mark-verified',

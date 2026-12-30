@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,15 +30,16 @@ const COMMAND_GUIDE = [
     { name: 'stop', takes: '', purpose: 'stop the web app that open started' },
     { name: 'list', takes: '[kind]', purpose: "list this project's documents and the ones that name it as a repository, newest first, then those of every project, such as the other epics and tools (--all: every project, --for <epic or tool>: what belongs to it, --since <day>, --history: replaced and archived ones too, --fast: skip change logs and misplaced files)" },
     { name: 'kinds', takes: '', purpose: 'print every kind of document there is' },
-    { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies)" },
+    { name: 'show', takes: '<kind> [id]', purpose: "print this project's newest unfinished document of a kind, or the one whose id contains [id] (--step <N>: focus on step N and its dependencies, --checks: print plan progress, revision and required checks)" },
     { name: 'search', takes: '<query>', purpose: 'search saved documents by text, title, branch or repository (--kind <kind>, --archived)' },
     { name: 'template', takes: '<layout>', purpose: 'print the layout every document of the kind must follow' },
     { name: 'plan-draft', takes: '--in <folder>', purpose: 'allocate a private temporary plan file path for writing a plan once before saving' },
     { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --keep-checkout: with the branch, commit and folder of that earlier one, --for <epic or tool>: as part of that one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
     { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
+    { name: 'tick', takes: '<file|#kind:id> <step...>', purpose: 'tick or untick top-level checklist steps in a saved document (--undo: untick)' },
     { name: 'assign', takes: '<kind> <id> <epic or tool>', purpose: 'say which epic or tool a saved document belongs to, or none' },
     { name: 'archive', takes: '<kind> <id>', purpose: 'archive a saved document without deleting it, or restore it (--restore; also accepts #<kind>:<id> or a file path)' },
-    { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
+    { name: 'mark-verified', takes: '<file|#plan:id> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
     { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
     { name: 'build-packet', takes: '<plan file>', purpose: 'prepare bounded independent review evidence from a saved plan and Git (--revision <revision>, --baseline <commit>, check results as JSON on standard input, --fingerprint: compare the review state without writing a packet)' },
     { name: 'stuck-packet', takes: '<plan file>', purpose: 'prepare a bounded <=48 KB cold-safe diagnostic packet for a stuck step or review repair (--step <N> | --review, --baseline <commit>, --command <cmd>, --exit-code <n>, --log <file>, --finding <text>)' },
@@ -103,6 +104,7 @@ const SPEND_OPTIONS = {
 const SPEND_USAGE = 'spend takes optional --days <number>, --project <name or path such as . or ./feature>, --top [limit], --audit, --current [--json], or an optional document id.\n';
 const SHOW_OPTIONS = {
     step: { type: 'string' },
+    checks: { type: 'boolean' },
 };
 const SEARCH_OPTIONS = {
     kind: { type: 'string', purpose: 'only search one kind of document' },
@@ -111,8 +113,14 @@ const SEARCH_OPTIONS = {
 const SEARCH_FLAGS = Object.keys(SEARCH_OPTIONS).map(optionName => `--${optionName}`);
 const SEARCH_USAGE = 'search takes a query, optional --kind <kind>, and optional --archived.\n';
 const SAFE_KIND_PATTERN = /^[a-z][a-z0-9-]*$/;
-const MARK_VERIFIED_USAGE = 'mark-verified takes <file> and an optional [commit], --clear or --revision <revision>.\n';
+const MARK_VERIFIED_USAGE = 'mark-verified takes <file or #plan:id> and an optional [commit], --clear or --revision <revision>.\n';
 const MARK_VERIFIED_OPTIONS = { clear: { type: 'boolean' }, revision: { type: 'string' } };
+const TICK_OPTIONS = {
+    undo: { type: 'boolean', purpose: 'untick the named steps instead of ticking them' },
+};
+const TICK_FLAGS = Object.keys(TICK_OPTIONS).map(optionName => `--${optionName}`);
+const TICK_USAGE = 'tick takes <file> or #<kind>:<id>, one or more 1-based step numbers, and optional --undo.\n';
+const PLAN_REF_OR_ID_PATTERN = /^(?:#?plan:)?(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)$/;
 const BUILD_PACKET_USAGE = 'build-packet takes <plan file> --revision <revision> --baseline <full commit> and check-result JSON on standard input, or --fingerprint without check evidence.\n';
 const BUILD_PACKET_OPTIONS = { revision: { type: 'string' }, baseline: { type: 'string' }, fingerprint: { type: 'boolean' } };
 const STUCK_PACKET_USAGE = 'stuck-packet takes <plan file> and either --step <N> or --review, plus optional --baseline <commit>, --command <cmd>, --exit-code <n>, --log <file>, and --finding <text>.\n';
@@ -181,9 +189,10 @@ const COMPLETIONS_BY_SHELL = {
         ...Object.entries(LIST_OPTIONS).map(([optionName, { type, purpose }]) => `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] list')} -l ${optionName}${type === 'string' ? ' -x' : ''} -d ${quoteForShell(purpose)}`),
         ...Object.entries(SEARCH_OPTIONS).map(([optionName, { type, purpose }]) => `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] search')} -l ${optionName}${type === 'string' ? ` -x -a '(${APP_NAME} kinds 2>/dev/null)'` : ''} -d ${quoteForShell(purpose)}`),
         ...Object.entries(ARCHIVE_OPTIONS).map(([optionName, { purpose }]) => `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] archive')} -l ${optionName} -d ${quoteForShell(purpose)}`),
+        ...Object.entries(TICK_OPTIONS).map(([optionName, { purpose }]) => `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] tick')} -l ${optionName} -d ${quoteForShell(purpose)}`),
         `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['organise'])} -F -a '${ORGANISE_WORDS.join(' ')} (${APP_NAME} kinds 2>/dev/null)'`,
         `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['completions'])} -a ${quoteForShell(SHELLS.join(' '))}`,
-        `complete -c ${APP_NAME} -n ${fishConditionAt(2, COMMANDS_TAKING_FILES)} -F`,
+        `complete -c ${APP_NAME} -n ${fishConditionAt(2, [...COMMANDS_TAKING_FILES, 'tick'])} -F`,
         `complete -c ${APP_NAME} -n ${fishConditionAt(3, ['check'])} -F`,
     ].join('\n'),
     zsh: `#compdef ${APP_NAME}
@@ -199,13 +208,15 @@ elif [[ $words[2] == search && $words[CURRENT] == -* ]]; then
   compadd -- ${SEARCH_FLAGS.join(' ')}
 elif [[ $words[2] == archive && $words[CURRENT] == -* ]]; then
   compadd -- ${ARCHIVE_FLAGS.join(' ')}
+elif [[ $words[2] == tick && $words[CURRENT] == -* ]]; then
+  compadd -- ${TICK_FLAGS.join(' ')}
 elif [[ $words[2] == search && $words[CURRENT-1] == --kind ]]; then
   compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"}
 elif (( CURRENT == 3 )); then
   case $words[2] in
     ${COMMANDS_TAKING_A_KIND.join('|')}) compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"} ;;
     completions) compadd ${SHELLS.join(' ')} ;;
-    ${COMMANDS_TAKING_FILES.join('|')}) _files ;;
+    ${COMMANDS_TAKING_FILES.join('|')}|tick) _files ;;
     organise) compadd ${ORGANISE_WORDS.join(' ')} \${(f)"$(${APP_NAME} kinds 2>/dev/null)"}; _files -/ ;;
   esac
 elif (( CURRENT == 4 )) && [[ $words[2] == check ]]; then
@@ -219,6 +230,11 @@ fi`,
   fi
   case "\${COMP_WORDS[1]}" in
     ${COMMANDS_TAKING_FILES.join('|')}) COMPREPLY=($(compgen -f -- "$current")) ;;
+    tick)
+      case "$current" in
+        -*) COMPREPLY=($(compgen -W ${quoteForShell(TICK_FLAGS.join(' '))} -- "$current")) ;;
+        *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -f -- "$current")) ;;
+      esac ;;
     list)
       case "$current" in
         -*) COMPREPLY=($(compgen -W ${quoteForShell(LIST_FLAGS.join(' '))} -- "$current")) ;;
@@ -673,7 +689,7 @@ const check = async (...checkArguments) => {
     if (documentFile === undefined || !existsSync(documentFile)) {
         exitWith(2, `check needs a saved file to check. ${documentFile ?? 'None was named'} is not one.\n`);
     }
-    const { findProblemsInFile, findWarningsInFile, finishCheckedFile } = await import('./documents.mjs');
+    const { documentProgress, findProblemsInFile, findWarningsInFile, finishCheckedFile, formatPlanChecks, revisionOf } = await import('./documents.mjs');
     const problems = findProblemsInFile(layout, documentFile);
     if (problems.length > 0) {
         exitWith(1, `${documentFile} does not follow the ${layout.kind} layout. Fix these in the file:\n${listProblems(problems)}\n`);
@@ -688,7 +704,74 @@ const check = async (...checkArguments) => {
         const { recordChanges } = await import('./changes.mjs');
         recordChanges(checkedDocument);
     }
-    process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${describeWarnings(warnings)}${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`);
+    const progress = checkedDocument === undefined ? undefined : documentProgress(checkedDocument);
+    const progressLine = progress === undefined ? '' : `Progress: ${progress.done}/${progress.total}\n`;
+    const revisionLine = layout.kind === 'plan' ? `Revision: ${revisionOf(documentFile)}\n` : '';
+    const requiredChecksBlock = layout.kind === 'plan' && checkedDocument !== undefined ? formatPlanChecks(checkedDocument) : '';
+    process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${progressLine}${revisionLine}${requiredChecksBlock}${describeWarnings(warnings)}${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`);
+};
+const tickCommand = async (...tickArguments) => {
+    const { values: { undo: isUndoing = false }, positionals: [target, ...stepArgs], } = readOptions(tickArguments, TICK_OPTIONS, TICK_USAGE);
+    if (target === undefined || stepArgs.length === 0 || !stepArgs.every(arg => POSITIVE_INT_PATTERN.test(arg.trim()))) {
+        exitWith(2, TICK_USAGE);
+    }
+    await refresh();
+    const [{ documentProgress, isActive, listDocuments, resolveRepoIdentity, revisionOf, setStepsDone }, { recordChanges }] = await Promise.all([
+        import('./documents.mjs'),
+        import('./changes.mjs'),
+    ]);
+    let document;
+    const trimmedTarget = target.trim();
+    const refMatch = ARCHIVE_REF_PATTERN.exec(trimmedTarget);
+    if (refMatch !== null) {
+        document = await findArchiveTargetByKind(refMatch[1], refMatch[2], false);
+    }
+    else {
+        const expanded = resolve(trimmedTarget.replace(/^~(?=\/|$)/, homedir()));
+        if (!expanded.endsWith('.md')) {
+            exitWith(2, TICK_USAGE);
+        }
+        const dirStats = lstatSync(dirname(expanded), { throwIfNoEntry: false });
+        const fileStats = lstatSync(expanded, { throwIfNoEntry: false });
+        if (dirStats?.isDirectory() !== true || fileStats?.isFile() !== true) {
+            exitWith(1, `${target} is not a plain saved Workdesk document file.\n`);
+        }
+        const realTarget = realpathSync(expanded);
+        const found = listDocuments().find(listed => {
+            try {
+                return realpathSync(listed.path) === realTarget;
+            }
+            catch {
+                return false;
+            }
+        });
+        if (found === undefined) {
+            exitWith(1, `${target} is not a saved Workdesk document.\n`);
+        }
+        document = found;
+    }
+    if (!isActive(document)) {
+        exitWith(1, 'Cannot tick an archived or replaced document.\n');
+    }
+    if (document.fields.repo !== undefined && document.fields.repo !== resolveRepoIdentity()) {
+        exitWith(1, 'That document belongs to a different repository.\n');
+    }
+    const stepNumbers = stepArgs.map(arg => Number(arg.trim()));
+    recordChanges(document);
+    const result = setStepsDone(document.kind, document.project, document.id, stepNumbers, !isUndoing);
+    if ('error' in result) {
+        exitWith(1, `${result.error}\n`);
+    }
+    const { document: updated, warnings } = result;
+    recordChanges(updated);
+    const progress = documentProgress(updated);
+    const progressText = progress === undefined ? '' : ` [${progress.done}/${progress.total}]`;
+    const progressLine = progress === undefined ? '' : `Progress: ${progress.done}/${progress.total}\n`;
+    const revisionLine = updated.kind === 'plan' ? `Revision: ${revisionOf(updated.path)}\n` : '';
+    const verb = isUndoing ? 'Unticked' : 'Ticked';
+    const label = stepNumbers.length === 1 ? `step ${stepNumbers[0]}` : `steps ${[...new Set(stepNumbers)].join(', ')}`;
+    const warningLines = warnings.map(warning => `Warning: ${warning}\n`).join('');
+    process.stdout.write(`${verb} ${label} in #${updated.kind}:${updated.id}${progressText}\nFile: ${updated.path}\n${progressLine}${revisionLine}${warningLines}`);
 };
 const findLayoutsToTidy = async () => {
     const { allKinds } = await import('./documents.mjs');
@@ -900,12 +983,18 @@ const pickNewestUnfinished = async (documents) => {
     return picked === undefined ? [] : [picked];
 };
 const show = async (...showArguments) => {
-    const { allKinds, documentProgress, findReferencedDocument, isKind, listDocuments, listSavedImages, projectDocumentStep, resolveRepoIdentity, splitByProject, verifiedCommitOf, } = await import('./documents.mjs');
-    const showUsage = `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest, and optional --step <N>.\n`;
-    const { values: { step: stepOption }, positionals: [kind, idPart = '', ...unexpectedArguments], } = readOptions(showArguments, SHOW_OPTIONS, showUsage);
+    const { allKinds, documentProgress, findReferencedDocument, formatPlanChecks, isKind, listDocuments, listSavedImages, projectDocumentStep, resolveRepoIdentity, splitByProject, verifiedCommitOf, } = await import('./documents.mjs');
+    const showUsage = `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest, and optional --step <N> or --checks.\n`;
+    const { values: { step: stepOption, checks: isChecksOnly = false }, positionals: [kind, idPart = '', ...unexpectedArguments], } = readOptions(showArguments, SHOW_OPTIONS, showUsage);
     await refresh();
     if (!isKind(kind) || unexpectedArguments.length > 0) {
         exitWith(2, showUsage);
+    }
+    if (isChecksOnly && kind !== 'plan') {
+        exitWith(2, '--checks only applies to plans.\n');
+    }
+    if (isChecksOnly && stepOption !== undefined) {
+        exitWith(2, '--checks cannot be combined with --step.\n');
     }
     let stepNumber;
     if (stepOption !== undefined) {
@@ -971,6 +1060,12 @@ const show = async (...showArguments) => {
             : 'Verification: pending\n'
         : '';
     const revisionLine = kind === 'plan' ? `Revision: ${createHash('sha256').update(fileText).digest('hex').slice(0, 16)}\n` : '';
+    if (isChecksOnly) {
+        const progressLine = progress === undefined ? '' : `Progress: ${progress.done}/${progress.total}\n`;
+        const requiredChecksBlock = formatPlanChecks(document);
+        process.stdout.write(`File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${repoMismatch}${progressLine}${verificationLine}${revisionLine}${requiredChecksBlock}`);
+        return;
+    }
     let continuedByLine = '';
     if (kind === 'handoff' && typeof fields.continued_by === 'string' && fields.continued_by.trim() !== '') {
         const planById = new Map(everywhere.filter(doc => doc.kind === 'plan').map(doc => [doc.id, doc]));
@@ -1296,11 +1391,27 @@ const markVerified = async (...markArguments) => {
         exitWith(2, MARK_VERIFIED_USAGE);
     }
     try {
-        const [{ findSavedPlan }, { documentProgress, isActive, resolveRepoIdentity, setFrontMatterFields }] = await Promise.all([
+        const [{ findSavedPlan }, { documentProgress, isActive, listDocuments, resolveRepoIdentity, setFrontMatterFields }] = await Promise.all([
             import('./build-lessons.mjs'),
             import('./documents.mjs'),
         ]);
-        const saved = findSavedPlan(filePath);
+        let targetPath = filePath;
+        const refMatch = PLAN_REF_OR_ID_PATTERN.exec(filePath.trim());
+        if (refMatch !== null) {
+            const planId = refMatch[1];
+            const project = resolveProjectName();
+            const matches = listDocuments({ kind: 'plan' }).filter(doc => doc.id === planId);
+            const inProject = matches.filter(doc => doc.project === project || doc.repositories.includes(project));
+            const candidates = inProject.length > 0 ? inProject : matches;
+            if (candidates.length === 0) {
+                throw new Error(`No plan has id ${planId}.`);
+            }
+            if (candidates.length > 1) {
+                throw new Error(`${planId} matches ${candidates.length} plans. Pass the exact saved plan file path.`);
+            }
+            targetPath = candidates[0].path;
+        }
+        const saved = findSavedPlan(targetPath);
         const { plan } = saved;
         const expectedRevision = revision ?? saved.revision;
         if (!isActive(plan))
@@ -1711,6 +1822,7 @@ const COMMANDS = {
     'plan-draft': planDraft,
     template: printTemplate,
     check,
+    tick: tickCommand,
     'mark-verified': markVerified,
     'build-lessons': buildLessonsCommand,
     'build-packet': buildPacketCommand,

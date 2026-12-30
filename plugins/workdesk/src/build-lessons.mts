@@ -11,6 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import {
@@ -102,7 +103,7 @@ const currentRepository = (): RepositoryInfo => {
 }
 
 export const findSavedPlan = (file: string): SavedPlanResult => {
-  const path = resolve(file)
+  const path = resolve(file.replace(/^~(?=\/|$)/, homedir()))
   // Check the exact saved file, without following a symlink from a plan to another document.
   const isPlainFile =
     lstatSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() === true &&

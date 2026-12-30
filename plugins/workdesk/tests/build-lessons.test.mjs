@@ -216,3 +216,53 @@ test('verification rejects unfinished, foreign, replaced and stale plans and cle
   assert.notEqual(run(root, ['mark-verified', path]).status, 0)
   assert.match(ok(root, ['mark-verified', replacement]), /^Verified:/)
 })
+
+test('mark-verified expands leading ~/ and accepts #plan:<id> and exact plan ID while preserving safety checks', t => {
+  const { root, home, store, init, run, ok, save } = fixture(t)
+  init(root)
+  const path = save(root)
+  const id = basename(path, '.md')
+  const ticked = readFileSync(path, 'utf8').replace('- [ ] 1.', '- [x] 1.')
+  writeFileSync(path, ticked)
+
+  // Save a plan inside HOME so ~/ path resolution is exercised
+  const homePlanDir = join(home, 'docs')
+  mkdirSync(homePlanDir, { recursive: true })
+  const storeInsideHome = join(home, 'workdesk-store')
+  const homeEnv = {
+    ...process.env, HOME: home, CLAUDE_WORKDESK_DIR: storeInsideHome,
+    CLAUDE_HANDOFFS_DIR: join(storeInsideHome, 'Handoffs'), CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  }
+  const runHome = (args, input = '') =>
+    spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: homeEnv, input, encoding: 'utf8' })
+  const homeSaved = runHome(
+    ['save', '--no-open', PLAN],
+    readFileSync(path, 'utf8').replace(/^---[\s\S]*?---\n\n/, ''),
+  )
+  assert.equal(homeSaved.status, 0, homeSaved.stderr)
+  const homePlanPath = /^Saved plan: (.+)$/m.exec(homeSaved.stdout)[1]
+  const tildePlanPath = `~${homePlanPath.slice(home.length)}`
+  const revHome = /^Revision: (.+)$/m.exec(runHome(['show', 'plan', basename(homePlanPath, '.md')]).stdout)[1]
+  const verifiedTilde = runHome(['mark-verified', tildePlanPath, '--revision', revHome])
+  assert.equal(verifiedTilde.status, 0, verifiedTilde.stderr)
+  assert.match(verifiedTilde.stdout, /^Verified:/)
+
+  // Accept #plan:<id> and exact ID in primary store
+  const rev = () => /^Revision: (.+)$/m.exec(ok(root, ['show', 'plan', id]))[1]
+  assert.match(ok(root, ['mark-verified', `#plan:${id}`, '--revision', rev()]), /^Verified:/)
+  assert.equal(ok(root, ['mark-verified', id, '--clear']), 'Verification: pending\n')
+  assert.match(ok(root, ['mark-verified', id, '--revision', rev()]), /^Verified:/)
+
+  // Stale revision, symlink, foreign repo, and impostor still rejected
+  assert.notEqual(run(root, ['mark-verified', `#plan:${id}`, '--revision', '0000000000000000']).status, 0)
+  const linkPath = join(store, 'linked-plan.md')
+  symlinkSync(path, linkPath)
+  assert.notEqual(run(root, ['mark-verified', linkPath]).status, 0)
+  const other = join(root, 'other-repo')
+  init(other)
+  assert.notEqual(run(other, ['mark-verified', `#plan:${id}`]).status, 0)
+  assert.notEqual(run(root, ['mark-verified', '#plan:2026-01-01-000000-missing']).status, 0)
+})

@@ -974,11 +974,15 @@ test('a document loaded by a # reference says to tick what the user asks to be d
 })
 
 const spawnedFrom = async ($: Engine, on: On, parentModel: string, subagentType = 'workdesk:hard-step') => {
-  let started: { background: boolean } | undefined
+  let started: { background: boolean; model?: string } | undefined
   on('agent.spawn', (_, e) => {
-    started = { background: e.background }
+    started = { background: e.background, ...(e.model !== undefined ? { model: e.model } : {}) }
 
-    return { model: 'claude-opus-5-6', agentId: 'agent-1' }
+    const defaultModel =
+      subagentType === 'workdesk:build-verifier' || subagentType === 'workdesk:focused-verifier'
+        ? 'claude-sonnet-5-5'
+        : 'claude-opus-5-6'
+    return { model: defaultModel, agentId: 'agent-1' }
   })
   const agent = $.agent as unknown as { spawn: (e: AgentSpawnInput) => Promise<AgentSpawnResult> }
   const answer = await agent.spawn({
@@ -1174,14 +1178,14 @@ test('a build on Sonnet hands its hard step over and waits for it', async ($, on
   const { started, deny } = await spawnedFrom($, on, 'claude-sonnet-5-6')
 
   expect(deny).toBeUndefined()
-  expect(started).toEqual({ background: false })
+  expect(started?.background).toBe(false)
 })
 
 for (const type of ['workdesk:hard-step', 'workdesk:build-verifier', 'workdesk:focused-verifier']) {
   test(`a build on Haiku starts ${type} in the foreground`, async ($, on) => {
     const { started, deny } = await spawnedFrom($, on, 'claude-haiku-5-5', type)
     expect(deny).toBeUndefined()
-    expect(started).toEqual({ background: false })
+    expect(started?.background).toBe(false)
   })
 }
 
@@ -1199,7 +1203,7 @@ for (const parentModel of ['claude-sonnet-5-6', 'claude-opus-5-6']) {
     test(`a build on ${parentModel} still gets independent verification from ${type}`, async ($, on) => {
       const review = await spawnedFrom($, on, parentModel, type)
       expect(review.deny).toBeUndefined()
-      expect(review.started).toEqual({ background: false })
+      expect(review.started?.background).toBe(false)
     })
   }
 }
@@ -1208,7 +1212,7 @@ test('any other subagent starts from Opus as it was asked for', async ($, on) =>
   const { started, deny } = await spawnedFrom($, on, 'claude-opus-5-6', 'Explore')
 
   expect(deny).toBeUndefined()
-  expect(started).toEqual({ background: true })
+  expect(started?.background).toBe(true)
 })
 
 test('rapid # autocomplete keystrokes reuse the cached list --fast result and invalidate on save, check, or edit', async ($, on) => {
@@ -4745,6 +4749,16 @@ test('tool.call allows main-session Sonnet edits while blocking repository edits
     `python3 - <<'PY'\nopen('a.txt', 'w').write('x')\nPY`,
     `python3 - <<'PY'\nfrom pathlib import Path\nPath('a.txt').write_text('x')\nPY`,
     `node - <<'JS'\nrequire('fs').writeFileSync('a.txt', 'x')\nJS`,
+    `node <<< "require('fs').writeFileSync('a.txt','x')"`,
+    `echo "require('fs').writeFileSync('a.txt','x')" | node`,
+    `python3 -Ic "open('a.txt','w').write('x')"`,
+    `echo x > /tmp/../../repo/src/app.ts`,
+    `LOG_DIR=/tmp/ok; LOG_DIR=src; echo x > "$LOG_DIR/app.ts"`,
+    'git -C . branch -D old-branch',
+    'command git commit -m "nope"',
+    'echo $(git add .)',
+    'workdesk mark-verified /store/Plans/p.md',
+    'workdesk tick /store/Plans/p.md 1',
   ]) {
     const deniedBash = await $.tool.call({ agentId: 'sonnet-sub-1', tool: 'Bash', command: cmd })
     expect(deniedBash.deny).toContain('blocks repository code edits from Sonnet subagents')
@@ -4753,12 +4767,23 @@ test('tool.call allows main-session Sonnet edits while blocking repository edits
   // Read-only Bash, Workdesk CLI, /tmp & macOS /var/folders logs, "$log", open('a.txt') reads, memory files, Raw/, and Workdesk docs are allowed in Sonnet subagents
   for (const cmd of [
     'git status --short',
+    'git branch --show-current',
     'npm test',
     'workdesk list plan',
+    'workdesk save --no-open plan.json < /tmp/r.md',
+    'workdesk check --no-open plan.json /tmp/r.md',
     'git diff 2>/dev/null',
+    'git diff 2>&-',
+    'git status &>/dev/null',
+    'npm test > /dev/stderr',
     'echo ok > /tmp/check.log',
     'node --test > /var/folders/ab/cd/T/check-1.log 2>&1',
     'node --test > "$log" 2>&1',
+    'DIR=$(mktemp -d) && node --test > "$DIR/check.log" 2>&1',
+    'TMP_LOG=$(mktemp -d) && rm -f "$TMP_LOG/check.log"',
+    'node --test --test-name-pattern="writeFileSync" tests/foo.test.mjs',
+    'node --test tests/writeFile.test.mjs',
+    'python3 -m pytest -k write_text',
     `python3 -c "print(open('a.txt').read())"`,
     'rm -f /tmp/check.log',
   ]) {
@@ -5703,4 +5728,392 @@ test('step-worker cache watchdog nudges via promptCache.expiresAt and 3m/4m fall
   now += 300_000
   const quiet1h = await $.tool.call({ agentId: 'sw-1h', tool: 'Bash', command: 'npm test' })
   expect((quiet1h.context ?? []).some(note => note.includes('Workdesk cache watchdog'))).toBe(false)
+})
+
+test('tool.call denies worktree isolation on build agents and agent.spawn enforces Sonnet for verifiers', async ($, on) => {
+  const toasts: string[] = []
+  const seenSpawns: Array<{ subagentType?: string; model?: string; background?: boolean }> = []
+  let resolvedModel = 'global.anthropic.claude-haiku-5-5'
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('agent.spawn', (_, e) => {
+    seenSpawns.push({ subagentType: e.subagentType, model: e.model, background: e.background })
+    return { model: resolvedModel, agentId: 'v-1' }
+  })
+
+  for (const subagentType of ['workdesk:build-verifier', 'workdesk:focused-verifier', 'workdesk:hard-step']) {
+    const denied = await $.tool.call({
+      tool: 'Agent',
+      subagent_type: subagentType,
+      description: 'isolated',
+      prompt: 'check',
+      isolation: 'worktree',
+    } as never)
+    expect(denied.deny).toContain('active checkout')
+  }
+
+  // Non-Sonnet model override is pinned to 'sonnet'; non-Sonnet resolved model triggers warning toast
+  await $.agent.spawn({
+    tool_use_id: 'tu-v1',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    model: 'haiku',
+    background: true,
+    fork: false,
+  })
+  expect(seenSpawns[0]).toEqual({ subagentType: 'workdesk:build-verifier', model: 'sonnet', background: false })
+  expect(toasts.some(t => t.includes('workdesk:build-verifier resolved to global.anthropic.claude-haiku-5-5 instead of Sonnet'))).toBe(true)
+
+  toasts.length = 0
+  resolvedModel = 'global.anthropic.claude-sonnet-5-5'
+  await $.agent.spawn({
+    tool_use_id: 'tu-v2',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:focused-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  expect(seenSpawns[1]).toEqual({ subagentType: 'workdesk:focused-verifier', model: 'sonnet', background: false })
+  expect(toasts).toEqual([])
+})
+
+test('mid-turn Edit and workdesk tick refresh openChecklists baseline without false-blocking N/N plans', async ($, on) => {
+  const listed = { value: planListedAt('0/3') }
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') return exitedWith(0, listed.value)
+    return exitedWith(0, `File: ${PLAN_PATH}\n\n# Gateway plan\n`)
+  })
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash' && e.command.includes('tick')) {
+      return { result: `Ticked step 1\nFile: ${PLAN_PATH}\n`, text: `Ticked step 1\nFile: ${PLAN_PATH}\n` } as never
+    }
+    return { result: `File: ${PLAN_PATH}\n\n# Gateway plan\n`, text: `File: ${PLAN_PATH}\n\n# Gateway plan\n` } as never
+  })
+  on('classic.Stop', () => ({}))
+  on('command.run', () => ({ text: 'ok' }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+
+  // Non-tick edit (progress unchanged at 0/3) preserves isWorkedOn -> Stop still blocks
+  await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: 'a', new_string: 'b' })
+  const stillUnticked = await $.classic.Stop({ stop_hook_active: false })
+  expect(stillUnticked.block).toContain('ticked nothing')
+  expect(stillUnticked.block).toContain('Section 3')
+
+  // Tick Step 1 (0/3 -> 1/3) via workdesk tick, then do more edits without ticking Step 2 -> Stop blocks!
+  listed.value = planListedAt('1/3')
+  await $.tool.call({ tool: 'Bash', command: `workdesk tick "${PLAN_PATH}" 1` })
+  await $.tool.call(EDIT_CODE)
+  const forgotStep2 = await $.classic.Stop({ stop_hook_active: false })
+  expect(forgotStep2.block).toContain('1/3')
+  expect(forgotStep2.block).toContain('Section 3')
+
+  // Tick to 3/3, then run Section 3 checks and rm -rf /tmp -> must NOT false-trigger askToTick
+  listed.value = planListedAt('3/3')
+  await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: '- [ ]', new_string: '- [x]' })
+  await $.tool.call({ tool: 'Bash', command: 'node --test' })
+  await $.tool.call({ tool: 'Bash', command: 'rm -rf /tmp/workdesk-build-checks.abc' })
+  const afterAllTicked = await $.classic.Stop({ stop_hook_active: false })
+  expect(afterAllTicked.block).toBeUndefined()
+})
+
+test('classic.Stop gates unverified N/N plan builds using verified Sonnet verifier outcome', async ($, on) => {
+  const rev = '0123456789abcdef'
+  const listed = { value: planListedAt('1/3') }
+  const showState = { value: `File: ${PLAN_PATH}\nRevision: ${rev}\n\n# Gateway plan\n` }
+  let verifierAnswer: Record<string, unknown> = {
+    result: { resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: 'PASS\n- Checks verified\n- Diff reviewed',
+  }
+  let sessionModel = 'global.anthropic.claude-haiku-5-5'
+  on('session.model', () => ({ value: sessionModel }))
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') return exitedWith(0, listed.value)
+    return exitedWith(0, showState.value)
+  })
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Agent') return verifierAnswer as never
+    return { result: showState.value, text: showState.value } as never
+  })
+  on('classic.Stop', () => ({}))
+  on('command.run', () => ({ text: 'ok' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  // 1. All steps ticked, NO verifier ran -> blocks demanding Section 3
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call(SHOW_PLAN)
+  await $.tool.call(EDIT_CODE)
+  listed.value = planListedAt('3/3')
+  showState.value = `File: ${PLAN_PATH}\nVerification: pending\nRevision: ${rev}\n\n# Gateway plan\n`
+  await $.tool.call({ tool: 'Edit', file_path: PLAN_PATH, old_string: '- [ ]', new_string: '- [x]' })
+
+  const noVerifier = await $.classic.Stop({ stop_hook_active: false })
+  expect(noVerifier.block).toContain('independent Sonnet verification has not run')
+  expect(noVerifier.block).toContain('Section 3')
+
+  // 2. Focused verifier returns FAIL -> Stop allows stopping cleanly without nudging mark-verified
+  verifierAnswer = {
+    result: { resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: 'FAIL\n- Step 2 bug',
+  }
+  await $.tool.call({ tool: 'Agent', subagent_type: 'workdesk:focused-verifier', description: 'verify', prompt: 'p' } as never)
+  const failedReview = await $.classic.Stop({ stop_hook_active: false })
+  expect(failedReview.block).toBeUndefined()
+
+  // 3. Verifier hits turnLimit or non-Sonnet model -> still treated as not_passed
+  verifierAnswer = {
+    result: { resolvedModel: 'global.anthropic.claude-sonnet-5-5', turnLimit: { turns: 2, note: 'stopped' } },
+    text: 'PASS',
+  }
+  await $.tool.call({ tool: 'Agent', subagent_type: 'workdesk:focused-verifier', description: 'verify', prompt: 'p' } as never)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  verifierAnswer = {
+    result: { resolvedModel: 'global.anthropic.claude-haiku-5-5' },
+    text: 'PASS',
+  }
+  await $.tool.call({ tool: 'Agent', subagent_type: 'workdesk:focused-verifier', description: 'verify', prompt: 'p' } as never)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  // 4. Real Sonnet PASS + rm -rf /tmp cleanup does NOT wipe 'passed' -> Stop blocks with exact mark-verified command
+  verifierAnswer = {
+    result: { resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: 'PASS\n- Looks solid',
+  }
+  await $.tool.call({ tool: 'Agent', subagent_type: 'workdesk:focused-verifier', description: 'verify', prompt: 'p' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'rm -rf /tmp/workdesk-build-checks.abc' })
+  const passedNeedsMark = await $.classic.Stop({ stop_hook_active: false })
+  expect(passedNeedsMark.block).toContain(`workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`)
+
+  // stop_hook_active: true always lets Stop finish (no infinite loop)
+  expect((await $.classic.Stop({ stop_hook_active: true })).block).toBeUndefined()
+
+  // 5. Repo edit after PASS resets outcome back to undefined (demands re-review)
+  await $.tool.call(EDIT_CODE)
+  const editedAfterPass = await $.classic.Stop({ stop_hook_active: false })
+  expect(editedAfterPass.block).toContain('independent Sonnet verification has not run')
+
+  // 6. Local-only model skips verification gate
+  sessionModel = 'qwen2.5-coder:32b'
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+  sessionModel = 'global.anthropic.claude-haiku-5-5'
+
+  // 7. Archived/replaced/repo-mismatch plan skips verification gate
+  showState.value = `File: ${PLAN_PATH}\nArchived: 2026-12-30\nVerification: pending\nRevision: ${rev}\n\n# Gateway plan\n`
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  // 8. Once Verified:, classic.Stop settles cleanly even when plan started at 3/3
+  showState.value = `File: ${PLAN_PATH}\nVerified: abc1234\nRevision: ${rev}\n\n# Gateway plan\n`
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.tool.call(SHOW_PLAN)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+})
+
+test('activePlanId tracks workdesk show plan and #plan:<id>, survives /workdesk:build <answer>, and clears on fresh build', async ($, on) => {
+  const secondPlanId = '2026-03-07-120000-billing-plan'
+  const secondPlanPath = `/Users/jorden/Documents/Workdesk/Projects/acme-api/Plans/${secondPlanId}.md`
+  const shownOutputs = new Map<string, string>([
+    [PLAN_ID, `File: ${PLAN_PATH}\n\n---\ntitle: "Gateway"\nkind: plan\n---\n\n# Gateway\n`],
+    [secondPlanId, `File: ${secondPlanPath}\n\n---\ntitle: "Billing"\nkind: plan\n---\n\n# Billing\n`],
+  ])
+  let showTarget = PLAN_ID
+  let usageTokens = 95_000
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') return exitedWith(0, planListedAt('1/3'))
+    return exitedWith(0, shownOutputs.get(showTarget) ?? '')
+  })
+  on('tool.call', () => {
+    const out = shownOutputs.get(showTarget) ?? ''
+    return { result: out, text: out } as never
+  })
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('session.usage', () => liveUsage(48, usageTokens, 200_000))
+  on('command.run', () => ({ text: 'ok' }))
+  on('classic.Stop', () => ({}))
+
+  // 1. /workdesk:build with no args + workdesk show plan populates activePlanId -> Build Reset points to it
+  await $.command.run(typedBuild(''))
+  await $.tool.call(SHOW_PLAN)
+  let reset: Awaited<ReturnType<typeof $.tool.call>> | undefined
+  for (let i = 0; i < 4; i += 1) {
+    reset = await $.tool.call(EDIT_CODE)
+  }
+  expect((reset?.context ?? []).some(note => note.includes(`/workdesk:build ${PLAN_ID}`))).toBe(true)
+
+  // 2. Mid-build /workdesk:build <answer> preserves activePlanId (and Build Reset does not drop Haiku pin on Stop)
+  await $.classic.Stop({ stop_hook_active: false })
+  await $.command.run(typedBuild('yes, use option B'))
+  usageTokens = 95_000
+  const afterAnswer = await $.tool.call(EDIT_CODE)
+  expect((afterAnswer.context ?? []).some(note => note.includes(`/workdesk:build ${PLAN_ID}`))).toBe(true)
+
+  // 3. #plan:<id> prefix in /workdesk:build sets activePlanId directly
+  showTarget = secondPlanId
+  await $.command.run(typedBuild(`#plan:${secondPlanId}`))
+  const resetSecond = await $.tool.call(EDIT_CODE)
+  expect((resetSecond.context ?? []).some(note => note.includes(`/workdesk:build ${secondPlanId}`))).toBe(true)
+})
+
+test('verification guard rejects Bash-only or incomplete-check build-verifier passes and lists missing builder checks in Stop', async ($, on) => {
+  const rev = '0123456789abcdef'
+  const checksOutput = [
+    `File: ${PLAN_PATH}`,
+    'Progress: 3/3',
+    'Verification: pending',
+    `Revision: ${rev}`,
+    'Required checks (3):',
+    '  1. `npm run lint` (## Checks)',
+    '  2. `npm run typecheck` (## Checks)',
+    '  3. `rg oldHelper src/` (Step 2, ## Checks)',
+  ].join('\n')
+  const shown = { value: checksOutput }
+  const listed = { value: planListedAt('3/3') }
+  let childId = 'bv-1'
+  let verifierPass = {
+    result: { agentId: childId, resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: '- **Result:** `pass`\n- **Checks:** all passed',
+  }
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') return exitedWith(0, listed.value)
+    return exitedWith(0, shown.value)
+  })
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-sonnet-5-5', agentId: childId }))
+  on('agent.list', () => ({
+    value: [{ id: childId, type: 'workdesk:build-verifier', status: 'running', description: 'verify', model: 'global.anthropic.claude-sonnet-5-5' }] as never,
+  }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Agent') return verifierPass as never
+    if (e.tool === 'Bash' && e.command.includes('rg oldHelper')) {
+      return { isError: true, result: '', text: '' } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+  on('classic.Stop', () => ({}))
+  on('command.run', () => ({ text: 'ok' }))
+
+  await $.command.run(typedBuild(PLAN_ID))
+
+  // 1. Classic.Stop when no verifier ran lists required checks not yet executed by builder
+  await $.tool.call({ tool: 'Bash', command: 'npm run lint' })
+  const stopMissing = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopMissing.block).toContain('npm run typecheck')
+  expect(stopMissing.block).toContain('rg oldHelper src/')
+  expect(stopMissing.block).not.toContain('`npm run lint`')
+
+  // 2. Bash-only build-verifier (0 Read/Grep/Glob calls) downgraded to not_passed with guard note
+  await $.agent.spawn({
+    tool_use_id: 'tu-bv-1',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  await $.tool.call({ agentId: 'bv-1', tool: 'Bash', command: 'npm run lint && npm run typecheck' })
+  await $.tool.call({ agentId: 'bv-1', tool: 'Bash', command: 'rg oldHelper src/' })
+  const bashOnly = await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:build-verifier',
+    description: 'verify',
+    prompt: 'p',
+  } as never)
+  expect((bashOnly.context ?? []).some(note => note.includes('without calling Read, Grep, or Glob'))).toBe(true)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  // 3. Read + only 1 of 3 checks on 3/3 whole-plan build -> downgraded naming the 2 missing checks
+  childId = 'bv-2'
+  verifierPass = {
+    result: { agentId: childId, resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: '- **Result:** `pass`',
+  }
+  await $.agent.spawn({
+    tool_use_id: 'tu-bv-2',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  await $.tool.call({ agentId: 'bv-2', tool: 'Read', file_path: '/repo/src/app.ts' })
+  await $.tool.call({ agentId: 'bv-2', tool: 'Bash', command: 'npm run lint' })
+  const incompleteChecks = await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:build-verifier',
+    description: 'verify',
+    prompt: 'p',
+  } as never)
+  expect((incompleteChecks.context ?? []).some(note => note.includes('Missing checks:') && note.includes('npm run typecheck') && note.includes('rg oldHelper src/'))).toBe(true)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+  // 4. Read + all 3 checks (including chained && and nonzero-exit rg) -> accepted as passed
+  childId = 'bv-3'
+  verifierPass = {
+    result: { agentId: childId, resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: '- **Result:** `pass`',
+  }
+  await $.agent.spawn({
+    tool_use_id: 'tu-bv-3',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  await $.tool.call({ agentId: 'bv-3', tool: 'Read', file_path: '/repo/src/app.ts' })
+  await $.tool.call({ agentId: 'bv-3', tool: 'Bash', command: 'npm run lint && npm run typecheck' })
+  await $.tool.call({ agentId: 'bv-3', tool: 'Bash', command: 'rg oldHelper src/' })
+  const fullPass = await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:build-verifier',
+    description: 'verify',
+    prompt: 'p',
+  } as never)
+  expect((fullPass.context ?? []).some(note => note.includes('Workdesk verification guard'))).toBe(false)
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain(`workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`)
+
+  // 5. Partial build (2/3) skips whole-plan missing-check guard
+  shown.value = checksOutput.replace('Progress: 3/3', 'Progress: 2/3')
+  childId = 'bv-4'
+  verifierPass = {
+    result: { agentId: childId, resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: '- **Result:** `pass`',
+  }
+  await $.agent.spawn({
+    tool_use_id: 'tu-bv-4',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  await $.tool.call({ agentId: 'bv-4', tool: 'Read', file_path: '/repo/src/app.ts' })
+  await $.tool.call({ agentId: 'bv-4', tool: 'Bash', command: 'npm run lint' })
+  const partialPass = await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:build-verifier',
+    description: 'verify',
+    prompt: 'p',
+  } as never)
+  expect((partialPass.context ?? []).some(note => note.includes('Missing checks:'))).toBe(false)
 })

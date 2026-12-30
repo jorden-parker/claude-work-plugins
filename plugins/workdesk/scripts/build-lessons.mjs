@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isActive, listDocuments, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf, workdeskRootDir, } from './documents.mjs';
 import { gitCommonDirOf, projectNameOf, resolveProjectDir } from './projects.mjs';
@@ -34,7 +35,7 @@ const currentRepository = () => {
     return { commonDir, projectDir, historyDir: join(workdeskRootDir(), '.build-lessons', `${name}-${hash(commonDir)}`) };
 };
 export const findSavedPlan = (file) => {
-    const path = resolve(file);
+    const path = resolve(file.replace(/^~(?=\/|$)/, homedir()));
     // Check the exact saved file, without following a symlink from a plan to another document.
     const isPlainFile = lstatSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() === true &&
         lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;

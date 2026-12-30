@@ -479,9 +479,10 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
 | `workdesk archive <kind> <id>` | Archive a saved document without deleting it (`--restore` to unarchive; also accepts `#<kind>:<id>` or a file path) |
+| `workdesk tick <file\|#kind:id> <step...>` | Tick or untick (`--undo`) top-level checklist steps in a saved document and print updated `Progress:` (and `Revision:` for plans) |
 | `workdesk search <query>` | Search saved documents by text, title, branch or repository (`--kind <kind>`, `--archived`) |
 | `workdesk show plan <id> --step <n>` | Focus a saved plan on step `n` and its dependencies             |
-| `workdesk mark-verified <file> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
+| `workdesk mark-verified <file\|#plan:id> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
 | `workdesk build-lessons [plan file]` | Show recent planning lessons from this repository, prioritizing a named plan and its earlier versions |
 | `workdesk build-packet <plan file>` | Prepare evidence for a focused independent review, with the plan revision, Git baseline and actual check logs |
 | `workdesk stuck-packet <plan file>` | Prepare a bounded `<=48 KB` cold-safe diagnostic packet (`--step <N>` or `--review`) with diff, redacted log excerpt, and `±40`-line stack-trace slices for `workdesk:hard-step` |
@@ -657,9 +658,10 @@ workdesk list [kind] [--all] [--fast] [--history] [--since <YYYY-MM-DD>]
 workdesk kinds
 workdesk show <kind> [id] [--step <N>]
 workdesk search <query> [--kind <kind>] [--archived]
-workdesk mark-verified <file> [commit]
-workdesk mark-verified <file> --clear
-workdesk mark-verified <file> --revision <revision>
+workdesk mark-verified <file|#plan:id> [commit]
+workdesk mark-verified <file|#plan:id> --clear
+workdesk mark-verified <file|#plan:id> --revision <revision>
+workdesk tick <file|#kind:id> <step...> [--undo]
 workdesk build-lessons [plan file]
 workdesk build-lessons record <plan file> <step number or review> <from> <to> < lesson.json
 workdesk build-packet <plan file> --revision <revision> --baseline <full commit> < checks.json

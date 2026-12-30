@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { findSavedPlan, isFromRemovedCheckoutOf } from './build-lessons.mjs';
-import { isActive, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf } from './documents.mjs';
+import { documentProgress, extractPlanChecks, isActive, isPlanCommand, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf } from './documents.mjs';
 const MAX_PACKET_BYTES = 56 * 1024;
 const MAX_PACKET_LINES = 1600;
 const MAX_PLAN_BYTES = 20 * 1024;
@@ -21,8 +21,6 @@ const RISKY_PATH = /(?:^|[/._ -])(?:auth(?:entication|orization)?|security|secre
 const RISKY_CHANGE = /\b(?:needs judgement|production database|authentication|authorization|encryption|credentials?|passwords?|secrets?|payment processing|schema migration|delete (?:data|records)|send (?:email|messages)|post (?:messages|publicly))\b/i;
 const RISKY_DIFF_LINE = /^\+(?!\+\+).*(?:\b(?:DROP|ALTER|TRUNCATE)\s+TABLE\b|\bDELETE\s+FROM\b|\brejectUnauthorized\s*:\s*false\b|\bdangerouslySetInnerHTML\b|\bcreateCipher\b|\bbypassPermissions\b)/i;
 const RISKY_INSTRUCTION = /!\[|\bNo screenshot:/i;
-const COMMAND_PATTERN = /^(?:node|npm|npx|pnpm|yarn|bun|deno|python3?|uv|pytest|poetry|pipenv|go|cargo|rustc|make|cmake|ctest|meson|ninja|swift|xcodebuild|dotnet|mvn|gradle|ruby|bundle|rake|rspec|php|composer|dart|flutter|bash|sh|zsh|fish|shellcheck|git|rg|grep|test|find|jq|vitest|jest|ruff|eslint|tsc|mypy|tox|nox|workdesk|\.\/[\w./-]+)(?:\s|$)/;
-const isCommand = (text) => COMMAND_PATTERN.test(text);
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 class FullReview extends Error {
@@ -124,27 +122,22 @@ const hasOnlyAssumptions = (text) => {
 };
 const planDetails = (plan) => {
     const steps = stepsOf(sectionOf(plan, 'Steps') ?? { contentLines: [] });
-    requireFocused(steps.length > 0 && steps.every(step => step.isDone), 'Focused review needs every plan step to be completed.');
+    const progress = documentProgress(plan);
+    requireFocused(steps.length > 0 && steps.every(step => step.isDone) && progress !== undefined && progress.done === progress.total, 'Focused review needs every plan step and subtask to be completed.');
     const instructions = steps.flatMap(step => linesOfStep(step).filter(line => !/^\s*[-*+]\s+\**(?:Done when|Depends on):/i.test(line)));
     requireFocused(!instructions.filter(line => !/^\s*[-*+]\s+\**Read:/i.test(line)).some(line => RISKY_CHANGE.test(line)), 'A step has a potentially high-risk change or judgement call.');
     const questions = sectionOf(plan, 'Open questions')?.body.trim();
     requireFocused(hasOnlyAssumptions(questions ?? ''), 'The plan has open questions or missing question evidence.');
-    const stepChecks = steps.map(step => {
-        const stepLines = linesOfStep(step);
-        const lines = stepLines.filter(line => /\bDone when:/i.test(line));
-        const commands = [...new Set(lines.flatMap(inlineCode).filter(isCommand))];
-        requireFocused(commands.length > 0, 'A completed step has no explicit command to check.');
-        const hasTest = stepLines.some(line => /^\s*[-*+]\s+\**Test:/i.test(line));
-        const explicitRed = lines.some(line => /\bfail(?:s|ed)?\b.*\bbefore\b/i.test(line));
-        requireFocused(!(hasTest || explicitRed) || commands.length === 1, 'A test step has ambiguous failing regression-check evidence.');
-        return { commands, red: hasTest || explicitRed };
-    });
-    const finalChecks = sectionOf(plan, 'Checks')?.body ?? '';
-    const finalCommands = inlineCode(finalChecks).filter(isCommand);
-    requireFocused(finalCommands.length > 0, 'The plan has no explicit final check command.');
-    const commands = [...new Set([...stepChecks.flatMap(step => step.commands), ...finalCommands])];
-    const redCommands = stepChecks.filter(step => step.red).flatMap(step => step.commands);
-    return { instructions, commands, redCommands };
+    const checks = extractPlanChecks(plan);
+    requireFocused(checks.stepsMissingCommand.length === 0, 'A completed step has no explicit command to check.');
+    requireFocused(checks.stepsAmbiguousRed.length === 0, 'A test step has ambiguous failing regression-check evidence.');
+    requireFocused(checks.finalCommands.length > 0, 'The plan has no explicit final check command.');
+    requireFocused(checks.unparsedFinalChecks.length === 0, 'A check in ## Checks requires manual or unrecognized verification.');
+    return {
+        instructions,
+        commands: checks.commands.map(entry => entry.command),
+        redCommands: checks.commands.filter(entry => entry.requiresRed).map(entry => entry.command),
+    };
 };
 const DIFF_OPTIONS = ['--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--unified=6'];
 const candidateSnapshot = (root, base, instructions) => {
@@ -202,7 +195,7 @@ const contextFor = (root, base, planBody, changedPaths) => {
             continue;
         const [, path, start, end] = match;
         // Command snippets often end in a source filename and are not paths.
-        if (isCommand(code) || path.includes(' --'))
+        if (isPlanCommand(code) || path.includes(' --'))
             continue;
         checkedPath(root, path);
         const ranges = paths.get(path) ?? [];

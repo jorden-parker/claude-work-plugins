@@ -59,6 +59,8 @@ export type SessionActivity = {
   isNonInteractive?: boolean
   buildPinnedModel?: string
   awaitingBuildPin?: boolean
+  buildTargetKind?: 'plan' | 'handoff'
+  buildVerifierOutcome?: 'passed' | 'not_passed'
   buildResetTriggered?: boolean
   buildResetNextTokens?: number
   pendingPlanBuildId?: string

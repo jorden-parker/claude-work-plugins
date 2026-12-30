@@ -72,6 +72,7 @@ Run steps one at a time from the top. A step with `Depends on:` starts only afte
    - **Check/plan bug:** wrong command, wrong expected output, or stale repository fact — do not thrash code; stop and report plan claim vs evidence for `/workdesk:plan`.
    - **Environment/tool blocker:** stopped local server, busy port, missing binary, or permission error — resolve once if safe and in scope, else stop and ask the user.
    - **Flaky/transient:** re-run once to confirm reproducibility before editing code.
+5. When `Done when:` passes: add an after screenshot (below) if visible UI changed, then immediately tick the step via `workdesk tick "<the plan's file>" <step-number>` (or `Read` + `Edit` if adding a screenshot or subtask) before starting the next step.
 
 **Blocked or hard step (Opus):** escalate immediately to `workdesk:hard-step` (Opus) only for `Needs judgement:`, security or data-loss risk, or an unavoidable in-scope design choice. For all other steps (including concrete multi-file edits), attempt the step on Haiku first and escalate to `workdesk:hard-step` after two genuine failed checks (never delegate code edits to Sonnet). Before calling `workdesk:hard-step` on a failed step, assemble a bounded diagnostic packet so Opus starts with exact diff, raw log tail, and stack-trace slices instead of re-reading blind:
 
@@ -93,7 +94,7 @@ WORKDESK
 
 Update the lesson if the helper pinpoints a better cause (concrete files/functions/checks; paraphrase errors only—no raw logs, code, secrets, or personal data). If saving fails, note it in the final summary.
 
-- **Check passes:** take after screenshot (below) if visible UI changed, then change `- [ ]` to `- [x]` before the next step.
+- **Check passes:** take after screenshot (below) if visible UI changed, then tick the step via `workdesk tick "<the plan's file>" <step-number>` (or change `- [ ]` to `- [x]` when editing screenshots/subtasks) before the next step.
 - **Step stuck / escalation unavailable:** keep edits, leave `- [ ]`, add `  - [ ] ` subtasks, record blocker/lesson, and stop implementation (never substitute an unrelated model or start paid subagents in local-only mode). Review completed steps if the verifier is available.
 - **When a fact the plan rests on is wrong,** or steps must change: stop, report plan claim vs truth/evidence and affected steps, log a lesson to `opus` noting a new plan is needed (state explicitly if Opus was not called), point to `/workdesk:plan <what is true>`, and keep finished work.
 - **Side effects:** stop and ask before deploying, sending, posting, deleting data, or involving others unless pre-approved. For commit/deploy steps, review implementation first, then execute and review the result. Ask the user to answer with `/workdesk:build <answer>`.
@@ -117,13 +118,15 @@ If blocked, write `No screenshot:` with the reason there. Omit images containing
 
 After the requested steps, run a separate Sonnet subagent review independently (even on Sonnet/Opus; foreground, no model override, no extra worktree). Scope = whole plan if all ticked; else completed requested steps + dependencies (report partial unticked work separately). If nothing completed, report the blocker.
 
-Confirm visible steps have screenshots or `No screenshot:`, then check layout and capture `Revision:`:
+Confirm visible steps have screenshots or `No screenshot:`, then check layout and capture `Progress:` and `Revision:`:
 
 ```bash
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
 ```
 
-Fix layout/tick/screenshot errors (or ask for `/workdesk:plan` if instructions need changing), then run `workdesk show plan <id>` and save its `Revision:`.
+Confirm every completed step and subtask is ticked (`Progress: N/N` for a whole-plan build). `workdesk check` prints `Required checks (N):` listing every step's `Done when:` and every `## Checks` item. Fix layout/tick/screenshot errors (or ask for `/workdesk:plan` if instructions need changing), then save the fresh `Revision:` from `workdesk check` (or `workdesk show plan <id>`).
+
+**In BOTH Focused review and Full review, run EVERY required check command against the final state (never skip `## Checks` when using Full review).**
 
 ### Focused review (the default)
 
@@ -133,7 +136,7 @@ If eligible under section 1, fingerprint before final checks:
 workdesk build-packet "<the plan's file>" --revision <revision> --baseline <starting commit> --fingerprint
 ```
 
-If this prints `Mode: full` or fails, use full review.
+If this prints `Mode: full` because of unticked steps/subtasks or a stale revision, tick/fix the plan and refresh `Revision:` first instead of falling back to full review. Otherwise, if it prints `Mode: full` or fails, use full review.
 
 **Only after the fingerprint succeeds**, run every step's `Done when:` and every `## Checks` command against the final state, capturing their actual outputs into fresh logs (each distinct command once). Do not reuse any earlier green log, even if the implementation has not changed. Keep the saved earlier evidence of a deliberately failing check required before implementation. Pass literal commands, exit codes, and absolute log paths (including a required red check and its later successful check when applicable):
 
@@ -155,20 +158,33 @@ Delete temporary packet/check logs once finished or stopped (keep needed ones du
 
 ### Full review (when needed)
 
-Use `workdesk:build-verifier` when focused review is ineligible, insufficient, or requested; record why. Re-verify layout and `Revision:` if changed, and record `git status` and diff (including untracked files). Pass plan id, scope/steps, starting commit, unrelated changes, and checkout path; ask it to inspect all final changes, run checks, and report evidence without editing files.
+Use `workdesk:build-verifier` when focused review is ineligible, insufficient, or requested; record why. Re-verify layout and `Revision:` if changed, and record `git status --short --untracked-files=all` and diff. **Before calling `workdesk:build-verifier`, run every required `## Checks` command (and any affected `Done when:` commands) against the final state** — repair any failure first rather than wasting a Sonnet review on failing checks. Pass:
+- plan id, scope/steps, checkout path, and the plan's original `commit:` baseline (not resumed `HEAD`),
+- unrelated pre-existing changes and the **reason for full review** (e.g., `build-packet` reason, `NEEDS_CONTEXT` missing evidence, visual or risky scope),
+- the **complete numbered `Required checks` list from `workdesk check`**,
+- the **changed and untracked file list**, any **earlier red-check log paths**, and any **`Image:` screenshot paths** from `workdesk show plan`.
+
+Ask it to inspect the full diff, read changed/untracked source and test files and direct callers, visually inspect screenshots with `Read`, and run every required check without editing files.
 
 ### Accept or repair the result
 
-- Pass requires explicit Sonnet verifier pass + every required check's expected output (whole-plan = all `## Checks`; scoped = selected `Done when:` + runnable checks, noting deferred ones). If the tool reports a different or unavailable model or the verdict is invalid, verification stays pending. A turn-capped or partial review stays pending too.
+- Pass requires explicit Sonnet verifier pass + every required check's expected output (whole-plan = all `## Checks`; scoped = selected `Done when:` + runnable checks, noting deferred ones). For a `build-verifier` `pass`, also require concrete `Code & tests reviewed` (changed/new source and test files), `Screenshots / UI` (for UI steps), and **1-to-1 coverage of every required check** in its `Checks:` list (executed command, exit code, and decisive output — no silently omitted checks). If the verifier returned a thin check-only `pass` or missed any required check, treat the verdict as incomplete/invalid (do not mark the plan verified; re-run at most once naming the exact missing checks/files, else stop with verification pending). If the tool reports a different or unavailable model or the verdict is invalid, verification stays pending. A turn-capped or partial review stays pending too.
 - On defects, log `workdesk build-lessons record` (step number or `review`, build model -> `sonnet`, stating what the plan/check missed).
 - On rejection or failing Section 3 `## Checks`: classify the failure (code vs check/plan vs env vs flaky), untick any step it found unfinished, repair within the plan using the same escalation rules (and 1-unplanned-escalation cap). For non-trivial or cross-step `## Checks` or Sonnet `FAIL` findings that need `workdesk:hard-step`, prepare a review stuck packet first (`workdesk stuck-packet "<the plan's file>" --review --baseline <starting commit> --command "<failing command>" --exit-code <exit-code> --log "<log file>" --finding "<verifier findings>"`) and pass its `Packet:` path to `workdesk:hard-step`. Re-run affected checks and screenshots, re-check layout + revision, and re-review once more, using a fresh packet and final check evidence if still eligible. If still failing/unavailable, or if `hard-step` reports a `Plan fix:`, stop with verification pending. Do not claim Sonnet verified the work or mark the plan verified without an explicit pass.
 - Whole-plan pass only: if anything affecting the review changes afterward (even via commit hook), re-review first.
 
-Only after the whole plan passes the independent review, checks, layout check, and unchanged reviewed state:
+### Completion gate (whole-plan builds)
 
-```bash
-workdesk mark-verified "<the plan's file>" --revision <revision from workdesk show before the review>
-```
+1. Confirm all steps and subtasks are ticked (`Progress: N/N`), `workdesk check` passed, and current `Revision:` is captured.
+2. Confirm explicit Sonnet verifier pass (plus matching `--fingerprint` recheck for focused review, or `Code & tests reviewed` + `Screenshots / UI` evidence for full review) on the unchanged state.
+3. Only after the whole plan passes the independent review, checks, layout check, and unchanged reviewed state, run:
+
+   ```bash
+   workdesk mark-verified "<the plan's file>" --revision <revision from workdesk show before the review>
+   ```
+
+   Confirm stdout prints `Verified: <commit>` (never skip this after a whole-plan `PASS`; never run on partial, failed, blocked, or turn-capped builds).
+4. Delete temp packet/check logs and sync any loaded handoff before writing the Section 4 summary.
 
 ## 4. Tell the user
 

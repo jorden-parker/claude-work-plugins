@@ -31,7 +31,7 @@ Work through the unticked items from top to bottom (respecting `Depends on:`):
 2. When the item names a test and implementation is missing, write the test first and watch it fail for the right reason.
 3. Make only the scoped change matching surrounding style.
 4. Run the item's literal `Check:` command (keeping long output trimmed to failures/tail). Retry once if the cause and fix are clear.
-5. Once the check passes, immediately tick `- [ ]` to `- [x]` in the handoff file and update `## Current state` (and add an after screenshot via `workdesk browser verify` for any visible local UI change) before moving to the next item.
+5. Once the check passes, immediately tick the item via `workdesk tick "<the handoff's file>" <item-number>` (or Edit when also updating `## Current state` / adding an after screenshot via `workdesk browser verify` for any visible local UI change) and update `## Current state` before moving to the next item.
 
 **Escalation rule:**
 - If an item fails its check twice or requires an unexpected design choice, escalate the **first** stuck item to `workdesk:hard-step` (foreground Opus subagent, no model override, no extra worktree), passing the handoff id, step number, existing edits, attempts, and exact error. Run the check yourself after it returns and tick only when it passes.
@@ -40,6 +40,10 @@ Work through the unticked items from top to bottom (respecting `Depends on:`):
 
 ## 3. Independent verification
 
-Once all open items are ticked, run one foreground `workdesk:build-verifier` pass on Sonnet (read-only, no model override, no extra worktree), naming the handoff id, completed items, and starting baseline commit. If verification finds any defect, repair it and re-verify before reporting done.
+Once all open items are ticked, run one foreground `workdesk:build-verifier` pass on Sonnet (read-only, no model override, no extra worktree), passing:
+- handoff id, completed items, starting baseline commit (`git rev-parse HEAD` from Section 1), and checkout path,
+- the changed and untracked file list (`git status --short --untracked-files=all`), and any `Image:` screenshot paths from `workdesk show handoff`.
+
+Require concrete `Code & tests reviewed` (changed/new source and test files), `Checks`, and `Screenshots / UI` (for UI items) evidence before reporting done — if the verifier returned a thin check-only `pass`, re-run at most once naming the missing review evidence, else report verification pending. If verification finds any defect, repair it and re-verify before reporting done.
 
 Summarize the ticked milestones, verification verdict, and any remaining open questions in a few lines.
