@@ -25,25 +25,31 @@ Never ship generic AI-template UI. Reject every item below unless the user expli
 
 ## 1. See the real app and map the UI surface first
 
-Never redesign blindly from code alone.
+Never redesign blindly from code alone. Adapt discovery to the scope:
 
-1. **Detect the UI stack cheaply:** Use `Glob`/`Grep` (or one read-only Haiku `Explore` subagent on large repos) to locate styling config, theme tokens, shared layout/header/nav shells, and the target route/components.
-2. **Capture baseline evidence on local loopback apps with `workdesk browser`:**
-   - Start the local dev server if not already listening.
-   - Run `workdesk browser verify` at both desktop (`1280x800`) and mobile (`390x844`) — plus `--theme dark` when the app supports dark mode — with `--screenshot --check-contrast --strict-a11y`:
+- **Whole-app redesign (default when no single page/component is named, or when asked to audit/redesign the whole app):**
+  1. **Discover routes, shared chrome, and UI debt cheaply:** Spawn one read-only Haiku `Explore` subagent to map the entire UI surface — styling/token files, global layout/nav/header/sidebar shell, all routes/pages, shared UI primitives, and obvious visual inconsistencies (duplicated styles, hardcoded colors, mixed spacing/radii).
+  2. **Pick 3–6 representative live screens** covering the core flows (e.g., main dashboard/index, primary detail/editor view, settings/form screen, and key empty/dialog states) — don't stop at the homepage.
+- **Scoped redesign (when a specific page or component is named):**
+  1. Locate the styling/token config and the target route/components with `Glob`/`Grep`.
 
-   ```bash
-   workdesk browser verify <url> --viewport 1280x800 --theme light --check-contrast --strict-a11y --screenshot --name before-desktop
-   workdesk browser verify <url> --viewport 390x844 --theme light --check-contrast --strict-a11y --screenshot --name before-mobile
-   ```
+Then **capture baseline evidence on local loopback apps with `workdesk browser`**:
+- Start the local dev server if not already listening.
+- Run `workdesk browser verify` across every chosen screen at desktop (`1280x800`) and mobile (`390x844`) — plus `--theme dark` when dark mode is supported — with `--screenshot --check-contrast --strict-a11y`:
 
-   - For non-loopback sites or if `workdesk browser` cannot run, state why and inspect whatever real screenshot or rendered view is available.
-3. **Open every baseline PNG with `Read`.** Do not summarize a page you have not visually inspected.
+```bash
+workdesk browser verify <url> --viewport 1280x800 --theme light --check-contrast --strict-a11y --screenshot --name before-<screen>-desktop
+workdesk browser verify <url> --viewport 390x844 --theme light --check-contrast --strict-a11y --screenshot --name before-<screen>-mobile
+```
 
-## 2. Deliver a blunt visual diagnosis (5 bullets max)
+- For interactive states (menus, drawers, modals, tabs, authenticated/populated views), use `workdesk browser start`, `open`, `snapshot`, `click`/`fill`, `screenshot`, and `stop`.
+- For non-loopback sites or if `workdesk browser` cannot run, state why and inspect whatever real screenshot or rendered view is available.
+- **Open every baseline PNG with `Read`.** Do not critique a screen you have not visually inspected.
 
-Before proposing solutions, name the 3–5 highest-impact concrete flaws visible in the rendered screenshots and code:
-- Cite exact visible areas and files (e.g., *"Header packs 6 equal-weight buttons beside the title (`Header.tsx:42`), causing wrap and hiding the primary CTA"*).
+## 2. Deliver a blunt visual diagnosis
+
+Before proposing solutions, name the highest-impact concrete flaws visible across the rendered screenshots and code (5 bullets max for a single screen; up to 8 grouped by **System/Shell** and **Per-Screen** for a whole-app audit):
+- Cite exact visible areas, routes, and files (e.g., *"Header packs 6 equal-weight buttons beside the title (`Header.tsx:42`), causing wrap and hiding the primary CTA"* or *"3 different card radii and 4 grays used across `/dashboard` vs `/settings`"*).
 - Include any real `workdesk browser verify` failures (contrast ratios, horizontal overflow, unlabeled controls, console errors).
 - No filler or vague words like *"dated"*, *"clean"*, or *"modern"*.
 
@@ -64,7 +70,7 @@ Once the user chooses a direction, lock a tight **Design Contract** before writi
 - **Verification commands:** exact `workdesk browser verify` commands with `--before <baseline-png> --expect-change --check-contrast --strict-a11y --screenshot` for desktop and mobile.
 
 Then route execution cleanly:
-- **3+ files, multi-screen redesign, or token overhaul (default):** Tell the user to run `/workdesk:plan` (or save a verified plan directly if they asked for a plan) embedding the baseline screenshots in `## Background` and putting the Design Contract + exact `workdesk browser verify` checks in the steps so `/clear` → `/workdesk:build` executes the bulk CSS/component work on Haiku at ~40× lower cost.
+- **Whole-app redesign, 3+ files, or token overhaul (default):** Save a phased `/workdesk:plan` (tokens + shared layout shell first, then screen-by-screen steps, with baseline screenshots embedded in `## Background` and exact `workdesk browser verify` checks on every visual step) so `/clear` → `/workdesk:build` executes the bulk CSS/component work on Haiku at ~40× lower cost. If a whole-app redesign spans more than ~8 steps, plan Phase 1 (design tokens + shell + highest-traffic screens) cleanly and list the remaining screens in `## Scope` for a follow-up plan.
 - **Focused 1–2 file tweak (only when user wants immediate implementation here):** Apply the changes cleanly matching the repo's conventions and run the project's lint/typecheck/tests.
 
 ## 5. Independent visual audit (`workdesk:ui-critic`)
