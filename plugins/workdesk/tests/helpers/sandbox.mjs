@@ -982,6 +982,7 @@ export const COMMAND_NAMES = [
   'raw',
   'tidy',
   'park',
+  'trim',
   'collect-day',
   'digest-days',
   'spend',

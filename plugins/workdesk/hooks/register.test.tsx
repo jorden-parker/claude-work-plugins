@@ -6931,3 +6931,66 @@ test('prompt.submit triggers Auto-Handoff immediately at >=60% when Pit-Stop is 
   // Subsequent repo edit is hard-blocked immediately
   expect((await $.tool.call(EDIT_CODE)).deny).toContain('Context limit reached')
 })
+
+test('workdesk:trim intercepts at 0 tokens, passes live tool names, and tool.offer hides trimmed tools except core tools', async ($, on) => {
+  let trimDisabled: string[] = ['NotebookEdit', 'mcp__slack']
+  const ranArgs: (readonly string[])[] = []
+  let skillInvoked = false
+  on('tool.list', () => ({
+    value: [
+      { name: 'Read', description: 'Read file', mcp: false },
+      { name: 'NotebookEdit', description: 'Edit notebook', mcp: false },
+      { name: 'mcp__slack__post_message', description: 'Post to Slack', mcp: true },
+      { name: 'mcp__github__get_pr', description: 'Get PR', mcp: true },
+    ],
+  }))
+  on('process.run', (_, e) => {
+    const args = e.argv.slice(1)
+    ranArgs.push(args)
+    if (args[0] === 'trim' && args[1] === 'status' && args.includes('--json')) {
+      return exitedWith(0, JSON.stringify({ disabled: [...trimDisabled, 'Read', 'Bash'] }))
+    }
+    if (args[0] === 'trim' && args[1] === 'reset') {
+      trimDisabled = []
+      return exitedWith(0, 'Re-enabled all 2 trimmed tools.\n')
+    }
+    return exitedWith(0, 'Tools in session: 4 total (2 trimmed via Workdesk)\n')
+  })
+  on('command.run', () => {
+    skillInvoked = true
+    return { text: 'skill ran' }
+  })
+  on('tool.offer', () => ({ isOffered: true }))
+
+  // 1. /workdesk:trim status runs at 0 tokens and passes live tools via --available
+  const statusRes = await $.command.run(typedCommand('workdesk:trim', ''))
+  expect(skillInvoked).toBe(false)
+  expect(statusRes.isTextDisplayOnly).toBe(true)
+  expect(statusRes.text).toContain('2 trimmed via Workdesk')
+  expect(ranArgs.some(a => a[0] === 'trim' && a.includes('--available') && a.some(v => v.includes('mcp__slack__post_message')))).toBe(true)
+
+  // 2. tool.offer hides trimmed built-in tools and trimmed MCP server prefixes, but never hides core tools or untrimmed tools
+  const offer = (tool: string) => $.tool.offer({ tool, provider: { plugin: 'engine', tier: 'core' }, for: 'list' })
+  expect((await offer('NotebookEdit')).isOffered).toBe(false)
+  expect((await offer('mcp__slack__post_message')).isOffered).toBe(false)
+  expect((await offer('mcp__github__get_pr')).isOffered).toBe(true)
+  expect((await offer('Read')).isOffered).toBe(true)
+  expect((await offer('Bash')).isOffered).toBe(true)
+
+  // 3. /workdesk:trim reset clears the in-memory cache so tool.offer immediately reflects the updated list
+  const resetRes = await $.command.run(typedCommand('workdesk:trim', 'reset'))
+  expect(resetRes.isTextDisplayOnly).toBe(true)
+  expect(resetRes.text).toContain('Re-enabled all 2 trimmed tools')
+  expect((await offer('NotebookEdit')).isOffered).toBe(true)
+  expect((await offer('mcp__slack__post_message')).isOffered).toBe(true)
+})
+
+for (const typedBefore of ['/workdesk:trim ', '/trim ']) {
+  test(`the subcommands of trim complete after "${typedBefore}"`, async ($, on) => {
+    on('prompt.autocomplete', () => ({ suggestions: [] }))
+
+    expect((await suggestionsWhileTyping($, 'a', typedBefore)).map(suggestion => suggestion.text)).toEqual(['apply'])
+    expect((await suggestionsWhileTyping($, 'o', typedBefore)).map(suggestion => suggestion.text)).toEqual(['off', 'on'])
+    expect((await suggestionsWhileTyping($, 'r', typedBefore)).map(suggestion => suggestion.text)).toEqual(['reset'])
+  })
+}

@@ -46,6 +46,7 @@ Type a command in Claude Code, inside the project you are working on. You can al
 | Record my day                                     | `/workdesk:day`                                  |
 | Get ready for a performance review                | `/workdesk:progress this quarter`                |
 | Tidy up documents saved by an older version       | `/workdesk:tidy all`                             |
+| Trim unused Claude Code tools to save context     | `/workdesk:trim`                                 |
 | Move documents to where they belong               | `/workdesk:organise`                             |
 | Make a plan I already have simple and right       | `/workdesk:plan simplify`                        |
 | Ask about a saved document                        | Type `#` and pick it, then ask                   |
@@ -146,6 +147,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:draft <what to write>` | Draft a text in your own tone of voice, and save it with the project it is about. Nothing is sent |
 | `/workdesk:voice [texts, notes, or what to change]` | Learn how you write, or show or correct what was learned                |
 | `/workdesk:park [thought]`     | 0-token quick capture to the Parking Lot, hidden from Claude's system prompt (`--list` shows open items) |
+| `/workdesk:trim [status \| apply [--web] \| off <name...> \| on <name...> \| reset]` | 0-token tool trimmer: hides unused built-in tools and `mcp__<server>` prefixes from Claude's prompt via `tool.offer` (never disables core coding tools; stored in `~/.local/share/workdesk/trimmed-tools.json`, override with `WORKDESK_TRIM_FILE`) |
 
 - Each command that writes a document saves it and opens its page in the web app.
 - Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.

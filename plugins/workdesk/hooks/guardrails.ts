@@ -2097,6 +2097,51 @@ export const extractRequiredCheckCommands = (checksOutput: string): string[] => 
   return commands
 }
 
+export const CORE_PROTECTED_TOOLS: ReadonlySet<string> = new Set([
+  'Read',
+  'Edit',
+  'Write',
+  'Bash',
+  'Glob',
+  'Grep',
+  'Agent',
+  'Skill',
+  'AskUserQuestion',
+  'ToolSearch',
+])
+
+export const parseTrimmedToolsJson = (stdout: string): Set<string> => {
+  try {
+    const parsed: unknown = JSON.parse(stdout)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return new Set()
+    }
+    const list = (parsed as { disabled?: unknown }).disabled
+    if (!Array.isArray(list)) {
+      return new Set()
+    }
+    return new Set(list.filter((item): item is string => typeof item === 'string' && !CORE_PROTECTED_TOOLS.has(item)))
+  } catch {
+    return new Set()
+  }
+}
+
+export const isTrimmedTool = (toolName: string, disabled: ReadonlySet<string>): boolean => {
+  if (CORE_PROTECTED_TOOLS.has(toolName)) {
+    return false
+  }
+  if (disabled.has(toolName)) {
+    return true
+  }
+  if (toolName.startsWith('mcp__')) {
+    const secondSep = toolName.indexOf('__', 5)
+    if (secondSep > 5 && disabled.has(toolName.slice(0, secondSep))) {
+      return true
+    }
+  }
+  return false
+}
+
 export const findMissingExecutedCommands = (
   requiredCommands: string[],
   executedBashCommands: string[],

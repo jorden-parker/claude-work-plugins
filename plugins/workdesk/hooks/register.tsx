@@ -113,6 +113,7 @@ import {
   STEP_WORKER_HAIKU_5_5_DENY,
   STEP_WORKER_ISOLATION_DENY,
   STEP_WORKER_REQUIRES_OPUS,
+  TRIM_COMMAND,
   UI_CRITIC_AGENT,
 } from './constants'
 import {
@@ -155,9 +156,11 @@ import {
   isPlanUpdaterDisallowedTool,
   isPlanUpdaterNeedsUser,
   isStepWorkerDisallowedBash,
+  isTrimmedTool,
   manualHandoffUpdateHeader,
   modelFamily,
   nextCommandForBatonPass,
+  parseTrimmedToolsJson,
   pitStopHandoffNote,
   pitStopPlanNote,
   planCommandForBatonPass,
@@ -368,11 +371,27 @@ async function readEffectiveUsage(
   return fallback
 }
 
+async function readTrimmedTools(
+  $: EngineInterface,
+  cacheRef: { current: Set<string> | undefined },
+): Promise<Set<string>> {
+  if (cacheRef.current !== undefined) {
+    return cacheRef.current
+  }
+  const ran = await $.process
+    .run([`${$.plugin.root}/bin/workdesk`, 'trim', 'status', '--json'])
+    .catch(() => undefined)
+  const parsed = ran !== undefined && ran.exitCode === 0 ? parseTrimmedToolsJson(ran.stdout) : new Set<string>()
+  cacheRef.current = parsed
+  return parsed
+}
+
 export { continueAfterBatonClear, nextCommandForBatonPass }
 
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
   const spendUsageCache: { current: SpendUsageCache | undefined } = { current: undefined }
+  const trimmedToolsCache: { current: Set<string> | undefined } = { current: undefined }
   let isBatonPassOpen = false
   const lastLoopModel = new Map<string, string>()
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
@@ -1896,6 +1915,41 @@ export const register: Register = on => {
     }
   }).catch(($, e, next) => next(e))
 
+  on('command.run', { command: TRIM_COMMAND }, async ($, e) => {
+    const tokens = e.args.trim() === '' ? ['status'] : e.args.trim().split(/\s+/)
+    const sub = (tokens[0] ?? 'status').toLowerCase()
+    const cliArgs = [...tokens]
+    if (sub === 'status' || sub === 'list' || sub === 'apply') {
+      const liveTools = await $.tool.list().catch(() => [])
+      const names = liveTools.map(tool => tool.name).filter(Boolean)
+      if (names.length > 0) {
+        cliArgs.push('--available', names.join(','))
+      }
+    }
+    const ran = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'trim', ...cliArgs])
+    if (ran.exitCode === 0 && ['apply', 'off', 'disable', 'on', 'enable', 'reset'].includes(sub)) {
+      trimmedToolsCache.current = undefined
+      try {
+        $.ui.invalidate('tool.offer')
+      } catch {
+        // Ignore if host surface does not support invalidation
+      }
+    }
+
+    return {
+      text: (ran.exitCode === 0 ? ran.stdout : ran.stderr || ran.stdout).trim() || 'Done.',
+      isTextDisplayOnly: true,
+    }
+  }).catch(($, e, next) => next(e))
+
+  on('tool.offer', async ($, e, next) => {
+    const disabled = await readTrimmedTools($, trimmedToolsCache)
+    if (disabled.size > 0 && isTrimmedTool(e.tool, disabled)) {
+      return { isOffered: false }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('command.run', { command: PICKUP_COMMAND }, async ($, e, next) => {
     const words = e.args.trim().split(/\s+/).filter(Boolean)
     const [kind = KIND_PICKED_WITH_NO_ARGUMENTS] = words
@@ -2523,6 +2577,7 @@ export const register: Register = on => {
 
   on('session.load', async ($, e, next) => {
     spendUsageCache.current = undefined
+    trimmedToolsCache.current = undefined
     isBatonPassOpen = false
     lastLoopModel.clear()
     turnPinnedModel.clear()

@@ -1,6 +1,7 @@
 export const PICKUP_COMMAND = 'workdesk:pickup'
 export const PICKUP_HAIKU_COMMAND = 'workdesk:pickup-haiku'
 export const PARK_COMMAND = 'workdesk:park'
+export const TRIM_COMMAND = 'workdesk:trim'
 export const HANDOFF_COMMAND = 'workdesk:handoff'
 export const BUILD_COMMAND = 'workdesk:build'
 
@@ -56,6 +57,16 @@ export const COMMANDS_WITH_WORDS = [
       { text: 'handoff', description: 'sort only the handoffs' },
       { text: 'plan', description: 'sort only the plans' },
       { text: 'undo', description: 'put back what the last clean-up moved' },
+    ],
+  },
+  {
+    typedAs: ['/workdesk:trim', '/trim'],
+    words: [
+      { text: 'apply', description: 'trim recommended unused tools to save context tokens' },
+      { text: 'off', description: 'disable specific tool names or an mcp__<server> prefix' },
+      { text: 'on', description: 're-enable specific trimmed tools or an mcp__<server> prefix' },
+      { text: 'reset', description: 're-enable all trimmed tools' },
+      { text: 'status', description: 'audit session tools and show what can be trimmed' },
     ],
   },
   {
@@ -219,7 +230,7 @@ export const PITSTOP_SNOOZE_USD = 2.0
 export const PITSTOP_SNOOZE_TURNS = 15
 export const PITSTOP_COLD_CACHE_TOKENS = 80_000
 export const PITSTOP_MIN_WORK_CALLS = 4
-export const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|plan|park)|clear|compact)(?:\s|$)/i
+export const PITSTOP_EXEMPT_COMMAND_PATTERN = /^\/(?:(?:workdesk:)?(?:handoff|plan|park|trim)|clear|compact)(?:\s|$)/i
 
 export const BATON_PANE = 'workdesk-baton'
 // The same values as CLAUDE_SETTINGS in scripts/claude-settings.mjs.
