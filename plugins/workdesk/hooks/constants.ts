@@ -62,11 +62,12 @@ export const COMMANDS_WITH_WORDS = [
   {
     typedAs: ['/workdesk:trim', '/trim'],
     words: [
-      { text: 'apply', description: 'trim recommended unused tools to save context tokens' },
+      { text: 'allow', description: 'allow a tool or mcp__<server> prefix in allowlist mode' },
+      { text: 'apply', description: 'enable strict allowlist mode (core tools + allowed only)' },
       { text: 'off', description: 'disable specific tool names or an mcp__<server> prefix' },
       { text: 'on', description: 're-enable specific trimmed tools or an mcp__<server> prefix' },
-      { text: 'reset', description: 're-enable all trimmed tools' },
-      { text: 'status', description: 'audit session tools and show what can be trimmed' },
+      { text: 'reset', description: 're-enable all Claude Code tools' },
+      { text: 'status', description: 'show live tool snapshot and trim status' },
     ],
   },
   {

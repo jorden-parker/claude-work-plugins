@@ -13,65 +13,38 @@ export const CORE_PROTECTED_TOOLS: ReadonlySet<string> = new Set([
   'Skill',
   'AskUserQuestion',
   'ToolSearch',
+  'LSP',
 ])
-
-export const TRIM_GROUPS: ReadonlyArray<{ id: string; label: string; tools: readonly string[] }> = [
-  {
-    id: 'notebooks',
-    label: 'Jupyter notebooks',
-    tools: ['NotebookEdit'],
-  },
-  {
-    id: 'planning',
-    label: 'Built-in plan & task trackers (replaced by Workdesk)',
-    tools: [
-      'EnterPlanMode',
-      'ExitPlanMode',
-      'TodoWrite',
-      'TaskCreate',
-      'TaskUpdate',
-      'TaskGet',
-      'TaskList',
-      'TaskStop',
-    ],
-  },
-  {
-    id: 'automation',
-    label: 'Built-in worktrees, crons & remote triggers',
-    tools: [
-      'EnterWorktree',
-      'ExitWorktree',
-      'CronCreate',
-      'CronDelete',
-      'CronList',
-      'ScheduleWakeup',
-      'RemoteTrigger',
-      'Monitor',
-    ],
-  },
-  {
-    id: 'discovery',
-    label: 'MCP resource & plugin suggestion chrome',
-    tools: [
-      'ListMcpResourcesTool',
-      'ReadMcpResourceTool',
-      'ReadMcpResourceDirTool',
-      'SearchMcpRegistry',
-      'SuggestConnectors',
-      'SuggestPluginInstall',
-      'SuggestSkills',
-      'OfferChromeSetup',
-    ],
-  },
-]
 
 export const WEB_TRIM_TOOLS: readonly string[] = ['WebFetch', 'WebSearch']
 
-export const RECOMMENDED_TRIM_TOOLS: readonly string[] = TRIM_GROUPS.flatMap(group => group.tools)
+export type TrimMode = 'denylist' | 'allowlist'
+
+export interface TrimConfig {
+  version: 2
+  mode: TrimMode
+  disabled: string[]
+  allowed: string[]
+}
+
+export interface CatalogTool {
+  name: string
+  description: string
+  mcp: boolean
+}
+
+export interface ToolCatalog {
+  version: 1
+  updatedAt: string
+  tools: CatalogTool[]
+}
 
 export const trimFileOf = (): string =>
   process.env.WORKDESK_TRIM_FILE ||
   join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'workdesk', 'trimmed-tools.json')
+
+export const catalogFileOf = (trimFile: string = trimFileOf()): string =>
+  process.env.WORKDESK_TRIM_CATALOG_FILE || join(dirname(trimFile), 'tool-catalog.json')
 
 const normalizeEntry = (raw: string): string => {
   const trimmed = raw.trim()
@@ -83,207 +56,391 @@ const normalizeEntry = (raw: string): string => {
 
 export const isValidToolEntry = (entry: string): boolean => /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(entry)
 
-export const isToolTrimmed = (toolName: string, disabled: ReadonlySet<string>): boolean => {
+const mcpServerOf = (toolName: string): string | undefined => {
+  if (!toolName.startsWith('mcp__')) return undefined
+  const secondSep = toolName.indexOf('__', 5)
+  return secondSep > 5 ? toolName.slice(0, secondSep) : undefined
+}
+
+const isMcpServerPrefix = (entry: string): boolean => entry.startsWith('mcp__') && !entry.slice(5).includes('__')
+
+export const isToolTrimmed = (
+  toolName: string,
+  config: { mode: TrimMode; disabled: ReadonlySet<string> | readonly string[]; allowed: ReadonlySet<string> | readonly string[] },
+): boolean => {
   if (CORE_PROTECTED_TOOLS.has(toolName)) {
     return false
   }
+  const disabled = config.disabled instanceof Set ? config.disabled : new Set(config.disabled)
+  const allowed = config.allowed instanceof Set ? config.allowed : new Set(config.allowed)
+
   if (disabled.has(toolName)) {
     return true
   }
-  if (toolName.startsWith('mcp__')) {
-    const secondSep = toolName.indexOf('__', 5)
-    if (secondSep > 5) {
-      const serverPrefix = toolName.slice(0, secondSep)
-      if (disabled.has(serverPrefix)) {
-        return true
-      }
-    }
+  if (allowed.has(toolName)) {
+    return false
   }
-  return false
+  const server = mcpServerOf(toolName)
+  if (server !== undefined) {
+    if (disabled.has(server)) return true
+    if (allowed.has(server)) return false
+  }
+  return config.mode === 'allowlist'
 }
 
-export const readTrimmedTools = (file: string = trimFileOf()): string[] => {
+const sanitizeList = (items: unknown, excludeCore: boolean): string[] => {
+  if (!Array.isArray(items)) return []
+  const unique = new Set<string>()
+  for (const item of items) {
+    if (typeof item !== 'string') continue
+    const normalized = normalizeEntry(item)
+    if (normalized === '' || !isValidToolEntry(normalized)) continue
+    if (excludeCore && CORE_PROTECTED_TOOLS.has(normalized)) continue
+    unique.add(normalized)
+  }
+  return [...unique].sort()
+}
+
+export const readTrimConfig = (file: string = trimFileOf()): TrimConfig => {
+  const empty: TrimConfig = { version: 2, mode: 'denylist', disabled: [], allowed: [] }
   if (!existsSync(file)) {
-    return []
+    return empty
   }
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return []
+      return empty
     }
-    const list = (parsed as { disabled?: unknown }).disabled
-    if (!Array.isArray(list)) {
-      return []
-    }
-    const unique = new Set<string>()
-    for (const item of list) {
-      if (typeof item !== 'string') continue
-      const normalized = normalizeEntry(item)
-      if (normalized !== '' && isValidToolEntry(normalized) && !CORE_PROTECTED_TOOLS.has(normalized)) {
-        unique.add(normalized)
-      }
-    }
-    return [...unique].sort()
+    const obj = parsed as { mode?: unknown; disabled?: unknown; allowed?: unknown }
+    const mode: TrimMode = obj.mode === 'allowlist' ? 'allowlist' : 'denylist'
+    const disabled = sanitizeList(obj.disabled, true)
+    const allowed = sanitizeList(obj.allowed, true)
+    return { version: 2, mode, disabled, allowed }
   } catch {
-    return []
+    return empty
   }
 }
 
-export const writeTrimmedTools = (disabled: readonly string[], file: string = trimFileOf()): string[] => {
-  const unique = [...new Set(disabled.map(normalizeEntry).filter(name => name !== '' && isValidToolEntry(name) && !CORE_PROTECTED_TOOLS.has(name)))].sort()
+const atomicWriteJson = (file: string, payload: unknown): void => {
   mkdirSync(dirname(file), { recursive: true })
   const target = existsSync(file) ? realpathSync(file) : file
   const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o600
-  const temp = `${target}.workdesk-${process.pid}`
+  const temp = `${target}.workdesk-${process.pid}-${Date.now()}`
   try {
-    writeFileSync(temp, `${JSON.stringify({ version: 1, disabled: unique }, null, 2)}\n`, { mode })
+    writeFileSync(temp, `${JSON.stringify(payload, null, 2)}\n`, { mode })
     renameSync(temp, target)
   } finally {
     rmSync(temp, { force: true })
   }
-  return unique
+}
+
+export const writeTrimConfig = (
+  next: { mode: TrimMode; disabled: readonly string[]; allowed: readonly string[] },
+  file: string = trimFileOf(),
+): TrimConfig => {
+  const clean: TrimConfig = {
+    version: 2,
+    mode: next.mode === 'allowlist' ? 'allowlist' : 'denylist',
+    disabled: sanitizeList(next.disabled, true),
+    allowed: sanitizeList(next.allowed, true),
+  }
+  atomicWriteJson(file, clean)
+  return clean
+}
+
+const summarizeDescription = (raw: unknown): string => {
+  if (typeof raw !== 'string') return ''
+  const firstLine = raw.replace(/\s+/g, ' ').trim()
+  if (firstLine.length <= 140) return firstLine
+  return `${firstLine.slice(0, 137).trimEnd()}...`
+}
+
+export const readToolCatalog = (file: string = catalogFileOf()): ToolCatalog | undefined => {
+  if (!existsSync(file)) return undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const obj = parsed as { updatedAt?: unknown; tools?: unknown }
+    if (!Array.isArray(obj.tools)) return undefined
+    const byName = new Map<string, CatalogTool>()
+    for (const item of obj.tools) {
+      if (typeof item !== 'object' || item === null) continue
+      const entry = item as { name?: unknown; description?: unknown; mcp?: unknown }
+      if (typeof entry.name !== 'string') continue
+      const name = entry.name.trim()
+      if (!isValidToolEntry(name)) continue
+      byName.set(name, {
+        name,
+        description: summarizeDescription(entry.description),
+        mcp: entry.mcp === true || name.startsWith('mcp__'),
+      })
+    }
+    const tools = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+    return {
+      version: 1,
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
+      tools,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+export const writeToolCatalog = (
+  rawTools: readonly { name?: unknown; description?: unknown; mcp?: unknown }[],
+  file: string = catalogFileOf(),
+): { catalog: ToolCatalog; changed: boolean } => {
+  const byName = new Map<string, CatalogTool>()
+  for (const item of rawTools) {
+    if (typeof item?.name !== 'string') continue
+    const name = item.name.trim()
+    if (!isValidToolEntry(name)) continue
+    byName.set(name, {
+      name,
+      description: summarizeDescription(item.description),
+      mcp: item.mcp === true || name.startsWith('mcp__'),
+    })
+  }
+  const tools = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+  const existing = readToolCatalog(file)
+  const isUnchanged =
+    existing !== undefined &&
+    existing.tools.length === tools.length &&
+    existing.tools.every(
+      (prev, i) =>
+        prev.name === tools[i]?.name && prev.description === tools[i]?.description && prev.mcp === tools[i]?.mcp,
+    )
+  if (isUnchanged) {
+    return { catalog: existing, changed: false }
+  }
+  const catalog: ToolCatalog = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    tools,
+  }
+  atomicWriteJson(file, catalog)
+  return { catalog, changed: true }
 }
 
 export interface TrimMutationResult {
-  disabled: string[]
+  config: TrimConfig
   added: string[]
   removed: string[]
   rejected: string[]
 }
 
-export const applyRecommendedTrim = (
-  { includeWeb = false, available }: { includeWeb?: boolean; available?: readonly string[] } = {},
+export const applyAllowlistTrim = (
+  { includeWeb = false }: { includeWeb?: boolean } = {},
   file: string = trimFileOf(),
 ): TrimMutationResult => {
-  const current = new Set(readTrimmedTools(file))
-  const candidates = includeWeb ? [...RECOMMENDED_TRIM_TOOLS, ...WEB_TRIM_TOOLS] : [...RECOMMENDED_TRIM_TOOLS]
-  const availableSet = available !== undefined && available.length > 0 ? new Set(available) : undefined
+  const current = readTrimConfig(file)
+  const allowed = new Set(current.allowed)
+  const disabled = new Set(current.disabled)
   const added: string[] = []
-  for (const tool of candidates) {
-    if (availableSet !== undefined && !availableSet.has(tool)) continue
-    if (!current.has(tool)) {
-      current.add(tool)
-      added.push(tool)
+  if (includeWeb) {
+    for (const tool of WEB_TRIM_TOOLS) {
+      disabled.delete(tool)
+      if (!allowed.has(tool)) {
+        allowed.add(tool)
+        added.push(tool)
+      }
     }
   }
-  const disabled = writeTrimmedTools([...current], file)
-  return { disabled, added, removed: [], rejected: [] }
+  const config = writeTrimConfig({ mode: 'allowlist', disabled: [...disabled], allowed: [...allowed] }, file)
+  return { config, added, removed: [], rejected: [] }
+}
+
+export const allowTools = (
+  names: readonly string[],
+  { addToAllowlist }: { addToAllowlist: boolean },
+  file: string = trimFileOf(),
+): TrimMutationResult => {
+  const current = readTrimConfig(file)
+  const allowed = new Set(current.allowed)
+  const disabled = new Set(current.disabled)
+  const added: string[] = []
+  const removed: string[] = []
+  const rejected: string[] = []
+
+  for (const raw of names) {
+    const entry = normalizeEntry(raw)
+    if (entry === '' || !isValidToolEntry(entry)) {
+      rejected.push(raw)
+      continue
+    }
+    if (CORE_PROTECTED_TOOLS.has(entry)) {
+      continue
+    }
+    if (disabled.delete(entry)) {
+      removed.push(entry)
+    }
+    if (isMcpServerPrefix(entry)) {
+      for (const existing of disabled) {
+        if (existing.startsWith(`${entry}__`)) {
+          disabled.delete(existing)
+          removed.push(existing)
+        }
+      }
+    }
+    if (addToAllowlist || current.mode === 'allowlist') {
+      if (!allowed.has(entry)) {
+        allowed.add(entry)
+        added.push(entry)
+      }
+    }
+  }
+
+  const config = writeTrimConfig({ mode: current.mode, disabled: [...disabled], allowed: [...allowed] }, file)
+  return { config, added, removed, rejected }
 }
 
 export const disableTools = (names: readonly string[], file: string = trimFileOf()): TrimMutationResult => {
-  const current = new Set(readTrimmedTools(file))
+  const current = readTrimConfig(file)
+  const allowed = new Set(current.allowed)
+  const disabled = new Set(current.disabled)
   const added: string[] = []
+  const removed: string[] = []
   const rejected: string[] = []
+
   for (const raw of names) {
     const entry = normalizeEntry(raw)
     if (entry === '' || !isValidToolEntry(entry) || CORE_PROTECTED_TOOLS.has(entry)) {
       rejected.push(raw)
       continue
     }
-    if (!current.has(entry)) {
-      current.add(entry)
-      added.push(entry)
-    }
-  }
-  const disabled = writeTrimmedTools([...current], file)
-  return { disabled, added, removed: [], rejected }
-}
-
-export const enableTools = (names: readonly string[], file: string = trimFileOf()): TrimMutationResult => {
-  const current = new Set(readTrimmedTools(file))
-  const removed: string[] = []
-  for (const raw of names) {
-    const entry = normalizeEntry(raw)
-    if (entry === '') continue
-    if (current.delete(entry)) {
+    if (allowed.delete(entry)) {
       removed.push(entry)
     }
-    // Also remove any specific tools under an mcp__server prefix when re-enabling the server
-    if (entry.startsWith('mcp__') && !entry.slice(5).includes('__')) {
-      for (const existing of current) {
+    if (isMcpServerPrefix(entry)) {
+      for (const existing of allowed) {
         if (existing.startsWith(`${entry}__`)) {
-          current.delete(existing)
+          allowed.delete(existing)
           removed.push(existing)
         }
       }
     }
+    const parentServer = mcpServerOf(entry)
+    const needsExplicitDisable =
+      current.mode === 'denylist' || (parentServer !== undefined && allowed.has(parentServer))
+    if (needsExplicitDisable && !disabled.has(entry)) {
+      disabled.add(entry)
+      added.push(entry)
+    }
   }
-  const disabled = writeTrimmedTools([...current], file)
-  return { disabled, added: [], removed, rejected: [] }
+
+  const config = writeTrimConfig({ mode: current.mode, disabled: [...disabled], allowed: [...allowed] }, file)
+  return { config, added, removed, rejected }
 }
 
-export const resetTrimmedTools = (file: string = trimFileOf()): TrimMutationResult => {
-  const previous = readTrimmedTools(file)
-  writeTrimmedTools([], file)
-  return { disabled: [], added: [], removed: previous, rejected: [] }
+export const resetTrimConfig = (file: string = trimFileOf()): TrimMutationResult => {
+  const previous = readTrimConfig(file)
+  const config = writeTrimConfig({ mode: 'denylist', disabled: [], allowed: [] }, file)
+  const removed = [...new Set([...previous.disabled, ...previous.allowed])].sort()
+  return { config, added: [], removed, rejected: [] }
 }
 
-const formatMcpSummary = (availableTools: readonly string[], disabled: ReadonlySet<string>): string[] => {
-  const counts = new Map<string, number>()
-  for (const name of availableTools) {
-    if (!name.startsWith('mcp__')) continue
-    const sep = name.indexOf('__', 5)
-    if (sep <= 5) continue
-    const server = name.slice(0, sep)
-    counts.set(server, (counts.get(server) ?? 0) + 1)
+const formatMcpSummary = (tools: readonly CatalogTool[], config: TrimConfig): string[] => {
+  const stats = new Map<string, { total: number; kept: number }>()
+  for (const tool of tools) {
+    const server = mcpServerOf(tool.name)
+    if (server === undefined) continue
+    const entry = stats.get(server) ?? { total: 0, kept: 0 }
+    entry.total += 1
+    if (!isToolTrimmed(tool.name, config)) {
+      entry.kept += 1
+    }
+    stats.set(server, entry)
   }
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([server, count]) => `  - ${server} (${count} tool${count === 1 ? '' : 's'})${disabled.has(server) ? ' [trimmed]' : ''}`)
+  return [...stats.entries()]
+    .sort((a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]))
+    .map(([server, { total, kept }]) => {
+      const badge = kept === 0 ? '[trimmed]' : kept === total ? '[kept]' : `[${kept}/${total} kept]`
+      return `  - ${server} (${total} tool${total === 1 ? '' : 's'}) ${badge}`
+    })
+}
+
+const shortDesc = (desc: string): string => {
+  if (desc === '') return ''
+  const sentence = desc.split(/(?<=[.!?])\s/)[0] ?? desc
+  const clipped = sentence.length <= 72 ? sentence : `${sentence.slice(0, 69).trimEnd()}...`
+  return ` — ${clipped}`
 }
 
 export const formatTrimReport = ({
-  disabled,
-  availableTools = [],
+  config,
+  catalog,
+  availableNames = [],
 }: {
-  disabled: readonly string[]
-  availableTools?: readonly string[]
+  config: TrimConfig
+  catalog?: ToolCatalog
+  availableNames?: readonly string[]
 }): string => {
-  const disabledSet = new Set(disabled)
+  const tools: CatalogTool[] =
+    catalog !== undefined && catalog.tools.length > 0
+      ? catalog.tools
+      : availableNames.map(name => ({ name, description: '', mcp: name.startsWith('mcp__') }))
+
   const lines: string[] = []
-  const availableSet = availableTools.length > 0 ? new Set(availableTools) : undefined
+  lines.push(
+    config.mode === 'allowlist'
+      ? 'Mode: allowlist (strict — only core coding tools + your allowed list; any new Claude Code tools are auto-trimmed)'
+      : 'Mode: denylist (all tools enabled unless explicitly disabled; run `workdesk trim apply` for strict allowlist)',
+  )
 
-  if (availableTools.length > 0) {
-    const trimmedNow = availableTools.filter(name => isToolTrimmed(name, disabledSet)).length
-    lines.push(`Tools in session: ${availableTools.length} total (${trimmedNow} trimmed via Workdesk)`)
+  if (tools.length > 0) {
+    const keptCount = tools.filter(t => !isToolTrimmed(t.name, config)).length
+    const trimmedCount = tools.length - keptCount
+    const stamp = catalog?.updatedAt ? ` (snapshot ${catalog.updatedAt.slice(0, 10)})` : ''
+    lines.push(`Live tools: ${tools.length} total (${keptCount} kept, ${trimmedCount} trimmed)${stamp}`)
   } else {
-    lines.push(`Trimmed tools: ${disabled.length}`)
+    lines.push('Live tools: no snapshot yet — open Claude Code once and Workdesk will record your current tools automatically.')
   }
 
-  if (disabled.length > 0) {
-    lines.push(`Currently disabled (${disabled.length}): ${disabled.join(', ')}`)
-  } else {
-    lines.push('Currently disabled: none')
+  lines.push(`Core (always kept): ${[...CORE_PROTECTED_TOOLS].join(', ')}`)
+  if (config.allowed.length > 0) {
+    lines.push(`Extra allowed (${config.allowed.length}): ${config.allowed.join(', ')}`)
+  }
+  if (config.disabled.length > 0) {
+    lines.push(`Explicitly disabled (${config.disabled.length}): ${config.disabled.join(', ')}`)
   }
 
-  const recommendations: string[] = []
-  for (const group of TRIM_GROUPS) {
-    const present = group.tools.filter(
-      tool => !disabledSet.has(tool) && (availableSet === undefined || availableSet.has(tool)),
-    )
-    if (present.length > 0) {
-      recommendations.push(`  - ${group.label}: ${present.join(', ')}`)
+  const builtins = tools.filter(t => !t.mcp && !CORE_PROTECTED_TOOLS.has(t.name))
+  if (builtins.length > 0) {
+    if (config.mode === 'allowlist') {
+      const trimmedBuiltins = builtins.filter(t => isToolTrimmed(t.name, config))
+      if (trimmedBuiltins.length > 0) {
+        lines.push(`Trimmed built-ins (${trimmedBuiltins.length}):`)
+        for (const t of trimmedBuiltins) {
+          lines.push(`  - ${t.name}${shortDesc(t.description)}`)
+        }
+      }
+    } else {
+      const untrimmedBuiltins = builtins.filter(t => !isToolTrimmed(t.name, config))
+      if (untrimmedBuiltins.length > 0) {
+        lines.push(`Non-core built-ins currently loaded (${untrimmedBuiltins.length} — trimmed by \`workdesk trim apply\`):`)
+        for (const t of untrimmedBuiltins) {
+          lines.push(`  - ${t.name}${shortDesc(t.description)}`)
+        }
+      }
     }
   }
-  if (recommendations.length > 0) {
-    lines.push('Recommended to trim (safe with Workdesk):')
-    lines.push(...recommendations)
-  }
 
-  const mcpLines = formatMcpSummary(availableTools, disabledSet)
+  const mcpLines = formatMcpSummary(tools, config)
   if (mcpLines.length > 0) {
-    lines.push('MCP servers loaded (trim whole server with `/workdesk:trim off mcp__<name>`):')
+    lines.push('MCP servers in snapshot:')
     lines.push(...mcpLines)
   }
 
-  lines.push('Commands: `/workdesk:trim apply` [--web] | `/workdesk:trim off <tool|mcp__server>` | `/workdesk:trim on <name>` | `/workdesk:trim reset`')
+  lines.push(
+    'Commands (terminal or Claude Code): `workdesk trim apply [--web]` | `allow <tool|mcp__server>` | `off <name>` | `reset`',
+  )
   return lines.join('\n')
 }
 
 export const trimCommand = (...args: string[]): void => {
   let isJson = false
   let includeWeb = false
-  let available: string[] | undefined
+  let availableNames: string[] | undefined
   const positionals: string[] = []
 
   for (let i = 0; i < args.length; i += 1) {
@@ -293,14 +450,14 @@ export const trimCommand = (...args: string[]): void => {
     } else if (arg === '--web') {
       includeWeb = true
     } else if (arg === '--available' && i + 1 < args.length) {
-      available = (args[i + 1] ?? '')
+      availableNames = (args[i + 1] ?? '')
         .split(',')
         .map(item => item.trim())
         .filter(Boolean)
       i += 1
     } else if (arg === '-h' || arg === '--help') {
       process.stdout.write(
-        'trim takes [status|apply|off <name...>|on <name...>|reset] with optional --web or --json.\n',
+        'trim takes [status|apply [--web]|allow <name...>|off <name...>|on <name...>|reset] with optional --json.\n',
       )
       return
     } else {
@@ -311,33 +468,89 @@ export const trimCommand = (...args: string[]): void => {
   const sub = (positionals[0] ?? 'status').toLowerCase()
   const rest = positionals.slice(1)
 
-  if (sub === 'status' || sub === 'list') {
-    const disabled = readTrimmedTools()
-    if (isJson) {
-      process.stdout.write(`${JSON.stringify({ disabled })}\n`)
+  if (sub === 'snapshot') {
+    const raw = readFileSync(0, 'utf8')
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      process.stderr.write('Invalid JSON on stdin for trim snapshot.\n')
+      process.exitCode = 1
       return
     }
-    process.stdout.write(`${formatTrimReport({ disabled, availableTools: available ?? [] })}\n`)
+    if (!Array.isArray(parsed)) {
+      process.stderr.write('Expected a JSON array of tools for trim snapshot.\n')
+      process.exitCode = 1
+      return
+    }
+    const { catalog, changed } = writeToolCatalog(parsed)
+    if (isJson) {
+      process.stdout.write(`${JSON.stringify({ count: catalog.tools.length, changed, updatedAt: catalog.updatedAt })}\n`)
+    } else {
+      process.stdout.write(`Recorded ${catalog.tools.length} live tool${catalog.tools.length === 1 ? '' : 's'}.\n`)
+    }
     return
   }
 
-  if (sub === 'apply') {
-    const res = applyRecommendedTrim({ includeWeb, available })
+  if (sub === 'status' || sub === 'list') {
+    const config = readTrimConfig()
+    const catalog = readToolCatalog()
+    if (isJson) {
+      process.stdout.write(
+        `${JSON.stringify({
+          ...config,
+          catalogCount: catalog?.tools.length ?? 0,
+          catalogUpdatedAt: catalog?.updatedAt ?? null,
+        })}\n`,
+      )
+      return
+    }
+    process.stdout.write(`${formatTrimReport({ config, catalog, availableNames: availableNames ?? [] })}\n`)
+    return
+  }
+
+  if (sub === 'apply' || sub === 'strict') {
+    const res = applyAllowlistTrim({ includeWeb })
+    const catalog = readToolCatalog()
     if (isJson) {
       process.stdout.write(`${JSON.stringify(res)}\n`)
       return
     }
-    const addedLine =
-      res.added.length > 0
-        ? `Trimmed ${res.added.length} tool${res.added.length === 1 ? '' : 's'}: ${res.added.join(', ')}`
-        : 'All recommended tools are already trimmed.'
+    const tools = catalog?.tools ?? []
+    const summary =
+      tools.length > 0
+        ? ` (${tools.filter(t => !isToolTrimmed(t.name, res.config)).length} kept, ${tools.filter(t => isToolTrimmed(t.name, res.config)).length} trimmed from your ${tools.length}-tool snapshot)`
+        : ''
+    const extraLine =
+      res.config.allowed.length > 0 ? `\nExtra allowed: ${res.config.allowed.join(', ')}` : ''
     process.stdout.write(
-      `${addedLine}\nTotal disabled: ${res.disabled.length}. Run /clear or start a new session to drop their schemas from context.\n`,
+      `Allowlist mode enabled${summary}. Core coding tools stay enabled; any new Claude Code or MCP tools added later are auto-trimmed until you run \`workdesk trim allow <name>\`.${extraLine}\nRun /clear or start a new Claude Code session to apply.\n`,
     )
     return
   }
 
-  if (sub === 'off' || sub === 'disable') {
+  if (sub === 'allow' || sub === 'on' || sub === 'enable') {
+    if (rest.length === 0) {
+      process.stderr.write('Specify at least one tool name or mcp__<server> prefix to allow.\n')
+      process.exitCode = 1
+      return
+    }
+    const res = allowTools(rest, { addToAllowlist: sub === 'allow' })
+    if (isJson) {
+      process.stdout.write(`${JSON.stringify(res)}\n`)
+      return
+    }
+    const parts: string[] = []
+    if (res.added.length > 0) parts.push(`Allowed: ${res.added.join(', ')}`)
+    if (res.removed.length > 0) parts.push(`Removed from disabled: ${res.removed.join(', ')}`)
+    if (res.rejected.length > 0) parts.push(`Invalid (ignored): ${res.rejected.join(', ')}`)
+    if (parts.length === 0) parts.push('Already enabled.')
+    parts.push('Run /clear or start a new Claude Code session to reload tools.')
+    process.stdout.write(`${parts.join('\n')}\n`)
+    return
+  }
+
+  if (sub === 'off' || sub === 'deny' || sub === 'disable') {
     if (rest.length === 0) {
       process.stderr.write('Specify at least one tool name or mcp__<server> prefix to disable.\n')
       process.exitCode = 1
@@ -349,49 +562,35 @@ export const trimCommand = (...args: string[]): void => {
       return
     }
     const parts: string[] = []
+    if (res.removed.length > 0) parts.push(`Removed from allowlist: ${res.removed.join(', ')}`)
     if (res.added.length > 0) parts.push(`Disabled: ${res.added.join(', ')}`)
-    if (res.rejected.length > 0) {
-      parts.push(`Protected/invalid (kept enabled): ${res.rejected.join(', ')}`)
+    if (res.rejected.length > 0) parts.push(`Core/invalid (kept enabled): ${res.rejected.join(', ')}`)
+    if (parts.length === 0) {
+      parts.push(
+        res.config.mode === 'allowlist'
+          ? 'Already trimmed by allowlist mode.'
+          : 'Already disabled.',
+      )
     }
-    if (parts.length === 0) parts.push('Already disabled.')
-    parts.push(`Total disabled: ${res.disabled.length}. Run /clear or start a new session to drop their schemas from context.`)
+    parts.push('Run /clear or start a new Claude Code session to drop schemas from context.')
     process.stdout.write(`${parts.join('\n')}\n`)
     return
   }
 
-  if (sub === 'on' || sub === 'enable') {
-    if (rest.length === 0) {
-      process.stderr.write('Specify at least one tool name or mcp__<server> prefix to re-enable.\n')
-      process.exitCode = 1
-      return
-    }
-    const res = enableTools(rest)
-    if (isJson) {
-      process.stdout.write(`${JSON.stringify(res)}\n`)
-      return
-    }
-    const line =
-      res.removed.length > 0 ? `Re-enabled: ${res.removed.join(', ')}` : 'None of those were trimmed.'
-    process.stdout.write(`${line}\nTotal disabled: ${res.disabled.length}. Run /clear or start a new session to reload them.\n`)
-    return
-  }
-
   if (sub === 'reset') {
-    const res = resetTrimmedTools()
+    const res = resetTrimConfig()
     if (isJson) {
       process.stdout.write(`${JSON.stringify(res)}\n`)
       return
     }
     process.stdout.write(
-      res.removed.length > 0
-        ? `Re-enabled all ${res.removed.length} trimmed tool${res.removed.length === 1 ? '' : 's'}. Run /clear or start a new session to reload them.\n`
-        : 'No tools were trimmed.\n',
+      'Reset to default (all Claude Code tools enabled). Run /clear or start a new session to reload them.\n',
     )
     return
   }
 
   process.stderr.write(
-    `Unknown trim subcommand "${sub}". Use status, apply [--web], off <name...>, on <name...>, or reset.\n`,
+    `Unknown trim subcommand "${sub}". Use status, apply [--web], allow <name...>, off <name...>, on <name...>, or reset.\n`,
   )
   process.exitCode = 1
 }

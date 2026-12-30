@@ -2108,38 +2108,64 @@ export const CORE_PROTECTED_TOOLS: ReadonlySet<string> = new Set([
   'Skill',
   'AskUserQuestion',
   'ToolSearch',
+  'LSP',
 ])
 
-export const parseTrimmedToolsJson = (stdout: string): Set<string> => {
+export interface TrimConfigState {
+  mode: 'denylist' | 'allowlist'
+  disabled: ReadonlySet<string>
+  allowed: ReadonlySet<string>
+}
+
+const EMPTY_TRIM_CONFIG: TrimConfigState = {
+  mode: 'denylist',
+  disabled: new Set(),
+  allowed: new Set(),
+}
+
+export const parseTrimConfigJson = (stdout: string): TrimConfigState => {
   try {
     const parsed: unknown = JSON.parse(stdout)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return new Set()
+      return EMPTY_TRIM_CONFIG
     }
-    const list = (parsed as { disabled?: unknown }).disabled
-    if (!Array.isArray(list)) {
-      return new Set()
-    }
-    return new Set(list.filter((item): item is string => typeof item === 'string' && !CORE_PROTECTED_TOOLS.has(item)))
+    const obj = parsed as { mode?: unknown; disabled?: unknown; allowed?: unknown }
+    const mode = obj.mode === 'allowlist' ? 'allowlist' : 'denylist'
+    const disabled = new Set(
+      Array.isArray(obj.disabled)
+        ? obj.disabled.filter((item): item is string => typeof item === 'string' && !CORE_PROTECTED_TOOLS.has(item))
+        : [],
+    )
+    const allowed = new Set(
+      Array.isArray(obj.allowed)
+        ? obj.allowed.filter((item): item is string => typeof item === 'string' && !CORE_PROTECTED_TOOLS.has(item))
+        : [],
+    )
+    return { mode, disabled, allowed }
   } catch {
-    return new Set()
+    return EMPTY_TRIM_CONFIG
   }
 }
 
-export const isTrimmedTool = (toolName: string, disabled: ReadonlySet<string>): boolean => {
+export const isTrimmedTool = (toolName: string, config: TrimConfigState): boolean => {
   if (CORE_PROTECTED_TOOLS.has(toolName)) {
     return false
   }
-  if (disabled.has(toolName)) {
+  if (config.disabled.has(toolName)) {
     return true
+  }
+  if (config.allowed.has(toolName)) {
+    return false
   }
   if (toolName.startsWith('mcp__')) {
     const secondSep = toolName.indexOf('__', 5)
-    if (secondSep > 5 && disabled.has(toolName.slice(0, secondSep))) {
-      return true
+    if (secondSep > 5) {
+      const server = toolName.slice(0, secondSep)
+      if (config.disabled.has(server)) return true
+      if (config.allowed.has(server)) return false
     }
   }
-  return false
+  return config.mode === 'allowlist'
 }
 
 export const findMissingExecutedCommands = (

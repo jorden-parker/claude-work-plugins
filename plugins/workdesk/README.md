@@ -147,7 +147,7 @@ With no number, both use the pull request of the branch you are on.
 | `/workdesk:draft <what to write>` | Draft a text in your own tone of voice, and save it with the project it is about. Nothing is sent |
 | `/workdesk:voice [texts, notes, or what to change]` | Learn how you write, or show or correct what was learned                |
 | `/workdesk:park [thought]`     | 0-token quick capture to the Parking Lot, hidden from Claude's system prompt (`--list` shows open items) |
-| `/workdesk:trim [status \| apply [--web] \| off <name...> \| on <name...> \| reset]` | 0-token tool trimmer: hides unused built-in tools and `mcp__<server>` prefixes from Claude's prompt via `tool.offer` (never disables core coding tools; stored in `~/.local/share/workdesk/trimmed-tools.json`, override with `WORKDESK_TRIM_FILE`) |
+| `/workdesk:trim [status \| apply [--web] \| allow <name...> \| off <name...> \| reset]` | 0-token tool trimmer (also `workdesk trim` in your terminal): auto-snapshots your live Claude Code tool list on session start (`~/.local/share/workdesk/tool-catalog.json`) and enforces an allowlist via `tool.offer` so only core coding tools + your allowed list are offered (override path with `WORKDESK_TRIM_FILE`) |
 
 - Each command that writes a document saves it and opens its page in the web app.
 - Ask Claude to change a saved document and it edits the file, checks it against the layout, and opens it again.

@@ -74,7 +74,7 @@ The [usage guide](plugins/workdesk/README.md#how-to-use-it) shows what to type f
 | `/workdesk:draft`     | A message, comment, email or document in your own tone of voice, saved with its project. Nothing is sent |
 | `/workdesk:voice`     | How you write, learned from your own pull requests and comments at work. The first draft sets it up |
 | `/workdesk:park [thought]` | 0-token quick capture to the Parking Lot, hidden from Claude's system prompt (`--list` shows open items) |
-| `/workdesk:trim [status \| apply \| off \| on \| reset]` | 0-token tool trimmer: disables unused built-in tools and `mcp__<server>` groups via `tool.offer` to cut prompt context and token spend |
+| `/workdesk:trim [status \| apply \| allow \| off \| reset]` | 0-token tool trimmer (also `workdesk trim` in your terminal): auto-snapshots live Claude Code tools and enforces an allowlist via `tool.offer` so unused or newly added tools stay out of context |
 
 Type `#` in a message to refer to a saved document: `#handoff:<id>`, `#plan:<id>` and so on for every kind. Claude reads it beside your message.
 

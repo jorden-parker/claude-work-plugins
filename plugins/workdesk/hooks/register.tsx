@@ -160,7 +160,7 @@ import {
   manualHandoffUpdateHeader,
   modelFamily,
   nextCommandForBatonPass,
-  parseTrimmedToolsJson,
+  parseTrimConfigJson,
   pitStopHandoffNote,
   pitStopPlanNote,
   planCommandForBatonPass,
@@ -179,6 +179,7 @@ import {
   stepWorkerWatchdogNote,
   stepWorkerWatchdogStage,
   type StepWorkerWatch,
+  type TrimConfigState,
 } from './guardrails'
 import {
   askToTick,
@@ -371,19 +372,34 @@ async function readEffectiveUsage(
   return fallback
 }
 
-async function readTrimmedTools(
+async function readTrimConfig(
   $: EngineInterface,
-  cacheRef: { current: Set<string> | undefined },
-): Promise<Set<string>> {
+  cacheRef: { current: TrimConfigState | undefined },
+): Promise<TrimConfigState> {
   if (cacheRef.current !== undefined) {
     return cacheRef.current
   }
   const ran = await $.process
     .run([`${$.plugin.root}/bin/workdesk`, 'trim', 'status', '--json'])
     .catch(() => undefined)
-  const parsed = ran !== undefined && ran.exitCode === 0 ? parseTrimmedToolsJson(ran.stdout) : new Set<string>()
+  const parsed = parseTrimConfigJson(ran !== undefined && ran.exitCode === 0 ? ran.stdout : '')
   cacheRef.current = parsed
   return parsed
+}
+
+async function snapshotLiveTools($: EngineInterface): Promise<void> {
+  const liveTools = await $.tool.list().catch(() => [])
+  if (liveTools.length === 0) {
+    return
+  }
+  const payload = liveTools.map(tool => ({
+    name: tool.name,
+    description: tool.description,
+    mcp: tool.mcp,
+  }))
+  await $.process
+    .run([`${$.plugin.root}/bin/workdesk`, 'trim', 'snapshot'], { stdin: JSON.stringify(payload) })
+    .catch(() => undefined)
 }
 
 export { continueAfterBatonClear, nextCommandForBatonPass }
@@ -391,7 +407,7 @@ export { continueAfterBatonClear, nextCommandForBatonPass }
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
   const spendUsageCache: { current: SpendUsageCache | undefined } = { current: undefined }
-  const trimmedToolsCache: { current: Set<string> | undefined } = { current: undefined }
+  const trimConfigCache: { current: TrimConfigState | undefined } = { current: undefined }
   let isBatonPassOpen = false
   const lastLoopModel = new Map<string, string>()
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
@@ -421,6 +437,7 @@ export const register: Register = on => {
     await update($, sessionActivity, current => ({ ...current, isNonInteractive: nonInteractive }), {
       lasts: 'transcript',
     })
+    await snapshotLiveTools($)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -1918,17 +1935,15 @@ export const register: Register = on => {
   on('command.run', { command: TRIM_COMMAND }, async ($, e) => {
     const tokens = e.args.trim() === '' ? ['status'] : e.args.trim().split(/\s+/)
     const sub = (tokens[0] ?? 'status').toLowerCase()
-    const cliArgs = [...tokens]
-    if (sub === 'status' || sub === 'list' || sub === 'apply') {
-      const liveTools = await $.tool.list().catch(() => [])
-      const names = liveTools.map(tool => tool.name).filter(Boolean)
-      if (names.length > 0) {
-        cliArgs.push('--available', names.join(','))
-      }
+    if (sub === 'status' || sub === 'list' || sub === 'apply' || sub === 'strict') {
+      await snapshotLiveTools($)
     }
-    const ran = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'trim', ...cliArgs])
-    if (ran.exitCode === 0 && ['apply', 'off', 'disable', 'on', 'enable', 'reset'].includes(sub)) {
-      trimmedToolsCache.current = undefined
+    const ran = await $.process.run([`${$.plugin.root}/bin/workdesk`, 'trim', ...tokens])
+    if (
+      ran.exitCode === 0 &&
+      ['apply', 'strict', 'allow', 'off', 'deny', 'disable', 'on', 'enable', 'reset'].includes(sub)
+    ) {
+      trimConfigCache.current = undefined
       try {
         $.ui.invalidate('tool.offer')
       } catch {
@@ -1943,8 +1958,8 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('tool.offer', async ($, e, next) => {
-    const disabled = await readTrimmedTools($, trimmedToolsCache)
-    if (disabled.size > 0 && isTrimmedTool(e.tool, disabled)) {
+    const config = await readTrimConfig($, trimConfigCache)
+    if ((config.mode === 'allowlist' || config.disabled.size > 0) && isTrimmedTool(e.tool, config)) {
       return { isOffered: false }
     }
     return next(e)
@@ -2577,7 +2592,7 @@ export const register: Register = on => {
 
   on('session.load', async ($, e, next) => {
     spendUsageCache.current = undefined
-    trimmedToolsCache.current = undefined
+    trimConfigCache.current = undefined
     isBatonPassOpen = false
     lastLoopModel.clear()
     turnPinnedModel.clear()

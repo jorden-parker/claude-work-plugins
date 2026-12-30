@@ -9,118 +9,153 @@ import { WORKDESK_SCRIPT } from './helpers/sandbox.mjs'
 
 let tempDir
 let trimFile
+let catalogFile
 
-const runTrim = (...args) =>
+const runTrim = (args, { input } = {}) =>
   spawnSync(process.execPath, [WORKDESK_SCRIPT, 'trim', ...args], {
     encoding: 'utf8',
+    input,
     env: { ...process.env, WORKDESK_TRIM_FILE: trimFile },
   })
+
+const SAMPLE_CATALOG = [
+  { name: 'Read', description: 'Reads a file from disk.', mcp: false },
+  { name: 'Bash', description: 'Executes a shell command.', mcp: false },
+  { name: 'LSP', description: 'Language server queries.', mcp: false },
+  { name: 'Artifact', description: 'Publishes an HTML artifact to claude.ai.', mcp: false },
+  { name: 'NotebookEdit', description: 'Edits Jupyter notebooks.', mcp: false },
+  { name: 'WebSearch', description: 'Searches the web.', mcp: false },
+  { name: 'WebFetch', description: 'Fetches a URL.', mcp: false },
+  { name: 'BrandNewFutureTool', description: 'Some brand new tool added in a future Claude Code update.', mcp: false },
+  { name: 'mcp__github__get_pr', description: 'Get PR details.', mcp: true },
+  { name: 'mcp__github__delete_repo', description: 'Delete a repo.', mcp: true },
+  { name: 'mcp__slack__post_message', description: 'Post to Slack.', mcp: true },
+]
 
 beforeEach(() => {
   tempDir = mkdtempSync(join(tmpdir(), 'workdesk-trim-test-'))
   trimFile = join(tempDir, 'trimmed-tools.json')
+  catalogFile = join(tempDir, 'tool-catalog.json')
 })
 
 afterEach(() => {
   rmSync(tempDir, { recursive: true, force: true })
 })
 
-test('status reports empty state and recommendations before any trim file exists', () => {
-  const res = runTrim('status')
+test('status reports empty denylist state and snapshot hint before any files exist', () => {
+  const res = runTrim(['status'])
   assert.equal(res.status, 0, res.stderr)
-  assert.match(res.stdout, /Currently disabled: none/)
-  assert.match(res.stdout, /Recommended to trim/)
-  assert.match(res.stdout, /NotebookEdit/)
-  assert.match(res.stdout, /EnterPlanMode/)
+  assert.match(res.stdout, /Mode: denylist/)
+  assert.match(res.stdout, /no snapshot yet/i)
   assert.equal(existsSync(trimFile), false)
 
-  const jsonRes = runTrim('status', '--json')
+  const jsonRes = runTrim(['status', '--json'])
   assert.equal(jsonRes.status, 0)
-  assert.deepEqual(JSON.parse(jsonRes.stdout), { disabled: [] })
+  assert.deepEqual(JSON.parse(jsonRes.stdout), {
+    version: 2,
+    mode: 'denylist',
+    disabled: [],
+    allowed: [],
+    catalogCount: 0,
+    catalogUpdatedAt: null,
+  })
 })
 
-test('status with --available counts live tools and summarizes MCP servers', () => {
-  const available = [
-    'Read',
-    'Bash',
-    'NotebookEdit',
-    'EnterPlanMode',
-    'mcp__slack__post_message',
-    'mcp__slack__list_channels',
-    'mcp__jira__get_issue',
-  ].join(',')
-
-  const res = runTrim('status', '--available', available)
-  assert.equal(res.status, 0, res.stderr)
-  assert.match(res.stdout, /Tools in session: 7 total \(0 trimmed via Workdesk\)/)
-  assert.match(res.stdout, /mcp__slack \(2 tools\)/)
-  assert.match(res.stdout, /mcp__jira \(1 tool\)/)
-})
-
-test('apply trims recommended tools, optionally includes --web, and respects --available', () => {
-  const first = runTrim('apply', '--available', 'Read,Bash,NotebookEdit,EnterPlanMode,WebSearch', '--json')
+test('snapshot stores live tool catalog atomically with 0600 mode and skips redundant rewrites', () => {
+  const first = runTrim(['snapshot', '--json'], { input: JSON.stringify(SAMPLE_CATALOG) })
   assert.equal(first.status, 0, first.stderr)
   const firstData = JSON.parse(first.stdout)
-  assert.deepEqual(firstData.added, ['NotebookEdit', 'EnterPlanMode'])
-  assert.deepEqual(firstData.disabled, ['EnterPlanMode', 'NotebookEdit'])
+  assert.equal(firstData.count, SAMPLE_CATALOG.length)
+  assert.equal(firstData.changed, true)
+  assert.equal(statSync(catalogFile).mode & 0o777, 0o600)
+
+  const second = runTrim(['snapshot', '--json'], { input: JSON.stringify(SAMPLE_CATALOG) })
+  assert.equal(second.status, 0, second.stderr)
+  assert.equal(JSON.parse(second.stdout).changed, false)
+
+  const status = runTrim(['status'])
+  assert.equal(status.status, 0)
+  assert.match(status.stdout, /Live tools: 11 total \(11 kept, 0 trimmed\)/)
+  assert.match(status.stdout, /Artifact — Publishes an HTML artifact/)
+  assert.match(status.stdout, /BrandNewFutureTool/)
+  assert.match(status.stdout, /mcp__github \(2 tools\) \[kept\]/)
+})
+
+test('apply enables allowlist mode, auto-trims unknown future tools, and keeps core tools + --web', () => {
+  assert.equal(runTrim(['snapshot'], { input: JSON.stringify(SAMPLE_CATALOG) }).status, 0)
+
+  const applied = runTrim(['apply', '--json'])
+  assert.equal(applied.status, 0, applied.stderr)
+  const appliedData = JSON.parse(applied.stdout)
+  assert.equal(appliedData.config.mode, 'allowlist')
+  assert.deepEqual(appliedData.config.allowed, [])
   assert.equal(statSync(trimFile).mode & 0o777, 0o600)
 
-  const withWeb = runTrim('apply', '--web', '--available', 'Read,Bash,NotebookEdit,EnterPlanMode,WebSearch,WebFetch', '--json')
-  assert.equal(withWeb.status, 0, withWeb.stderr)
-  const withWebData = JSON.parse(withWeb.stdout)
-  assert.deepEqual(withWebData.added, ['WebFetch', 'WebSearch'])
-  assert.deepEqual(withWebData.disabled, ['EnterPlanMode', 'NotebookEdit', 'WebFetch', 'WebSearch'])
-})
-
-test('off disables tools and MCP server prefixes while rejecting core protected and invalid entries', () => {
-  const res = runTrim('off', 'NotebookEdit', 'mcp__slack__*', 'mcp__jira__', 'Read', 'Bash', 'Agent', 'bad name!', '--json')
-  assert.equal(res.status, 0, res.stderr)
-  const data = JSON.parse(res.stdout)
-  assert.deepEqual(data.added, ['NotebookEdit', 'mcp__slack', 'mcp__jira'])
-  assert.deepEqual(data.disabled, ['NotebookEdit', 'mcp__jira', 'mcp__slack'])
-  assert.deepEqual(data.rejected, ['Read', 'Bash', 'Agent', 'bad name!'])
-
-  const status = runTrim(
-    'status',
-    '--available',
-    'Read,NotebookEdit,mcp__slack__post,mcp__slack__list,mcp__github__pr',
-  )
+  const status = runTrim(['status'])
   assert.equal(status.status, 0)
-  assert.match(status.stdout, /Tools in session: 5 total \(3 trimmed via Workdesk\)/)
-  assert.match(status.stdout, /mcp__slack \(2 tools\) \[trimmed\]/)
+  assert.match(status.stdout, /Mode: allowlist/)
+  assert.match(status.stdout, /Live tools: 11 total \(3 kept, 8 trimmed\)/)
+  assert.match(status.stdout, /BrandNewFutureTool/)
+  assert.match(status.stdout, /mcp__github \(2 tools\) \[trimmed\]/)
+
+  const withWeb = runTrim(['apply', '--web', '--json'])
+  assert.equal(withWeb.status, 0, withWeb.stderr)
+  assert.deepEqual(JSON.parse(withWeb.stdout).config.allowed, ['WebFetch', 'WebSearch'])
 })
 
-test('on re-enables individual tools and clears specific tools under a re-enabled mcp__server', () => {
-  assert.equal(runTrim('off', 'NotebookEdit', 'mcp__slack', 'mcp__slack__post_message', 'mcp__jira__get_issue').status, 0)
+test('allow and off support server prefixes, exact-tool overrides, and always protect core tools', () => {
+  assert.equal(runTrim(['snapshot'], { input: JSON.stringify(SAMPLE_CATALOG) }).status, 0)
+  assert.equal(runTrim(['apply']).status, 0)
 
-  const res = runTrim('on', 'mcp__slack', 'NotebookEdit', '--json')
-  assert.equal(res.status, 0, res.stderr)
-  const data = JSON.parse(res.stdout)
-  assert.deepEqual(data.disabled, ['mcp__jira__get_issue'])
-  assert.ok(data.removed.includes('mcp__slack'))
-  assert.ok(data.removed.includes('mcp__slack__post_message'))
-  assert.ok(data.removed.includes('NotebookEdit'))
+  // Allow an MCP server (with wildcard normalization) and a built-in tool
+  const allowRes = runTrim(['allow', 'mcp__github__*', 'WebSearch', '--json'])
+  assert.equal(allowRes.status, 0, allowRes.stderr)
+  assert.deepEqual(JSON.parse(allowRes.stdout).config.allowed, ['WebSearch', 'mcp__github'])
+
+  // Disable one dangerous tool inside the allowed MCP server while keeping the rest
+  const overrideRes = runTrim(['off', 'mcp__github__delete_repo', 'Read', 'LSP', 'bad name!', '--json'])
+  assert.equal(overrideRes.status, 0, overrideRes.stderr)
+  const overrideData = JSON.parse(overrideRes.stdout)
+  assert.deepEqual(overrideData.added, ['mcp__github__delete_repo'])
+  assert.deepEqual(overrideData.rejected, ['Read', 'LSP', 'bad name!'])
+
+  const status = runTrim(['status'])
+  assert.equal(status.status, 0)
+  // Kept: Read, Bash, LSP (3 core) + WebSearch (1) + mcp__github__get_pr (1) = 5 kept, 6 trimmed
+  assert.match(status.stdout, /Live tools: 11 total \(5 kept, 6 trimmed\)/)
+  assert.match(status.stdout, /mcp__github \(2 tools\) \[1\/2 kept\]/)
+  assert.match(status.stdout, /mcp__slack \(1 tool\) \[trimmed\]/)
+
+  // Re-allowing the whole server clears the explicit disable override
+  const reallow = runTrim(['allow', 'mcp__github', '--json'])
+  assert.equal(reallow.status, 0)
+  assert.deepEqual(JSON.parse(reallow.stdout).config.disabled, [])
 })
 
-test('reset clears all trimmed tools and reports count', () => {
-  assert.equal(runTrim('off', 'NotebookEdit', 'WebSearch').status, 0)
-  const res = runTrim('reset')
+test('reset returns to denylist with empty lists', () => {
+  assert.equal(runTrim(['apply', '--web']).status, 0)
+  assert.equal(runTrim(['allow', 'mcp__github']).status, 0)
+  const res = runTrim(['reset'])
   assert.equal(res.status, 0, res.stderr)
-  assert.match(res.stdout, /Re-enabled all 2 trimmed tools/)
+  assert.match(res.stdout, /Reset to default/)
 
   const persisted = JSON.parse(readFileSync(trimFile, 'utf8'))
-  assert.deepEqual(persisted, { version: 1, disabled: [] })
+  assert.deepEqual(persisted, { version: 2, mode: 'denylist', disabled: [], allowed: [] })
 })
 
-test('read ignores core protected tools even if manually edited into the JSON file', () => {
-  writeFileSync(trimFile, JSON.stringify({ version: 1, disabled: ['Read', 'Bash', 'ToolSearch', 'NotebookEdit'] }))
-  const res = runTrim('status', '--json')
+test('reads legacy v1 trimmed-tools.json and strips core protected tools', () => {
+  writeFileSync(trimFile, JSON.stringify({ version: 1, disabled: ['Read', 'LSP', 'ToolSearch', 'NotebookEdit'] }))
+  const res = runTrim(['status', '--json'])
   assert.equal(res.status, 0)
-  assert.deepEqual(JSON.parse(res.stdout), { disabled: ['NotebookEdit'] })
+  const data = JSON.parse(res.stdout)
+  assert.equal(data.mode, 'denylist')
+  assert.deepEqual(data.disabled, ['NotebookEdit'])
+  assert.deepEqual(data.allowed, [])
 })
 
-test('missing args or unknown subcommand exit with status 1', () => {
-  assert.equal(runTrim('off').status, 1)
-  assert.equal(runTrim('on').status, 1)
-  assert.equal(runTrim('wat').status, 1)
+test('missing args or invalid JSON snapshot or unknown subcommand exit with status 1', () => {
+  assert.equal(runTrim(['off']).status, 1)
+  assert.equal(runTrim(['allow']).status, 1)
+  assert.equal(runTrim(['wat']).status, 1)
+  assert.equal(runTrim(['snapshot'], { input: 'not-json' }).status, 1)
 })
