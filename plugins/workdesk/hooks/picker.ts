@@ -2,6 +2,7 @@ import type { EngineInterface, PromptAutocompleteInput, PromptAutocompleteSugges
 
 import { parseListedDocuments, type ListedDocument } from './atoms'
 import {
+  ARCHIVING_COMMAND_PATTERN,
   BUILD_VERIFIER_AGENT,
   CHECKING_OR_SAVING_COMMAND_PATTERN,
   COMMANDS_WITH_WORDS,
@@ -46,6 +47,10 @@ const pathOrCommandOf = (e: ToolCallInput): string => {
 
 export const documentsOpenedBy = (e: ToolCallInput, output: string): string[] => {
   const pathOrCommand = pathOrCommandOf(e)
+
+  if (e.tool === 'Bash' && ARCHIVING_COMMAND_PATTERN.test(pathOrCommand)) {
+    return []
+  }
 
   return [
     ...idsNamedIn(pathOrCommand, DOCUMENT_PATH_PATTERN),

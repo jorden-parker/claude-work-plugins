@@ -5492,3 +5492,71 @@ test('workdesk-baton recommends Clear & prefill /workdesk:pickup-haiku only when
   expect(buttons[0]?.text).toContain('/workdesk:pickup-haiku (all 4/4 Haiku-ready) (recommended)')
   await ui.unmount()
 })
+
+test('workdesk archive clears active handoff tracking, open checklists, autocomplete cache, and is blocked in step-worker', async ($, on) => {
+  const seenCommands: string[] = []
+  let listCalls = 0
+  let listedOutput = ONE_HANDOFF_LISTED
+
+  on('process.run', () => {
+    listCalls += 1
+    return exitedWith(0, listedOutput)
+  })
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') {
+      seenCommands.push(e.command)
+      if (e.command.includes('workdesk archive')) {
+        return {
+          result: `Archived #handoff:${OLDER_ID}\nFile: ${OLDER_HANDOFF_PATH}\n`,
+          text: `Archived #handoff:${OLDER_ID}\nFile: ${OLDER_HANDOFF_PATH}\n`,
+        } as never
+      }
+      if (e.command.includes('workdesk save')) {
+        return {
+          result: `Saved handoff: ${HANDOFF_PATH}\n`,
+          text: `Saved handoff: ${HANDOFF_PATH}\n`,
+        } as never
+      }
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+  on('prompt.autocomplete', () => ({ suggestions: [] }))
+  on('agent.list', () => ({
+    value: [{ id: 'worker-1', type: 'workdesk:step-worker', description: '', status: 'running', model: 'claude-haiku-5-5' }],
+  }) as never)
+
+  // Warm autocomplete cache
+  await suggestionsWhileTyping($, '#')
+  expect(listCalls).toBe(1)
+
+  // Save a handoff so activeHandoffId becomes OLDER_ID via pickup
+  await $.tool.call({ tool: 'Skill', skill: 'workdesk:pickup', args: OLDER_ID })
+
+  // Step-worker must be denied from running workdesk archive
+  const workerDenied = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk archive handoff ${OLDER_ID}`,
+    agentId: 'worker-1',
+  })
+  expect(workerDenied.deny).toContain('only run `workdesk show`, `workdesk list`, or `workdesk browser`')
+
+  // Main session archives the active handoff
+  expect(isWork({ tool: 'Bash', command: `workdesk archive handoff ${OLDER_ID}`, tool_use_id: 'tu-1' } as never, false)).toBe(false)
+  const archived = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk archive handoff ${OLDER_ID}`,
+  })
+  expect(archived.deny).toBeUndefined()
+
+  // Autocomplete cache was invalidated by workdesk archive
+  listedOutput = ''
+  await suggestionsWhileTyping($, '#')
+  expect(listCalls).toBeGreaterThan(1)
+
+  // Subsequent handoff save must NOT auto-inject --replaces for the archived handoff
+  await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk save "\${CLAUDE_PLUGIN_ROOT}/layouts/handoff.json" <<'WORKDESK'\n# Fresh work\nWORKDESK`,
+  })
+  expect(seenCommands.at(-1)).not.toContain(`--replaces ${OLDER_ID}`)
+})

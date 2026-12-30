@@ -426,7 +426,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 - **Epics and context documents saved by an older version stay where they are** and work as before, until you run `/workdesk:organise`.
 - It holds no steps and does not say where the work stands. Plans, work logs and handoffs do, and the epic links to them, also to those of another repository.
 - `/workdesk:plan` reads the epic of the work before it plans.
-- Notes are added to the same file. Archive the epic in the web app when it is finished.
+- Notes are added to the same file. Archive the epic with `workdesk archive epic <id>` or in the web app when it is finished.
 
 **A tool works like an epic.** `/workdesk:tool` keeps one document for a tool you build and share with teammates, in `Tools/Workdesk`. All of the above holds for it too. It also has Audience, for the teams and roles that use it, and Install and usage, for the commands a teammate runs.
 
@@ -478,6 +478,7 @@ An epic is one document for a larger piece of work: its goal, background, reposi
 | `workdesk list`      | List the documents of the project you are in, then the epics, tools and other documents that belong to no project (`--fast` skips refiling and change log updates) |
 | `workdesk list --all` | List the documents of every project                                  |
 | `workdesk show <kind>` | Print the newest unfinished document of a kind in the project you are in |
+| `workdesk archive <kind> <id>` | Archive a saved document without deleting it (`--restore` to unarchive; also accepts `#<kind>:<id>` or a file path) |
 | `workdesk search <query>` | Search saved documents by text, title, branch or repository (`--kind <kind>`, `--archived`) |
 | `workdesk show plan <id> --step <n>` | Focus a saved plan on step `n` and its dependencies             |
 | `workdesk mark-verified <file> [commit]` | Record the commit at which a checked plan passed all verification checks (`--clear` to clear the earlier mark, `--revision <revision>` to check the reviewed plan is unchanged) |
@@ -551,15 +552,16 @@ It is local, and changes only checkboxes and whether a document is archived:
 
 ### Archiving a document
 
-Press **Archive** on a document's page when you no longer want it among the active ones, such as a plan you dropped. It works for every kind.
+Press **Archive** on a document's page in the web app, or run `workdesk archive <kind> <id>` (also accepts `#<kind>:<id>` or a file path), when you no longer want a document among the active ones, such as a plan you dropped. It works for every kind.
 
-- The file stays where it is, with its screenshots, links and earlier versions. Only an `archived: <time>` line is added to its front matter.
+- The file stays where it is, with its screenshots, links and earlier versions. Only an `archived: <time>` line is added to its front matter, and the change is recorded in the change log.
+- When a newer version supersedes an older document, prefer `workdesk save --replaces <id>` so the earlier version stays linked in History.
 - It leaves the web app's list, `workdesk list`, the picker and the `#` typeahead. `/workdesk:pickup` and `/workdesk:build` never choose it by themselves.
 - To archive everything, press **Archive all** above the web app's list. It ticks every active document that the list shows, and the **Archive** button in the bar that appears puts them away. Until you press that one nothing changes: untick a document to keep it, or press **Clear** to stop. To archive only one kind or project, filter the list first. The voice profile is a document too: `/workdesk:draft` does not find it once it is archived, so untick it to keep it.
 - To archive several at once, tick them in the web app's list and press **Archive** in the bar that appears. A ticked document that a filter hides is left alone. Archived documents can be ticked and restored in the same way.
 - To see archived documents, press **Show archived** above the list, or run `workdesk list --history`.
 - `#<kind>:<id>` and `/workdesk:pickup <kind> <id>` still load it when you give its id. Claude says that it is archived, and asks before it works from it.
-- **Restore** on its page makes it active again.
+- **Restore** on its page, or `workdesk archive --restore <kind> <id>`, makes it active again.
 
 ### The change log
 

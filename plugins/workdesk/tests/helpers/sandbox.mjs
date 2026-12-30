@@ -990,6 +990,7 @@ export const COMMAND_NAMES = [
   'save',
   'check',
   'assign',
+  'archive',
   'mark-verified',
   'build-lessons',
   'build-packet',

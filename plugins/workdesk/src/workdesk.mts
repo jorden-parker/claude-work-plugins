@@ -59,6 +59,7 @@ const COMMAND_GUIDE: CommandGuideEntry[] = [
   { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --keep-checkout: with the branch, commit and folder of that earlier one, --for <epic or tool>: as part of that one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
   { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
   { name: 'assign', takes: '<kind> <id> <epic or tool>', purpose: 'say which epic or tool a saved document belongs to, or none' },
+  { name: 'archive', takes: '<kind> <id>', purpose: 'archive a saved document without deleting it, or restore it (--restore; also accepts #<kind>:<id> or a file path)' },
   { name: 'mark-verified', takes: '<file> [commit]', purpose: 'record an unfinished verification as pending (--clear) or mark a fully checked plan verified (--revision <revision> to ensure the reviewed plan is unchanged)' },
   { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
   { name: 'build-packet', takes: '<plan file>', purpose: 'prepare bounded independent review evidence from a saved plan and Git (--revision <revision>, --baseline <commit>, check results as JSON on standard input, --fingerprint: compare the review state without writing a packet)' },
@@ -79,7 +80,7 @@ const COMMAND_GUIDE: CommandGuideEntry[] = [
   { name: 'help', takes: '', purpose: 'print this' },
 ]
 const COMMANDS_TAKING_FILES = ['save', 'template', 'check']
-const COMMANDS_TAKING_A_KIND = ['list', 'show']
+const COMMANDS_TAKING_A_KIND = ['list', 'show', 'archive']
 const ORGANISE_WORDS = ['apply', 'undo', 'set', 'asked']
 const NO_OPEN_FLAG = '--no-open'
 const SAVE_OPTIONS = {
@@ -143,6 +144,13 @@ const RAW_USAGE = 'raw takes nothing. It lists the raw folder of every epic and 
 const EVERY_PROJECT_HEADING = 'For every project:'
 const RELATED_HEADING = 'From other repositories of an epic or tool that lists this one:'
 const ASSIGN_USAGE = 'assign takes a kind, the id of a saved document, and the epic or tool it belongs to, such as #epic:<id>, or none.\n'
+const ARCHIVE_OPTIONS = {
+  restore: { type: 'boolean', purpose: 'restore an archived document' },
+} as const
+const ARCHIVE_FLAGS = Object.keys(ARCHIVE_OPTIONS).map(optionName => `--${optionName}`)
+const ARCHIVE_USAGE =
+  'archive takes <kind> <id>, #<kind>:<id>, or <file>, and optional --restore to make an archived document active again.\n'
+const ARCHIVE_REF_PATTERN = /^#?([a-z][a-z0-9-]*):([a-z0-9-]+)$/
 const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
   'list takes a kind, --all for every project, --for <epic or tool> for the documents that belong to it, --fast to list without updating change logs or looking for misplaced files, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
@@ -207,6 +215,10 @@ const COMPLETIONS_BY_SHELL: Record<string, string> = {
           type === 'string' ? ` -x -a '(${APP_NAME} kinds 2>/dev/null)'` : ''
         } -d ${quoteForShell(purpose)}`,
     ),
+    ...Object.entries(ARCHIVE_OPTIONS).map(
+      ([optionName, { purpose }]) =>
+        `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] archive')} -l ${optionName} -d ${quoteForShell(purpose)}`,
+    ),
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['organise'])} -F -a '${ORGANISE_WORDS.join(' ')} (${APP_NAME} kinds 2>/dev/null)'`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['completions'])} -a ${quoteForShell(SHELLS.join(' '))}`,
     `complete -c ${APP_NAME} -n ${fishConditionAt(2, COMMANDS_TAKING_FILES)} -F`,
@@ -223,6 +235,8 @@ elif [[ $words[2] == list && $words[CURRENT] == -* ]]; then
   compadd -- ${LIST_FLAGS.join(' ')}
 elif [[ $words[2] == search && $words[CURRENT] == -* ]]; then
   compadd -- ${SEARCH_FLAGS.join(' ')}
+elif [[ $words[2] == archive && $words[CURRENT] == -* ]]; then
+  compadd -- ${ARCHIVE_FLAGS.join(' ')}
 elif [[ $words[2] == search && $words[CURRENT-1] == --kind ]]; then
   compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"}
 elif (( CURRENT == 3 )); then
@@ -249,6 +263,11 @@ fi`,
         *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
       esac ;;
     show) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
+    archive)
+      case "$current" in
+        -*) COMPREPLY=($(compgen -W ${quoteForShell(ARCHIVE_FLAGS.join(' '))} -- "$current")) ;;
+        *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
+      esac ;;
     search)
       if [ "$COMP_CWORD" -ge 3 ] && [ "\${COMP_WORDS[COMP_CWORD-1]}" = "--kind" ]; then
         COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current"))
@@ -407,6 +426,141 @@ const assign = async (...assignArguments: string[]): Promise<void> => {
   const settled = readDocument(document.kind, document.project, document.id)
   process.stdout.write(
     `#${document.kind}:${document.id} ${owner === undefined ? 'belongs to no epic or tool' : `belongs to ${describeOwner(owner)}`}.\nFile: ${settled?.path ?? document.path}\n`,
+  )
+}
+
+const findArchiveTargetByKind = async (
+  kind: string,
+  rawId: string,
+  isRestoring: boolean,
+): Promise<ListedDocument> => {
+  const { allKinds, isActive, isKind, listDocuments } = await import('./documents.mjs')
+
+  if (!isKind(kind)) {
+    exitWith(2, `Unknown kind "${kind}" (available: ${Object.keys(allKinds()).join(', ')}).\n${ARCHIVE_USAGE}`)
+  }
+
+  const idPart = rawId.trim().replace(/\.md$/, '')
+
+  if (idPart === '' || idPart.includes('/') || idPart.includes('\\')) {
+    exitWith(2, ARCHIVE_USAGE)
+  }
+
+  const everywhere = listDocuments({ kind })
+  const project = resolveProjectName()
+  const isInCurrentProject = (document: ListedDocument): boolean =>
+    document.project === project || document.repositories.includes(project)
+  const narrowByState = (candidates: ListedDocument[]): ListedDocument[] => {
+    if (candidates.length <= 1) {
+      return candidates
+    }
+    const preferred = candidates.filter(document => (isRestoring ? document.isArchived : isActive(document)))
+    return preferred.length > 0 ? preferred : candidates
+  }
+
+  const exact = everywhere.filter(document => document.id === idPart)
+  let matching: ListedDocument[]
+
+  if (exact.length === 1) {
+    matching = exact
+  } else if (exact.length > 1) {
+    const exactInProject = exact.filter(isInCurrentProject)
+    matching = exactInProject.length === 1 ? exactInProject : exact
+  } else {
+    const partialInProject = everywhere.filter(document => isInCurrentProject(document) && document.id.includes(idPart))
+    matching =
+      partialInProject.length > 0
+        ? narrowByState(partialInProject)
+        : narrowByState(everywhere.filter(document => document.id.includes(idPart)))
+  }
+
+  if (matching.length !== 1) {
+    exitWith(
+      1,
+      matching.length === 0
+        ? `No ${kind} has an id containing ${idPart}.\n`
+        : `${idPart} matches ${matching.length} documents. Give more of the id:\n${matching.map(({ path }) => `  ${path}\n`).join('')}`,
+    )
+  }
+
+  return matching[0]
+}
+
+const archiveCommand = async (...archiveArguments: string[]): Promise<void> => {
+  const {
+    values: { restore: isRestoring = false },
+    positionals,
+  } = readOptions(archiveArguments, ARCHIVE_OPTIONS, ARCHIVE_USAGE)
+
+  await refresh()
+
+  let document: ListedDocument
+
+  if (positionals.length === 2) {
+    document = await findArchiveTargetByKind(positionals[0], positionals[1], isRestoring)
+  } else if (positionals.length === 1) {
+    const [arg] = positionals
+    const refMatch = ARCHIVE_REF_PATTERN.exec(arg.trim())
+
+    if (refMatch !== null) {
+      document = await findArchiveTargetByKind(refMatch[1], refMatch[2], isRestoring)
+    } else {
+      const expanded = resolve(arg.replace(/^~(?=\/|$)/, homedir()))
+
+      if (!expanded.endsWith('.md')) {
+        exitWith(2, ARCHIVE_USAGE)
+      }
+      if (statSync(expanded, { throwIfNoEntry: false })?.isFile() !== true) {
+        exitWith(1, `${arg} does not exist.\n`)
+      }
+      const { listDocuments } = await import('./documents.mjs')
+      const realTarget = realpathSync(expanded)
+      const found = listDocuments().find(listed => {
+        try {
+          return realpathSync(listed.path) === realTarget
+        } catch {
+          return false
+        }
+      })
+
+      if (found === undefined) {
+        exitWith(1, `${arg} is not a saved Workdesk document.\n`)
+      }
+      document = found
+    }
+  } else {
+    exitWith(2, ARCHIVE_USAGE)
+  }
+
+  const wantArchived = !isRestoring
+
+  if (document.isArchived === wantArchived) {
+    process.stdout.write(
+      `${wantArchived ? 'Already archived' : 'Already active'}: #${document.kind}:${document.id}\nFile: ${document.path}\n`,
+    )
+    return
+  }
+
+  const [{ setArchived }, { recordChanges }] = await Promise.all([
+    import('./documents.mjs'),
+    import('./changes.mjs'),
+  ])
+
+  recordChanges(document)
+  const updated = setArchived(document.kind, document.project, document.id, wantArchived)
+
+  if (updated === undefined) {
+    exitWith(1, `Could not ${wantArchived ? 'archive' : 'restore'} #${document.kind}:${document.id}.\n`)
+  }
+  recordChanges(updated)
+
+  const replacedNote =
+    wantArchived && document.replacedBy !== undefined
+      ? `Note: this document was already replaced by #${document.kind}:${document.replacedBy}.\n`
+      : ''
+
+  process.stdout.write(
+    `${wantArchived ? 'Archived' : 'Restored'} #${updated.kind}:${updated.id}\nFile: ${updated.path}\n${replacedNote}`,
   )
 }
 
@@ -1027,7 +1181,7 @@ const show = async (...showArguments: string[]): Promise<void> => {
     exitWith(1, `No ${kind} is saved for ${project}.\n`)
   }
   if (matching.length === 0 && idPart === '') {
-    exitWith(1, `Every ${kind} of ${project} is archived. workdesk list ${kind} --history prints them, and the web app can restore one.\n`)
+    exitWith(1, `Every ${kind} of ${project} is archived. workdesk list ${kind} --history prints them, and workdesk archive --restore or the web app can restore one.\n`)
   }
   if (matching.length === 0) {
     exitWith(1, `No ${kind} of ${project} has an id containing ${idPart}. The list command prints the files.\n`)
@@ -1995,6 +2149,7 @@ const stopWithoutProject = (commandName: string, commandArguments: string[], { f
 const COMMANDS: Record<string, (...args: string[]) => void | Promise<void>> = {
   save,
   assign,
+  archive: archiveCommand,
   'plan-draft': planDraft,
   template: printTemplate,
   check,

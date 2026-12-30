@@ -643,6 +643,8 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'list', 'plan', '--a'), ['--all'])
   assert.deepEqual(completeInBash('workdesk', 'search', '--').sort(), ['--archived', '--kind'])
   assert.deepEqual(completeInBash('workdesk', 'search', '--kind', ''), ['handoff', 'plan'])
+  assert.deepEqual(completeInBash('workdesk', 'archive', ''), ['handoff', 'plan'])
+  assert.deepEqual(completeInBash('workdesk', 'archive', '--'), ['--restore'])
 })
 
 test('fish completes the commands, the kinds and the shells', { skip: !hasShell('fish') }, () => {
@@ -666,6 +668,8 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk list --').sort(), ['--all', '--fast', '--for', '--history', '--since'])
   assert.deepEqual(completeInFish('workdesk search --').sort(), ['--archived', '--kind'])
   assert.deepEqual(completeInFish('workdesk search --kind '), ['handoff', 'plan'])
+  assert.deepEqual(completeInFish('workdesk archive '), ['handoff', 'plan'])
+  assert.deepEqual(completeInFish('workdesk archive --'), ['--restore'])
   assert.ok(
     completeInFish(`workdesk template ${LAYOUT_FILES.plan.slice(0, -3)}`).some(completion =>
       completion.endsWith('plan.json'),

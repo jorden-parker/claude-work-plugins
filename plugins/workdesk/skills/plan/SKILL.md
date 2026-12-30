@@ -14,7 +14,7 @@ The work to plan: $ARGUMENTS
 If `workdesk` cannot run at all before saving, write the document to `~/Documents/Workdesk/Projects/<project>/Plans/<YYYY-MM-DD>-<HHMMSS>-<title-in-lower-case-with-dashes>.md` (`<project>` = repository's main folder), copying bytes if a private draft exists. Report that it was saved without layout checks and what the command said. On a denied or uncertain save, keep the draft and follow section 6.
 
 - To change or add to a saved plan: go to section 7.
-- To simplify, redo, or rebuild a saved plan (e.g. `simplify gateway`): go to section 8.
+- To review, simplify, redo, or rebuild a saved plan (e.g. `simplify gateway`): go to section 8 (which saves with `--replaces <id>` so the earlier plan moves to history automatically).
 - From a handoff (`#handoff:<id>`): carry over its `## Goal`, `## User instructions and constraints`, and `## Decisions and dead ends`, cite `#handoff:<id>` in `## Background`, and prove facts only for the remaining unticked steps so `/workdesk:build` can run them on Haiku.
 - With no argument, plan this session's work; if none, ask what to plan and stop.
 - Tick already-finished steps as `- [x] `.
@@ -247,6 +247,8 @@ workdesk save --in "<absolute checkout>" --from-draft "<draft path>" "${CLAUDE_P
 ```
 
 The command picks the final path, checks layout, removes the draft on success, and opens the page (if it could not open the browser, report that line and continue). If validation rejects the plan, edit only the listed errors in the existing draft and retry the same short command. On permission denial or uncertain outcome, seek approval if available, retain the draft, and retry the same command or check the saved plan before taking further action.
+
+When a new plan supersedes an earlier saved plan, pass `--replaces <id>` to `workdesk save` so the earlier plan moves to history automatically. To archive a dropped or obsolete document of any kind without replacing it, run `workdesk archive <kind> <id>` (or `workdesk archive --restore <kind> <id>` to restore it).
 
 ### Test the plan before you show it
 

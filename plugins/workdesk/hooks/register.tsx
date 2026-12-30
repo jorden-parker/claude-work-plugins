@@ -105,6 +105,7 @@ import {
   compactHandoffSkillPrompt,
   continueAfterBatonClear,
   evaluateHaiku55Gate,
+  extractArchivedDocument,
   extractBuildPlanUpdate,
   extractHandoffReadyCounts,
   extractHandoffTrackingUpdate,
@@ -518,6 +519,18 @@ export const register: Register = on => {
           }
         }
 
+        const archivedDoc = extractArchivedDocument(call, answer.text ?? '')
+        if (archivedDoc !== undefined) {
+          const currentChecklists = await read($, openChecklists)
+          if (currentChecklists.some(checklist => checklist.id === archivedDoc.id)) {
+            await update(
+              $,
+              openChecklists,
+              checklists => checklists.filter(checklist => checklist.id !== archivedDoc.id),
+              { lasts: 'transcript' },
+            )
+          }
+        }
         const handoffUpdate = extractHandoffTrackingUpdate(call, answer.text ?? '', afterActivity)
         const planUpdate = extractPlanTrackingUpdate(call, answer.text ?? '')
         const savedPlanId = SAVED_PLAN_LINE_PATTERN.exec(answer.text ?? '')?.[1]
@@ -525,9 +538,24 @@ export const register: Register = on => {
           afterActivity.autoHandoffPhase === 'winding_down' ||
           afterActivity.autoHandoffPhase === 'required' ||
           afterActivity.autoHandoffPhase === 'saved'
+        const archivedUpdate: Partial<SessionActivity> =
+          archivedDoc === undefined
+            ? {}
+            : {
+                ...(archivedDoc.kind === 'handoff' && afterActivity.activeHandoffId === archivedDoc.id
+                  ? { activeHandoffId: undefined }
+                  : {}),
+                ...(archivedDoc.kind === 'plan' && afterActivity.activePlanId === archivedDoc.id
+                  ? { activePlanId: undefined }
+                  : {}),
+                ...(archivedDoc.kind === 'plan' && afterActivity.pendingPlanBuildId === archivedDoc.id
+                  ? { pendingPlanBuildId: undefined }
+                  : {}),
+              }
         const trackingUpdate: Partial<SessionActivity> = {
           ...handoffUpdate,
           ...planUpdate,
+          ...archivedUpdate,
           ...(savedHandoffId !== undefined ? { newHandoffRequested: false } : {}),
           ...(savedPlanId !== undefined
             ? {

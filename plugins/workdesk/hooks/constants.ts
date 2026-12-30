@@ -155,7 +155,9 @@ export const PLAN_DRAFT_PATH_PATTERN =
 export const OPENED_LINE_PATTERN = /^(?:File|Saved [a-z-]+): .*\/([^/]+)\.md$/gm
 export const OPENING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:show|save)\b/
 export const SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+save\b/
-export const CHECKING_OR_SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:save|check)\b/
+export const ARCHIVING_COMMAND_PATTERN = /\bworkdesk["']?\s+archive\b/
+export const CHECKING_OR_SAVING_COMMAND_PATTERN = /\bworkdesk["']?\s+(?:save|check|archive)\b/
+export const ARCHIVED_DOC_LINE_PATTERN = /^(?:Archived|Already archived:) #([a-z][a-z0-9-]*):([a-z0-9-]+)$/m
 export const RECORD_KEEPING_COMMAND_PATTERN =
   /\bworkdesk["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b|^\s*cd(?:\s|$)/
 export const PARK_LIST_FLAGS_PATTERN = /^--(?:list|all)(?:\s+--(?:list|all))*$/

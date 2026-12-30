@@ -3,7 +3,9 @@ import type { EngineInterface, ToolCallInput } from 'claude-code'
 import type { SessionActivity } from '../types'
 import { parseListedDocuments, parsePositiveNumber, type LiveUsage } from './atoms'
 import {
+  ARCHIVED_DOC_LINE_PATTERN,
   ARCHIVED_FRONT_MATTER_PATTERN,
+  ARCHIVING_COMMAND_PATTERN,
   AUTO_HANDOFF_DENY_MESSAGE,
   AUTO_HANDOFF_GRACE_WORK_CALLS,
   AUTO_HANDOFF_HARD_HEADROOM_PCT,
@@ -1502,4 +1504,18 @@ export async function scopedScoutCall(
   })
   if (!allowed) return undefined
   return Object.assign({}, e as object, tool.tool === 'Read' ? { file_path: real } : { path: real }) as ToolCallInput
+}
+
+export const extractArchivedDocument = (
+  call: ToolCallInput,
+  output: string,
+): { kind: string; id: string } | undefined => {
+  if (call.tool !== 'Bash' || !ARCHIVING_COMMAND_PATTERN.test(call.command)) {
+    return undefined
+  }
+  const match = ARCHIVED_DOC_LINE_PATTERN.exec(output)
+  if (match === null || match[1] === undefined || match[2] === undefined) {
+    return undefined
+  }
+  return { kind: match[1], id: match[2] }
 }

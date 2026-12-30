@@ -628,3 +628,80 @@ test('hand-editing # Title shows the updated title in list immediately without c
   assert.equal(listed.status, 0, listed.stderr)
   assert.match(listed.stdout, / {2}Migrate `acme-api` sign-in {2}\[0\/2\]\n$/)
 })
+
+test('workdesk archive archives and restores documents of any kind by kind+id, #ref, or file path and logs changes', async t => {
+  const plan = save('plan', VALID_PLAN)
+  const planId = idOf(plan)
+  const planFile = savedFileOf(plan)
+  saveHandoff('acme-api', LATER_HANDOFF_ID, 'Login work, day two')
+  const epic = save('epic', VALID_EPIC)
+  const epicId = idOf(epic)
+
+  // Archive plan by <kind> <id>, verify idempotency and front matter
+  const archivedPlan = runWorkdesk(['archive', 'plan', planId])
+  assert.equal(archivedPlan.status, 0, archivedPlan.stderr)
+  assert.match(archivedPlan.stdout, new RegExp(`^Archived #plan:${planId}\\nFile: `))
+  const afterFirstArchive = readFileSync(planFile, 'utf8')
+  assert.match(afterFirstArchive, /^archived: \d{4}-\d{2}-\d{2}T\S+$/m)
+  assert.equal(runWorkdesk(['list', 'plan']).stdout.trim(), 'No documents saved for acme-api.')
+  assert.match(runWorkdesk(['list', 'plan', '--history']).stdout, /\(archived\)/)
+
+  const archivedAgain = runWorkdesk(['archive', 'plan', planId])
+  assert.equal(archivedAgain.status, 0, archivedAgain.stderr)
+  assert.match(archivedAgain.stdout, new RegExp(`^Already archived: #plan:${planId}\\n`))
+  assert.equal(readFileSync(planFile, 'utf8'), afterFirstArchive, 'archiving twice preserves original timestamp')
+
+  // Restore plan by file path, then verify idempotent restore
+  const restoredPlan = runWorkdesk(['archive', '--restore', planFile])
+  assert.equal(restoredPlan.status, 0, restoredPlan.stderr)
+  assert.match(restoredPlan.stdout, new RegExp(`^Restored #plan:${planId}\\n`))
+  assert.doesNotMatch(readFileSync(planFile, 'utf8'), /^archived:/m)
+  assert.match(runWorkdesk(['list', 'plan']).stdout, new RegExp(planId))
+
+  const restoredAgain = runWorkdesk(['archive', '--restore', `#plan:${planId}`])
+  assert.equal(restoredAgain.status, 0, restoredAgain.stderr)
+  assert.match(restoredAgain.stdout, new RegExp(`^Already active: #plan:${planId}\\n`))
+
+  // Archive handoff by #kind:id reference and epic by partial id
+  const archivedHandoff = runWorkdesk(['archive', `#handoff:${LATER_HANDOFF_ID}`])
+  assert.equal(archivedHandoff.status, 0, archivedHandoff.stderr)
+  assert.match(archivedHandoff.stdout, new RegExp(`^Archived #handoff:${LATER_HANDOFF_ID}\\n`))
+
+  const archivedEpic = runWorkdesk(['archive', 'epic', epicId.slice(-10)])
+  assert.equal(archivedEpic.status, 0, archivedEpic.stderr)
+  assert.match(archivedEpic.stdout, new RegExp(`^Archived #epic:${epicId}\\n`))
+
+  // Verify web app API change log recorded both Archived and Restored on the plan
+  const baseUrl = await startServer(t)
+  const docResponse = await fetch(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
+  assert.equal(docResponse.status, 200)
+  const docJson = await docResponse.json()
+  const changes = docJson.changeLog.flatMap(entry => entry.changes)
+  assert.ok(changes.includes('Archived'), `expected Archived in changeLog: ${JSON.stringify(changes)}`)
+  assert.ok(changes.includes('Restored'), `expected Restored in changeLog: ${JSON.stringify(changes)}`)
+
+  // Error handling for bad usage, unknown kind, missing doc, and non-Workdesk file
+  assert.equal(runWorkdesk(['archive']).status, 2)
+  assert.equal(runWorkdesk(['archive', 'plan']).status, 2)
+  assert.equal(runWorkdesk(['archive', 'bogus', '123']).status, 2)
+  assert.equal(runWorkdesk(['archive', 'plan', 'does-not-exist']).status, 1)
+  const unrelatedFile = join(sandbox.dir, 'notes.md')
+  writeFileSync(unrelatedFile, '# Notes\n')
+  assert.equal(runWorkdesk(['archive', unrelatedFile]).status, 1)
+  assert.equal(runWorkdesk(['archive', join(sandbox.dir, 'missing.md')]).status, 1)
+})
+
+test('workdesk archive partial id narrows to active doc when archiving and archived doc when restoring', () => {
+  saveHandoff('acme-api', EARLIER_HANDOFF_ID, 'Login work')
+  saveHandoff('acme-api', LATER_HANDOFF_ID, 'Login work, day two', EARLIER_HANDOFF_ID)
+
+  // Both ids contain "login-work", but only LATER_HANDOFF_ID is active
+  const archived = runWorkdesk(['archive', 'handoff', 'login-work'])
+  assert.equal(archived.status, 0, archived.stderr)
+  assert.match(archived.stdout, new RegExp(`^Archived #handoff:${LATER_HANDOFF_ID}\\n`))
+
+  // Now only LATER_HANDOFF_ID is archived, so --restore with partial id finds it cleanly
+  const restored = runWorkdesk(['archive', '--restore', 'handoff', 'login-work'])
+  assert.equal(restored.status, 0, restored.stderr)
+  assert.match(restored.stdout, new RegExp(`^Restored #handoff:${LATER_HANDOFF_ID}\\n`))
+})
