@@ -99,13 +99,28 @@ export type LiveUsage = {
 export async function readLiveUsage($: EngineInterface): Promise<LiveUsage | undefined> {
   const usage = await $.session.usage().catch(() => undefined)
 
-  if (usage === undefined || typeof usage.context.percent !== 'number' || !Number.isFinite(usage.context.percent)) {
+  if (usage === undefined) {
     return undefined
   }
 
   const tokens =
     typeof usage.context.tokens === 'number' && Number.isFinite(usage.context.tokens) ? usage.context.tokens : 0
   const hasTokens = tokens > 0
+  const window =
+    typeof usage.context.window === 'number' && Number.isFinite(usage.context.window) && usage.context.window > 0
+      ? usage.context.window
+      : 0
+  const rawPercent =
+    typeof usage.context.percent === 'number' && Number.isFinite(usage.context.percent)
+      ? usage.context.percent
+      : hasTokens && window > 0
+        ? (tokens / window) * 100
+        : undefined
+
+  if (rawPercent === undefined) {
+    return undefined
+  }
+
   const totalUsd =
     typeof usage.cost?.usd === 'number' && Number.isFinite(usage.cost.usd) ? usage.cost.usd : undefined
   const rawCache = usage.promptCache
@@ -128,10 +143,10 @@ export async function readLiveUsage($: EngineInterface): Promise<LiveUsage | und
       : undefined
 
   return {
-    percent: usage.context.percent,
+    percent: rawPercent,
     tokens,
     hasTokens,
-    window: usage.context.window,
+    window,
     ...(totalUsd !== undefined ? { totalUsd } : {}),
     ...(promptCache !== undefined ? { promptCache } : {}),
   }

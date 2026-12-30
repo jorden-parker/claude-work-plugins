@@ -6879,3 +6879,55 @@ test('Opus delegating to workdesk:step-worker and mixed work+read sessions count
   const triggered = await $.tool.call(READ_CODE)
   expect(triggered.context?.[0]).toContain('Workdesk Auto-Handoff')
 })
+
+test('auto-handoff computes percent when context.percent is omitted and fires immediately at >=60% without 4 work calls', async ($, on) => {
+  on('session.usage', () => ({
+    value: {
+      startedAt: 0,
+      context: { tokens: 126_000, window: 200_000 },
+      rateLimits: [],
+    },
+  }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  // First single Read at 63% (126k/200k, percent omitted) bypasses 4-work/12-read floor and jumps straight to required
+  const first = await $.tool.call(READ_CODE)
+  expect(first.context?.[0]).toContain('Workdesk Auto-Handoff')
+  expect(first.context?.[0]).toContain('Grace window ended')
+
+  // Next non-handoff call is immediately denied without 3 extra grace calls
+  const second = await $.tool.call(EDIT_CODE)
+  expect(second.deny).toContain('Context limit reached')
+})
+
+test('auto-handoff falls back to workdesk spend --current --json on Stop when session.usage is unavailable', async ($, on) => {
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  on('process.run', (_, e) =>
+    e.argv.slice(1).join(' ') === 'spend --current --json'
+      ? exitedWith(0, spendJson({ contextTokens: 155_000, totalUsd: 2.8, turns: 22 }))
+      : exitedWith(0, ''),
+  )
+  on('classic.Stop', () => ({}))
+
+  // 4 work calls without session.usage mock -> classic.Stop falls back to spend --current --json (155k) and blocks
+  await doWorkCalls($, 4)
+  const stopped = await $.classic.Stop({ stop_hook_active: false })
+  expect(stopped.block).toContain('Workdesk Auto-Handoff')
+})
+
+test('prompt.submit triggers Auto-Handoff immediately at >=60% when Pit-Stop is silenced or below activity floor', async ($, on) => {
+  let entered: EnteredPrompt | undefined
+  on('session.usage', () => liveUsage(66, 132_000, 200_000))
+  on('prompt.submit', (_, e) => {
+    entered = e
+    return { text: e.text }
+  })
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  // Even with 0 prior work calls (so Pit-Stop does not open), submitting a prompt at 66% forces Auto-Handoff
+  await $.prompt.submit(typedPrompt('Keep going on this feature'))
+  expect(entered?.context?.some(line => line.includes('Workdesk Auto-Handoff'))).toBe(true)
+
+  // Subsequent repo edit is hard-blocked immediately
+  expect((await $.tool.call(EDIT_CODE)).deny).toContain('Context limit reached')
+})

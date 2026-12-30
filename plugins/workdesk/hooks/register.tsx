@@ -10,6 +10,7 @@ import {
   parseSpendHealth,
   readLiveUsage,
   type ListedDocument,
+  type LiveUsage,
   type SpendHealth,
 } from './atoms'
 import {
@@ -17,6 +18,7 @@ import {
   AUTO_HANDOFF_ALREADY_SAVED_DENY,
   AUTO_HANDOFF_GRACE_WORK_CALLS,
   AUTO_HANDOFF_HARD_HEADROOM_PCT,
+  AUTO_HANDOFF_HIGH_CONTEXT_PCT,
   AUTO_HANDOFF_MIN_WORK_CALLS,
   BATON_PANE,
   BATON_PLAN_DEFAULT_MIN_OPEN_ITEMS,
@@ -100,6 +102,7 @@ import {
   SHOWN_INACTIVE_OR_FOREIGN_PATTERN,
   SILENCED_AUTO_HANDOFF_CEILING_PCT,
   SONNET_CODE_EDIT_DENY,
+  SPEND_USAGE_FALLBACK_CACHE_MS,
   STEP_RECOVERY_AGENT,
   STEP_WORKER_AGENT,
   STEP_WORKER_CLI_DENY,
@@ -328,10 +331,48 @@ const resolveAndSyncActiveHandoff = async (
   return resolved
 }
 
+type SpendUsageCache = { at: number; usage: LiveUsage | undefined }
+
+async function readEffectiveUsage(
+  $: EngineInterface,
+  allowSpendFallback: boolean,
+  cacheRef: { current: SpendUsageCache | undefined },
+): Promise<LiveUsage | undefined> {
+  const live = await readLiveUsage($)
+  if (live !== undefined) {
+    return live
+  }
+  if (!allowSpendFallback) {
+    return undefined
+  }
+  const now = await nowMs($)
+  if (cacheRef.current !== undefined && now - cacheRef.current.at < SPEND_USAGE_FALLBACK_CACHE_MS) {
+    return cacheRef.current.usage
+  }
+  const spend = await $.process
+    .run([`${$.plugin.root}/bin/workdesk`, 'spend', '--current', '--json'])
+    .catch(() => undefined)
+  const health = spend !== undefined && spend.exitCode === 0 ? parseSpendHealth(spend.stdout) : undefined
+  const fallbackWindow = 200_000
+  const fallback: LiveUsage | undefined =
+    health !== undefined && health.contextTokens > 0
+      ? {
+          percent: Math.min(100, (health.contextTokens / fallbackWindow) * 100),
+          tokens: health.contextTokens,
+          hasTokens: true,
+          window: fallbackWindow,
+          totalUsd: health.totalUsd,
+        }
+      : undefined
+  cacheRef.current = { at: now, usage: fallback }
+  return fallback
+}
+
 export { continueAfterBatonClear, nextCommandForBatonPass }
 
 export const register: Register = on => {
   let autocompleteCache: { at: number; documents: ListedDocument[] } | undefined
+  const spendUsageCache: { current: SpendUsageCache | undefined } = { current: undefined }
   let isBatonPassOpen = false
   const lastLoopModel = new Map<string, string>()
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
@@ -1008,33 +1049,44 @@ export const register: Register = on => {
           } else if (
             savedPlanId === undefined &&
             (afterActivity.autoHandoffPhase ?? 'idle') === 'idle' &&
-            hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
             !saveCommand &&
             !documentEdited &&
             !isHandoffSafeTool($, call)
           ) {
+            const enoughActivity = hasEnoughActivity(afterActivity, AUTO_HANDOFF_MIN_WORK_CALLS)
             const usage = await readLiveUsage($)
 
             if (usage !== undefined) {
               const silencedBypass =
                 afterActivity.autoHandoffSilenced === true && usage.percent < SILENCED_AUTO_HANDOFF_CEILING_PCT
               const thresholds = await readAutoHandoffThresholds($, afterActivity)
+              const highContextOverride =
+                thresholds.pctThreshold > 0 && usage.percent >= AUTO_HANDOFF_HIGH_CONTEXT_PCT
               const planBypass = shouldBypassAutoHandoffForPlan(usage, afterActivity, thresholds)
 
-              if (!silencedBypass && !planBypass && shouldTriggerAutoHandoff(usage, thresholds)) {
+              if (
+                (enoughActivity || highContextOverride) &&
+                !silencedBypass &&
+                !planBypass &&
+                shouldTriggerAutoHandoff(usage, thresholds)
+              ) {
+                const immediateRequired =
+                  usage.percent >= thresholds.pctThreshold + AUTO_HANDOFF_HARD_HEADROOM_PCT
                 await update(
                   $,
                   sessionActivity,
                   current => ({
                     ...current,
-                    autoHandoffPhase: 'winding_down' as const,
+                    autoHandoffPhase: immediateRequired ? ('required' as const) : ('winding_down' as const),
                     autoHandoffGraceCalls: 0,
                     autoHandoffTriggerPct: usage.percent,
                   }),
                   { lasts: 'transcript' },
                 )
                 const existingHandoffId = await resolveAndSyncActiveHandoff($, afterActivity)
-                const note = autoHandoffWindingDownNote(usage, thresholds, existingHandoffId)
+                const note = immediateRequired
+                  ? autoHandoffGraceEndedNote(existingHandoffId)
+                  : autoHandoffWindingDownNote(usage, thresholds, existingHandoffId)
                 return { ...answer, context: [...(answer.context ?? []), note] }
               }
             }
@@ -1243,6 +1295,33 @@ export const register: Register = on => {
     const hasBuildResetTarget =
       activity.isBuildActive && (activity.activePlanId ?? activity.activeHandoffId) !== undefined
 
+    if (!activity.isNonInteractive && hasBuildResetTarget && !activity.buildResetTriggered && !e.stop_hook_active) {
+      const enoughActivity = hasEnoughActivity(activity, AUTO_HANDOFF_MIN_WORK_CALLS)
+      const [usage, modelEnv, sessionModel] = await Promise.all([
+        readLiveUsage($),
+        readModelEnv($),
+        $.session.model().catch(() => ''),
+      ])
+      if (usage !== undefined) {
+        const activeModel = lastLoopModel.get('main') ?? activity.buildPinnedModel ?? sessionModel
+        const thresholds = await readBuildResetThresholds($, activity, activeModel, modelEnv)
+        if (shouldTriggerBuildReset(usage, thresholds) && (enoughActivity || usage.percent >= AUTO_HANDOFF_HIGH_CONTEXT_PCT)) {
+          await update(
+            $,
+            sessionActivity,
+            current => ({
+              ...current,
+              buildResetTriggered: true,
+              buildResetHard: true,
+              buildResetGraceCalls: 0,
+              buildResetTriggerPct: usage.percent,
+            }),
+            { lasts: 'transcript' },
+          )
+        }
+      }
+    }
+
     if (!activity.isNonInteractive && !hasBuildResetTarget) {
       if (activity.autoHandoffPhase === 'winding_down' || activity.autoHandoffPhase === 'required') {
         if (!e.stop_hook_active) {
@@ -1255,20 +1334,19 @@ export const register: Register = on => {
             block: autoHandoffStopBlockMessage('existing', undefined, existingHandoffId),
           }
         }
-      } else if (
-        (activity.autoHandoffPhase ?? 'idle') === 'idle' &&
-        hasEnoughActivity(activity, AUTO_HANDOFF_MIN_WORK_CALLS) &&
-        !e.stop_hook_active
-      ) {
-        const usage = await readLiveUsage($)
+      } else if ((activity.autoHandoffPhase ?? 'idle') === 'idle' && !e.stop_hook_active) {
+        const enoughActivity = hasEnoughActivity(activity, AUTO_HANDOFF_MIN_WORK_CALLS)
+        const usage = await readEffectiveUsage($, enoughActivity, spendUsageCache)
         const silencedBypass =
           activity.autoHandoffSilenced === true && (usage?.percent ?? 0) < SILENCED_AUTO_HANDOFF_CEILING_PCT
 
         if (usage !== undefined && !silencedBypass) {
           const thresholds = await readAutoHandoffThresholds($, activity)
+          const highContextOverride =
+            thresholds.pctThreshold > 0 && usage.percent >= AUTO_HANDOFF_HIGH_CONTEXT_PCT
           const planBypass = shouldBypassAutoHandoffForPlan(usage, activity, thresholds)
 
-          if (!planBypass && shouldTriggerAutoHandoff(usage, thresholds)) {
+          if ((enoughActivity || highContextOverride) && !planBypass && shouldTriggerAutoHandoff(usage, thresholds)) {
             await update(
               $,
               sessionActivity,
@@ -1519,6 +1597,7 @@ export const register: Register = on => {
 
     let pitStopActivityUpdate: Partial<SessionActivity> = {}
     let pitStopHandledColdCache = false
+    let pitStopTriggered = false
     const autoHandoffActive =
       activity.autoHandoffPhase === 'winding_down' ||
       activity.autoHandoffPhase === 'required' ||
@@ -1578,6 +1657,7 @@ export const register: Register = on => {
             health.contextTokens >= Math.min(tokenThreshold, PITSTOP_COLD_CACHE_TOKENS)
 
           if (hitTokens || hitUsd || hitColdCache || hitTurns) {
+            pitStopTriggered = true
             const hasActiveDoc =
               effectiveActivity.activeHandoffId !== undefined || effectiveActivity.activePlanId !== undefined
             const isDocCurrent = hasActiveDoc && activity.callsSinceCheckpoint === 0 && live?.promptCache?.isWarm === false
@@ -1662,6 +1742,40 @@ export const register: Register = on => {
             }
           }
         }
+      }
+    }
+
+    if (
+      !pitStopTriggered &&
+      !autoHandoffActive &&
+      !activity.isNonInteractive &&
+      !activity.isBuildActive &&
+      (activity.autoHandoffPhase ?? 'idle') === 'idle' &&
+      !PITSTOP_EXEMPT_COMMAND_PATTERN.test(trimmedText) &&
+      live !== undefined
+    ) {
+      const thresholds = await readAutoHandoffThresholds($, effectiveActivity)
+      const silencedBypass =
+        effectiveActivity.autoHandoffSilenced === true && live.percent < SILENCED_AUTO_HANDOFF_CEILING_PCT
+      const planBypass = shouldBypassAutoHandoffForPlan(live, effectiveActivity, thresholds)
+      const enoughActivity = hasEnoughActivity(effectiveActivity, AUTO_HANDOFF_MIN_WORK_CALLS)
+      const highContextOverride =
+        thresholds.pctThreshold > 0 && live.percent >= AUTO_HANDOFF_HIGH_CONTEXT_PCT
+
+      if (
+        (enoughActivity || highContextOverride) &&
+        !silencedBypass &&
+        !planBypass &&
+        shouldTriggerAutoHandoff(live, thresholds)
+      ) {
+        const existingHandoffId = await resolveAndSyncActiveHandoff($, effectiveActivity)
+        pitStopActivityUpdate = {
+          ...pitStopActivityUpdate,
+          autoHandoffPhase: 'required' as const,
+          autoHandoffGraceCalls: 0,
+          autoHandoffTriggerPct: live.percent,
+        }
+        notes.push(autoHandoffGraceEndedNote(existingHandoffId))
       }
     }
 
@@ -2408,6 +2522,7 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('session.load', async ($, e, next) => {
+    spendUsageCache.current = undefined
     isBatonPassOpen = false
     lastLoopModel.clear()
     turnPinnedModel.clear()
