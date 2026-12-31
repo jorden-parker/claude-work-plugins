@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -451,4 +451,22 @@ test('focused review validates 64 KB logs before excerpting, allows safe dotfile
   const authTestRes = packet(authTestPlan, [log(nodeResult())], { rev: revision(authTestPlan) })
   assert.match(authTestRes.output, /^Mode: focused/m, authTestRes.output)
   assert.match(authTestRes.content, /# Risk focus checklist/)
+})
+
+test('extractPlanChecks ignores bare backticked prose words like diff, find, env, node, git, and test', t => {
+  const { put, save, run, packet, log, revision } = fixture(t)
+  const file = save({
+    steps: [
+      `- [ ] 1. Update \`src/source.mjs\` (about 5 minutes)`,
+      `  - Done when: \`${COMMAND}\` passes with clean \`diff\`, \`git\`, \`node\`, \`env\`, \`find\`, and \`test\` handling.`,
+    ].join('\n'),
+    checks: `- \`${COMMAND}\` passes (uses \`node\` and \`test\` runner, no \`rg\` errors).`,
+  })
+  const shown = run(dirname(file), ['show', 'plan', basename(file, '.md'), '--checks'])
+  assert.match(shown, /Required checks \(1\):/)
+  assert.doesNotMatch(shown, /^\s+\d+\.\s+`(?:diff|git|node|env|find|test|rg)`/m)
+
+  put('src/source.mjs', 'export const result = 2\n')
+  const res = packet(file, [log(nodeResult())], { rev: revision(file) })
+  assert.match(res.output, /^Mode: focused/m, res.output)
 })

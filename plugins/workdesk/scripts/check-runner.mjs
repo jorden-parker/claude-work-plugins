@@ -273,13 +273,25 @@ export const computeWorkingTreeHash = (realRoot) => {
             hasher.update(`untracked-stat:${relPath}:${stats.size}:${stats.mtimeMs}\n`);
             continue;
         }
-        const realFile = realpathSync(absPath);
+        let realFile;
+        try {
+            realFile = realpathSync(absPath);
+        }
+        catch {
+            hasher.update(`untracked-unreadable:${relPath}:${stats.size}:${stats.mtimeMs}\n`);
+            continue;
+        }
         if (!realFile.startsWith(`${realRoot}${sep}`) && realFile !== realRoot) {
             hasher.update(`untracked-outside:${relPath}\n`);
             continue;
         }
-        const content = readFileSync(realFile);
-        hasher.update(`untracked:${relPath}:${stats.size}:${sha256(content)}\n`);
+        try {
+            const content = readFileSync(realFile);
+            hasher.update(`untracked:${relPath}:${stats.size}:${sha256(content)}\n`);
+        }
+        catch {
+            hasher.update(`untracked-unreadable:${relPath}:${stats.size}:${stats.mtimeMs}\n`);
+        }
     }
     return { head, treeHash: hasher.digest('hex') };
 };

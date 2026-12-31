@@ -34,7 +34,8 @@ const ID_TIMESTAMP_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}-\d{6}/;
 const NO_BRANCH_NAMES = ['none', 'unknown', 'detached'];
 const LEADING_ENV_ASSIGNMENT_PATTERN = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/;
 const LEADING_CD_AND_PATTERN = /^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*&&\s*/;
-const PLAN_COMMAND_PATTERN = /^(?:node|npm|npx|pnpm|yarn|bun|bunx|pnpx|deno|python3?|uv|pytest|poetry|pipenv|go|cargo|rustc|make|cmake|ctest|meson|ninja|swift|xcodebuild|dotnet|mvn|gradle|ruby|bundle|rake|rspec|php|composer|dart|flutter|bash|sh|zsh|fish|shellcheck|git|rg|grep|test|find|jq|vitest|jest|ruff|eslint|tsc|mypy|tox|nox|workdesk|just|mise|nx|turbo|biome|oxlint|playwright|cypress|curl|gh|docker|terraform|helm|kubectl|mix|elixir|sbt|lein|zig|pre-commit|prek|awk|sed|diff|ls|wc|env|timeout|\.\/[\w./-]+|(?:[\w.-]+\/)*(?:bin|\.bin|scripts)\/[\w./-]+)(?:\s|$)/;
+const ZERO_ARG_PLAN_COMMAND_PATTERN = /^(?:pytest|make|ctest|ninja|xcodebuild|rake|rspec|vitest|jest|ruff|eslint|tsc|mypy|tox|nox|just|mise|biome|oxlint|playwright|cypress|pre-commit|prek|\.\/[\w./-]+|(?:[\w.-]+\/)*(?:bin|\.bin|scripts)\/[\w./-]+)(?:\s|$)/;
+const ARG_REQUIRED_PLAN_COMMAND_PATTERN = /^(?:node|npm|npx|pnpm|yarn|bun|bunx|pnpx|deno|python3?|uv|poetry|pipenv|go|cargo|rustc|cmake|meson|swift|dotnet|mvn|gradle|ruby|bundle|php|composer|dart|flutter|bash|sh|zsh|fish|shellcheck|git|rg|grep|test|find|jq|workdesk|nx|turbo|curl|gh|docker|terraform|helm|kubectl|mix|elixir|sbt|lein|zig|awk|sed|diff|ls|wc|env|timeout)\s+\S/;
 export const isPlanCommand = (text) => {
     let trimmed = text.trim();
     if (trimmed === '' || trimmed.includes('\n')) {
@@ -54,7 +55,7 @@ export const isPlanCommand = (text) => {
             changed = true;
         }
     }
-    return PLAN_COMMAND_PATTERN.test(trimmed);
+    return ZERO_ARG_PLAN_COMMAND_PATTERN.test(trimmed) || ARG_REQUIRED_PLAN_COMMAND_PATTERN.test(trimmed);
 };
 const inlineCodeSpansOf = (text) => Array.from(text.matchAll(/`([^`\n]+)`/g), match => match[1]);
 const fencedLinesOf = (text) => {

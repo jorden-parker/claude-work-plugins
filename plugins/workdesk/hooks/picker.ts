@@ -122,7 +122,7 @@ export const hasItemsLeft = (progress: string): boolean => {
 export async function isReadOnlyPlanAgent($: EngineInterface, agentId: string | undefined): Promise<boolean> {
   return (
     agentId !== undefined &&
-    (await $.agent.list()).some(
+    (await $.agent.list().catch(() => [])).some(
       ({ id, type }) =>
         id === agentId &&
         (type === PLAN_READER_AGENT ||
