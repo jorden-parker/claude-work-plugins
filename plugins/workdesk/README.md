@@ -682,7 +682,7 @@ workdesk build-packet <plan file> --revision <revision> --baseline <full commit>
 workdesk browser verify <url> [--spec <file|->] [--viewport <WxH>] [--theme <light|dark>] [--screenshot] [--before <file.png>] [--expect-change]
 workdesk browser allow [list|add <url...>|remove <url...>|clear] [--json] [--plain]
 workdesk browser start [--headed] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
-workdesk browser <open|snapshot|click|fill|select|press|hover|scroll|viewport|theme|wait|style|logs|screenshot|export-check|status|stop>
+workdesk browser <open|frames|frame|snapshot|click|fill|select|press|hover|scroll|viewport|theme|wait|style|logs|screenshot|export-check|status|stop>
 workdesk park [<thought> | --list] [--all] [--project <name> | --no-project]
 workdesk collect-day [YYYY-MM-DD]
 workdesk digest-days [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]

@@ -12,11 +12,12 @@ One-shot verification:
     --spec <file|->         Load declarative JSON verify spec (use - for stdin)
     --viewport <WxH>        Default 1280x800
     --theme <light|dark>    Default light
+    --frame <selector>      Scope CLI waits/assertions to an iframe (e.g. #left, f1, name=pane)
     --allow-origin <url>    Allow an extra loopback origin (repeatable)
     --wait-text <text>      Wait until visible text appears
-    --wait-selector <css>   Wait until CSS selector matches
-    --assert-visible <sel>  Assert target is visible (repeatable)
-    --assert-hidden <sel>   Assert target is hidden (repeatable)
+    --wait-selector <css>   Wait until CSS selector matches (supports "<frame> >> <css>")
+    --assert-visible <sel>  Assert target is visible (repeatable, supports "<frame> >> <target>")
+    --assert-hidden <sel>   Assert target is hidden (repeatable, supports "<frame> >> <target>")
     --assert-text <text>    Assert text is present (repeatable)
     --check-contrast        Check WCAG contrast (4.5:1 normal, 3:1 large)
     --strict-a11y           Fail on unlabeled controls or duplicate IDs
@@ -38,19 +39,21 @@ Manage allowed URLs (persistent user allowlist; loopback is always allowed):
 Interactive session (loopback + allowed URLs, no TCP debug port):
   start [--headed] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
   open <url>
-  snapshot [--root <target>]
-  click <target> [--double]
-  fill <target> <text> [--no-clear]
-  select <target> <value>
-  press <key> [--modifier <alt|ctrl|meta|shift>]
-  hover <target>
-  scroll <up|down|left|right> [amount] [--target <target>]
+  frames
+  frame [main|top|parent|fN|<selector>]
+  snapshot [--root <target>] [--frame <frame>]
+  click <target> [--double] [--frame <frame>]
+  fill <target> <text> [--no-clear] [--frame <frame>]
+  select <target> <value> [--frame <frame>]
+  press <key> [--modifier <alt|ctrl|meta|shift>] [--frame <frame>]
+  hover <target> [--frame <frame>]
+  scroll <up|down|left|right> [amount] [--target <target>] [--frame <frame>]
   viewport <WxH>
   theme <light|dark>
-  wait [--text <s> | --selector <s> | --hidden <s> | --network-idle | --ms <n>]
-  style <target> <css-prop...>
+  wait [--text <s> | --selector <s> | --hidden <s> | --network-idle | --ms <n>] [--frame <frame>]
+  style <target> <css-prop...> [--frame <frame>]
   logs [--all]
-  screenshot [--full-page] [--ref <target>] [--name <slug>] [--before <file.png>] [--expect-change]
+  screenshot [--full-page] [--ref <target>] [--frame <frame>] [--name <slug>] [--before <file.png>] [--expect-change]
   export-check
   status
   stop [--all]
@@ -145,6 +148,7 @@ const loadVerifySpec = (urlPositional, values) => {
         url,
         viewport,
         theme,
+        frame: values.frame ?? (typeof spec.frame === 'string' ? spec.frame : undefined),
         allowOrigins,
         steps,
         checkContrast: Boolean(values['check-contrast'] || spec.checkContrast),
@@ -188,6 +192,7 @@ export const browserCommand = async (...args) => {
             spec: { type: 'string' },
             viewport: { type: 'string' },
             theme: { type: 'string' },
+            frame: { type: 'string' },
             'allow-origin': { type: 'string', multiple: true },
             'wait-text': { type: 'string' },
             'wait-selector': { type: 'string' },
@@ -424,53 +429,84 @@ export const browserCommand = async (...args) => {
         await runInteractive('open', { url: positionals[0] }, values.session);
         return;
     }
-    if (sub === 'snapshot') {
-        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, root: { type: 'string' } });
+    if (sub === 'frames') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
         if (positionals.length > 0)
             exitWith(2, BROWSER_USAGE);
-        await runInteractive('snapshot', { root: values.root }, values.session);
+        await runInteractive('frames', {}, values.session);
+        return;
+    }
+    if (sub === 'frame') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        if (positionals.length > 1)
+            exitWith(2, 'frame takes at most one target (main, top, parent, f1, or selector).');
+        await runInteractive('frame', { target: positionals[0] }, values.session);
+        return;
+    }
+    if (sub === 'snapshot') {
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            root: { type: 'string' },
+            frame: { type: 'string' },
+        });
+        if (positionals.length > 0)
+            exitWith(2, BROWSER_USAGE);
+        await runInteractive('snapshot', { root: values.root, frame: values.frame }, values.session);
         return;
     }
     if (sub === 'click') {
-        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, double: { type: 'boolean' } });
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            double: { type: 'boolean' },
+            frame: { type: 'string' },
+        });
         if (positionals.length !== 1)
             exitWith(2, 'click requires a target ref or selector.');
-        await runInteractive('click', { target: positionals[0], double: Boolean(values.double) }, values.session);
+        await runInteractive('click', { target: positionals[0], double: Boolean(values.double), frame: values.frame }, values.session);
         return;
     }
     if (sub === 'hover') {
-        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, frame: { type: 'string' } });
         if (positionals.length !== 1)
             exitWith(2, 'hover requires a target ref or selector.');
-        await runInteractive('hover', { target: positionals[0] }, values.session);
+        await runInteractive('hover', { target: positionals[0], frame: values.frame }, values.session);
         return;
     }
     if (sub === 'fill') {
-        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, 'no-clear': { type: 'boolean' } });
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            'no-clear': { type: 'boolean' },
+            frame: { type: 'string' },
+        });
         if (positionals.length !== 2)
             exitWith(2, 'fill requires <target> and <text>.');
-        await runInteractive('fill', { target: positionals[0], value: positionals[1], clear: !values['no-clear'] }, values.session);
+        await runInteractive('fill', { target: positionals[0], value: positionals[1], clear: !values['no-clear'], frame: values.frame }, values.session);
         return;
     }
     if (sub === 'select') {
-        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, frame: { type: 'string' } });
         if (positionals.length !== 2)
             exitWith(2, 'select requires <target> and <value>.');
-        await runInteractive('select', { target: positionals[0], value: positionals[1] }, values.session);
+        await runInteractive('select', { target: positionals[0], value: positionals[1], frame: values.frame }, values.session);
         return;
     }
     if (sub === 'press') {
         const { values, positionals } = parseOrExit(rest, {
             session: { type: 'string' },
             modifier: { type: 'string', multiple: true },
+            frame: { type: 'string' },
         });
         if (positionals.length !== 1)
             exitWith(2, 'press requires a key name (e.g. Enter, Escape, Tab).');
-        await runInteractive('press', { key: positionals[0], modifiers: values.modifier ?? [] }, values.session);
+        await runInteractive('press', { key: positionals[0], modifiers: values.modifier ?? [], frame: values.frame }, values.session);
         return;
     }
     if (sub === 'scroll') {
-        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, target: { type: 'string' } });
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            target: { type: 'string' },
+            frame: { type: 'string' },
+        });
         if (positionals.length < 1 || positionals.length > 2)
             exitWith(2, 'scroll requires <up|down|left|right> [amount].');
         const direction = positionals[0].toLowerCase();
@@ -480,7 +516,7 @@ export const browserCommand = async (...args) => {
         const amount = positionals[1] !== undefined ? Number(positionals[1]) : 400;
         if (!Number.isFinite(amount) || amount <= 0)
             exitWith(2, 'scroll amount must be a positive number.');
-        await runInteractive('scroll', { direction, amount, target: values.target }, values.session);
+        await runInteractive('scroll', { direction, amount, target: values.target, frame: values.frame }, values.session);
         return;
     }
     if (sub === 'viewport') {
@@ -517,6 +553,7 @@ export const browserCommand = async (...args) => {
             hidden: { type: 'string' },
             'network-idle': { type: 'boolean' },
             ms: { type: 'string' },
+            frame: { type: 'string' },
         });
         if (positionals.length > 0)
             exitWith(2, BROWSER_USAGE);
@@ -524,14 +561,21 @@ export const browserCommand = async (...args) => {
         if (ms !== undefined && (!Number.isFinite(ms) || ms < 0 || ms > 10000)) {
             exitWith(2, '--ms must be between 0 and 10000.');
         }
-        await runInteractive('wait', { text: values.text, selector: values.selector, hidden: values.hidden, networkIdle: Boolean(values['network-idle']), ms }, values.session);
+        await runInteractive('wait', {
+            text: values.text,
+            selector: values.selector,
+            hidden: values.hidden,
+            networkIdle: Boolean(values['network-idle']),
+            ms,
+            frame: values.frame,
+        }, values.session);
         return;
     }
     if (sub === 'style') {
-        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } });
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, frame: { type: 'string' } });
         if (positionals.length < 2)
             exitWith(2, 'style requires <target> and at least one CSS property.');
-        await runInteractive('style', { target: positionals[0], props: positionals.slice(1) }, values.session);
+        await runInteractive('style', { target: positionals[0], props: positionals.slice(1), frame: values.frame }, values.session);
         return;
     }
     if (sub === 'logs') {
@@ -546,6 +590,7 @@ export const browserCommand = async (...args) => {
             session: { type: 'string' },
             'full-page': { type: 'boolean' },
             ref: { type: 'string' },
+            frame: { type: 'string' },
             name: { type: 'string' },
             before: { type: 'string' },
             'expect-change': { type: 'boolean' },
@@ -555,6 +600,7 @@ export const browserCommand = async (...args) => {
         await runInteractive('screenshot', {
             fullPage: Boolean(values['full-page']),
             ref: values.ref,
+            frame: values.frame,
             name: values.name,
             before: values.before,
             expectChange: Boolean(values['expect-change']),
