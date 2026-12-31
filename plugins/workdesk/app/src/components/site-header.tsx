@@ -41,7 +41,10 @@ const DocumentCrumbs = () => {
     <div className="order-last flex min-w-0 basis-full flex-wrap items-center gap-x-2 @min-[54rem]/header:order-none @min-[54rem]/header:flex-1 @min-[54rem]/header:basis-0">
       {crumbs.map((crumb, position) => (
         <span key={crumb.href} className="reveal flex min-w-0 items-center gap-2 text-muted-foreground">
-          <span aria-hidden className={cn('text-muted-foreground/50', position === 0 && '@max-[54rem]/header:hidden')}>
+          <span
+            aria-hidden
+            className={cn('font-mono text-xs text-muted-foreground select-none', position === 0 && '@max-[54rem]/header:hidden')}
+          >
             /
           </span>
           <Link
@@ -49,7 +52,10 @@ const DocumentCrumbs = () => {
             transitionTypes={NAV_BACK}
             onPointerEnter={fetchIndexAhead}
             onFocus={fetchIndexAhead}
-            className={cn('min-w-0 rounded-sm py-1 transition-colors hover:text-foreground', crumb.isCode && 'font-mono text-xs')}
+            className={cn(
+              'min-w-0 rounded-md px-1.5 py-1 transition-colors hover:bg-muted hover:text-foreground',
+              crumb.isCode && 'font-mono text-xs',
+            )}
           >
             {crumb.label}
           </Link>
@@ -131,7 +137,7 @@ const HeaderQuickPark = () => {
     <>
       <Button
         type="button"
-        variant={isOpen ? 'secondary' : 'ghost'}
+        variant={isOpen ? 'secondary' : 'outline'}
         size="sm"
         title="Park a thought (n)"
         className="@max-[16rem]/header:ml-auto"
@@ -143,7 +149,7 @@ const HeaderQuickPark = () => {
       </Button>
       {isOpen || isParked ? (
         <div
-          className="order-last mt-2 flex basis-full flex-wrap items-center gap-2 border-t pt-2"
+          className="order-last mt-2 flex basis-full flex-wrap items-center gap-2 border-t border-border pt-2.5"
           onKeyDown={event => {
             if (event.key === 'Escape') {
               event.preventDefault()
@@ -161,9 +167,9 @@ const HeaderQuickPark = () => {
                 onChange={event => setText(event.target.value)}
                 aria-label="Park a thought for later"
                 placeholder="Park a thought for later…"
-                className="h-8 min-w-0 flex-1 basis-52 rounded-lg border border-input bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base"
+                className="h-8 min-w-0 flex-1 basis-52 rounded-md border border-border bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base"
               />
-              <Button type="submit" variant="outline" size="sm" disabled={isParking || text.trim() === ''}>
+              <Button type="submit" variant="default" size="sm" disabled={isParking || text.trim() === ''}>
                 Save
               </Button>
               <Button type="button" variant="ghost" size="icon-sm" aria-label="Close quick park" onClick={() => setIsOpen(false)}>
@@ -191,14 +197,14 @@ const HeaderQuickPark = () => {
 }
 
 export const SiteHeader = () => (
-  <header className="site-header @container/header sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
+  <header className="site-header @container/header sticky top-0 z-10 border-b border-border bg-background/85 backdrop-blur-md">
     <nav aria-label="Breadcrumb" className="mx-auto flex min-h-14 max-w-page flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2 text-sm sm:px-6">
       <Link
         href="/"
         transitionTypes={NAV_BACK}
         onPointerEnter={fetchIndexAhead}
         onFocus={fetchIndexAhead}
-        className="flex items-center gap-2 rounded-sm font-display text-base"
+        className="flex items-center gap-2 rounded-md py-0.5 pr-1 font-display text-[0.9375rem] font-semibold tracking-(--heading-tracking) text-foreground transition-opacity hover:opacity-85"
       >
         <PaperPal seed="workdesk" tone="amber" isWatching className="h-8" />
         <span className="@max-[23.25rem]/header:sr-only">Workdesk</span>
@@ -207,6 +213,7 @@ export const SiteHeader = () => (
         <DocumentCrumbs />
       </Suspense>
       <TextSizeControls />
+      <span aria-hidden className="hidden h-4 w-px bg-border sm:block" />
       <Suspense>
         <HeaderQuickPark />
       </Suspense>

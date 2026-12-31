@@ -107,15 +107,19 @@ const DocumentChip = ({ reference, detail }: { reference: string; detail: LinkDe
     transitionTypes={NAV_FORWARD}
     title={reference}
     onClick={event => event.stopPropagation()}
-    className="pal-perch inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 align-middle text-[0.8125rem] text-foreground no-underline transition-colors hover:bg-accent"
+    className="pal-perch inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 align-middle text-[0.8125rem] text-foreground no-underline shadow-(--surface-shadow) transition-colors hover:border-input hover:bg-muted"
   >
     <PaperPal seed={detail.href} tone={detail.tone} mood={moodOf(detail)} className="h-5" />
-    <span className="min-w-[min(100%,8ch)] flex-1 font-medium"><InlineTitle text={detail.title} /></span>
+    <span className="min-w-[min(100%,8ch)] flex-1 font-medium">
+      <InlineTitle text={detail.title} />
+    </span>
     {detail.progress === undefined ? null : (
       <span
         className={cn(
-          'rounded-full px-1.5 py-px text-[0.6875rem] tabular-nums',
-          isAllDone(detail.progress) ? 'bg-ds-green-100 text-ds-green-900' : 'bg-background text-muted-foreground ring-1 ring-border',
+          'rounded-full px-1.5 py-px font-mono text-[0.6875rem] tabular-nums',
+          isAllDone(detail.progress)
+            ? 'bg-ds-green-100 text-ds-green-900'
+            : 'bg-background text-muted-foreground ring-1 ring-border',
         )}
       >
         {isAllDone(detail.progress) ? 'All done' : `${detail.progress.done}/${detail.progress.total}`}
@@ -139,8 +143,8 @@ const TrailPal = ({ walker, stop }: { walker: TrailWalker; stop: string }) => {
 const FinishFlag = ({ isReached }: { isReached: boolean }) => (
   <div aria-hidden="true" data-part="finish" data-stop={isReached ? 'here' : undefined} className="flex h-12 items-end px-3">
     <svg viewBox="0 0 28 36" className="h-10 overflow-visible">
-      <path d="M3 35V2" className="stroke-foreground" strokeWidth="2.5" strokeLinecap="round" />
-      <path d="M4 3H26L20 10.5L26 18H4Z" className={isReached ? 'fill-ds-green-700' : 'fill-muted stroke-foreground/50'} />
+      <path d="M3 35V2" className="stroke-foreground" strokeWidth="2.4" strokeLinecap="round" />
+      <path d="M4 3H26L20 10.5L26 18H4Z" className={isReached ? 'fill-ds-green-700' : 'fill-muted stroke-foreground/45'} />
       <path d="M4 3h5.5v7.5H4ZM9.5 10.5H15V18H9.5ZM15 3h5.5v7.5H15Z" className="fill-foreground/70" />
     </svg>
   </div>
@@ -184,18 +188,18 @@ export const Markdown = ({
   }
 
   const components: Components = {
-    h1: ({ node: _node, ...props }) => <h3 className="pt-2 text-base font-semibold tracking-tight" {...props} />,
-    h2: ({ node: _node, ...props }) => <h3 className="pt-2 text-base font-semibold tracking-tight" {...props} />,
+    h1: ({ node: _node, ...props }) => <h3 className="pt-2 font-heading text-base font-semibold tracking-(--heading-tracking)" {...props} />,
+    h2: ({ node: _node, ...props }) => <h3 className="pt-2 font-heading text-base font-semibold tracking-(--heading-tracking)" {...props} />,
     h3: ({ node: _node, ...props }) => (
       <h3
-        className="mt-3 border-t pt-3 text-[0.9375rem] font-semibold tracking-tight first:mt-0 first:border-t-0 first:pt-0"
+        className="mt-3 border-t border-border pt-3 font-heading text-[0.9375rem] font-semibold tracking-(--heading-tracking) first:mt-0 first:border-t-0 first:pt-0"
         {...props}
       />
     ),
     h4: ({ node: _node, ...props }) => <h4 className="pt-1 text-sm font-medium text-muted-foreground" {...props} />,
     h5: ({ node: _node, ...props }) => <h4 className="pt-1 text-sm font-medium text-muted-foreground" {...props} />,
     h6: ({ node: _node, ...props }) => <h4 className="pt-1 text-sm font-medium text-muted-foreground" {...props} />,
-    strong: ({ node: _node, ...props }) => <strong className="font-semibold" {...props} />,
+    strong: ({ node: _node, ...props }) => <strong className="font-semibold text-foreground" {...props} />,
     a: ({ node: _node, href, children, ...props }) => {
       const reference = singleTextChild(children)
       if (reference !== undefined && Object.hasOwn(linkDetails, reference)) {
@@ -230,17 +234,17 @@ export const Markdown = ({
       typeof src === 'string' && Object.hasOwn(images, src) ? (
         <Screenshot address={images[src]} description={alt ?? ''} />
       ) : (
-        <img className="max-w-full rounded-md border" src={src} alt={alt} {...props} />
+        <img className="max-w-full rounded-lg border border-border" src={src} alt={alt} {...props} />
       ),
     hr: () => <Separator />,
-    blockquote: ({ node: _node, ...props }) => <blockquote className="border-l-2 pl-4 text-muted-foreground italic" {...props} />,
+    blockquote: ({ node: _node, ...props }) => <blockquote className="border-l-2 border-border pl-4 text-muted-foreground" {...props} />,
     pre: ({ node: _node, children, ...props }) => {
       const codeText = extractText(children).replace(/\n$/, '')
 
       return (
         <div className="group/code relative">
           <pre
-            className="rounded-md border bg-muted p-3 pr-20 wrap-anywhere whitespace-pre-wrap font-mono text-[0.8125rem] leading-relaxed"
+            className="rounded-lg border border-border bg-muted p-3.5 pr-20 wrap-anywhere whitespace-pre-wrap font-mono text-[0.8125rem] leading-relaxed text-foreground"
             {...props}
           >
             {children}
@@ -250,7 +254,7 @@ export const Markdown = ({
             label="Copy"
             spokenLabel="Copy code block"
             variant="ghost"
-            className="absolute top-px right-px h-10 bg-muted px-3 text-xs text-muted-foreground dark:hover:bg-muted"
+            className="absolute top-1.5 right-1.5 h-7 bg-muted px-2.5 text-xs text-muted-foreground hover:bg-accent"
           />
         </div>
       )
@@ -265,7 +269,9 @@ export const Markdown = ({
         {...props}
       />
     ),
-    ol: ({ node: _node, ...props }) => <ol className="ml-6 grid list-decimal grid-cols-1 gap-1.5 marker:text-muted-foreground [&_ul]:mt-1.5" {...props} />,
+    ol: ({ node: _node, ...props }) => (
+      <ol className="ml-6 grid list-decimal grid-cols-1 gap-1.5 marker:font-mono marker:text-xs marker:text-muted-foreground [&_ul]:mt-1.5" {...props} />
+    ),
     li: ({ node, className, children, ...props }) => {
       const lineNumber = node?.position?.start.line ?? -1
       const task = taskByLine.get(lineNumber)
@@ -336,7 +342,7 @@ export const Markdown = ({
                 }
               }}
               className={cn(
-                'min-w-0 transition-colors duration-300',
+                'min-w-0 transition-colors duration-200',
                 onTick !== undefined && 'cursor-pointer',
                 task.isDone && 'text-muted-foreground line-through decoration-1',
               )}
@@ -358,14 +364,16 @@ export const Markdown = ({
     },
     input: () => null,
     table: ({ node: _node, ...props }) => (
-      <div className="table-frame rounded-md border">
+      <div className="table-frame rounded-lg border border-border">
         <Table role="table" {...props} />
       </div>
     ),
-    thead: ({ node: _node, ...props }) => <TableHeader role="rowgroup" className="bg-muted" {...props} />,
+    thead: ({ node: _node, ...props }) => <TableHeader role="rowgroup" className="bg-muted/60" {...props} />,
     tbody: ({ node: _node, ...props }) => <TableBody role="rowgroup" {...props} />,
     tr: ({ node: _node, ...props }) => <TableRow role="row" {...props} />,
-    th: ({ node: _node, ...props }) => <TableHead role="columnheader" className="px-3 text-muted-foreground" {...props} />,
+    th: ({ node: _node, ...props }) => (
+      <TableHead role="columnheader" className="px-3 font-mono text-xs font-medium text-muted-foreground" {...props} />
+    ),
     td: ({ node: _node, ...props }) => <TableCell role="cell" className="px-3 py-2.5 align-top whitespace-normal" {...props} />,
   }
 
@@ -376,11 +384,12 @@ export const Markdown = ({
     <div
       data-tone={walker?.tone}
       className={cn(
-        'grid grid-cols-1 gap-3 text-[0.9375rem] leading-relaxed [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.85em]',
+        'grid grid-cols-1 gap-3 text-[0.9375rem] leading-relaxed [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:border [&_:not(pre)>code]:border-border/70 [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.83em]',
         walker !== undefined && 'trail',
       )}
     >
-      <ReactMarkdown remarkPlugins={[
+      <ReactMarkdown
+        remarkPlugins={[
           remarkGfm,
           showHtmlAsText,
           linkNames(REFERENCE_PATTERN, name => (Object.hasOwn(pageByReference, name) ? pageByReference[name] : undefined)),
@@ -391,7 +400,8 @@ export const Markdown = ({
           }),
         ]}
         rehypePlugins={[labelTableCells]}
-        components={components}>
+        components={components}
+      >
         {text}
       </ReactMarkdown>
       {walker === undefined ? null : <FinishFlag isReached={isFinished} />}

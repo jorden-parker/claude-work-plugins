@@ -49,18 +49,20 @@ const BuildLessonsPanel = ({ entries, project }: { entries: BuildLessonSummary[]
     <section aria-label="Build lessons">
       <Card className="gap-0 py-0">
         <details className="group">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium select-none [&::-webkit-details-marker]:hidden">
-            <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span>Build lessons ({entries.length})</span>
-              <span className="text-xs font-normal text-muted-foreground">{scopeLabel}</span>
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium select-none transition-colors hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
+            <span className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+              <span className="font-mono text-xs font-medium uppercase tracking-[0.06em] text-foreground">
+                Build lessons ({entries.length})
+              </span>
+              <span className="font-mono text-xs font-normal text-muted-foreground">{scopeLabel}</span>
             </span>
             <ChevronDownIcon
               aria-hidden="true"
               className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
             />
           </summary>
-          <div className="border-t">
-            <ul className="divide-y">
+          <div className="border-t border-border">
+            <ul className="divide-y divide-border">
               {visibleEntries.map((entry, position) => {
                 const contextLabel = entry.context === 'review' ? 'Whole-plan review' : `Step ${entry.context}`
 
@@ -105,7 +107,7 @@ const BuildLessonsPanel = ({ entries, project }: { entries: BuildLessonSummary[]
               })}
             </ul>
             {entries.length <= INITIAL_BUILD_LESSONS_SHOWN ? null : (
-              <div className="border-t px-4 py-2">
+              <div className="border-t border-border px-4 py-2">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setShowAll(was => !was)}>
                   {showAll ? 'Show fewer' : `Show all ${entries.length}`}
                 </Button>
@@ -208,8 +210,11 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   const { data: buildLessonsData } = useBuildLessons(project)
   const buildLessons = kind === undefined || kind === 'plan' ? (buildLessonsData?.lessons ?? []) : []
   const [recentSpendProjects, setRecentSpendProjects] = useState<string[]>([])
-  if (spend?.projects !== undefined && (spend.projects.length !== recentSpendProjects.length ||
-    spend.projects.some((name, position) => name !== recentSpendProjects[position]))) {
+  if (
+    spend?.projects !== undefined &&
+    (spend.projects.length !== recentSpendProjects.length ||
+      spend.projects.some((name, position) => name !== recentSpendProjects[position]))
+  ) {
     setRecentSpendProjects(spend.projects)
   }
   const normalizedSearch = search.trim().toLowerCase()
@@ -402,11 +407,13 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
     setPinnedAddress(next)
     writePinnedAddress(next)
   }
-  const projects = [...new Set([
-    ...index.documents.flatMap(projectsOf),
-    ...(spend?.projects ?? recentSpendProjects),
-    ...(project === undefined ? [] : [project]),
-  ])].sort()
+  const projects = [
+    ...new Set([
+      ...index.documents.flatMap(projectsOf),
+      ...(spend?.projects ?? recentSpendProjects),
+      ...(project === undefined ? [] : [project]),
+    ]),
+  ].sort()
   const days = [...new Set(visible.map(document => describeSavedAt(document.id).day))]
   const active = visible.filter(document => !document.isArchived)
   const selected = visible.filter(document => ticked.has(documentAddress(document)))
@@ -496,21 +503,23 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
   return (
     <div className="grid grid-cols-1 gap-6 sm:gap-8">
       <Desk className="flex flex-col gap-x-10 gap-y-6 pt-8 @min-[37rem]/desk:pt-12 @min-[84rem]/desk:flex-row @min-[84rem]/desk:items-end @min-[84rem]/desk:justify-between">
-        <div className="grid min-w-0 gap-2.5 @min-[37rem]/desk:pr-32 @min-[84rem]/desk:max-w-xl @min-[84rem]/desk:pr-0 @min-[84rem]/desk:pb-10">
-          <h1 className="min-w-0 font-display text-[min(2.25rem,11vw)] leading-[1.15] text-balance @min-[37rem]/desk:text-5xl @min-[37rem]/desk:leading-[1.15] [&_code]:box-decoration-clone">
+        <div className="grid min-w-0 gap-3 @min-[37rem]/desk:pr-32 @min-[84rem]/desk:max-w-xl @min-[84rem]/desk:pr-0 @min-[84rem]/desk:pb-10">
+          <h1 className="min-w-0 font-display text-[min(2.25rem,11vw)] leading-[1.08] font-semibold tracking-(--title-tracking) text-balance @min-[37rem]/desk:text-5xl @min-[37rem]/desk:leading-[1.05] [&_code]:box-decoration-clone">
             <InlineTitle text={title} />{' '}
-            <span className="text-muted-foreground">{visible.length}</span>
+            <span className="font-mono text-[0.65em] font-medium tracking-normal text-muted-foreground tabular-nums">
+              {visible.length}
+            </span>
           </h1>
           {showSpendPill ? (
             <details className="group min-w-0">
               <summary
                 title={weeklySpendTooltip(spend)}
-                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-[0.75rem] border bg-card/80 px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
+                className="inline-flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 font-mono text-xs text-muted-foreground shadow-(--surface-shadow) tabular-nums transition-colors hover:border-input hover:text-foreground [&::-webkit-details-marker]:hidden"
               >
                 {spendScope} · {formatWeeklySpend(spend)}
-                <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 group-open:rotate-180" />
+                <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 transition-transform group-open:rotate-180" />
               </summary>
-              <p className="mt-2 whitespace-pre-line rounded-md border bg-card/80 p-2.5 text-xs text-muted-foreground">
+              <p className="mt-2 whitespace-pre-line rounded-lg border border-border bg-card p-3 font-mono text-xs leading-relaxed text-muted-foreground shadow-(--surface-shadow)">
                 {weeklySpendTooltip(spend)}
               </p>
             </details>
@@ -522,7 +531,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
         </div>
       </Desk>
       <div className="@container/page">
-        <div className="grid grid-cols-1 gap-6 @min-[45rem]/page:grid-cols-[min(16rem,32%)_minmax(0,1fr)] @min-[45rem]/page:gap-8">
+        <div className="grid grid-cols-1 gap-6 @min-[45rem]/page:grid-cols-[min(15.5rem,30%)_minmax(0,1fr)] @min-[45rem]/page:gap-8">
           <Button
             type="button"
             variant="outline"
@@ -538,7 +547,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             id="filters"
             aria-label="Filters"
             className={cn(
-              'grid-cols-1 content-start gap-6 @min-[45rem]/page:sticky @min-[45rem]/page:top-22 @min-[45rem]/page:grid @min-[45rem]/page:max-h-[calc(100dvh-7rem)] @min-[45rem]/page:self-start @min-[45rem]/page:overflow-y-auto',
+              'grid-cols-1 content-start gap-6 @min-[45rem]/page:sticky @min-[45rem]/page:top-20 @min-[45rem]/page:grid @min-[45rem]/page:max-h-[calc(100dvh-6.5rem)] @min-[45rem]/page:self-start @min-[45rem]/page:overflow-y-auto @min-[45rem]/page:border-r @min-[45rem]/page:border-border @min-[45rem]/page:pr-6',
               areFiltersOpen ? 'grid' : 'hidden',
             )}
           >
@@ -575,49 +584,11 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
             />
           </nav>
           <ViewTransition key={indexAddress({ kind, project })} name="index-list" share="auto" enter="auto" default="none">
-            <div className="grid grid-cols-1 content-start gap-6">
-              <div className="grid grid-cols-1 gap-2">
-                <form onSubmit={handlePark} aria-label="Quick park" className="flex flex-wrap items-center gap-2">
-                  <input
-                    ref={parkInputRef}
-                    type="text"
-                    value={parkText}
-                    onChange={event => setParkText(event.target.value)}
-                    aria-label="Park a thought for later"
-                    placeholder="Park a thought for later… (n)"
-                    className="h-8 min-w-0 flex-1 basis-56 rounded-lg border border-input bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base"
-                  />
-                  <Button type="submit" variant="outline" size="sm" title="Park thought (n)" disabled={isParking || parkText.trim() === ''}>
-                    <PlusIcon data-icon="inline-start" />
-                    Park
-                    <kbd aria-hidden="true" className="ml-1 hidden rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline">
-                      n
-                    </kbd>
-                  </Button>
-                </form>
-                {parkNotice === undefined ? null : (
-                  <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span>{parkNotice}</span>
-                    <Link
-                      href={PARKING_LOT_ADDRESS}
-                      transitionTypes={NAV_FORWARD}
-                      className="font-medium text-foreground underline underline-offset-4 hover:text-primary"
-                    >
-                      Open Parking Lot
-                    </Link>
-                  </p>
-                )}
-                {parkError === undefined ? null : (
-                  <Alert variant="destructive" role="alert">
-                    <CircleAlertIcon />
-                    <AlertTitle>Could not park thought</AlertTitle>
-                    <AlertDescription>{parkError}</AlertDescription>
-                  </Alert>
-                )}
-              </div>
+            <div className="grid grid-cols-1 content-start gap-5">
+              {/* Primary search & filter toolbar */}
               {shown.length > 0 || search !== '' || archivedCount > 0 ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative min-w-0 flex-1 basis-80">
+                  <div className="relative min-w-0 flex-1 basis-72">
                     <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                     <input
                       ref={searchInputRef}
@@ -626,12 +597,12 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                       onChange={event => setSearch(event.target.value)}
                       aria-label="Filter documents"
                       placeholder="Filter by title, project, branch or text…"
-                      className="h-8 w-full rounded-lg border border-input bg-background pr-8 pl-8 text-sm text-ellipsis outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
+                      className="h-8 w-full rounded-md border border-border bg-card pr-8 pl-8 text-sm text-ellipsis shadow-(--surface-shadow) outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
                     />
                     {search === '' ? (
                       <kbd
                         aria-hidden="true"
-                        className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline"
+                        className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded-sm border border-border bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground sm:inline"
                       >
                         /
                       </kbd>
@@ -691,6 +662,49 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                   <span>{activeSearchWarning}</span>
                 </p>
               )}
+
+              {/* Quiet inline Quick Park bar cleanly separated from search */}
+              <div className="grid grid-cols-1 gap-2 rounded-lg border border-dashed border-border bg-muted/25 px-3 py-2">
+                <form onSubmit={handlePark} aria-label="Quick park" className="flex flex-wrap items-center gap-2">
+                  <input
+                    id="quick-park"
+                    ref={parkInputRef}
+                    type="text"
+                    value={parkText}
+                    onChange={event => setParkText(event.target.value)}
+                    aria-label="Park a thought for later"
+                    placeholder="Park a thought for later… (n)"
+                    className="h-7 min-w-0 flex-1 basis-52 rounded-md border border-transparent bg-transparent px-1.5 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:bg-card focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-10 pointer-coarse:text-base"
+                  />
+                  <Button type="submit" variant="outline" size="sm" title="Park thought (n)" disabled={isParking || parkText.trim() === ''}>
+                    <PlusIcon data-icon="inline-start" />
+                    Park
+                    <kbd aria-hidden="true" className="ml-0.5 hidden rounded-sm border border-border bg-muted px-1 font-mono text-[10px] text-muted-foreground sm:inline">
+                      n
+                    </kbd>
+                  </Button>
+                </form>
+                {parkNotice === undefined ? null : (
+                  <p role="status" className="flex flex-wrap items-center gap-2 px-1.5 text-xs text-muted-foreground">
+                    <span>{parkNotice}</span>
+                    <Link
+                      href={PARKING_LOT_ADDRESS}
+                      transitionTypes={NAV_FORWARD}
+                      className="font-medium text-foreground underline underline-offset-4 hover:text-ds-blue-900"
+                    >
+                      Open Parking Lot
+                    </Link>
+                  </p>
+                )}
+                {parkError === undefined ? null : (
+                  <Alert variant="destructive" role="alert">
+                    <CircleAlertIcon />
+                    <AlertTitle>Could not park thought</AlertTitle>
+                    <AlertDescription>{parkError}</AlertDescription>
+                  </Alert>
+                )}
+              </div>
+
               {upNextEntries.length === 0 ? null : (
                 <UpNextStrip
                   entries={upNextEntries}
@@ -731,12 +745,14 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                 <div className="day-cards">
                   {days.map(day => (
                     <Card key={day ?? 'none'} className="gap-0 py-0">
-                      <CardHeader className="border-b py-3">
+                      <CardHeader className="border-b border-border bg-muted/30 py-2.5">
                         <CardTitle>
-                          <h2 className="text-sm font-medium">{describeDay(day, now)}</h2>
+                          <h2 className="font-mono text-xs font-medium uppercase tracking-[0.06em] text-muted-foreground">
+                            {describeDay(day, now)}
+                          </h2>
                         </CardTitle>
                       </CardHeader>
-                      <ul className="row-glide @container divide-y">
+                      <ul className="row-glide @container divide-y divide-border">
                         {visible
                           .filter(document => describeSavedAt(document.id).day === day)
                           .map(document => {
@@ -776,7 +792,7 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
                 <div
                   role="status"
                   aria-live="polite"
-                  className="reveal sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-3 shadow-lg"
+                  className="reveal sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3 shadow-(--float-shadow)"
                 >
                   <span className="text-sm">{undoAction.message}</span>
                   <div className="flex items-center gap-2">
@@ -801,9 +817,9 @@ export const IndexPage = ({ index, selection, now }: IndexPageProps) => {
               {selected.length === 0 ? null : (
                 <section
                   aria-label="Selected documents"
-                  className="reveal sticky bottom-4 flex flex-wrap items-center gap-2 rounded-lg border bg-background p-3 shadow-lg"
+                  className="reveal sticky bottom-4 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3 shadow-(--float-shadow)"
                 >
-                  <span role="status" className="mr-auto text-sm font-medium tabular-nums">
+                  <span role="status" className="mr-auto font-mono text-xs font-medium text-foreground tabular-nums">
                     {selected.length} selected
                   </span>
                   <Button type="button" variant="ghost" size="sm" disabled={isSaving} onClick={() => setTicked(new Set())}>

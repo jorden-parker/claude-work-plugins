@@ -43,16 +43,19 @@ type UpNextStripProps = {
 
 export const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }: UpNextStripProps) => (
   <section aria-labelledby="up-next-heading">
-    <Card className="gap-0 py-0">
-      <CardHeader className="border-b py-3">
+    <Card className="gap-0 border-input py-0">
+      <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border bg-muted/40 py-2.5">
         <CardTitle>
-          <h2 id="up-next-heading" className="text-sm font-medium">
+          <h2 id="up-next-heading" className="font-mono text-xs font-medium uppercase tracking-[0.06em] text-foreground">
             Up next
           </h2>
         </CardTitle>
+        <span aria-hidden="true" className="font-mono text-xs text-muted-foreground tabular-nums">
+          {entries.length}
+        </span>
       </CardHeader>
-      <ul className="divide-y">
-        {entries.map(({ document, pairedDocument }) => {
+      <ul className="divide-y divide-border">
+        {entries.map(({ document, pairedDocument }, position) => {
           const address = documentAddress(document)
           const kindInfo = index.kinds[document.kind]
           const isPinned = pinnedAddress === address
@@ -66,18 +69,18 @@ export const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }:
           return (
             <li
               key={address}
-              className="pal-perch flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+              className="pal-perch flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-muted/35"
             >
               <div className="flex min-w-[min(100%,14rem)] flex-1 items-start gap-3">
-                <PaperPal seed={address} tone={kindInfo?.tone} mood={moodOf(document)} className="h-9 shrink-0" />
-                <div className="grid min-w-0 flex-1 gap-0.5">
+                <PaperPal seed={address} tone={kindInfo?.tone} mood={moodOf(document)} className="h-10 shrink-0" />
+                <div className="grid min-w-0 flex-1 gap-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <Link
                       href={address}
                       transitionTypes={NAV_FORWARD}
                       onPointerEnter={() => fetchDocumentAhead(document)}
                       onFocus={() => fetchDocumentAhead(document)}
-                      className="font-medium underline-offset-4 hover:underline"
+                      className="font-medium tracking-[-0.01em] text-foreground underline-offset-4 hover:underline"
                     >
                       <InlineTitle text={document.title} />
                     </Link>
@@ -91,25 +94,28 @@ export const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }:
                         >
                           <ToneDot tone={index.kinds[pairedDocument.kind]?.tone} />
                           <span>
-                            Paired {index.kinds[pairedDocument.kind]?.label.toLowerCase() ?? pairedDocument.kind}: <InlineTitle text={pairedDocument.title} />
+                            Paired {index.kinds[pairedDocument.kind]?.label.toLowerCase() ?? pairedDocument.kind}:{' '}
+                            <InlineTitle text={pairedDocument.title} />
                           </span>
                         </Link>
                       </Badge>
                     )}
                   </div>
                   {document.nextStep === undefined ? null : (
-                    <p className="text-xs text-muted-foreground">{document.nextStep.text}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      <InlineTitle text={document.nextStep.text} />
+                    </p>
                   )}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {timeLeft === undefined ? null : (
-                  <Badge variant="secondary" className="text-muted-foreground tabular-nums">
+                  <Badge variant="secondary" className="font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
                     {timeLeft}
                   </Badge>
                 )}
                 {staleDays === undefined ? null : (
-                  <Badge variant="outline" className="text-muted-foreground tabular-nums">
+                  <Badge variant="outline" className="font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
                     {staleDays}d quiet
                   </Badge>
                 )}
@@ -128,6 +134,7 @@ export const UpNextStrip = ({ entries, index, now, pinnedAddress, onTogglePin }:
                 <CopyButton
                   text={resumeCommand}
                   label="Resume"
+                  variant={position === 0 ? 'default' : 'outline'}
                   spokenLabel={`Copy resume command for ${plainTitleOf(document.title)}`}
                 />
               </div>

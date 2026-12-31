@@ -17,7 +17,7 @@ export const LookControls = () => {
 
   return (
     <>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label="Change the look" popoverTarget="look">
+      <Button type="button" variant="outline" size="icon-sm" aria-label="Change the look" popoverTarget="look">
         <PaletteIcon />
       </Button>
       <div
@@ -25,11 +25,11 @@ export const LookControls = () => {
         role="dialog"
         aria-label="Desk look and theme"
         popover="auto"
-        className="look-drawer w-[min(24rem,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-2xl"
+        className="look-drawer w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-border bg-popover p-4 text-popover-foreground"
       >
         <div className="grid grid-cols-1 gap-5">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold">Look</h2>
+          <div className="flex items-center justify-between gap-2 border-b border-border pb-3">
+            <h2 className="font-heading text-sm font-semibold tracking-(--heading-tracking)">Look</h2>
             <Button
               type="button"
               variant="ghost"
@@ -42,15 +42,17 @@ export const LookControls = () => {
             </Button>
           </div>
           <fieldset>
-            <legend className="pb-2 text-sm font-semibold">Light or dark</legend>
-            <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
+            <legend className="pb-2 font-mono text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-muted-foreground">
+              Light or dark
+            </legend>
+            <div className="grid grid-cols-3 gap-1 rounded-md border border-border bg-muted p-1">
               {(Object.entries(MODES) as [Mode, string][]).map(([value, label]) => {
                 const Icon = MODE_ICONS[value]
 
                 return (
                   <label
                     key={value}
-                    className="flex min-h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground transition-colors has-checked:bg-card has-checked:text-foreground has-checked:shadow-sm has-focus-visible:ring-3 has-focus-visible:ring-ring/50 pointer-coarse:min-h-10"
+                    className="flex min-h-8 cursor-pointer items-center justify-center gap-1.5 rounded-sm px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground has-checked:bg-card has-checked:text-foreground has-checked:shadow-(--surface-shadow) has-checked:ring-1 has-checked:ring-border has-focus-visible:ring-3 has-focus-visible:ring-ring/50 pointer-coarse:min-h-10"
                   >
                     <input
                       type="radio"
@@ -60,7 +62,7 @@ export const LookControls = () => {
                       onChange={event => changeLook({ mode: value }, event.currentTarget.parentElement!)}
                       className="sr-only"
                     />
-                    <Icon aria-hidden className="size-4" />
+                    <Icon aria-hidden className="size-3.5" />
                     {label}
                   </label>
                 )
@@ -68,13 +70,15 @@ export const LookControls = () => {
             </div>
           </fieldset>
           <fieldset>
-            <legend className="pb-2 text-sm font-semibold">Desk</legend>
+            <legend className="pb-2 font-mono text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-muted-foreground">
+              Desk
+            </legend>
             <div className="grid grid-cols-1 gap-2">
               {(Object.entries(THEMES) as [Theme, (typeof THEMES)[Theme]][]).map(([value, { label, story }]) => (
                 <label
                   key={value}
                   data-theme={value}
-                  className="desk-swatch relative flex cursor-pointer items-end justify-between gap-3 overflow-hidden rounded-lg border border-border bg-background px-3 pt-3 text-foreground has-checked:border-foreground has-checked:ring-1 has-checked:ring-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring"
+                  className="desk-swatch relative flex cursor-pointer items-end justify-between gap-3 overflow-hidden rounded-lg border border-border bg-background px-3 pt-3 text-foreground transition-colors hover:border-input has-checked:border-foreground has-checked:ring-1 has-checked:ring-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring"
                 >
                   <input
                     type="radio"
@@ -85,7 +89,7 @@ export const LookControls = () => {
                     className="sr-only"
                   />
                   <span className="grid min-w-0 gap-0.5 pb-3">
-                    <span className="font-display text-lg leading-tight">{label}</span>
+                    <span className="font-display text-base leading-tight font-semibold tracking-(--heading-tracking)">{label}</span>
                     <span className="text-xs text-muted-foreground">{story}</span>
                   </span>
                   <span aria-hidden className="flex shrink-0 items-end gap-1">

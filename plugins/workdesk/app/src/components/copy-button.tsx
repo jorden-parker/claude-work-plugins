@@ -28,7 +28,7 @@ type CopyButtonProps = {
   text: string
   label?: string
   spokenLabel?: string
-  variant?: 'outline' | 'ghost'
+  variant?: 'default' | 'outline' | 'secondary' | 'ghost'
   className?: string
 }
 

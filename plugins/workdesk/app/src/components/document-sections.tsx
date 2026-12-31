@@ -21,12 +21,14 @@ export const ChecklistProgress = ({ done, total, timeLeft }: ProgressCount & { t
   total === 0 ? null : (
     <div className="grid grid-cols-1 justify-items-start gap-2">
       <Progress value={(done / total) * 100} className="h-1.5 w-32 max-w-full" aria-label={`${done} of ${total} done`} />
-      <span className="text-xs text-muted-foreground tabular-nums">
+      <span className="font-mono text-xs text-muted-foreground tabular-nums">
         {done} of {total} done
       </span>
-      {timeLeft === undefined ? null : <span className="text-xs text-muted-foreground tabular-nums">{timeLeft}</span>}
+      {timeLeft === undefined ? null : (
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">{timeLeft}</span>
+      )}
       {done === total ? (
-        <Badge className="pop-in bg-ds-green-100 text-ds-green-900">
+        <Badge className="pop-in border-transparent bg-ds-green-100 text-ds-green-900">
           <PartyPopperIcon data-icon="inline-start" />
           All done
         </Badge>
@@ -63,7 +65,7 @@ export const SheetSection = ({ section, anchor, stepAnchors, isPaired, pal, onTi
       )}
     >
       <div className="sheet-margin">
-        <h2 id={anchor} className="font-heading text-lg leading-snug font-semibold tracking-tight">
+        <h2 id={anchor} className="font-heading text-base leading-snug font-semibold tracking-(--heading-tracking) text-foreground">
           {section.name}
         </h2>
         {hasTrail ? <ChecklistProgress {...progress} timeLeft={describeTimeLeft(section.body)} /> : null}
@@ -115,7 +117,7 @@ export const SheetSection = ({ section, anchor, stepAnchors, isPaired, pal, onTi
 export const AttributeField = ({ section, anchor }: { section: Section; anchor: string }) => (
   <section aria-labelledby={anchor} className="grid grid-cols-1 gap-1.5 py-3 first:pt-0 last:pb-0">
     <div className="flex items-center justify-between gap-2">
-      <h2 id={anchor} className="text-xs font-medium text-muted-foreground">
+      <h2 id={anchor} className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.05em] text-muted-foreground">
         {section.name}
       </h2>
       {section.copyText === undefined ? null : (

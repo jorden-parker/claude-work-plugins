@@ -123,14 +123,14 @@ export const FocusStepCard = ({
 
   return (
     <section aria-label="Focus mode" className="reveal mx-auto my-8 w-full max-w-2xl">
-      <Card>
-        <CardHeader className="border-b">
+      <Card className="border-input shadow-(--float-shadow)">
+        <CardHeader className="border-b border-border bg-muted/30">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary" className="tabular-nums">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Badge variant="secondary" className="font-mono text-xs tabular-nums">
                 Step {stepNumber} of {totalSteps}
               </Badge>
-              <span className="text-xs text-muted-foreground">{section.name}</span>
+              <span className="font-mono text-xs uppercase tracking-[0.05em] text-muted-foreground">{section.name}</span>
             </div>
             <Button type="button" variant="ghost" size="sm" onClick={onExit}>
               Exit focus (Esc)
@@ -138,7 +138,7 @@ export const FocusStepCard = ({
           </div>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-5">
-          <div className="text-lg font-medium leading-snug">
+          <div className="font-heading text-xl leading-snug font-semibold tracking-(--heading-tracking)">
             <Markdown
               text={stepTitle}
               links={section.links}
@@ -148,7 +148,7 @@ export const FocusStepCard = ({
             />
           </div>
           {stepDetails === '' ? null : (
-            <div className="rounded-lg border bg-muted/40 p-4">
+            <div className="rounded-lg border border-border bg-muted/40 p-4">
               <Markdown
                 text={stepDetails}
                 links={section.links}
@@ -159,8 +159,10 @@ export const FocusStepCard = ({
             </div>
           )}
           {nextSubtask === undefined ? null : (
-            <div className="grid grid-cols-1 gap-1 rounded-lg border border-ds-amber-700/40 bg-ds-amber-100 p-3 text-sm">
-              <span className="text-xs font-medium text-ds-amber-900">Remaining subtask</span>
+            <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-ds-amber-700/40 bg-ds-amber-100 p-3.5 text-sm">
+              <span className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.05em] text-ds-amber-900">
+                Remaining subtask
+              </span>
               <Markdown
                 text={nextSubtask.text}
                 links={section.links}
@@ -170,23 +172,26 @@ export const FocusStepCard = ({
               />
             </div>
           )}
-          <div className="grid grid-cols-1 gap-2 rounded-lg border bg-background p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="grid grid-cols-1 gap-3.5 rounded-lg border border-border bg-background p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
               {remainingSeconds === 0 ? (
-                <span role="status" aria-live="polite" className="text-xs text-muted-foreground">
+                <span role="status" aria-live="polite" className="text-xs font-medium text-foreground">
                   Time box complete — take a breath or keep going.
                 </span>
               ) : (
-                <span className="text-xs text-muted-foreground">
+                <span className="font-mono text-xs uppercase tracking-[0.05em] text-muted-foreground">
                   Time box ({Math.round(estimatedMinutes)} min)
                 </span>
               )}
-              <span aria-label="Time remaining" className="font-mono text-sm font-medium tabular-nums">
+              <span
+                aria-label="Time remaining"
+                className="font-mono text-3xl leading-none font-semibold tracking-tight text-foreground tabular-nums sm:text-4xl"
+              >
                 {formatClock(remainingSeconds)}
               </span>
             </div>
-            <Progress value={elapsedPercent} aria-label="Time box progress" className="h-2" />
-            <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Progress value={elapsedPercent} aria-label="Time box progress" className="h-1.5" />
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <Button
                 type="button"
                 variant="outline"

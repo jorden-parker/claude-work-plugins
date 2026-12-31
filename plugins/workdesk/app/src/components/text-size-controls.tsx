@@ -45,7 +45,7 @@ export const TextSizeControls = () => {
   }
 
   return (
-    <div role="group" aria-label="Text size" className="ml-auto flex items-center gap-1">
+    <div role="group" aria-label="Text size" className="ml-auto flex items-center gap-0.5">
       <Button
         variant="ghost"
         size="icon-sm"
@@ -55,7 +55,10 @@ export const TextSizeControls = () => {
       >
         <AArrowDownIcon />
       </Button>
-      <span aria-live="polite" className="w-10 text-center @max-[30rem]/header:sr-only text-xs text-muted-foreground tabular-nums">
+      <span
+        aria-live="polite"
+        className="w-10 text-center font-mono text-xs text-muted-foreground tabular-nums @max-[30rem]/header:sr-only"
+      >
         {percent}%
       </span>
       <Button

@@ -313,40 +313,55 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
           <div className="grid min-w-0 basis-full grid-cols-1 gap-4 @min-[45rem]/desk:basis-auto @min-[45rem]/desk:pb-8">
             <div className="grid grid-cols-1 justify-items-start gap-3">
               <KindBadge tone={kindInfo.tone} label={kindInfo.label} />
-              <h1 className="max-w-3xl text-[min(2.25rem,11vw)] leading-[1.08] font-heading font-semibold tracking-(--title-tracking) text-balance @min-[37rem]/desk:text-5xl @min-[37rem]/desk:leading-[1.08]">
+              <h1 className="max-w-3xl font-heading text-[min(2.25rem,11vw)] leading-[1.06] font-semibold tracking-(--title-tracking) text-balance @min-[37rem]/desk:text-5xl @min-[37rem]/desk:leading-[1.05]">
                 <InlineTitle text={title} />
               </h1>
             </div>
-            <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+            <dl className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
               <MetaEntry term="Saved" value={savedAt.day === undefined ? fields.created : `${savedAt.day} ${savedAt.time}`} />
               <MetaEntry term="Branch" value={fields.branch} isCode />
               <MetaEntry term="Commit" value={fields.commit} isCode />
             </dl>
-            <div className="flex flex-wrap gap-2">
-              <CopyButton text={plainTitleOf(title)} label={`Copy ${kindInfo.titleLabel}`} />
-              <CopyButton text={document.copyAll} label="Copy all" spokenLabel="Copy all sections as markdown" />
-              <CopyButton text={reference} label="Copy #ref" spokenLabel={`Copy reference ${reference}`} />
-              {canResume ? (
-                <CopyButton text={resumeCommand} label="Copy resume" spokenLabel={`Copy resume command ${resumeCommand}`} />
+            {/* Grouped action hierarchy: primary workflow -> grouped copy cluster -> separated archive */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              {canFocus || isFocusMode || canResume ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {canFocus || isFocusMode ? (
+                    <Button
+                      type="button"
+                      variant={isFocusMode ? 'secondary' : 'default'}
+                      size="sm"
+                      aria-pressed={isFocusMode}
+                      title={isFocusMode ? 'Exit focus (Esc)' : 'Focus mode (f)'}
+                      onClick={() => setIsFocusMode(was => !was)}
+                    >
+                      <CrosshairIcon data-icon="inline-start" />
+                      {isFocusMode ? 'Exit focus' : 'Focus'}
+                      {isFocusMode ? null : (
+                        <kbd
+                          aria-hidden="true"
+                          className="ml-0.5 rounded-sm bg-primary-foreground/15 px-1 font-mono text-[0.625rem] text-primary-foreground"
+                        >
+                          f
+                        </kbd>
+                      )}
+                    </Button>
+                  ) : null}
+                  {canResume ? (
+                    <CopyButton
+                      text={resumeCommand}
+                      label="Copy resume"
+                      variant={canFocus || isFocusMode ? 'outline' : 'default'}
+                      spokenLabel={`Copy resume command ${resumeCommand}`}
+                    />
+                  ) : null}
+                </div>
               ) : null}
-              {canFocus || isFocusMode ? (
-                <Button
-                  type="button"
-                  variant={isFocusMode ? 'secondary' : 'outline'}
-                  size="sm"
-                  aria-pressed={isFocusMode}
-                  title={isFocusMode ? 'Exit focus (Esc)' : 'Focus mode (f)'}
-                  onClick={() => setIsFocusMode(was => !was)}
-                >
-                  <CrosshairIcon data-icon="inline-start" />
-                  {isFocusMode ? 'Exit focus' : 'Focus'}
-                  {isFocusMode ? null : (
-                    <kbd aria-hidden="true" className="ml-1 rounded border bg-muted px-1 font-mono text-[0.6875rem] text-muted-foreground">
-                      f
-                    </kbd>
-                  )}
-                </Button>
-              ) : null}
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-border bg-card p-0.5 shadow-(--surface-shadow)">
+                <CopyButton text={plainTitleOf(title)} label={`Copy ${kindInfo.titleLabel}`} variant="ghost" />
+                <CopyButton text={document.copyAll} label="Copy all" spokenLabel="Copy all sections as markdown" variant="ghost" />
+                <CopyButton text={reference} label="Copy #ref" spokenLabel={`Copy reference ${reference}`} variant="ghost" />
+              </div>
               <Button type="button" variant="outline" size="sm" onClick={archive}>
                 <ArchiveButtonIcon data-icon="inline-start" />
                 {isArchived ? 'Restore' : 'Archive'}
@@ -406,7 +421,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
         </Desk>
       </header>
       {failure === undefined ? null : (
-        <Alert variant="destructive" role="alert" className="reveal sticky top-18 z-20 my-4 shadow-lg">
+        <Alert variant="destructive" role="alert" className="reveal sticky top-18 z-20 my-4 shadow-(--float-shadow)">
           <CircleAlertIcon />
           <AlertTitle>{failure.title}</AlertTitle>
           <AlertDescription>{failure.reason}</AlertDescription>
@@ -433,7 +448,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
             <Card>
               <CardContent className="grid justify-items-center gap-4 py-6 text-center">
                 <div className="grid gap-1">
-                  <p className="font-heading text-xl font-semibold">Tasks remaining</p>
+                  <p className="font-heading text-xl font-semibold tracking-(--heading-tracking)">Tasks remaining</p>
                   <p className="text-sm text-muted-foreground">
                     Some unticked items remain in this {kindInfo.label.toLowerCase()}. Exit focus to review the checklist.
                   </p>
@@ -450,7 +465,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
               <CardContent className="grid justify-items-center gap-4 py-6 text-center">
                 <PaperPal {...pal} mood="proud" className="h-20" />
                 <div className="grid gap-1">
-                  <p className="font-heading text-xl font-semibold">All done</p>
+                  <p className="font-heading text-xl font-semibold tracking-(--heading-tracking)">All done</p>
                   <p className="text-sm text-muted-foreground">Every step in this {kindInfo.label.toLowerCase()} is ticked.</p>
                 </div>
                 <Button type="button" variant="outline" size="sm" onClick={() => setIsFocusMode(false)}>
@@ -476,7 +491,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                 />
               ))}
               {unsetBody.length === 0 ? null : (
-                <p className="col-span-full text-xs text-muted-foreground">
+                <p className="col-span-full border-t border-border pt-4 font-mono text-xs text-muted-foreground">
                   Nothing recorded: {unsetBody.map(({ section }) => section.name).join(' · ')}
                 </p>
               )}
@@ -491,20 +506,20 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                 <Outline sections={setBody} tone={kindInfo.tone} />
               )}
               {attributes.length === 0 ? null : (
-                <Card className="luggage-tag bg-ds-amber-100 pt-9">
+                <Card size="sm" className="luggage-tag gap-0 bg-ds-amber-100/60 py-0">
                   {setAttributes.length === 0 ? (
-                    <CardContent className="text-xs text-muted-foreground">
+                    <CardContent className="py-3.5 text-xs text-muted-foreground">
                       Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
                     </CardContent>
                   ) : (
                     <>
-                      <CardContent className="divide-y">
+                      <CardContent className="divide-y divide-border py-3.5">
                         {setAttributes.map(({ section, sectionNumber }) => (
                           <AttributeField key={section.name} section={section} anchor={`section-${sectionNumber + 1}`} />
                         ))}
                       </CardContent>
                       {unsetAttributes.length === 0 ? null : (
-                        <CardFooter className="py-3 text-xs text-muted-foreground">
+                        <CardFooter className="py-2.5 text-xs text-muted-foreground">
                           Not set: {unsetAttributes.map(({ section }) => section.name).join(', ')}
                         </CardFooter>
                       )}
@@ -515,14 +530,18 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
               {outgoingLinks.length === 0 && backlinks.length === 0 && belongsTo === undefined ? null : (
                 <Card size="sm" className="gap-3">
                   <CardHeader>
-                    <CardTitle className="text-xs font-medium text-muted-foreground">Linked documents</CardTitle>
+                    <CardTitle className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-muted-foreground">
+                      Linked documents
+                    </CardTitle>
                   </CardHeader>
                   <CardContent className="grid grid-cols-1 gap-3">
                     <LinkedDocumentGroup heading="Part of" documents={belongsTo === undefined ? [] : [belongsTo]} />
                     <LinkedDocumentGroup heading="Belonging to it" documents={backlinks.filter(({ isPart }) => isPart === true)} />
                     {outgoingLinks.length === 0 ? null : (
                       <div className="grid grid-cols-1 gap-1.5">
-                        <h3 className="text-xs font-medium text-muted-foreground">Links to</h3>
+                        <h3 className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.05em] text-muted-foreground">
+                          Links to
+                        </h3>
                         <ul className="grid grid-cols-1 gap-1">
                           {outgoingLinks.map(detail => (
                             <li key={detail.href}>
@@ -544,19 +563,25 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
               )}
               <Card size="sm" className="gap-3">
                 <CardHeader>
-                  <CardTitle className="text-xs font-medium text-muted-foreground">Details</CardTitle>
+                  <CardTitle className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-muted-foreground">
+                    Details
+                  </CardTitle>
                 </CardHeader>
                 <CardContent className="grid grid-cols-1 gap-3 text-sm">
                   <div className="grid gap-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-muted-foreground">File</span>
+                      <span className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.05em] text-muted-foreground">
+                        File
+                      </span>
                       <CopyButton text={document.path} label="Copy path" spokenLabel="Copy file path" variant="ghost" />
                     </div>
                     <p className="font-mono text-xs break-all text-muted-foreground">{shortenHomeDir(document.path)}</p>
                   </div>
                   {spend !== undefined && (spend.totalUsd > 0 || (spend.unpricedTokens ?? 0) > 0) ? (
-                    <div className="grid gap-1 border-t pt-3">
-                      <span className="text-xs font-medium text-muted-foreground">Spend</span>
+                    <div className="grid gap-1 border-t border-border pt-3">
+                      <span className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.05em] text-muted-foreground">
+                        Spend
+                      </span>
                       <p
                         title={SPEND_ESTIMATE_TOOLTIP}
                         className="font-mono text-xs text-muted-foreground tabular-nums"
@@ -566,8 +591,10 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                     </div>
                   ) : null}
                   {earlierVersions.length === 0 ? null : (
-                    <div className="grid grid-cols-1 gap-1.5 border-t pt-3">
-                      <h3 className="text-xs font-medium text-muted-foreground">Earlier versions</h3>
+                    <div className="grid grid-cols-1 gap-1.5 border-t border-border pt-3">
+                      <h3 className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.05em] text-muted-foreground">
+                        Earlier versions
+                      </h3>
                       <ul className="grid grid-cols-1 gap-1">
                         {earlierVersions.map(version => (
                           <li key={version.id}>
@@ -596,7 +623,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
         <div
           role="status"
           aria-live="polite"
-          className="reveal fixed right-4 bottom-4 z-30 flex items-center gap-3 rounded-lg border bg-card px-4 py-2.5 text-sm shadow-lg"
+          className="reveal fixed right-4 bottom-4 z-30 flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-2.5 text-sm shadow-(--float-shadow)"
         >
           <span>{archiveToast.wasArchived ? 'Restored' : 'Archived'}</span>
           <Button type="button" variant="outline" size="sm" onClick={() => void undoArchive(archiveToast.wasArchived)}>

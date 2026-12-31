@@ -28,9 +28,18 @@ const INITIAL_BUILD_LESSONS_SHOWN = 3
 
 export const MetaEntry = ({ term, value, isCode = false }: { term: string; value?: string; isCode?: boolean }) =>
   value === undefined || value === '' || value === 'none' ? null : (
-    <div className="flex min-w-0 items-baseline gap-2">
-      <dt className="shrink-0 text-muted-foreground">{term}</dt>
-      <dd className={cn('min-w-0', isCode && 'font-mono text-xs')}>{value}</dd>
+    <div className="flex min-w-0 items-baseline gap-1.5">
+      <dt className="shrink-0 font-mono text-[0.6875rem] uppercase tracking-[0.05em] text-muted-foreground">{term}</dt>
+      <dd
+        className={cn(
+          'min-w-0 text-foreground',
+          isCode
+            ? 'rounded-sm border border-border bg-card px-1.5 py-px font-mono text-xs'
+            : 'font-mono text-xs tabular-nums',
+        )}
+      >
+        {value}
+      </dd>
     </div>
   )
 
@@ -72,18 +81,18 @@ export const BuildLessonsCard = ({
     <Card size="sm" className="gap-3">
       <CardHeader>
         <CardTitle>
-          <h2 id="build-lessons" className="text-xs font-medium text-muted-foreground">
+          <h2 id="build-lessons" className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-muted-foreground">
             Build lessons
           </h2>
         </CardTitle>
         <CardAction>
-          <Badge variant="secondary" className="tabular-nums">
+          <Badge variant="secondary" className="font-mono text-[0.6875rem] tabular-nums">
             {entries.length}
           </Badge>
         </CardAction>
       </CardHeader>
       <CardContent className="grid grid-cols-1 gap-3">
-        <ol aria-labelledby="build-lessons" className="grid grid-cols-1 divide-y">
+        <ol aria-labelledby="build-lessons" className="grid grid-cols-1 divide-y divide-border">
           {visibleEntries.map((entry, position) => {
             const stepNumber = Number(entry.context)
             const anchor =
@@ -140,18 +149,21 @@ export const ChangeLog = ({ entries }: { entries: ChangeLogEntry[] }) => {
 
   return (
     <div className="receipt-shadow">
-      <div className="receipt grid grid-cols-1 gap-3 px-4 pt-4 pb-7 font-mono text-xs">
-        <h2 id="change-log" className="border-b border-dashed border-foreground/30 pb-2 text-center text-sm font-semibold">
+      <div className="receipt grid grid-cols-1 gap-3 p-3.5 font-mono text-xs">
+        <h2
+          id="change-log"
+          className="border-b border-border pb-2 text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-muted-foreground"
+        >
           Change log
         </h2>
-        <ol aria-labelledby="change-log" className="grid grid-cols-1 gap-3">
+        <ol aria-labelledby="change-log" className="grid grid-cols-1 gap-2.5">
           {(showAll ? newestFirst : newestFirst.slice(0, NEWEST_CHANGES_SHOWN)).map(({ at, changes }, position) => (
             <li key={entries.length - position} className="grid grid-cols-1 gap-0.5">
-              <span className="text-muted-foreground tabular-nums">
+              <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
                 {at.slice(0, 10)} {at.slice(11, 16)}
               </span>
               {changes.map((change, changeNumber) => (
-                <span key={changeNumber} className="min-w-0 wrap-anywhere">
+                <span key={changeNumber} className="min-w-0 font-sans text-xs text-foreground wrap-anywhere">
                   {change}
                 </span>
               ))}
@@ -184,20 +196,22 @@ export const LinkedDocumentRow = ({
   <Link
     href={href}
     transitionTypes={NAV_FORWARD}
-    className="pal-perch -mx-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent pointer-coarse:py-2.5"
+    className="pal-perch -mx-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted pointer-coarse:py-2.5"
   >
     <span className="flex min-w-[min(100%,9rem)] flex-1 items-center gap-2.5">
       <PaperPal seed={href} tone={tone} mood={moodOf({ progress })} className="h-9" />
-      <span className="min-w-0 font-medium"><InlineTitle text={title} /></span>
+      <span className="min-w-0 font-medium text-foreground">
+        <InlineTitle text={title} />
+      </span>
     </span>
-    <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
+    <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">{label}</span>
   </Link>
 )
 
 export const LinkedDocumentGroup = ({ heading, documents }: { heading: string; documents: BacklinkSummary[] }) =>
   documents.length === 0 ? null : (
     <div className="grid grid-cols-1 gap-1.5">
-      <h3 className="text-xs font-medium text-muted-foreground">{heading}</h3>
+      <h3 className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.05em] text-muted-foreground">{heading}</h3>
       <ul className="grid grid-cols-1 gap-1">
         {documents.map(linked => {
           const href = documentAddress(linked)

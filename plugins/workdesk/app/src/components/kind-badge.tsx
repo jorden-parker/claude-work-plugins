@@ -11,12 +11,16 @@ const TONE_DOT_CLASSES: Record<string, string> = {
 export const ToneDot = ({ tone, className }: { tone?: string; className?: string }) => (
   <span
     aria-hidden
-    className={cn('size-1.5 shrink-0 rounded-full', (tone !== undefined && TONE_DOT_CLASSES[tone]) || 'bg-muted-foreground', className)}
+    className={cn(
+      'size-1.5 shrink-0 rounded-full',
+      (tone !== undefined && TONE_DOT_CLASSES[tone]) || 'bg-muted-foreground',
+      className,
+    )}
   />
 )
 
 export const KindBadge = ({ tone, label }: { tone?: string; label: string }) => (
-  <Badge variant="outline" className="bg-card">
+  <Badge variant="outline" className="bg-card font-mono text-[0.6875rem] font-medium tracking-tight text-foreground">
     <ToneDot tone={tone} />
     {label}
   </Badge>
