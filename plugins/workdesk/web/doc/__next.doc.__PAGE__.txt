@@ -7,7 +7,7 @@
 7:I[39756,["$2","$3","$4"],"default"]
 8:I[37457,["$2","$3","$4"],"default"]
 9:"/_next/static/chunks/09s3i_h-anlvx.js"
-a:"/_next/static/chunks/1iinttwchaz8_.js"
+a:"/_next/static/chunks/1_pd01_4t0yp8.js"
 b:"/_next/static/chunks/3ydscvtsn82ek.js"
 c:I[72781,["$2","$3","$4","$9","$a","$b"],"Desk"]
 d:I[58823,["$2","$3","$4","$9","$a","$b"],"PaperPal"]
@@ -35,7 +35,7 @@ f:"/_next/static/chunks/2xnfizd774xjs.js"
 1a:["$","div",null,{"data-slot":"skeleton","className":"animate-pulse bg-muted h-32 w-full rounded-xl"}]
 1b:["$","$L28",null,{}]
 1c:["$","script","script-0",{"src":"/_next/static/chunks/09s3i_h-anlvx.js","async":true}]
-1d:["$","script","script-1",{"src":"/_next/static/chunks/1iinttwchaz8_.js","async":true}]
+1d:["$","script","script-1",{"src":"/_next/static/chunks/1_pd01_4t0yp8.js","async":true}]
 1e:["$","script","script-2",{"src":"/_next/static/chunks/3ydscvtsn82ek.js","async":true}]
 1f:["$","$L29",null,{"children":["$","$17",null,{"name":"Next.MetadataOutlet","children":"$@2a"}]}]
 12:300

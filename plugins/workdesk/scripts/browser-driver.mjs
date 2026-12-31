@@ -342,6 +342,11 @@ export const validateExportCheckSpec = (spec) => {
             }
         }
     }
+    const hasUrl = typeof spec.url === 'string' && spec.url.length > 0;
+    const hasSteps = Array.isArray(spec.steps) && spec.steps.length > 0;
+    if (!hasUrl && !hasSteps) {
+        return null;
+    }
     let serialized;
     try {
         serialized = JSON.stringify(spec);

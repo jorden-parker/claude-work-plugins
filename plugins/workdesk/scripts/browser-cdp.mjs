@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { accessSync, constants, lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -645,7 +646,27 @@ export const buildChromeArgs = ({ profileDir, headed = false, originPolicy }) =>
     `--user-data-dir=${profileDir}`,
     'about:blank',
 ];
-export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTargetIds, mainSessionId, mainFrameId, iframeSessions = new Map(), pendingSessionInits = new Set(), frameOrigins = new Map(), embeddedFrameOrigins = new Set(), }) => {
+const PASSIVE_DNS_CACHE_TTL_MS = 15_000;
+const PASSIVE_DNS_CACHE_MAX = 256;
+const PASSIVE_DNS_TIMEOUT_MS = 2_000;
+const defaultResolveHost = async (hostname) => {
+    let timer;
+    try {
+        const records = await Promise.race([
+            dnsLookup(hostname, { all: true, verbatim: true }),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('DNS lookup timed out')), PASSIVE_DNS_TIMEOUT_MS);
+                timer.unref();
+            }),
+        ]);
+        return records.map(record => record.address);
+    }
+    finally {
+        if (timer !== undefined)
+            clearTimeout(timer);
+    }
+};
+export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTargetIds, mainSessionId, mainFrameId, iframeSessions = new Map(), pendingSessionInits = new Set(), frameOrigins = new Map(), embeddedFrameOrigins = new Set(), resolveHost = defaultResolveHost, }) => {
     const blockedRequestIds = new Set();
     const inflightRequestIds = new Set();
     const requestMeta = new Map();
@@ -653,6 +674,52 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
     const pageSessions = new Set([mainSessionId]);
     const trackedFrameSessions = new Set([mainSessionId]);
     const iframeWorkerOrigins = new Map();
+    const passiveDnsCache = new Map();
+    const isSafeResolvedPublicHost = async (rawUrl) => {
+        if (ALLOWED_DATA_URL_PATTERN.test(rawUrl))
+            return true;
+        const candidate = rawUrl.startsWith('blob:') ? rawUrl.slice(5) : rawUrl;
+        const parsed = isSafeExternalHttpUrl(candidate, { allowWs: false });
+        if (parsed === undefined)
+            return false;
+        const hostname = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+        if (isLoopbackHostname(hostname))
+            return true;
+        if (isPrivateOrLinkLocalHost(hostname) || blockedHostReason(hostname) !== undefined)
+            return false;
+        // Literal IPs already passed private/loopback/blocked checks above.
+        if (parseIpv4Octets(hostname) !== undefined || hostname.includes(':'))
+            return true;
+        const now = Date.now();
+        const cached = passiveDnsCache.get(hostname);
+        if (cached !== undefined && cached.expiresAt > now) {
+            return cached.safe;
+        }
+        let safe = false;
+        try {
+            const addresses = await resolveHost(hostname);
+            if (addresses.length > 0) {
+                safe = addresses.every(addr => {
+                    const normalized = addr.trim().toLowerCase();
+                    if (normalized === '')
+                        return false;
+                    return (!isPrivateOrLinkLocalHost(normalized) &&
+                        !isLoopbackHostname(normalized) &&
+                        blockedHostReason(normalized) === undefined);
+                });
+            }
+        }
+        catch {
+            safe = false;
+        }
+        if (passiveDnsCache.size >= PASSIVE_DNS_CACHE_MAX && !passiveDnsCache.has(hostname)) {
+            const oldest = passiveDnsCache.keys().next().value;
+            if (oldest !== undefined)
+                passiveDnsCache.delete(oldest);
+        }
+        passiveDnsCache.set(hostname, { safe, expiresAt: now + PASSIVE_DNS_CACHE_TTL_MS });
+        return safe;
+    };
     const reqKey = (sid, requestId) => `${sid ?? mainSessionId}:${requestId}`;
     const isTrackedSession = (sid) => sid === undefined || trackedFrameSessions.has(sid);
     const recordFrameOrigin = (frameId, rawUrl) => {
@@ -744,10 +811,14 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
             }
         }
         else {
-            allowed =
-                originPolicy.isAllowedRequest(rawUrl) ||
-                    originPolicy.isAllowedPassiveAsset(rawUrl, resourceType, method) ||
-                    (isSubframe && isAllowedSubframeResource(rawUrl, sid, frameId));
+            const explicitAllow = originPolicy.isAllowedRequest(rawUrl);
+            const subframeAllow = isSubframe && isAllowedSubframeResource(rawUrl, sid, frameId);
+            if (explicitAllow || subframeAllow) {
+                allowed = true;
+            }
+            else if (originPolicy.isAllowedPassiveAsset(rawUrl, resourceType, method)) {
+                allowed = await isSafeResolvedPublicHost(rawUrl);
+            }
         }
         if (allowed) {
             await cdp.send('Fetch.continueRequest', { requestId }, sid).catch(() => { });

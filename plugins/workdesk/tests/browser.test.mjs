@@ -373,6 +373,14 @@ test('fake CDP pipe enforces origin jail, auto-dismisses dialogs and excludes bl
     mainSessionId: 's1',
     mainFrameId: 'main-frame',
     iframeSessions,
+    resolveHost: async hostname => {
+      if (hostname === 'assets.example') return ['93.184.216.34']
+      if (hostname === 'rebind-meta.example') return ['169.254.169.254']
+      if (hostname === 'rebind-rfc1918.example') return ['10.0.0.5']
+      if (hostname === 'rebind-loopback.example') return ['127.0.0.1']
+      if (hostname === 'rebind-ula.example') return ['fd00::1']
+      throw new Error('ENOTFOUND')
+    },
   })
 
   const emit = (method, params, sessionId = 's1') =>
@@ -399,6 +407,11 @@ test('fake CDP pipe enforces origin jail, auto-dismisses dialogs and excludes bl
   emit('Fetch.requestPaused', { requestId: 'r-iframe-meta-bad', networkId: 'n16', frameId: 'child-frame-2', request: { url: 'http://169.254.169.254/latest/meta-data/' }, resourceType: 'Document' })
   emit('Fetch.requestPaused', { requestId: 'r-iframe-ext-bad', networkId: 'n17', frameId: 'child-frame-3', request: { url: 'https://untrusted.example/widget' }, resourceType: 'Document' })
   emit('Fetch.requestPaused', { requestId: 'r-passive-rfc1918-bad', networkId: 'n18', frameId: 'main-frame', request: { url: 'http://10.0.0.5/logo.png', method: 'GET' }, resourceType: 'Image' })
+  emit('Fetch.requestPaused', { requestId: 'r-rebind-meta-bad', networkId: 'n19', frameId: 'main-frame', request: { url: 'https://rebind-meta.example/logo.png', method: 'GET' }, resourceType: 'Image' })
+  emit('Fetch.requestPaused', { requestId: 'r-rebind-rfc1918-bad', networkId: 'n20', frameId: 'main-frame', request: { url: 'https://rebind-rfc1918.example/theme.css', method: 'GET' }, resourceType: 'Stylesheet' })
+  emit('Fetch.requestPaused', { requestId: 'r-rebind-loopback-bad', networkId: 'n21', frameId: 'main-frame', request: { url: 'https://rebind-loopback.example/font.woff2', method: 'GET' }, resourceType: 'Font' })
+  emit('Fetch.requestPaused', { requestId: 'r-rebind-ula-bad', networkId: 'n22', frameId: 'main-frame', request: { url: 'https://rebind-ula.example/logo.png', method: 'GET' }, resourceType: 'Image' })
+  emit('Fetch.requestPaused', { requestId: 'r-rebind-nxdomain-bad', networkId: 'n23', frameId: 'main-frame', request: { url: 'https://nxdomain.example/logo.png', method: 'GET' }, resourceType: 'Image' })
   emit('Network.loadingFailed', { requestId: 'n2', errorText: 'net::ERR_BLOCKED_BY_CLIENT' })
   emit('Page.javascriptDialogOpening', { type: 'alert', message: 'hello' })
 
@@ -406,11 +419,28 @@ test('fake CDP pipe enforces origin jail, auto-dismisses dialogs and excludes bl
   for (const okId of ['r1', 'r-font-ok', 'r-css-ok', 'r-img-ok', 'r-iframe-ok', 'r-iframe-js-ok', 'r-iframe-api-ok']) {
     assert.ok(sent.some(m => m.method === 'Fetch.continueRequest' && m.params.requestId === okId), `expected continue for ${okId}`)
   }
-  for (const badId of ['r2', 'r3', 'r-font-post-bad', 'r-font-meta-bad', 'r-script-bad', 'r-iframe-xorigin-bad', 'r-main-to-embed-bad', 'r-main-nav-bad', 'r-iframe-meta-bad', 'r-iframe-ext-bad', 'r-passive-rfc1918-bad']) {
+  for (const badId of [
+    'r2',
+    'r3',
+    'r-font-post-bad',
+    'r-font-meta-bad',
+    'r-script-bad',
+    'r-iframe-xorigin-bad',
+    'r-main-to-embed-bad',
+    'r-main-nav-bad',
+    'r-iframe-meta-bad',
+    'r-iframe-ext-bad',
+    'r-passive-rfc1918-bad',
+    'r-rebind-meta-bad',
+    'r-rebind-rfc1918-bad',
+    'r-rebind-loopback-bad',
+    'r-rebind-ula-bad',
+    'r-rebind-nxdomain-bad',
+  ]) {
     assert.ok(sent.some(m => m.method === 'Fetch.failRequest' && m.params.requestId === badId), `expected fail for ${badId}`)
   }
   assert.ok(sent.some(m => m.method === 'Page.handleJavaScriptDialog' && m.params.accept === false))
-  assert.equal(events.blockedRequests.length, 11)
+  assert.equal(events.blockedRequests.length, 16)
   assert.equal(events.failedRequests.length, 0)
   assert.equal(events.dialogs.length, 1)
   cdp.destroy()

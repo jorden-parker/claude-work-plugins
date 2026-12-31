@@ -19,8 +19,10 @@ const showHtmlAsText = () => (tree: MarkdownNode) => {
 
 const isSafeHref = (href: string | undefined): boolean => {
   if (!href) return false
+  const trimmed = href.trim()
+  if (!/^https?:\/\//i.test(trimmed)) return false
   try {
-    const parsed = new URL(href, 'http://127.0.0.1')
+    const parsed = new URL(trimmed)
     return parsed.protocol === 'http:' || parsed.protocol === 'https:'
   } catch {
     return false
@@ -58,6 +60,9 @@ const components: Components = {
       />
     )
   },
+  img: ({ node: _node, alt }) => (
+    <span className="text-muted-foreground">{alt ? `[image: ${alt}]` : '[image]'}</span>
+  ),
   a: ({ node: _node, href, children, ...props }) =>
     isSafeHref(href) ? (
       <a

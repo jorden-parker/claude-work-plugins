@@ -478,6 +478,11 @@ export const validateExportCheckSpec = (spec: unknown): Record<string, unknown> 
       }
     }
   }
+  const hasUrl = typeof spec.url === 'string' && spec.url.length > 0
+  const hasSteps = Array.isArray(spec.steps) && spec.steps.length > 0
+  if (!hasUrl && !hasSteps) {
+    return null
+  }
   let serialized: string
   try {
     serialized = JSON.stringify(spec)

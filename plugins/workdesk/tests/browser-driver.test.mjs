@@ -836,6 +836,9 @@ test('validateExportCheckSpec rejects prototype pollution, invalid url/steps, an
   assert.equal(validateExportCheckSpec({ url: 'http://127.0.0.1:3000/bad url' }), null)
   assert.equal(validateExportCheckSpec({ steps: [{ target: '@e1' }] }), null)
   assert.equal(validateExportCheckSpec({ steps: 'not-array' }), null)
+  assert.equal(validateExportCheckSpec({}), null)
+  assert.equal(validateExportCheckSpec({ foo: 'bar' }), null)
+  assert.equal(validateExportCheckSpec({ steps: [] }), null)
   assert.equal(validateExportCheckSpec({ padding: 'a'.repeat(70 * 1024) }), null)
 
   const specPath = join(dir, 'invalid-spec.json')

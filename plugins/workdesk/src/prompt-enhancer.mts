@@ -239,14 +239,16 @@ const CONTROL_OR_ESCAPE_PATTERN = new RegExp(
   `[${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}-${String.fromCharCode(0x9f)}]`,
 )
 
-const DISALLOWED_BROWSER_ALLOW_ACTIONS: ReadonlySet<string> = new Set([
-  'add',
-  'remove',
-  'rm',
-  'del',
-  'delete',
-  'clear',
-  'reset',
+const ALLOWED_BROWSER_ALLOW_READONLY_ACTIONS: ReadonlySet<string> = new Set([
+  'list',
+  'status',
+])
+
+const ALLOWED_BROWSER_ALLOW_READONLY_FLAGS: ReadonlySet<string> = new Set([
+  '--json',
+  '--plain',
+  '--help',
+  '-h',
 ])
 
 const sanitizeOneLine = (text: string): string =>
@@ -670,12 +672,28 @@ export const parseSafeWorkdeskCommand = (cmd: string): string[] | null => {
   }
 
   if (effectiveArgs[0] === 'browser') {
-    const browserSub = effectiveArgs[1]
+    const browserSub = (effectiveArgs[1] ?? '').toLowerCase()
     if (browserSub === '__broker') {
       return null
     }
     if (browserSub === 'allow') {
-      if (effectiveArgs.slice(2).some(arg => DISALLOWED_BROWSER_ALLOW_ACTIONS.has(arg))) {
+      const positionals: string[] = []
+      for (const arg of effectiveArgs.slice(2)) {
+        if (arg.startsWith('-')) {
+          if (!ALLOWED_BROWSER_ALLOW_READONLY_FLAGS.has(arg)) {
+            return null
+          }
+          continue
+        }
+        positionals.push(arg)
+      }
+      if (positionals.length > 1) {
+        return null
+      }
+      if (
+        positionals.length === 1 &&
+        !ALLOWED_BROWSER_ALLOW_READONLY_ACTIONS.has(positionals[0].toLowerCase())
+      ) {
         return null
       }
     }

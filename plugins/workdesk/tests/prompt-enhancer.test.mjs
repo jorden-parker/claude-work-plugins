@@ -838,14 +838,23 @@ test('runPromptEnhancer writes live run ledger and emits ticker lines when not -
 test('parseSafeWorkdeskCommand rejects browser allow mutations, browser __broker, --save-spec, and control/escape chars', () => {
   const blocked = [
     'workdesk browser allow add https://evil.example',
+    'workdesk browser allow ADD https://evil.example',
+    'workdesk browser allow Add https://evil.example',
     'workdesk browser allow remove https://example.com',
+    'workdesk browser allow REMOVE https://example.com',
     'workdesk browser allow rm https://example.com',
     'workdesk browser allow del https://example.com',
     'workdesk browser allow delete https://example.com',
     'workdesk browser allow clear',
+    'workdesk browser allow CLEAR',
     'workdesk browser allow reset',
+    'workdesk browser allow unknown-action',
+    'workdesk browser allow list extra-arg',
+    'workdesk browser allow --unknown-flag',
     'workdesk ai browser allow add https://evil.example',
+    'workdesk ai browser allow ADD https://evil.example',
     'workdesk browser __broker start',
+    'workdesk browser __BROKER start',
     'workdesk ai browser __broker status',
     'workdesk inspect http://localhost:3000 "x" --save-spec /tmp/out.json',
     'workdesk inspect http://localhost:3000 "x" --save-spec=/tmp/out.json',
@@ -859,8 +868,11 @@ test('parseSafeWorkdeskCommand rejects browser allow mutations, browser __broker
     assert.equal(parseSafeWorkdeskCommand(cmd), null, `Expected null for: ${cmd}`)
   }
 
-  // Read-only browser allow listing and safe inspect remain permitted
+  // Read-only browser allow listing/status (case-insensitive) and safe inspect remain permitted
+  assert.deepEqual(parseSafeWorkdeskCommand('workdesk browser allow'), ['browser', 'allow'])
   assert.deepEqual(parseSafeWorkdeskCommand('workdesk browser allow list'), ['browser', 'allow', 'list'])
+  assert.deepEqual(parseSafeWorkdeskCommand('workdesk browser allow LIST --json'), ['browser', 'allow', 'LIST', '--json'])
+  assert.deepEqual(parseSafeWorkdeskCommand('workdesk browser allow status --plain'), ['browser', 'allow', 'status', '--plain'])
   assert.deepEqual(
     parseSafeWorkdeskCommand('workdesk inspect http://localhost:3000 "Check header" --trace'),
     ['inspect', 'http://localhost:3000', 'Check header', '--trace'],

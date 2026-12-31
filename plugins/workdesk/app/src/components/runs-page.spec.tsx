@@ -353,3 +353,35 @@ test('resumeCommandForRun safely single-quotes planPath with shell metacharacter
   })
   expect(cmd).toBe("workdesk run '/tmp/$(whoami) `id` '\\''plan'\\''.md' --run-id run-quote-1")
 })
+
+test('ActivityMarkdown blocks images, relative/protocol-relative links, and javascript links while rendering safe Markdown', () => {
+  const mdRun: RunSummary = {
+    ...ACTIVE_RUN,
+    events: [
+      {
+        seq: 1,
+        ts: '2026-12-31T15:29:50Z',
+        node: 'INSPECTOR',
+        kind: 'text',
+        summary: [
+          'Checked **two iframes** with `snapshot --frame f1`.',
+          '',
+          '- ![probe](/api/runs)',
+          '- [rel](/api/runs)',
+          '- [proto](//evil.example/x)',
+          '- [bad](javascript:alert(1))',
+          '- [ok](https://example.com/docs)',
+        ].join('\n'),
+      },
+    ],
+  }
+
+  const { container } = render(<RunStatusCard run={mdRun} />)
+  expect(container.querySelector('img')).toBeNull()
+  expect(screen.getByText('[image: probe]')).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'rel' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'proto' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'bad' })).toBeNull()
+  const okLink = screen.getByRole('link', { name: 'ok' })
+  expect(okLink).toHaveAttribute('href', 'https://example.com/docs')
+})
