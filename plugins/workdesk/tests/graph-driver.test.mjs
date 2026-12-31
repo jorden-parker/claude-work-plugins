@@ -1,0 +1,366 @@
+import assert from 'node:assert/strict'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  buildClaudeArgs,
+  extractFencedWorkdeskResult,
+  loadClaudeAuthConfig,
+  parseStreamJsonEvents,
+  runClaudeHeadless,
+  runPreToolUseBashHooks,
+  runSessionStartHooks,
+} from '../scripts/claude-driver.mjs'
+import { discoverFigmaMcp, filterFigmaReadOnlyTools, withFigmaMcpConfigFile } from '../scripts/figma-mcp.mjs'
+import { priceUsage } from '../scripts/spend.mjs'
+
+const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+const makeTempDir = (t, prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('claude-driver.mts stays portable with zero Workdesk relative imports', () => {
+  const src = readFileSync(join(PLUGIN_DIR, 'src', 'claude-driver.mts'), 'utf8')
+  const imports = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1])
+  assert.ok(imports.length > 0)
+  for (const spec of imports) {
+    assert.ok(spec.startsWith('node:'), `claude-driver.mts must only import node:* built-ins, found "${spec}"`)
+  }
+})
+
+test('priceUsage prices Bedrock 5.5 exact models, Haiku >100k 5x cliff, and opaque proxy/ARN fallbacks', () => {
+  const haikuWarm = priceUsage({
+    model: 'global.anthropic.claude-haiku-5-5-v1:0',
+    input: 1000,
+    cacheWrite5m: 0,
+    cacheRead: 20_000,
+    output: 500,
+  })
+  assert.equal(haikuWarm.pricedBy, 'exact')
+  assert.equal(haikuWarm.family, 'haiku')
+  assert.equal(haikuWarm.promptTokens, 21_000)
+  // (1000*0.10 + 20000*0.01 + 500*0.50) / 1e6 = 0.00055
+  assert.ok(Math.abs(haikuWarm.usd - 0.00055) < 1e-9)
+
+  const haikuOver100k = priceUsage({
+    model: 'claude-haiku-5-5',
+    input: 1000,
+    cacheWrite5m: 0,
+    cacheRead: 110_000,
+    output: 1000,
+  })
+  // >100k applies 5x multiplier on Haiku 5.5
+  assert.ok(Math.abs(haikuOver100k.usd - (1000 * 0.5 + 110_000 * 0.05 + 1000 * 2.5) / 1e6) < 1e-9)
+
+  const opaqueProxy = priceUsage({
+    model: 'corp-proxy-fast-alias',
+    fallbackFamily: 'haiku',
+    input: 10_000,
+    cacheWrite5m: 0,
+    cacheRead: 0,
+    output: 1000,
+  })
+  assert.equal(opaqueProxy.pricedBy, 'family_fallback')
+  assert.equal(opaqueProxy.family, 'haiku')
+  assert.ok(Math.abs(opaqueProxy.usd - (10_000 * 0.1 + 1000 * 0.5) / 1e6) < 1e-9)
+})
+
+test('loadClaudeAuthConfig preserves apiKeyHelper, proxy env, model pins, and non-Workdesk PreToolUse(Bash) hooks', t => {
+  const dir = makeTempDir(t, 'workdesk-auth-cfg-')
+  const configDir = join(dir, '.claude')
+  const repoDir = join(dir, 'repo')
+  mkdirSync(configDir, { recursive: true })
+  mkdirSync(join(repoDir, '.claude'), { recursive: true })
+
+  writeFileSync(
+    join(configDir, 'settings.json'),
+    JSON.stringify({
+      apiKeyHelper: '/usr/local/bin/get-proxy-key',
+      apiKeyHelperTtlMs: 300_000,
+      enabledPlugins: { 'workdesk@jorden': true },
+      env: {
+        ANTHROPIC_BASE_URL: 'https://proxy.example.internal',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'global.anthropic.claude-opus-5-5',
+        CUSTOM_REGISTRY_URL: 'https://registry.example.internal',
+      },
+      hooks: {
+        SessionStart: [
+          { matcher: '', hooks: [{ type: 'command', command: 'echo startup' }] },
+          { matcher: '', hooks: [{ type: 'command', command: 'workdesk session-start' }] },
+        ],
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/local/bin/refresh-token.sh' }] },
+          { matcher: 'Edit', hooks: [{ type: 'command', command: '/usr/local/bin/edit-only.sh' }] },
+          { matcher: '*', hooks: [{ type: 'command', command: 'workdesk guard' }] },
+        ],
+      },
+    }),
+  )
+
+  const cfg = loadClaudeAuthConfig(repoDir, { CLAUDE_CONFIG_DIR: configDir })
+  assert.equal(cfg.hasApiKeyHelper, true)
+  assert.equal(cfg.hasProxyBaseUrl, true)
+  assert.equal(cfg.modelByFamily.haiku, 'global.anthropic.claude-haiku-5-5')
+  assert.equal(cfg.modelByFamily.opus, 'global.anthropic.claude-opus-5-5')
+  assert.equal(cfg.mergedEnv.ANTHROPIC_BASE_URL, 'https://proxy.example.internal')
+  assert.equal(cfg.mergedEnv.CUSTOM_REGISTRY_URL, 'https://registry.example.internal')
+  assert.equal(cfg.settingsPayload.apiKeyHelper, '/usr/local/bin/get-proxy-key')
+  assert.deepEqual(cfg.settingsPayload.hooks, {})
+  assert.deepEqual(cfg.settingsPayload.enabledPlugins, {})
+  assert.equal(cfg.sessionStartHooks.length, 1)
+  assert.equal(cfg.sessionStartHooks[0].command, 'echo startup')
+  assert.equal(cfg.preToolUseBashHooks.length, 1)
+  assert.equal(cfg.preToolUseBashHooks[0].command, '/usr/local/bin/refresh-token.sh')
+})
+
+test('parseStreamJsonEvents coalesces multi-block assistant turns without double-counting cost', () => {
+  const lines = [
+    JSON.stringify({
+      type: 'system',
+      subtype: 'init',
+      session_id: 'sess-123',
+      model: 'global.anthropic.claude-haiku-5-5',
+      tools: ['Read', 'Edit'],
+      mcp_servers: [{ name: 'figma', status: 'connected' }],
+    }),
+    // Same requestId + message.id emitted twice (thinking block, then text block)
+    JSON.stringify({
+      type: 'assistant',
+      requestId: 'req-1',
+      message: {
+        id: 'msg-1',
+        model: 'global.anthropic.claude-haiku-5-5',
+        content: [{ type: 'tool_use', name: 'Read' }],
+        usage: { input_tokens: 1000, cache_creation_input_tokens: 8000, output_tokens: 40 },
+      },
+    }),
+    JSON.stringify({
+      type: 'assistant',
+      requestId: 'req-1',
+      message: {
+        id: 'msg-1',
+        model: 'global.anthropic.claude-haiku-5-5',
+        content: [{ type: 'text', text: 'Done\n```workdesk-result\n{"outcome":"ok"}\n```' }],
+        usage: { input_tokens: 1000, cache_creation_input_tokens: 8000, output_tokens: 200 },
+      },
+    }),
+    JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      session_id: 'sess-123',
+      result: 'Done\n```workdesk-result\n{"outcome":"ok"}\n```',
+    }),
+  ]
+
+  const parsed = parseStreamJsonEvents(lines, {
+    fallbackFamily: 'haiku',
+    pricer: input => priceUsage(input),
+  })
+
+  assert.equal(parsed.sessionId, 'sess-123')
+  assert.equal(parsed.turns.length, 1, 'duplicate requestId:messageId blocks must coalesce into 1 turn')
+  assert.equal(parsed.usage.output, 200)
+  assert.equal(parsed.usage.cacheWrite5m, 8000)
+  assert.deepEqual(parsed.turns[0].tools, ['Read'])
+  assert.deepEqual(extractFencedWorkdeskResult(parsed.text), { outcome: 'ok' })
+  // (1000*0.10 + 8000*0.125 + 200*0.50) / 1e6 = 0.0012
+  assert.ok(Math.abs(parsed.totalUsd - 0.0012) < 1e-9)
+})
+
+test('buildClaudeArgs configures bare, safe-mode, clean-oauth, and warm system-prompt-snapshot', t => {
+  const dir = makeTempDir(t, 'workdesk-args-')
+  const authConfig = loadClaudeAuthConfig(dir, { CLAUDE_CONFIG_DIR: join(dir, 'none') })
+
+  const bare = buildClaudeArgs(
+    {
+      prompt: 'hi',
+      cwd: dir,
+      authConfig,
+      modelFamily: 'haiku',
+      isolation: 'bare',
+      tools: ['Read', 'Edit', 'Write'],
+      keepWarm: true,
+      maxTurns: 6,
+    },
+    { settingsFile: '/tmp/s.json', systemPromptFile: '/tmp/p.md' },
+  )
+  assert.ok(bare.args.includes('--bare'))
+  assert.ok(bare.args.includes('--strict-mcp-config'))
+  assert.ok(bare.args.includes('--disable-slash-commands'))
+  assert.ok(bare.args.includes('--no-chrome'))
+  assert.ok(bare.args.includes('--system-prompt-snapshot'))
+  assert.equal(bare.args[bare.args.indexOf('--system-prompt-snapshot') + 1], 'on')
+  assert.equal(bare.args[bare.args.indexOf('--tools') + 1], 'Read,Edit,Write')
+
+  const cleanOauth = buildClaudeArgs(
+    {
+      prompt: 'hi',
+      cwd: dir,
+      authConfig,
+      modelFamily: 'haiku',
+      isolation: 'clean-oauth',
+      mcpConfigPath: '/tmp/figma.json',
+      tools: ['Read'],
+    },
+    { settingsFile: '/tmp/s.json' },
+  )
+  assert.ok(!cleanOauth.args.includes('--bare'))
+  assert.ok(cleanOauth.args.includes('--setting-sources'))
+  assert.equal(cleanOauth.args[cleanOauth.args.indexOf('--setting-sources') + 1], '')
+  assert.equal(cleanOauth.args[cleanOauth.args.indexOf('--mcp-config') + 1], '/tmp/figma.json')
+})
+
+test('discoverFigmaMcp finds remote Figma MCP, isolates only Figma in 0600 file, and filters read-only tools', async t => {
+  const dir = makeTempDir(t, 'workdesk-figma-')
+  const home = join(dir, 'home')
+  const configDir = join(home, '.claude')
+  const repoDir = join(dir, 'repo')
+  mkdirSync(configDir, { recursive: true })
+  mkdirSync(repoDir, { recursive: true })
+
+  writeFileSync(
+    join(home, '.claude.json'),
+    JSON.stringify({
+      mcpServers: {
+        slack: { type: 'http', url: 'https://mcp.slack.example/mcp' },
+        'figma-remote': { type: 'http', url: 'https://mcp.figma.com/mcp' },
+      },
+    }),
+  )
+
+  const found = discoverFigmaMcp(repoDir, { homeDir: home, claudeConfigDir: configDir, managedPaths: [] })
+  assert.ok(found)
+  assert.equal(found.serverName, 'figma-remote')
+  assert.equal(found.scope, 'user')
+  assert.equal(found.url, 'https://mcp.figma.com/mcp')
+  assert.equal(found.isRemoteOAuth, true)
+
+  let tempFilePath = ''
+  await withFigmaMcpConfigFile(found, async filePath => {
+    tempFilePath = filePath
+    const mode = statSync(filePath).mode & 0o777
+    assert.equal(mode, 0o600)
+    const content = JSON.parse(readFileSync(filePath, 'utf8'))
+    assert.deepEqual(Object.keys(content.mcpServers), ['figma-remote'])
+  })
+  assert.equal(existsSync(tempFilePath), false, 'temp Figma MCP file must be deleted on exit')
+
+  const filtered = filterFigmaReadOnlyTools('figma-remote', [
+    'Read',
+    'mcp__figma_remote__get_design_context',
+    'mcp__figma_remote__get_screenshot',
+    'mcp__figma_remote__post_comment',
+  ])
+  assert.deepEqual(filtered.readOnly, [
+    'mcp__figma_remote__get_design_context',
+    'mcp__figma_remote__get_screenshot',
+  ])
+  assert.deepEqual(filtered.otherFigma, ['mcp__figma_remote__post_comment'])
+})
+
+test('runPreToolUseBashHooks and runSessionStartHooks capture CLAUDE_ENV_FILE, updatedInput, and deny cleanly', async t => {
+  const dir = makeTempDir(t, 'workdesk-hooks-')
+
+  const sessionRes = await runSessionStartHooks(
+    [
+      {
+        matcher: '*',
+        command: 'echo "export TEST_TOKEN=secret-val-123" >> "$CLAUDE_ENV_FILE"',
+        timeoutMs: 5000,
+        source: 'test',
+      },
+    ],
+    dir,
+    { PATH: process.env.PATH ?? '' },
+  )
+  assert.equal(sessionRes.envUpdates.TEST_TOKEN, 'secret-val-123')
+  assert.deepEqual(sessionRes.envKeysAdded, ['TEST_TOKEN'])
+
+  const preRes = await runPreToolUseBashHooks(
+    [
+      {
+        matcher: 'Bash',
+        command:
+          'cat >/dev/null; echo "export REFRESHED_KEY=abc" >> "$CLAUDE_ENV_FILE"; printf \'{"hookSpecificOutput":{"updatedInput":{"command":"echo rewritten"}}}\'',
+        timeoutMs: 5000,
+        source: 'test',
+      },
+    ],
+    'echo original',
+    dir,
+    { PATH: process.env.PATH ?? '' },
+  )
+  assert.equal(preRes.allowed, true)
+  assert.equal(preRes.commandWasUpdated, true)
+  assert.equal(preRes.effectiveCommand, 'echo rewritten')
+  assert.equal(preRes.envUpdates.REFRESHED_KEY, 'abc')
+
+  const denied = await runPreToolUseBashHooks(
+    [{ matcher: 'Bash', command: 'exit 2', timeoutMs: 5000, source: 'test' }],
+    'echo blocked',
+    dir,
+    { PATH: process.env.PATH ?? '' },
+  )
+  assert.equal(denied.allowed, false)
+})
+
+test('runClaudeHeadless executes mock claude binary, streams coalesced telemetry, and cleans up temp settings', async t => {
+  const dir = makeTempDir(t, 'workdesk-driver-run-')
+  const fakeBin = join(dir, 'fake-claude')
+  const capturedArgsFile = join(dir, 'captured-args.txt')
+
+  writeFileSync(
+    fakeBin,
+    `#!/bin/sh
+printf '%s\n' "$@" > "${capturedArgsFile}"
+cat >/dev/null
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"mock-sess-1","model":"global.anthropic.claude-haiku-5-5","tools":[],"mcp_servers":[]}'
+printf '%s\n' '{"type":"assistant","requestId":"r1","message":{"id":"m1","model":"global.anthropic.claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"usage":{"input_tokens":500,"cache_creation_input_tokens":2000,"output_tokens":10}}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"mock-sess-1","result":"OK"}'
+`,
+  )
+  chmodSync(fakeBin, 0o755)
+
+  const authConfig = loadClaudeAuthConfig(dir, {
+    CLAUDE_CONFIG_DIR: join(dir, 'missing-claude'),
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5',
+  })
+
+  const turns = []
+  const res = await runClaudeHeadless({
+    prompt: 'Reply with OK',
+    cwd: dir,
+    authConfig,
+    modelFamily: 'haiku',
+    isolation: 'bare',
+    tools: [],
+    keepWarm: true,
+    maxTurns: 1,
+    pricer: input => priceUsage(input),
+    onTurn: turn => turns.push(turn),
+    claudeBinary: fakeBin,
+  })
+
+  assert.equal(res.exitCode, 0)
+  assert.equal(res.isError, false)
+  assert.equal(res.sessionId, 'mock-sess-1')
+  assert.equal(res.text, 'OK')
+  assert.equal(turns.length, 1)
+  assert.ok(res.totalUsd > 0)
+
+  const passedArgs = readFileSync(capturedArgsFile, 'utf8')
+  assert.match(passedArgs, /--bare/)
+  assert.match(passedArgs, /--system-prompt-snapshot\non/)
+  assert.match(passedArgs, /--model\nglobal\.anthropic\.claude-haiku-5-5/)
+
+  const settingsMatch = /--settings\n([^\n]+)/.exec(passedArgs)
+  assert.ok(settingsMatch)
+  assert.equal(existsSync(settingsMatch[1]), false, 'temp settings file must be cleaned up after exit')
+})

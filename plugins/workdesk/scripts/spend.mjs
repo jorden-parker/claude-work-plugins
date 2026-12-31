@@ -621,6 +621,44 @@ const computeEventCost = (event) => {
         webSearchUsd,
     };
 };
+const FAMILY_5_5_PRICING = {
+    opus: PRICING_PER_MTOK.opus5_5,
+    sonnet: PRICING_PER_MTOK.sonnet5_5,
+    haiku: PRICING_PER_MTOK.haiku5_5,
+};
+export const priceUsage = (usage) => {
+    const exact = resolveModelPricing(usage.model);
+    const inferredFamily = exact?.family ?? resolveModelFamilyFromEnv(usage.model) ?? usage.fallbackFamily ?? null;
+    const pricing = exact ?? (inferredFamily !== null ? FAMILY_5_5_PRICING[inferredFamily] : null);
+    const pricedBy = exact !== null ? 'exact' : pricing !== null ? 'family_fallback' : 'unpriced';
+    const cost = computeEventCost({
+        timestampMs: usage.timestampMs ?? Date.now(),
+        hasValidTimestamp: true,
+        model: typeof usage.model === 'string' && usage.model.trim() !== '' ? usage.model.trim() : null,
+        pricing,
+        input: safeNumber(usage.input),
+        cacheWrite5m: safeNumber(usage.cacheWrite5m),
+        cacheWrite1h: safeNumber(usage.cacheWrite1h),
+        cacheRead: safeNumber(usage.cacheRead),
+        output: safeNumber(usage.output),
+        webSearchRequests: safeNumber(usage.webSearchRequests),
+        speed: usage.speed ?? undefined,
+        inferenceGeo: usage.inferenceGeo ?? undefined,
+        docId: null,
+        cwd: null,
+        messageId: null,
+        requestId: null,
+        transcriptEventId: null,
+        recordId: null,
+        recordedSessionId: null,
+        additionalUsage: [],
+    });
+    return {
+        ...cost,
+        pricedBy,
+        family: inferredFamily,
+    };
+};
 const mergeTranscriptCopies = (first, copy) => {
     const sortByTimestamp = (a, b) => a.timestampMs - b.timestampMs;
     return {

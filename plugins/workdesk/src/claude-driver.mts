@@ -1,0 +1,971 @@
+// Portable headless Claude Code (`claude -p`) driver.
+// Intentionally imports ONLY Node built-ins (zero Workdesk imports) so the
+// graph runner core can be extracted into a standalone package later.
+
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+export type ModelFamily = 'opus' | 'sonnet' | 'haiku'
+
+export type IsolationMode = 'bare' | 'safe-mode' | 'clean-oauth'
+
+export interface TokenUsage {
+  input: number
+  cacheWrite5m: number
+  cacheWrite1h: number
+  cacheRead: number
+  output: number
+  webSearchRequests: number
+}
+
+export interface UsagePriceEstimate {
+  usd: number
+  promptTokens: number
+  pricedBy: 'exact' | 'family_fallback' | 'unpriced'
+}
+
+export type UsagePricer = (
+  input: {
+    model: string | null
+    fallbackFamily?: ModelFamily
+    speed?: 'fast' | 'standard' | null
+    inferenceGeo?: string | null
+  } & TokenUsage,
+) => UsagePriceEstimate
+
+export interface TurnTelemetry {
+  turnIndex: number
+  requestKey: string
+  model: string | null
+  tools: string[]
+  usage: TokenUsage
+  promptTokens: number
+  turnUsd: number
+  runUsd: number
+  isWarm: boolean
+  pricedBy: 'exact' | 'family_fallback' | 'unpriced'
+}
+
+export interface HookCommandEntry {
+  matcher: string
+  command: string
+  timeoutMs: number
+  source: string
+}
+
+export interface ClaudeAuthConfig {
+  claudeConfigDir: string
+  settingsPaths: string[]
+  mergedEnv: Record<string, string>
+  modelByFamily: Record<ModelFamily, string>
+  hasApiKeyHelper: boolean
+  hasAwsAuthRefresh: boolean
+  hasAwsCredentialExport: boolean
+  hasProxyBaseUrl: boolean
+  usesBedrock: boolean
+  settingsPayload: Record<string, unknown>
+  sessionStartHooks: HookCommandEntry[]
+  preToolUseBashHooks: HookCommandEntry[]
+}
+
+export interface McpServerStatus {
+  name: string
+  status: string
+}
+
+export interface ClaudeRunOptions {
+  prompt: string
+  cwd: string
+  authConfig: ClaudeAuthConfig
+  modelFamily: ModelFamily
+  modelOverride?: string
+  isolation?: IsolationMode
+  tools?: string[]
+  allowedTools?: string[]
+  disallowedTools?: string[]
+  mcpConfigPath?: string
+  systemPrompt?: string
+  addDirs?: string[]
+  permissionMode?: 'default' | 'acceptEdits' | 'auto' | 'dontAsk' | 'plan'
+  maxTurns?: number
+  effort?: 'low' | 'medium' | 'high'
+  resumeSessionId?: string
+  keepWarm?: boolean
+  systemPromptSnapshot?: 'on' | 'off'
+  persistSession?: boolean
+  extraEnv?: Record<string, string>
+  pricer?: UsagePricer
+  priorRunUsd?: number
+  onTurn?: (turn: TurnTelemetry) => void
+  signal?: AbortSignal
+  timeoutMs?: number
+  claudeBinary?: string
+}
+
+export interface ClaudeRunResult {
+  exitCode: number | null
+  timedOut: boolean
+  aborted: boolean
+  sessionId: string | null
+  requestedModel: string
+  responseModel: string | null
+  isolation: IsolationMode
+  text: string
+  subtype: string | null
+  isError: boolean
+  isTurnCapExhausted: boolean
+  errorText: string
+  initTools: string[]
+  initMcpServers: McpServerStatus[]
+  turns: TurnTelemetry[]
+  usage: TokenUsage
+  totalUsd: number
+  reportedCostUsd: number | null
+  durationMs: number
+}
+
+export interface HookExecutionSummary {
+  matcher: string
+  source: string
+  exitCode: number | null
+  timedOut: boolean
+  denied: boolean
+  updatedCommand: boolean
+  envKeysAdded: string[]
+}
+
+export interface PreToolUseRunResult {
+  allowed: boolean
+  denyReason: string | null
+  effectiveCommand: string
+  commandWasUpdated: boolean
+  envUpdates: Record<string, string>
+  envKeysAdded: string[]
+  hooks: HookExecutionSummary[]
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+
+const safeNum = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+
+const emptyUsage = (): TokenUsage => ({
+  input: 0,
+  cacheWrite5m: 0,
+  cacheWrite1h: 0,
+  cacheRead: 0,
+  output: 0,
+  webSearchRequests: 0,
+})
+
+const addUsage = (a: TokenUsage, b: TokenUsage): TokenUsage => ({
+  input: a.input + b.input,
+  cacheWrite5m: a.cacheWrite5m + b.cacheWrite5m,
+  cacheWrite1h: a.cacheWrite1h + b.cacheWrite1h,
+  cacheRead: a.cacheRead + b.cacheRead,
+  output: a.output + b.output,
+  webSearchRequests: a.webSearchRequests + b.webSearchRequests,
+})
+
+const AUTH_SETTINGS_KEYS = [
+  'apiKeyHelper',
+  'apiKeyHelperTtlMs',
+  'awsAuthRefresh',
+  'awsCredentialExport',
+  'otelHeadersHelper',
+  'forceLoginMethod',
+  'forceLoginOrgUUID',
+  'cleanupPeriodDays',
+] as const
+
+const readJsonFile = (filePath: string): Record<string, unknown> | null => {
+  if (!existsSync(filePath)) return null
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'))
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+const matchesBashTool = (matcher: string): boolean => {
+  const trimmed = matcher.trim()
+  if (trimmed === '' || trimmed === '*' || trimmed === '.*') return true
+  if (trimmed.toLowerCase() === 'bash') return true
+  try {
+    return new RegExp(`^(?:${trimmed})$`).test('Bash')
+  } catch {
+    return trimmed.split('|').some(part => part.trim().toLowerCase() === 'bash')
+  }
+}
+
+const isWorkdeskManagedHook = (command: string): boolean => /\bworkdesk\b/i.test(command)
+
+const extractHooksForEvent = (
+  settings: Record<string, unknown>,
+  eventName: 'SessionStart' | 'PreToolUse',
+  source: string,
+  filterMatcher?: (matcher: string) => boolean,
+): HookCommandEntry[] => {
+  const hooksObj = isRecord(settings.hooks) ? settings.hooks : null
+  const entries = hooksObj && Array.isArray(hooksObj[eventName]) ? hooksObj[eventName] : []
+  const result: HookCommandEntry[] = []
+
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue
+    const matcher = typeof entry.matcher === 'string' ? entry.matcher : ''
+    if (filterMatcher && !filterMatcher(matcher)) continue
+    const nested = Array.isArray(entry.hooks) ? entry.hooks : []
+    for (const item of nested) {
+      if (!isRecord(item)) continue
+      if (item.type !== undefined && item.type !== 'command') continue
+      const command = typeof item.command === 'string' ? item.command.trim() : ''
+      if (command === '' || isWorkdeskManagedHook(command)) continue
+      const timeoutSec = safeNum(item.timeout)
+      result.push({
+        matcher: matcher || '*',
+        command,
+        timeoutMs: timeoutSec > 0 ? Math.min(timeoutSec * 1000, 60_000) : 15_000,
+        source,
+      })
+    }
+  }
+
+  return result
+}
+
+export const loadClaudeAuthConfig = (
+  cwd: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): ClaudeAuthConfig => {
+  const claudeConfigDir = (baseEnv.CLAUDE_CONFIG_DIR ?? '').trim() || join(homedir(), '.claude')
+  const candidateFiles = [
+    join(claudeConfigDir, 'settings.json'),
+    join(claudeConfigDir, 'settings.local.json'),
+    join(cwd, '.claude', 'settings.json'),
+    join(cwd, '.claude', 'settings.local.json'),
+  ]
+
+  const settingsPaths: string[] = []
+  const settingsEnv: Record<string, string> = {}
+  const preservedAuth: Record<string, unknown> = {}
+  const sessionStartHooks: HookCommandEntry[] = []
+  const preToolUseBashHooks: HookCommandEntry[] = []
+
+  for (const filePath of candidateFiles) {
+    const parsed = readJsonFile(filePath)
+    if (!parsed) continue
+    settingsPaths.push(filePath)
+
+    if (isRecord(parsed.env)) {
+      for (const [k, v] of Object.entries(parsed.env)) {
+        if (typeof v === 'string') settingsEnv[k] = v
+      }
+    }
+
+    for (const key of AUTH_SETTINGS_KEYS) {
+      if (parsed[key] !== undefined) preservedAuth[key] = parsed[key]
+    }
+
+    sessionStartHooks.push(...extractHooksForEvent(parsed, 'SessionStart', filePath))
+    preToolUseBashHooks.push(...extractHooksForEvent(parsed, 'PreToolUse', filePath, matchesBashTool))
+  }
+
+  // Merge settings.json env under live process.env so shell overrides still win,
+  // while preserving every settings.json env var that `--bare` would otherwise drop.
+  const mergedEnv: Record<string, string> = { ...settingsEnv }
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (typeof v === 'string') mergedEnv[k] = v
+  }
+
+  const modelByFamily: Record<ModelFamily, string> = {
+    opus: (mergedEnv.ANTHROPIC_DEFAULT_OPUS_MODEL ?? '').trim() || 'opus',
+    sonnet: (mergedEnv.ANTHROPIC_DEFAULT_SONNET_MODEL ?? '').trim() || 'sonnet',
+    haiku: (mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() || 'haiku',
+  }
+
+  const settingsPayload: Record<string, unknown> = {
+    ...preservedAuth,
+    env: settingsEnv,
+    hooks: {},
+    enabledPlugins: {},
+    extraKnownMarketplaces: {},
+  }
+
+  return {
+    claudeConfigDir,
+    settingsPaths,
+    mergedEnv,
+    modelByFamily,
+    hasApiKeyHelper: typeof preservedAuth.apiKeyHelper === 'string' && preservedAuth.apiKeyHelper.trim() !== '',
+    hasAwsAuthRefresh: typeof preservedAuth.awsAuthRefresh === 'string' && preservedAuth.awsAuthRefresh.trim() !== '',
+    hasAwsCredentialExport:
+      typeof preservedAuth.awsCredentialExport === 'string' && preservedAuth.awsCredentialExport.trim() !== '',
+    hasProxyBaseUrl: Boolean(
+      (mergedEnv.ANTHROPIC_BASE_URL ?? '').trim() ||
+        (mergedEnv.ANTHROPIC_BEDROCK_BASE_URL ?? '').trim() ||
+        (mergedEnv.HTTPS_PROXY ?? '').trim() ||
+        (mergedEnv.HTTP_PROXY ?? '').trim(),
+    ),
+    usesBedrock: mergedEnv.CLAUDE_CODE_USE_BEDROCK === '1' || mergedEnv.CLAUDE_CODE_USE_BEDROCK === 'true',
+    settingsPayload,
+    sessionStartHooks,
+    preToolUseBashHooks,
+  }
+}
+
+export const parseEnvFileExports = (text: string): Record<string, string> => {
+  const out: Record<string, string> = {}
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line === '' || line.startsWith('#')) continue
+    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line)
+    if (!match) continue
+    const key = match[1]
+    let val = match[2].trim()
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1)
+    }
+    out[key] = val
+  }
+  return out
+}
+
+const runShellHook = async (
+  hook: HookCommandEntry,
+  stdinPayload: Record<string, unknown>,
+  cwd: string,
+  env: Record<string, string>,
+): Promise<{ exitCode: number | null; timedOut: boolean; stdout: string; envUpdates: Record<string, string> }> => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'workdesk-env-hook-'))
+  const envFile = join(tempDir, 'claude-env')
+  writeFileSync(envFile, '', { mode: 0o600 })
+
+  try {
+    return await new Promise(resolve => {
+      const child = spawn('/bin/sh', ['-c', hook.command], {
+        cwd,
+        env: { ...env, CLAUDE_ENV_FILE: envFile },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      let stdout = ''
+      let timedOut = false
+      const timer = setTimeout(() => {
+        timedOut = true
+        child.kill('SIGTERM')
+      }, hook.timeoutMs)
+
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', chunk => {
+        stdout += chunk
+      })
+      // Deliberately discard stderr so hook output never leaks secrets into logs.
+      child.stderr.resume()
+
+      child.on('error', () => {
+        clearTimeout(timer)
+        resolve({ exitCode: 1, timedOut, stdout, envUpdates: {} })
+      })
+
+      child.on('close', exitCode => {
+        clearTimeout(timer)
+        const envUpdates = existsSync(envFile) ? parseEnvFileExports(readFileSync(envFile, 'utf8')) : {}
+        resolve({ exitCode, timedOut, stdout, envUpdates })
+      })
+
+      child.stdin.end(`${JSON.stringify(stdinPayload)}\n`)
+    })
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+}
+
+export const runSessionStartHooks = async (
+  hooks: HookCommandEntry[],
+  cwd: string,
+  baseEnv: Record<string, string>,
+): Promise<{ envUpdates: Record<string, string>; envKeysAdded: string[]; hooks: HookExecutionSummary[] }> => {
+  const envUpdates: Record<string, string> = {}
+  const summaries: HookExecutionSummary[] = []
+  let currentEnv = { ...baseEnv }
+
+  for (const hook of hooks) {
+    const res = await runShellHook(
+      hook,
+      { hook_event_name: 'SessionStart', source: 'startup', cwd },
+      cwd,
+      currentEnv,
+    )
+    const keys = Object.keys(res.envUpdates)
+    Object.assign(envUpdates, res.envUpdates)
+    currentEnv = { ...currentEnv, ...res.envUpdates }
+    summaries.push({
+      matcher: hook.matcher,
+      source: hook.source,
+      exitCode: res.exitCode,
+      timedOut: res.timedOut,
+      denied: false,
+      updatedCommand: false,
+      envKeysAdded: keys,
+    })
+  }
+
+  return {
+    envUpdates,
+    envKeysAdded: [...new Set(Object.keys(envUpdates))],
+    hooks: summaries,
+  }
+}
+
+export const runPreToolUseBashHooks = async (
+  hooks: HookCommandEntry[],
+  command: string,
+  cwd: string,
+  baseEnv: Record<string, string>,
+): Promise<PreToolUseRunResult> => {
+  let effectiveCommand = command
+  let commandWasUpdated = false
+  const envUpdates: Record<string, string> = {}
+  let currentEnv = { ...baseEnv }
+  const summaries: HookExecutionSummary[] = []
+
+  for (const hook of hooks) {
+    const res = await runShellHook(
+      hook,
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: effectiveCommand },
+        cwd,
+      },
+      cwd,
+      currentEnv,
+    )
+
+    const keys = Object.keys(res.envUpdates)
+    Object.assign(envUpdates, res.envUpdates)
+    currentEnv = { ...currentEnv, ...res.envUpdates }
+
+    let denied = res.exitCode === 2
+    let denyReason: string | null = denied ? 'PreToolUse hook blocked command (exit 2)' : null
+    let updatedHere = false
+
+    const trimmed = res.stdout.trim()
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed)
+        if (isRecord(parsed)) {
+          const specific = isRecord(parsed.hookSpecificOutput) ? parsed.hookSpecificOutput : null
+          const decision = specific?.permissionDecision ?? parsed.decision
+          if (decision === 'deny' || decision === 'block') {
+            denied = true
+            const reason = specific?.permissionDecisionReason ?? parsed.reason
+            denyReason = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : 'PreToolUse hook denied command'
+          }
+          const updatedInput = specific && isRecord(specific.updatedInput) ? specific.updatedInput : null
+          if (updatedInput && typeof updatedInput.command === 'string' && updatedInput.command !== effectiveCommand) {
+            effectiveCommand = updatedInput.command
+            commandWasUpdated = true
+            updatedHere = true
+          }
+        }
+      } catch {
+        // Non-JSON stdout from a hook is ignored cleanly.
+      }
+    }
+
+    summaries.push({
+      matcher: hook.matcher,
+      source: hook.source,
+      exitCode: res.exitCode,
+      timedOut: res.timedOut,
+      denied,
+      updatedCommand: updatedHere,
+      envKeysAdded: keys,
+    })
+
+    if (denied) {
+      return {
+        allowed: false,
+        denyReason,
+        effectiveCommand,
+        commandWasUpdated,
+        envUpdates,
+        envKeysAdded: [...new Set(Object.keys(envUpdates))],
+        hooks: summaries,
+      }
+    }
+  }
+
+  return {
+    allowed: true,
+    denyReason: null,
+    effectiveCommand,
+    commandWasUpdated,
+    envUpdates,
+    envKeysAdded: [...new Set(Object.keys(envUpdates))],
+    hooks: summaries,
+  }
+}
+
+interface RawTurnAccumulator {
+  requestKey: string
+  model: string | null
+  tools: Set<string>
+  textParts: string[]
+  usage: TokenUsage
+  speed: 'fast' | 'standard' | null
+  inferenceGeo: string | null
+}
+
+const extractUsageFromMessage = (usageObj: Record<string, unknown>): TokenUsage => {
+  const cacheCreation = isRecord(usageObj.cache_creation) ? usageObj.cache_creation : null
+  const ephemeral5m = safeNum(cacheCreation?.ephemeral_5m_input_tokens)
+  const ephemeral1h = safeNum(cacheCreation?.ephemeral_1h_input_tokens)
+  const totalCacheCreate = safeNum(usageObj.cache_creation_input_tokens)
+  const cacheWrite5m = ephemeral5m > 0 || ephemeral1h > 0 ? ephemeral5m : totalCacheCreate
+  const serverToolUse = isRecord(usageObj.server_tool_use) ? usageObj.server_tool_use : null
+
+  return {
+    input: safeNum(usageObj.input_tokens),
+    cacheWrite5m,
+    cacheWrite1h: ephemeral1h,
+    cacheRead: safeNum(usageObj.cache_read_input_tokens),
+    output: safeNum(usageObj.output_tokens),
+    webSearchRequests: safeNum(serverToolUse?.web_search_requests),
+  }
+}
+
+const mergeCoalescedUsage = (prev: TokenUsage, next: TokenUsage): TokenUsage => ({
+  input: Math.max(prev.input, next.input),
+  cacheWrite5m: Math.max(prev.cacheWrite5m, next.cacheWrite5m),
+  cacheWrite1h: Math.max(prev.cacheWrite1h, next.cacheWrite1h),
+  cacheRead: Math.max(prev.cacheRead, next.cacheRead),
+  output: Math.max(prev.output, next.output),
+  webSearchRequests: Math.max(prev.webSearchRequests, next.webSearchRequests),
+})
+
+export interface ParsedStreamSummary {
+  sessionId: string | null
+  responseModel: string | null
+  initTools: string[]
+  initMcpServers: McpServerStatus[]
+  turns: TurnTelemetry[]
+  usage: TokenUsage
+  totalUsd: number
+  reportedCostUsd: number | null
+  text: string
+  subtype: string | null
+  isError: boolean
+  isTurnCapExhausted: boolean
+}
+
+export const parseStreamJsonEvents = (
+  lines: string[],
+  options: { fallbackFamily?: ModelFamily; pricer?: UsagePricer; priorRunUsd?: number } = {},
+): ParsedStreamSummary => {
+  let sessionId: string | null = null
+  let responseModel: string | null = null
+  let initTools: string[] = []
+  let initMcpServers: McpServerStatus[] = []
+  let resultText = ''
+  let subtype: string | null = null
+  let isError = false
+  let reportedCostUsd: number | null = null
+
+  const turnOrder: string[] = []
+  const turnMap = new Map<string, RawTurnAccumulator>()
+  let syntheticIdx = 0
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line.startsWith('{')) continue
+    let evt: unknown
+    try {
+      evt = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!isRecord(evt)) continue
+
+    if (typeof evt.session_id === 'string' && evt.session_id.trim() !== '') {
+      sessionId = evt.session_id.trim()
+    }
+
+    if (evt.type === 'system' && evt.subtype === 'init') {
+      if (typeof evt.model === 'string' && evt.model.trim() !== '') {
+        responseModel = evt.model.trim()
+      }
+      if (Array.isArray(evt.tools)) {
+        initTools = evt.tools.filter((t): t is string => typeof t === 'string')
+      }
+      if (Array.isArray(evt.mcp_servers)) {
+        initMcpServers = evt.mcp_servers
+          .filter(isRecord)
+          .map(s => ({
+            name: typeof s.name === 'string' ? s.name : 'unknown',
+            status: typeof s.status === 'string' ? s.status : 'unknown',
+          }))
+      }
+      continue
+    }
+
+    if (evt.type === 'assistant' && isRecord(evt.message)) {
+      const msg = evt.message
+      const reqId = typeof evt.requestId === 'string' ? evt.requestId : ''
+      const msgId = typeof msg.id === 'string' ? msg.id : ''
+      const key = reqId || msgId ? `${reqId}:${msgId}` : `turn-${++syntheticIdx}`
+
+      let acc = turnMap.get(key)
+      if (!acc) {
+        acc = {
+          requestKey: key,
+          model: null,
+          tools: new Set(),
+          textParts: [],
+          usage: emptyUsage(),
+          speed: null,
+          inferenceGeo: null,
+        }
+        turnMap.set(key, acc)
+        turnOrder.push(key)
+      }
+
+      if (typeof msg.model === 'string' && msg.model.trim() !== '') {
+        acc.model = msg.model.trim()
+        responseModel = msg.model.trim()
+      }
+
+      if (Array.isArray(msg.content)) {
+        for (const block of msg.content) {
+          if (!isRecord(block)) continue
+          if (block.type === 'tool_use' && typeof block.name === 'string') {
+            acc.tools.add(block.name)
+          } else if (block.type === 'text' && typeof block.text === 'string') {
+            acc.textParts.push(block.text)
+          }
+        }
+      }
+
+      if (isRecord(msg.usage)) {
+        acc.usage = mergeCoalescedUsage(acc.usage, extractUsageFromMessage(msg.usage))
+        if (msg.usage.speed === 'fast' || msg.usage.speed === 'standard') {
+          acc.speed = msg.usage.speed
+        }
+        if (typeof msg.usage.inference_geo === 'string') {
+          acc.inferenceGeo = msg.usage.inference_geo
+        }
+      }
+      continue
+    }
+
+    if (evt.type === 'result') {
+      if (typeof evt.subtype === 'string') subtype = evt.subtype
+      if (evt.is_error === true) isError = true
+      if (typeof evt.result === 'string') resultText = evt.result
+      if (typeof evt.total_cost_usd === 'number' && Number.isFinite(evt.total_cost_usd)) {
+        reportedCostUsd = evt.total_cost_usd
+      }
+    }
+  }
+
+  let runningUsd = options.priorRunUsd ?? 0
+  let totalUsd = 0
+  let totalUsage = emptyUsage()
+  const turns: TurnTelemetry[] = []
+
+  turnOrder.forEach((key, idx) => {
+    const acc = turnMap.get(key)
+    if (!acc) return
+    const estimate = options.pricer
+      ? options.pricer({
+          model: acc.model,
+          fallbackFamily: options.fallbackFamily,
+          speed: acc.speed,
+          inferenceGeo: acc.inferenceGeo,
+          ...acc.usage,
+        })
+      : {
+          usd: 0,
+          promptTokens: acc.usage.input + acc.usage.cacheRead + acc.usage.cacheWrite5m + acc.usage.cacheWrite1h,
+          pricedBy: 'unpriced' as const,
+        }
+
+    totalUsd += estimate.usd
+    runningUsd += estimate.usd
+    totalUsage = addUsage(totalUsage, acc.usage)
+
+    turns.push({
+      turnIndex: idx + 1,
+      requestKey: acc.requestKey,
+      model: acc.model,
+      tools: [...acc.tools],
+      usage: acc.usage,
+      promptTokens: estimate.promptTokens,
+      turnUsd: estimate.usd,
+      runUsd: runningUsd,
+      isWarm: acc.usage.cacheRead > 0,
+      pricedBy: estimate.pricedBy,
+    })
+  })
+
+  const fallbackText = turnOrder
+    .map(k => turnMap.get(k)?.textParts.join('') ?? '')
+    .filter(Boolean)
+    .join('\n')
+    .trim()
+
+  return {
+    sessionId,
+    responseModel,
+    initTools,
+    initMcpServers,
+    turns,
+    usage: totalUsage,
+    totalUsd,
+    reportedCostUsd,
+    text: resultText || fallbackText,
+    subtype,
+    isError,
+    isTurnCapExhausted: subtype === 'error_max_turns' || subtype === 'error_max_budget_usd',
+  }
+}
+
+export const extractFencedWorkdeskResult = (text: string): Record<string, unknown> | null => {
+  const match = /```workdesk-result\s*\n([\s\S]*?)\n```/.exec(text)
+  if (!match) return null
+  try {
+    const parsed: unknown = JSON.parse(match[1].trim())
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export const buildClaudeArgs = (
+  options: ClaudeRunOptions,
+  tempFiles: { settingsFile?: string; systemPromptFile?: string },
+): { args: string[]; requestedModel: string; isolation: IsolationMode } => {
+  const isolation: IsolationMode = options.isolation ?? 'bare'
+  const requestedModel = options.modelOverride?.trim() || options.authConfig.modelByFamily[options.modelFamily]
+  const args: string[] = ['-p', '--output-format', 'stream-json', '--verbose']
+
+  if (isolation === 'bare') {
+    args.push('--bare')
+    if (tempFiles.settingsFile) {
+      args.push('--settings', tempFiles.settingsFile)
+    }
+  } else if (isolation === 'safe-mode') {
+    args.push('--safe-mode')
+  } else {
+    args.push('--setting-sources', '')
+    if (tempFiles.settingsFile) {
+      args.push('--settings', tempFiles.settingsFile)
+    }
+  }
+
+  args.push('--disable-slash-commands', '--no-chrome', '--strict-mcp-config', '--permission-prompts', 'none')
+  args.push('--model', requestedModel)
+
+  if (options.mcpConfigPath) {
+    args.push('--mcp-config', options.mcpConfigPath)
+  }
+
+  if (options.tools !== undefined) {
+    args.push('--tools', options.tools.join(','))
+  }
+
+  if (options.allowedTools && options.allowedTools.length > 0) {
+    args.push('--allowedTools', options.allowedTools.join(','))
+  }
+
+  if (options.disallowedTools && options.disallowedTools.length > 0) {
+    args.push('--disallowedTools', options.disallowedTools.join(','))
+  }
+
+  if (options.permissionMode) {
+    args.push('--permission-mode', options.permissionMode)
+  }
+
+  if (options.maxTurns !== undefined && options.maxTurns > 0) {
+    args.push('--max-turns', String(options.maxTurns))
+  }
+
+  if (options.effort) {
+    args.push('--effort', options.effort)
+  }
+
+  if (tempFiles.systemPromptFile) {
+    args.push('--system-prompt-file', tempFiles.systemPromptFile)
+  }
+
+  const snapshot =
+    options.systemPromptSnapshot ?? (options.keepWarm || options.resumeSessionId ? 'on' : undefined)
+  if (snapshot) {
+    args.push('--system-prompt-snapshot', snapshot)
+  }
+
+  if (options.resumeSessionId) {
+    args.push('--resume', options.resumeSessionId)
+  }
+
+  if (options.persistSession === false) {
+    args.push('--no-session-persistence')
+  }
+
+  if (options.addDirs) {
+    for (const dir of options.addDirs) {
+      args.push('--add-dir', dir)
+    }
+  }
+
+  return { args, requestedModel, isolation }
+}
+
+export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<ClaudeRunResult> => {
+  const startedAt = Date.now()
+  const tempDir = mkdtempSync(join(tmpdir(), 'workdesk-claude-node-'))
+  mkdirSync(tempDir, { recursive: true, mode: 0o700 })
+
+  const tempFiles: { settingsFile?: string; systemPromptFile?: string } = {}
+  const isolation = options.isolation ?? 'bare'
+
+  try {
+    if (isolation === 'bare' || isolation === 'clean-oauth') {
+      const settingsFile = join(tempDir, 'settings.json')
+      writeFileSync(settingsFile, `${JSON.stringify(options.authConfig.settingsPayload, null, 2)}\n`, { mode: 0o600 })
+      tempFiles.settingsFile = settingsFile
+    }
+
+    if (options.systemPrompt !== undefined) {
+      const promptFile = join(tempDir, 'system-prompt.md')
+      writeFileSync(promptFile, options.systemPrompt, { mode: 0o600 })
+      tempFiles.systemPromptFile = promptFile
+    }
+
+    const { args, requestedModel } = buildClaudeArgs(options, tempFiles)
+    const childEnv: Record<string, string> = {
+      ...options.authConfig.mergedEnv,
+      ...options.extraEnv,
+      WORKDESK_GRAPH_RUNNER: '1',
+    }
+
+    const claudeBin = options.claudeBinary ?? 'claude'
+    const rawLines: string[] = []
+    let stderr = ''
+    let timedOut = false
+    let aborted = false
+    let exitCode: number | null = null
+
+    await new Promise<void>(resolve => {
+      const child = spawn(claudeBin, args, {
+        cwd: options.cwd,
+        env: childEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+
+      let killTimer: ReturnType<typeof setTimeout> | undefined
+      const terminate = (): void => {
+        if (child.killed) return
+        child.kill('SIGTERM')
+        killTimer = setTimeout(() => {
+          child.kill('SIGKILL')
+        }, 3000)
+      }
+
+      const timeoutMs = options.timeoutMs ?? 120_000
+      const timer = setTimeout(() => {
+        timedOut = true
+        terminate()
+      }, timeoutMs)
+
+      const onAbort = (): void => {
+        aborted = true
+        terminate()
+      }
+
+      if (options.signal) {
+        if (options.signal.aborted) {
+          onAbort()
+        } else {
+          options.signal.addEventListener('abort', onAbort, { once: true })
+        }
+      }
+
+      let buffer = ''
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', chunk => {
+        buffer += chunk
+        const parts = buffer.split('\n')
+        buffer = parts.pop() ?? ''
+        for (const line of parts) {
+          if (line.trim() !== '') rawLines.push(line)
+        }
+      })
+
+      child.stderr.setEncoding('utf8')
+      child.stderr.on('data', chunk => {
+        stderr += chunk
+      })
+
+      child.on('error', err => {
+        clearTimeout(timer)
+        if (killTimer) clearTimeout(killTimer)
+        options.signal?.removeEventListener('abort', onAbort)
+        stderr += err.message
+        exitCode = 1
+        resolve()
+      })
+
+      child.on('close', code => {
+        clearTimeout(timer)
+        if (killTimer) clearTimeout(killTimer)
+        options.signal?.removeEventListener('abort', onAbort)
+        if (buffer.trim() !== '') rawLines.push(buffer)
+        exitCode = code
+        resolve()
+      })
+
+      child.stdin.end(options.prompt)
+    })
+
+    const parsed = parseStreamJsonEvents(rawLines, {
+      fallbackFamily: options.modelFamily,
+      pricer: options.pricer,
+      priorRunUsd: options.priorRunUsd,
+    })
+
+    if (options.onTurn) {
+      for (const turn of parsed.turns) {
+        options.onTurn(turn)
+      }
+    }
+
+    return {
+      exitCode,
+      timedOut,
+      aborted,
+      sessionId: parsed.sessionId,
+      requestedModel,
+      responseModel: parsed.responseModel,
+      isolation,
+      text: parsed.text,
+      subtype: parsed.subtype,
+      isError: parsed.isError || (exitCode !== 0 && exitCode !== null),
+      isTurnCapExhausted: parsed.isTurnCapExhausted,
+      errorText: stderr.trim(),
+      initTools: parsed.initTools,
+      initMcpServers: parsed.initMcpServers,
+      turns: parsed.turns,
+      usage: parsed.usage,
+      totalUsd: parsed.totalUsd,
+      reportedCostUsd: parsed.reportedCostUsd,
+      durationMs: Date.now() - startedAt,
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+}

@@ -232,13 +232,13 @@ Combine existing Workdesk memory with lightweight run receipts at `$0` extra LLM
 
 ---
 
-## 11. Open Decisions to Lock Before Rep 0 / Phase 1A
+## 11. Locked Decisions (Ready for Rep 0 → Phase 1A)
 
-| # | Decision | Recommended Default | Alternative |
-| :---: | --- | --- | --- |
-| 1 | **`TEST_AUTHOR` model** | **Adaptive:** Isolated Haiku 5.5 routine (`~$0.008`) + **Opus 5.5** on risky / `Needs judgement:` / `--strict-tdd` *(keeps Sonnet 100% read-only)* | **Sonnet 5.5** (or Opus 5.5) on every `Test:` step (`~$0.20–$0.25`/plan) |
-| 2 | **Figma MCP tool filter (`https://mcp.figma.com/mcp` OAuth confirmed)** | **Read-only Figma tools** on Stage 2 UI nodes (keychain-capable isolation; all other nodes stay `--bare`, 0 MCP) | Expose all tools from the Figma MCP server on Stage 2 UI nodes |
-| 3 | **Phase 1 rollout order** | **`1A` Build Graph (`workdesk run`) first → `1B` Plan Graph (`workdesk plan`)** *(half the blast radius)* | Ship Stage 1 + Stage 2 together in one release |
-| 4 | **Stateless node session persistence vs `workdesk spend`** | **Keep `.jsonl` transcripts tagged `#plan:<id>`** (auto-tracked in `workdesk spend`) | Pass **`--no-session-persistence`** (cleaner `/resume` picker; cost tracked only in graph ledger) |
-| 5 | **Codegen commands & `LSP` on editors** | **0-token CLI runs `Run:` lines (0 `Bash` on coders) + `LSP` off** (`--with-lsp` opt-in) | Opt-in scoped `Bash` / `LSP` always included |
-| 6 | **Start with Rep 0 live Bedrock dry-run?** | **Yes — 1 dry-run first** (verifies Bedrock `--bare` settings & Figma OAuth before coding) | Skip straight to Phase 1A implementation |
+| # | Decision | Locked Choice |
+| :---: | --- | --- |
+| 1 | **`TEST_AUTHOR` model** | **Adaptive:** Isolated Haiku 5.5 routine (`~$0.008`) + **Opus 5.5** on risky / `Needs judgement:` / `--strict-tdd` *(keeps Sonnet 100% read-only)* |
+| 2 | **Figma MCP (`https://mcp.figma.com/mcp` OAuth)** | **Read-only Figma tools** on Stage 2 UI nodes using keychain-capable isolation; all non-Figma nodes stay `--bare` (0 MCP) |
+| 3 | **Phase 1 rollout order** | **`1A` Build Graph (`workdesk run`) first → `1B` Plan Graph (`workdesk plan`)** |
+| 4 | **Stateless node transcripts vs `workdesk spend`** | **Keep `.jsonl` transcripts tagged `#plan:<id>`** (auto-tracked in `workdesk spend`) |
+| 5 | **Codegen commands & `LSP` on editors** | **0-token CLI runs `Run:` lines (0 `Bash` on coders) + `LSP` off** (`--with-lsp` opt-in) |
+| 6 | **Start with Rep 0 live dry-run** | **Yes — `workdesk graph-probe` Rep 0 dry-run first** (verifies Bedrock/proxy `apiKeyHelper`, `--bare` + `--resume` cache, Figma OAuth isolation, and `PreToolUse(Bash)` hook bridge before Phase 1A) |

@@ -936,6 +936,68 @@ const computeEventCost = (event: TranscriptEvent): EventCost => {
   }
 }
 
+export interface PriceUsageInput {
+  model?: string | null
+  fallbackFamily?: ModelFamily
+  input: number
+  cacheWrite5m: number
+  cacheWrite1h?: number
+  cacheRead: number
+  output: number
+  webSearchRequests?: number
+  speed?: 'fast' | 'standard' | null
+  inferenceGeo?: string | null
+  timestampMs?: number
+}
+
+export interface PriceUsageResult extends EventCost {
+  pricedBy: 'exact' | 'family_fallback' | 'unpriced'
+  family: ModelFamily | null
+}
+
+const FAMILY_5_5_PRICING: Record<ModelFamily, ModelPricing> = {
+  opus: PRICING_PER_MTOK.opus5_5,
+  sonnet: PRICING_PER_MTOK.sonnet5_5,
+  haiku: PRICING_PER_MTOK.haiku5_5,
+}
+
+export const priceUsage = (usage: PriceUsageInput): PriceUsageResult => {
+  const exact = resolveModelPricing(usage.model)
+  const inferredFamily = exact?.family ?? resolveModelFamilyFromEnv(usage.model) ?? usage.fallbackFamily ?? null
+  const pricing = exact ?? (inferredFamily !== null ? FAMILY_5_5_PRICING[inferredFamily] : null)
+  const pricedBy: PriceUsageResult['pricedBy'] =
+    exact !== null ? 'exact' : pricing !== null ? 'family_fallback' : 'unpriced'
+
+  const cost = computeEventCost({
+    timestampMs: usage.timestampMs ?? Date.now(),
+    hasValidTimestamp: true,
+    model: typeof usage.model === 'string' && usage.model.trim() !== '' ? usage.model.trim() : null,
+    pricing,
+    input: safeNumber(usage.input),
+    cacheWrite5m: safeNumber(usage.cacheWrite5m),
+    cacheWrite1h: safeNumber(usage.cacheWrite1h),
+    cacheRead: safeNumber(usage.cacheRead),
+    output: safeNumber(usage.output),
+    webSearchRequests: safeNumber(usage.webSearchRequests),
+    speed: usage.speed ?? undefined,
+    inferenceGeo: usage.inferenceGeo ?? undefined,
+    docId: null,
+    cwd: null,
+    messageId: null,
+    requestId: null,
+    transcriptEventId: null,
+    recordId: null,
+    recordedSessionId: null,
+    additionalUsage: [],
+  })
+
+  return {
+    ...cost,
+    pricedBy,
+    family: inferredFamily,
+  }
+}
+
 const mergeTranscriptCopies = (first: ParsedSession, copy: ParsedSession): ParsedSession => {
   const sortByTimestamp = (a: TimestampInfo, b: TimestampInfo): number => a.timestampMs - b.timestampMs
 
