@@ -90,7 +90,7 @@ export const assertCleanUrlString = (rawUrl: unknown): string => {
   return rawUrl.trim()
 }
 
-const parseIpv4Octets = (hostname: string): [number, number, number, number] | undefined => {
+export const parseIpv4Octets = (hostname: string): [number, number, number, number] | undefined => {
   const match = IPV4_PATTERN.exec(hostname)
   if (match === null) return undefined
   const octets = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])]
@@ -105,7 +105,7 @@ const isBlockedIpv4Octets = ([a, b, c, d]: [number, number, number, number]): st
   return undefined
 }
 
-const parseIpv6Hextets = (bracketedHost: string): number[] | undefined => {
+export const parseIpv6Hextets = (bracketedHost: string): number[] | undefined => {
   if (!bracketedHost.startsWith('[') || !bracketedHost.endsWith(']')) return undefined
   const raw = bracketedHost.slice(1, -1).toLowerCase()
   if (raw === '') return undefined
@@ -141,6 +141,45 @@ const parseIpv6Hextets = (bracketedHost: string): number[] | undefined => {
   return [...left, ...Array<number>(missing).fill(0), ...right]
 }
 
+export const extractEmbeddedIpv4 = (hextets: readonly number[]): [number, number, number, number] | undefined => {
+  const isIpv4Mapped =
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0xffff
+  const isIpv4Translated =
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0xffff &&
+    hextets[5] === 0
+  const isIpv4Compatible =
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0 &&
+    (hextets[6] !== 0 || hextets[7] > 1)
+  const isNat64 =
+    hextets[0] === 0x0064 &&
+    hextets[1] === 0xff9b &&
+    (hextets[2] === 0 || hextets[2] === 1) &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0
+  if (!isIpv4Mapped && !isIpv4Translated && !isIpv4Compatible && !isNat64) return undefined
+  return [
+    (hextets[6] >> 8) & 0xff,
+    hextets[6] & 0xff,
+    (hextets[7] >> 8) & 0xff,
+    hextets[7] & 0xff,
+  ]
+}
+
 export const blockedHostReason = (hostname: string): string | undefined => {
   const lower = hostname.toLowerCase().replace(/\.+$/, '')
   if (BLOCKED_METADATA_HOSTS.has(lower) || BLOCKED_METADATA_SUFFIXES.some(suffix => lower.endsWith(suffix))) {
@@ -167,42 +206,8 @@ export const blockedHostReason = (hostname: string): string | undefined => {
     ) {
       return 'AWS IPv6 metadata address (fd00:ec2::254)'
     }
-    const isIpv4Mapped =
-      hextets[0] === 0 &&
-      hextets[1] === 0 &&
-      hextets[2] === 0 &&
-      hextets[3] === 0 &&
-      hextets[4] === 0 &&
-      hextets[5] === 0xffff
-    const isIpv4Translated =
-      hextets[0] === 0 &&
-      hextets[1] === 0 &&
-      hextets[2] === 0 &&
-      hextets[3] === 0 &&
-      hextets[4] === 0xffff &&
-      hextets[5] === 0
-    const isIpv4Compatible =
-      hextets[0] === 0 &&
-      hextets[1] === 0 &&
-      hextets[2] === 0 &&
-      hextets[3] === 0 &&
-      hextets[4] === 0 &&
-      hextets[5] === 0 &&
-      (hextets[6] !== 0 || hextets[7] > 1)
-    const isNat64 =
-      hextets[0] === 0x0064 &&
-      hextets[1] === 0xff9b &&
-      (hextets[2] === 0 || hextets[2] === 1) &&
-      hextets[3] === 0 &&
-      hextets[4] === 0 &&
-      hextets[5] === 0
-    if (isIpv4Mapped || isIpv4Translated || isIpv4Compatible || isNat64) {
-      const embedded: [number, number, number, number] = [
-        (hextets[6] >> 8) & 0xff,
-        hextets[6] & 0xff,
-        (hextets[7] >> 8) & 0xff,
-        hextets[7] & 0xff,
-      ]
+    const embedded = extractEmbeddedIpv4(hextets)
+    if (embedded !== undefined) {
       return isBlockedIpv4Octets(embedded)
     }
   }

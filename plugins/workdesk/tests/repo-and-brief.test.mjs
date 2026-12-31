@@ -362,3 +362,13 @@ test('workdesk show tracks Verification: pending vs Verified: <sha> and describe
   assert.equal(explicit.stdout, 'Verified: deadbeef\n')
   assert.match(runWorkdesk(['show', 'plan', planId], { cwd: repoDir }).stdout, /^Verified: deadbeef$/m)
 })
+
+test('resolveRepoIdentity strips email-username, password, query params, and fragment from remote URLs', () => {
+  const repo = join(sandbox.dir, 'cred-leak-check')
+  initRepo(repo, 'https://user@corp.com:SECRET@github.com/org/repo.git?token=abc#frag')
+
+  process.chdir(repo)
+  const identity = resolveRepoIdentity()
+  assert.equal(identity, 'github.com/org/repo')
+  assert.doesNotMatch(identity, /SECRET|token=abc|frag|corp\.com/)
+})

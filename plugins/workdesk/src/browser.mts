@@ -338,6 +338,22 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
       return
     }
 
+    if (
+      process.env.WORKDESK_GRAPH_RUNNER === '1' &&
+      (action === 'add' ||
+        action === 'remove' ||
+        action === 'rm' ||
+        action === 'del' ||
+        action === 'delete' ||
+        action === 'clear' ||
+        action === 'reset')
+    ) {
+      exitWith(
+        1,
+        'Refusing to modify browser allowed URLs from an automated graph runner. Run "workdesk browser allow ..." directly in your terminal.',
+      )
+    }
+
     if (action === 'add') {
       if (targets.length === 0) exitWith(2, 'browser allow add requires one or more URLs (e.g. https://staging.example.com).')
       try {

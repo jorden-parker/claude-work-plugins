@@ -2,6 +2,21 @@
 // Automatically disabled when stdout is not a TTY, when NO_COLOR is set, or
 // when callers explicitly pass `color: false` so piped output and clipboard
 // copies always remain pure raw Markdown.
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const ANSI_OSC_PATTERN = new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, 'g');
+const ANSI_CSI_PATTERN = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, 'g');
+const ANSI_TWO_BYTE_ESC_PATTERN = new RegExp(`${ESC}[@-Z\\\\-_]`, 'g');
+const C1_CONTROL_PATTERN = new RegExp(`[${String.fromCharCode(0x80)}-${String.fromCharCode(0x9f)}]`, 'g');
+const BIDI_OVERRIDE_PATTERN = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+const C0_CONTROL_PATTERN = new RegExp(`[${String.fromCharCode(0x00)}-${String.fromCharCode(0x08)}${String.fromCharCode(0x0b)}${String.fromCharCode(0x0c)}${String.fromCharCode(0x0e)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}]`, 'g');
+export const stripUnsafeTerminalControls = (text) => text
+    .replace(ANSI_OSC_PATTERN, '')
+    .replace(ANSI_CSI_PATTERN, '')
+    .replace(ANSI_TWO_BYTE_ESC_PATTERN, '')
+    .replace(C1_CONTROL_PATTERN, '')
+    .replace(BIDI_OVERRIDE_PATTERN, '')
+    .replace(C0_CONTROL_PATTERN, '');
 const RESET = '\x1b[0m';
 const BOLD = '\x1b[1m';
 const DIM = '\x1b[2m';
@@ -50,10 +65,11 @@ const styleInlineMarkdown = (line) => {
         .join('');
 };
 export const renderTerminalMarkdown = (markdown, options = {}) => {
+    const sanitized = stripUnsafeTerminalControls(markdown);
     if (!shouldUseTerminalColor(options)) {
-        return markdown;
+        return sanitized;
     }
-    const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+    const lines = sanitized.replace(/\r\n?/g, '\n').split('\n');
     const out = [];
     let inFence = false;
     for (const rawLine of lines) {

@@ -209,6 +209,10 @@ test('default mode passes Read/Glob/Grep (maxTurns=8, bare, 0 MCPs) and --no-sca
   assert.match(scanCall.systemPrompt, /REPO DISCOVERY/i)
   assert.match(scanCall.systemPrompt, /workdesk inspect/)
   assert.match(scanCall.systemPrompt, /plan:<id>/)
+  assert.match(scanCall.systemPrompt, /BREVITY & SCOPE CONTRACT/i)
+  assert.match(scanCall.systemPrompt, /1-sentence goal \+ 3-5 short bullets max/i)
+  assert.match(scanCall.systemPrompt, /<= 500 chars/i)
+  assert.match(scanCall.systemPrompt, /<= 180 chars/i)
 
   // 2. --no-scan instant 0-tool mode
   const noScanMock = makeMockRunner(fenced, { totalUsd: 0.0005, turnCount: 1 })
@@ -829,4 +833,70 @@ test('runPromptEnhancer writes live run ledger and emits ticker lines when not -
   assert.equal(summary.status, 'completed')
   assert.ok(summary.startedAt)
   assert.ok(summary.events.some(e => e.kind === 'tool' && e.summary === 'Grep "postMessage"'))
+})
+
+test('parseSafeWorkdeskCommand rejects browser allow mutations, browser __broker, --save-spec, and control/escape chars', () => {
+  const blocked = [
+    'workdesk browser allow add https://evil.example',
+    'workdesk browser allow remove https://example.com',
+    'workdesk browser allow rm https://example.com',
+    'workdesk browser allow del https://example.com',
+    'workdesk browser allow delete https://example.com',
+    'workdesk browser allow clear',
+    'workdesk browser allow reset',
+    'workdesk ai browser allow add https://evil.example',
+    'workdesk browser __broker start',
+    'workdesk ai browser __broker status',
+    'workdesk inspect http://localhost:3000 "x" --save-spec /tmp/out.json',
+    'workdesk inspect http://localhost:3000 "x" --save-spec=/tmp/out.json',
+    'workdesk ai inspect http://localhost:3000 "x" --save-spec /tmp/out.json',
+    'workdesk inspect http://localhost:3000 "\x1b[31mred\x1b[0m"',
+    'workdesk ask "hello\x00world"',
+    'workdesk ask "hello\x9bworld"',
+    'workdesk ask "hello\tworld"',
+  ]
+  for (const cmd of blocked) {
+    assert.equal(parseSafeWorkdeskCommand(cmd), null, `Expected null for: ${cmd}`)
+  }
+
+  // Read-only browser allow listing and safe inspect remain permitted
+  assert.deepEqual(parseSafeWorkdeskCommand('workdesk browser allow list'), ['browser', 'allow', 'list'])
+  assert.deepEqual(
+    parseSafeWorkdeskCommand('workdesk inspect http://localhost:3000 "Check header" --trace'),
+    ['inspect', 'http://localhost:3000', 'Check header', '--trace'],
+  )
+})
+
+test('parsePromptEnhancerOutput and runPromptEnhancer strip ANSI, OSC, C1, and BiDi controls from LLM output', async () => {
+  const payload = JSON.stringify({
+    intent: 'ask',
+    recommendedCommand: 'workdesk ask "\x1b[31mCheck auth\x1b[0m"',
+    enhancedPrompt: 'Goal\x1b]0;spoof\x07\n- Check \u202eauth\u202c flow\x1b[2J',
+    why: 'Read-only \x1b[33mcheck\x1b[0m\u009b.',
+    notes: ['Watch \x1b[31merrors\x1b[0m\u200b', '\x1b[32m\x1b[0m'],
+  })
+  const parsed = parsePromptEnhancerOutput(`\`\`\`workdesk-result\n${payload}\n\`\`\``)
+  assert.equal(parsed.recommendedCommand, 'workdesk ask "Check auth"')
+  assert.equal(parsed.enhancedPrompt, 'Goal\n- Check auth flow')
+  assert.equal(parsed.why, 'Read-only check.')
+  assert.deepEqual(parsed.notes, ['Watch errors'])
+
+  const fallback = parsePromptEnhancerOutput('Raw \x1b[31mtext\x1b[0m\u202e')
+  assert.equal(fallback.usedFallback, true)
+  assert.equal(fallback.enhancedPrompt, 'Raw text')
+
+  const mock = makeMockRunner(`\`\`\`workdesk-result\n${payload}\n\`\`\``)
+  let out = ''
+  const res = await runPromptEnhancer({
+    goal: 'check auth',
+    noScan: true,
+    dryRun: true,
+    cwd: sandbox.repositoryDir,
+    claudeRunner: mock.runner,
+    write: chunk => {
+      out += chunk
+    },
+  })
+  assert.equal(res.enhancedPrompt, 'Goal\n- Check auth flow')
+  assert.doesNotMatch(out, /\x1b\]0;|\x1b\[2J|\x1b\[31m|\u202e|\u009b/)
 })

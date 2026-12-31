@@ -11,7 +11,9 @@ import {
   INSPECT_USAGE,
   buildCodeTracePrompt,
   inspectCommand,
+  parseBrowserDriverFindings,
   runInspect,
+  validateExportCheckSpec,
 } from '../scripts/browser-driver.mjs'
 import { browserCommand } from '../scripts/browser.mjs'
 import { loadClaudeAuthConfig } from '../scripts/claude-driver.mjs'
@@ -130,9 +132,16 @@ const captureConsoleStreams = async fn => {
   }
 }
 
-test('exported tool constants enforce 2-tool browser driver and 3-tool code trace', () => {
-  assert.deepEqual(BROWSER_DRIVER_TOOLS, ['Read', 'Bash'])
-  assert.deepEqual(BROWSER_DRIVER_ALLOWED_TOOLS, ['Read', 'Bash(workdesk browser *)'])
+test('exported tool constants enforce 1-tool browser driver (no Read, allow, or __broker) and 3-tool code trace', () => {
+  assert.deepEqual(BROWSER_DRIVER_TOOLS, ['Bash'])
+  assert.equal(BROWSER_DRIVER_TOOLS.includes('Read'), false)
+  assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.length, 21)
+  assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t === 'Read' || /\ballow\b|__broker|\*/.test(t) && t === 'Bash(workdesk browser *)'), false)
+  assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t.includes('allow')), false)
+  assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t.includes('__broker')), false)
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser start *)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser start)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser stop*)'))
   assert.deepEqual(CODE_TRACE_TOOLS, ['Read', 'Glob', 'Grep'])
 })
 
@@ -238,7 +247,7 @@ test('fail-fast guard permits allowlisted non-loopback URL and validates viewpor
   assert.equal(res.status, 'pass')
 })
 
-test('Stage 1 configures bare 2-tool Haiku driver with general-purpose prompt and forwards options', async t => {
+test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt and forwards options', async t => {
   const dir = makeTempDir(t)
   let stopCalls = 0
   const { calls, runner } = makeMockRunner([
@@ -298,8 +307,8 @@ test('Stage 1 configures bare 2-tool Haiku driver with general-purpose prompt an
   const driverCall = calls[0]
   assert.equal(driverCall.modelFamily, 'haiku')
   assert.equal(driverCall.isolation, 'bare')
-  assert.deepEqual(driverCall.tools, ['Read', 'Bash'])
-  assert.deepEqual(driverCall.allowedTools, ['Read', 'Bash(workdesk browser *)'])
+  assert.deepEqual(driverCall.tools, ['Bash'])
+  assert.deepEqual(driverCall.allowedTools, [...BROWSER_DRIVER_ALLOWED_TOOLS])
   assert.equal(driverCall.permissionMode, 'default')
   assert.equal(driverCall.maxTurns, 20)
   assert.equal(driverCall.effort, 'medium')
@@ -316,6 +325,8 @@ test('Stage 1 configures bare 2-tool Haiku driver with general-purpose prompt an
   assert.match(driverCall.systemPrompt, /workdesk browser export-check/)
   assert.match(driverCall.systemPrompt, /workdesk browser stop/)
   assert.match(driverCall.systemPrompt, /ONE `workdesk browser \.\.\.` command per Bash call/)
+  assert.match(driverCall.systemPrompt, /frame-scoped/i)
+  assert.match(driverCall.systemPrompt, /--allow-origin/)
 
   assert.match(driverCall.prompt, /--headed/)
   assert.match(driverCall.prompt, /--allow-origin http:\/\/127\.0\.0\.1:8787/)
@@ -334,7 +345,7 @@ test('Stage 1 configures bare 2-tool Haiku driver with general-purpose prompt an
   assert.match(outputText, /\[FAIL\] Click submit in preview/)
   assert.match(outputText, /Console errors \(1\):/)
   assert.match(outputText, /Network errors \(1\):/)
-  assert.match(outputText, /Cost: BROWSER_DRIVER \(Haiku 5\.5 · 2 tools · 0 MCP · turns=1 · \$/)
+  assert.match(outputText, /Cost: BROWSER_DRIVER \(Haiku 5\.5 · 1 tools · 0 MCP · turns=1 · \$/)
 })
 
 test('supports --sonnet and --model override inference and prose fallback when JSON is omitted', async t => {
@@ -807,4 +818,193 @@ test('workdesk inspect defaults to headed, honors --headless and WORKDESK_BROWSE
   assert.match(completions.bash, /--headless/)
   assert.match(completions.fish, /-l headless/)
   assert.match(completions.zsh, /--headless/)
+})
+
+test('validateExportCheckSpec rejects prototype pollution, invalid url/steps, and oversized specs; runInspect refuses saving invalid specs', async t => {
+  const dir = makeTempDir(t)
+  const validSpec = {
+    url: 'http://127.0.0.1:4173/',
+    steps: [{ action: 'click', target: '@e1' }],
+  }
+  assert.deepEqual(validateExportCheckSpec(validSpec), validSpec)
+  assert.equal(validateExportCheckSpec(null), null)
+  assert.equal(validateExportCheckSpec(['not-an-object']), null)
+  assert.equal(validateExportCheckSpec(JSON.parse('{"__proto__":{"polluted":true}}')), null)
+  assert.equal(validateExportCheckSpec({ constructor: { x: 1 } }), null)
+  assert.equal(validateExportCheckSpec({ prototype: {} }), null)
+  assert.equal(validateExportCheckSpec({ url: 'javascript:alert(1)' }), null)
+  assert.equal(validateExportCheckSpec({ url: 'http://127.0.0.1:3000/bad url' }), null)
+  assert.equal(validateExportCheckSpec({ steps: [{ target: '@e1' }] }), null)
+  assert.equal(validateExportCheckSpec({ steps: 'not-array' }), null)
+  assert.equal(validateExportCheckSpec({ padding: 'a'.repeat(70 * 1024) }), null)
+
+  const specPath = join(dir, 'invalid-spec.json')
+  const { runner } = makeMockRunner([
+    {
+      text: '```workdesk-result\n{"summary":"ok","status":"pass","frames":[],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":{"url":"javascript:alert(1)","steps":[]},"suggestedNextStep":""}\n```',
+    },
+  ])
+  const res = await runInspect({
+    url: 'http://127.0.0.1:3000/',
+    goal: 'Reject unsafe spec',
+    saveSpec: specPath,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    write: () => {},
+    writeTicker: () => {},
+  })
+  assert.equal(res.findings.exportCheckSpec, null)
+  assert.equal(res.savedSpecPath, null)
+  assert.equal(existsSync(specPath), false)
+})
+
+test('parseBrowserDriverFindings strips unsafe ANSI, OSC, C1, and BiDi controls', () => {
+  const res = {
+    exitCode: 0,
+    timedOut: false,
+    aborted: false,
+    sessionId: 's1',
+    requestedModel: 'haiku',
+    responseModel: 'claude-haiku-5-5',
+    isolation: 'bare',
+    text: `\`\`\`workdesk-result
+${JSON.stringify({
+  summary: 'Broken \x1b[31mbutton\x1b[0m\x1b]0;spoof\x07',
+  status: 'issues_found',
+  frames: ['main\u202e'],
+  checks: [{ action: 'Click \x1b[2J', expected: '200\u009b', actual: '500\x00', status: 'fail', error: 'Boom\x1b[31m' }],
+  consoleErrors: ['Err\x1b[31m'],
+  networkErrors: ['500\u200b'],
+  exportCheckSpec: null,
+  suggestedNextStep: 'Fix \x1b[32mnow\x1b[0m',
+})}
+\`\`\``,
+    subtype: 'success',
+    isError: false,
+    isTurnCapExhausted: false,
+    errorText: '',
+    initTools: ['Bash'],
+    initMcpServers: [],
+    turns: [],
+    usage: { input: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0, webSearchRequests: 0 },
+    totalUsd: 0,
+    reportedCostUsd: null,
+    durationMs: 1,
+  }
+  const findings = parseBrowserDriverFindings(res)
+  assert.equal(findings.summary, 'Broken button')
+  assert.deepEqual(findings.frames, ['main'])
+  assert.equal(findings.checks[0].action, 'Click')
+  assert.equal(findings.checks[0].expected, '200')
+  assert.equal(findings.checks[0].actual, '500')
+  assert.equal(findings.checks[0].error, 'Boom')
+  assert.deepEqual(findings.consoleErrors, ['Err'])
+  assert.deepEqual(findings.networkErrors, ['500'])
+  assert.equal(findings.suggestedNextStep, 'Fix now')
+})
+
+test('interactive [p] Plan a fix bridge triggers workdesk plan on issues_found and respects q, pass, json, and noPlanPrompt', async t => {
+  const dir = makeTempDir(t)
+  const specPath = join(dir, 'repro.json')
+  const issuesPayload = JSON.stringify({
+    summary: 'Submit button fails with 500.',
+    status: 'issues_found',
+    frames: ['main'],
+    checks: [{ action: 'Click Submit', expected: '200', actual: '500', status: 'fail', error: 'HTTP 500' }],
+    consoleErrors: [],
+    networkErrors: ['500 /api/save'],
+    exportCheckSpec: { url: 'http://127.0.0.1:4173/', steps: [{ action: 'click', target: '@e1' }] },
+    suggestedNextStep: 'Check API route',
+  })
+
+  // 1. Pressing 'p' launches runPlanCommand(['plan', goal], cwd)
+  const { runner: r1 } = makeMockRunner([
+    { text: `\`\`\`workdesk-result\n${issuesPayload}\n\`\`\`` },
+    { text: 'Root cause in `src/save.ts:12`.' },
+  ])
+  const planCalls = []
+  let out1 = ''
+  const res1 = await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Test save',
+    trace: true,
+    saveSpec: specPath,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: r1,
+    stopBrowser: async () => {},
+    isTTY: true,
+    readKey: async () => 'p',
+    runPlanCommand: async (args, callCwd) => {
+      planCalls.push({ args, cwd: callCwd })
+      return 0
+    },
+    write: chunk => {
+      out1 += chunk
+    },
+    writeTicker: () => {},
+  })
+  assert.match(out1, /\[p\] Plan a fix from these findings · \[q\/Enter\] Done: /)
+  assert.equal(planCalls.length, 1)
+  assert.equal(planCalls[0].cwd, dir)
+  assert.equal(planCalls[0].args[0], 'plan')
+  assert.match(planCalls[0].args[1], /Fix issue on http:\/\/127\.0\.0\.1:4173\/: Submit button fails with 500\./)
+  assert.match(planCalls[0].args[1], /Click Submit \(HTTP 500\)/)
+  assert.match(planCalls[0].args[1], /src\/save\.ts:12/)
+  assert.match(planCalls[0].args[1], new RegExp(`Verify with: workdesk browser verify http://127\\.0\\.0\\.1:4173/ --spec `))
+  assert.equal(res1.exitCode, 0)
+
+  // 2. Pressing 'q' does NOT call runPlanCommand
+  const { runner: r2 } = makeMockRunner([{ text: `\`\`\`workdesk-result\n${issuesPayload}\n\`\`\`` }])
+  let called2 = false
+  await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Test save',
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: r2,
+    stopBrowser: async () => {},
+    isTTY: true,
+    readKey: async () => 'q',
+    runPlanCommand: async () => {
+      called2 = true
+      return 0
+    },
+    write: () => {},
+    writeTicker: () => {},
+  })
+  assert.equal(called2, false)
+
+  // 3. noPlanPrompt, json, and pass never prompt or call runPlanCommand
+  const { runner: r3 } = makeMockRunner([
+    { text: `\`\`\`workdesk-result\n${issuesPayload}\n\`\`\`` },
+    { text: `\`\`\`workdesk-result\n${issuesPayload}\n\`\`\`` },
+    { text: '```workdesk-result\n{"summary":"ok","status":"pass","frames":[],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":null,"suggestedNextStep":""}\n```' },
+  ])
+  for (const extra of [{ noPlanPrompt: true }, { json: true }, {}]) {
+    await runInspect({
+      url: 'http://127.0.0.1:4173/',
+      goal: 'Test skip',
+      cwd: dir,
+      env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+      authConfig: makeDummyAuth(dir),
+      claudeRunner: r3,
+      stopBrowser: async () => {},
+      isTTY: true,
+      readKey: async () => {
+        throw new Error('readKey must not be called')
+      },
+      runPlanCommand: async () => {
+        throw new Error('runPlanCommand must not be called')
+      },
+      write: () => {},
+      writeTicker: () => {},
+      ...extra,
+    })
+  }
 })

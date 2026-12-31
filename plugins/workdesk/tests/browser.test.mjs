@@ -23,6 +23,7 @@ import {
   createCdpConnection,
   createOriginPolicy,
   findBrowserBinary,
+  isPrivateOrLinkLocalHost,
   loadConfiguredAllowedUrlRules,
   matchesAllowedUrlRule,
   parseAllowedExtraOrigin,
@@ -201,21 +202,61 @@ test('origin policy enforces strict loopback jail and explicit env-only extra or
   assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/app.js', 'Script', 'GET'), false)
   assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/api', 'Fetch', 'GET'), false)
   assert.equal(policy.isAllowedPassiveAsset('http://169.254.169.254/latest/meta-data/', 'Font', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://10.0.0.5/logo.png', 'Image', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://172.16.0.5/theme.css', 'Stylesheet', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://192.168.1.10/font.woff2', 'Font', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://100.64.0.1/logo.png', 'Image', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://[fc00::1]/logo.png', 'Image', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://[fe80::1]/logo.png', 'Image', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://localhost:54403/logo.png', 'Image', 'GET'), true)
   assert.equal(policy.isAllowedPassiveAsset('http://metadata.google.internal/font', 'Font', 'GET'), false)
   assert.equal(policy.isAllowedPassiveAsset('https://user:pass@cdn.example.com/font.woff2', 'Font', 'GET'), false)
   assert.equal(policy.isAllowedPassiveAsset('file:///etc/passwd', 'Image', 'GET'), false)
 
-  // Embedded iframes are allowed for safe http(s)/about/blob URLs, still blocking unsafe schemes and metadata hosts.
-  assert.equal(policy.isAllowedEmbeddedFrame('https://embed.example.com/widget'), true)
+  assert.equal(isPrivateOrLinkLocalHost('10.0.0.5'), true)
+  assert.equal(isPrivateOrLinkLocalHost('172.16.0.1'), true)
+  assert.equal(isPrivateOrLinkLocalHost('172.31.255.255'), true)
+  assert.equal(isPrivateOrLinkLocalHost('172.32.0.1'), false)
+  assert.equal(isPrivateOrLinkLocalHost('192.168.1.10'), true)
+  assert.equal(isPrivateOrLinkLocalHost('169.254.169.254'), true)
+  assert.equal(isPrivateOrLinkLocalHost('100.64.0.1'), true)
+  assert.equal(isPrivateOrLinkLocalHost('100.127.255.254'), true)
+  assert.equal(isPrivateOrLinkLocalHost('100.128.0.1'), false)
+  assert.equal(isPrivateOrLinkLocalHost('[fc00::1]'), true)
+  assert.equal(isPrivateOrLinkLocalHost('[fd12:3456::1]'), true)
+  assert.equal(isPrivateOrLinkLocalHost('[fe80::1]'), true)
+  assert.equal(isPrivateOrLinkLocalHost('[::ffff:10.0.0.5]'), true)
+  assert.equal(isPrivateOrLinkLocalHost('127.0.0.1'), false)
+  assert.equal(isPrivateOrLinkLocalHost('[::1]'), false)
+
+  // Embedded iframes allow about:blank/srcdoc, explicitly allowlisted origins, and loopback-to-loopback,
+  // while blocking un-allowlisted external hosts, RFC1918, CGNAT, and metadata hosts.
+  assert.equal(policy.isAllowedEmbeddedFrame('https://untrusted.example.com/widget'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('blob:https://untrusted.example.com/abc'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://10.0.0.5/'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://192.168.1.10/'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://172.16.0.5/'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://100.64.0.1/'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://[fc00::1]/'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://[fe80::1]/'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://app.local:3000/widget'), true)
+  assert.equal(policy.isAllowedEmbeddedFrame('blob:http://app.local:3000/abc'), true)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://localhost:54403/shops'), true)
+  assert.equal(policy.isAllowedEmbeddedFrame('blob:http://localhost:54403/abc'), true)
   assert.equal(policy.isAllowedEmbeddedFrame('about:srcdoc'), true)
   assert.equal(policy.isAllowedEmbeddedFrame('about:blank'), true)
-  assert.equal(policy.isAllowedEmbeddedFrame('blob:https://embed.example.com/abc'), true)
   assert.equal(policy.isAllowedEmbeddedFrame('http://169.254.169.254/latest/meta-data/'), false)
   assert.equal(policy.isAllowedEmbeddedFrame('http://metadata.google.internal/'), false)
   assert.equal(policy.isAllowedEmbeddedFrame('file:///etc/passwd'), false)
   assert.equal(policy.isAllowedEmbeddedFrame('javascript:alert(1)'), false)
   assert.equal(policy.isAllowedEmbeddedFrame('data:text/html,<h1>hi</h1>'), false)
   assert.equal(policy.isAllowedEmbeddedFrame('https://user:pass@embed.example.com/'), false)
+
+  const externalOnlyPolicy = createOriginPolicy([], [parseAllowedUrlRule('https://app.example.com')])
+  assert.equal(externalOnlyPolicy.isAllowedEmbeddedFrame('http://localhost:54403/shops'), false)
+  assert.equal(externalOnlyPolicy.isAllowedPassiveAsset('http://127.0.0.1:4747/logo.png', 'Image', 'GET'), false)
+  assert.equal(externalOnlyPolicy.isAllowedPassiveAsset('http://localhost:54403/logo.png', 'Image', 'GET'), false)
+  assert.equal(externalOnlyPolicy.isAllowedEmbeddedFrame('https://app.example.com/embed'), true)
 
   assert.match(policy.hostResolverRules(), /MAP metadata\.google\.internal ~NOTFOUND/)
   assert.match(policy.hostResolverRules(), /MAP instance-data\.ec2\.internal ~NOTFOUND/)
@@ -230,6 +271,12 @@ test('origin policy enforces strict loopback jail and explicit env-only extra or
 test('sanitization strips control/bidi chars and redacts secrets and sensitive query params', () => {
   assert.equal(redactSecrets('key sk-1234567890abcdef token'), 'key [REDACTED] token')
   assert.equal(redactSecrets('password="super-secret-value"'), 'password="[REDACTED]"')
+  assert.equal(redactSecrets('ANTHROPIC_API_KEY=my_secret_value_123'), 'ANTHROPIC_API_KEY=[REDACTED]')
+  assert.equal(redactSecrets('ANTHROPIC_API_KEY="my_secret_value_123"'), 'ANTHROPIC_API_KEY="[REDACTED]"')
+  assert.equal(redactSecrets('SHORTCUT_API_TOKEN=shortcut_token_123'), 'SHORTCUT_API_TOKEN=[REDACTED]')
+  assert.equal(redactSecrets('AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'), 'AWS_SECRET_ACCESS_KEY=[REDACTED]')
+  assert.equal(redactSecrets('DATABASE_PASSWORD=postgres_secret_123'), 'DATABASE_PASSWORD=[REDACTED]')
+  assert.equal(redactSecrets('GITHUB_TOKEN=custom_github_token_123'), 'GITHUB_TOKEN=[REDACTED]')
   assert.equal(redactSecrets('Authorization: Bearer abcdefghijklmnop'), 'Authorization: Bearer [REDACTED]')
   assert.equal(sanitizePageText('hi\u202e\u0007\nworld\u200b', 50), 'hi world')
   assert.equal(sanitizePageText('a'.repeat(50), 20), `${'a'.repeat(17)}...`)
@@ -341,14 +388,17 @@ test('fake CDP pipe enforces origin jail, auto-dismisses dialogs and excludes bl
   emit('Fetch.requestPaused', { requestId: 'r-font-post-bad', networkId: 'n7', frameId: 'main-frame', request: { url: 'https://assets.example/fonts/Font-Font', method: 'POST' }, resourceType: 'Font' })
   emit('Fetch.requestPaused', { requestId: 'r-font-meta-bad', networkId: 'n8', frameId: 'main-frame', request: { url: 'http://169.254.169.254/latest/meta-data/', method: 'GET' }, resourceType: 'Font' })
   emit('Fetch.requestPaused', { requestId: 'r-script-bad', networkId: 'n9', frameId: 'main-frame', request: { url: 'https://assets.example/app.js', method: 'GET' }, resourceType: 'Script' })
-  // Embedded iframe is allowed and can load its own same-origin scripts/fetch, while top-level nav & main-frame fetch to that origin stay blocked.
-  emit('Fetch.requestPaused', { requestId: 'r-iframe-ok', networkId: 'n10', frameId: 'child-frame', request: { url: 'https://embed.example/widget' }, resourceType: 'Document' })
-  emit('Fetch.requestPaused', { requestId: 'r-iframe-js-ok', networkId: 'n11', frameId: 'child-frame', request: { url: 'https://embed.example/widget.js' }, resourceType: 'Script' })
-  emit('Fetch.requestPaused', { requestId: 'r-iframe-api-ok', networkId: 'n12', frameId: 'child-frame', request: { url: 'https://embed.example/api/state' }, resourceType: 'Fetch' })
+  // Loopback-to-loopback embedded iframe is allowed and can load its own same-origin scripts/fetch,
+  // while top-level nav, main-frame fetch, un-allowlisted external iframes, and RFC1918 passive assets stay blocked.
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-ok', networkId: 'n10', frameId: 'child-frame', request: { url: 'http://localhost:54403/widget' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-js-ok', networkId: 'n11', frameId: 'child-frame', request: { url: 'http://localhost:54403/widget.js' }, resourceType: 'Script' })
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-api-ok', networkId: 'n12', frameId: 'child-frame', request: { url: 'http://localhost:54403/api/state' }, resourceType: 'Fetch' })
   emit('Fetch.requestPaused', { requestId: 'r-iframe-xorigin-bad', networkId: 'n13', frameId: 'child-frame', request: { url: 'https://tracker.example/collect' }, resourceType: 'Fetch' })
-  emit('Fetch.requestPaused', { requestId: 'r-main-to-embed-bad', networkId: 'n14', frameId: 'main-frame', request: { url: 'https://embed.example/api/state' }, resourceType: 'Fetch' })
-  emit('Fetch.requestPaused', { requestId: 'r-main-nav-bad', networkId: 'n15', frameId: 'main-frame', request: { url: 'https://embed.example/widget' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'r-main-to-embed-bad', networkId: 'n14', frameId: 'main-frame', request: { url: 'http://localhost:54403/api/state' }, resourceType: 'Fetch' })
+  emit('Fetch.requestPaused', { requestId: 'r-main-nav-bad', networkId: 'n15', frameId: 'main-frame', request: { url: 'http://localhost:54403/widget' }, resourceType: 'Document' })
   emit('Fetch.requestPaused', { requestId: 'r-iframe-meta-bad', networkId: 'n16', frameId: 'child-frame-2', request: { url: 'http://169.254.169.254/latest/meta-data/' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-ext-bad', networkId: 'n17', frameId: 'child-frame-3', request: { url: 'https://untrusted.example/widget' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'r-passive-rfc1918-bad', networkId: 'n18', frameId: 'main-frame', request: { url: 'http://10.0.0.5/logo.png', method: 'GET' }, resourceType: 'Image' })
   emit('Network.loadingFailed', { requestId: 'n2', errorText: 'net::ERR_BLOCKED_BY_CLIENT' })
   emit('Page.javascriptDialogOpening', { type: 'alert', message: 'hello' })
 
@@ -356,11 +406,11 @@ test('fake CDP pipe enforces origin jail, auto-dismisses dialogs and excludes bl
   for (const okId of ['r1', 'r-font-ok', 'r-css-ok', 'r-img-ok', 'r-iframe-ok', 'r-iframe-js-ok', 'r-iframe-api-ok']) {
     assert.ok(sent.some(m => m.method === 'Fetch.continueRequest' && m.params.requestId === okId), `expected continue for ${okId}`)
   }
-  for (const badId of ['r2', 'r3', 'r-font-post-bad', 'r-font-meta-bad', 'r-script-bad', 'r-iframe-xorigin-bad', 'r-main-to-embed-bad', 'r-main-nav-bad', 'r-iframe-meta-bad']) {
+  for (const badId of ['r2', 'r3', 'r-font-post-bad', 'r-font-meta-bad', 'r-script-bad', 'r-iframe-xorigin-bad', 'r-main-to-embed-bad', 'r-main-nav-bad', 'r-iframe-meta-bad', 'r-iframe-ext-bad', 'r-passive-rfc1918-bad']) {
     assert.ok(sent.some(m => m.method === 'Fetch.failRequest' && m.params.requestId === badId), `expected fail for ${badId}`)
   }
   assert.ok(sent.some(m => m.method === 'Page.handleJavaScriptDialog' && m.params.accept === false))
-  assert.equal(events.blockedRequests.length, 9)
+  assert.equal(events.blockedRequests.length, 11)
   assert.equal(events.failedRequests.length, 0)
   assert.equal(events.dialogs.length, 1)
   cdp.destroy()
@@ -1529,6 +1579,101 @@ test('workdesk browser allow CLI persists 0600 allowlist, honors env vars, and r
   assert.match(cleared.stdout, /Cleared 2 saved allowed URLs/)
   const afterClear = await runCli(['browser', 'allow', 'list', '--json'], { env: baseEnv })
   assert.deepEqual(JSON.parse(afterClear.stdout).saved, [])
+
+  // Graph runners cannot mutate the persistent allowlist, though read-only listing remains allowed.
+  const runnerEnv = { ...baseEnv, WORKDESK_GRAPH_RUNNER: '1' }
+  const runnerList = await runCli(['browser', 'allow', 'list', '--json'], { env: runnerEnv })
+  assert.equal(runnerList.status, 0, runnerList.stderr)
+
+  for (const blockedArgs of [
+    ['browser', 'allow', 'add', 'https://app.dev'],
+    ['browser', 'allow', 'remove', 'https://app.dev'],
+    ['browser', 'allow', 'rm', 'https://app.dev'],
+    ['browser', 'allow', 'del', 'https://app.dev'],
+    ['browser', 'allow', 'delete', 'https://app.dev'],
+    ['browser', 'allow', 'clear'],
+    ['browser', 'allow', 'reset'],
+  ]) {
+    const res = await runCli(blockedArgs, { env: runnerEnv })
+    assert.equal(res.status, 1, `expected exit 1 for ${blockedArgs.join(' ')}`)
+    assert.match(res.stderr, /Refusing to modify browser allowed URLs from an automated graph runner/)
+  }
+})
+
+test('per-frame ref maps survive snapshots of other frames and resolve click e2 --frame f1 in f1', { skip: !CHROME_BIN }, async t => {
+  const srv = createServer((req, res) => {
+    const url = req.url ?? '/'
+    if (url === '/favicon.ico') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if (url === '/f1') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body>
+        <button id="b1" type="button" onclick="document.getElementById('s1').textContent='f1-b1'">First F1</button>
+        <button id="b2" type="button" onclick="document.getElementById('s1').textContent='f1-b2-clicked'">Target F1</button>
+        <button id="b3" type="button" onclick="document.getElementById('s1').textContent='f1-b3-clicked'">Third F1</button>
+        <p id="s1" role="status">idle-f1</p>
+      </body></html>`)
+      return
+    }
+    if (url === '/f2') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body>
+        <button id="b1" type="button" onclick="document.getElementById('s2').textContent='f2-b1'">First F2</button>
+        <button id="b2" type="button" onclick="document.getElementById('s2').textContent='f2-b2-clicked'">Target F2</button>
+        <p id="s2" role="status">idle-f2</p>
+      </body></html>`)
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html><html><body>
+      <iframe id="frame1" src="/f1" style="width:300px;height:140px"></iframe>
+      <iframe id="frame2" src="/f2" style="width:300px;height:140px"></iframe>
+    </body></html>`)
+  })
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => srv.close())
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`
+
+  const started = await runCli(['browser', 'start'])
+  assert.equal(started.status, 0, started.stdout + started.stderr)
+  const sessionId = /^Browser session started: (wd-b-[A-Za-z0-9]{6})/m.exec(started.stdout)?.[1]
+  assert.ok(sessionId, started.stdout)
+  t.after(async () => { await runCli(['browser', 'stop', '--session', sessionId]) })
+
+  const opened = await runCli(['browser', 'open', `${baseUrl}/`, '--session', sessionId])
+  assert.equal(opened.status, 0, opened.stdout + opened.stderr)
+
+  const snap1 = await runCli(['browser', 'snapshot', '--frame', 'f1', '--session', sessionId])
+  assert.equal(snap1.status, 0, snap1.stdout + snap1.stderr)
+  assert.match(snap1.stdout, /\[e2\] button "Target F1"/)
+
+  const snap2 = await runCli(['browser', 'snapshot', '--frame', 'f2', '--session', sessionId])
+  assert.equal(snap2.status, 0, snap2.stdout + snap2.stderr)
+  assert.match(snap2.stdout, /\[e2\] button "Target F2"/)
+
+  // Clicking e2 with --frame f1 must resolve e2 in f1 (Target F1), NOT f2!
+  const clicked = await runCli(['browser', 'click', 'e2', '--frame', 'f1', '--session', sessionId])
+  assert.equal(clicked.status, 0, clicked.stdout + clicked.stderr)
+  assert.match(clicked.stdout, /\[f1\].*f1-b2-clicked/)
+  assert.doesNotMatch(clicked.stdout, /f2-b2-clicked/)
+
+  // Unknown ref in f1 fails with frame-specific refresh instructions.
+  const badRef = await runCli(['browser', 'click', 'e99', '--frame', 'f1', '--session', sessionId])
+  assert.equal(badRef.status, 1)
+  assert.match(badRef.stdout, /Unknown ref "e99" in frame f1\. Run "workdesk browser snapshot --frame f1" to refresh refs\./)
+
+  // Pierced ref syntax ("f1 >> e3") also resolves against f1's ref map, and active-frame fallback works.
+  const switched = await runCli(['browser', 'frame', 'f1', '--session', sessionId])
+  assert.equal(switched.status, 0, switched.stdout + switched.stderr)
+  const snap2Again = await runCli(['browser', 'snapshot', '--frame', 'f2', '--session', sessionId])
+  assert.equal(snap2Again.status, 0, snap2Again.stdout + snap2Again.stderr)
+  // e3 exists in active frame f1's refsByFrame even though latest snapshot was f2 (which only has e1, e2).
+  const fallbackClick = await runCli(['browser', 'click', 'e3', '--session', sessionId])
+  assert.equal(fallbackClick.status, 0, fallbackClick.stdout + fallbackClick.stderr)
+  assert.match(fallbackClick.stdout, /f1-b3-clicked/)
 })
 
 test('removeDirWithRetry retries transient ENOTEMPTY/EBUSY cleanup races and never throws on exhaustion', async () => {

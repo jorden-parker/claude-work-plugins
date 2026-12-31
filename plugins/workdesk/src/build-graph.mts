@@ -1346,7 +1346,7 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
     let liveCombinedUsd = resumeCp?.totalUsd ?? 0
     const runClaudeNode = async (
       nodeLabel: string,
-      runOpts: Omit<ClaudeRunOptions, 'cwd' | 'authConfig' | 'pricer' | 'priorRunUsd' | 'onTurn' | 'onEvent' | 'signal' | 'claudeBinary'>,
+      runOpts: Omit<ClaudeRunOptions, 'cwd' | 'authConfig' | 'pricer' | 'priorRunUsd' | 'onTurn' | 'onEvent' | 'signal' | 'claudeBinary'> & { cwd?: string },
       graphSignal: AbortSignal,
     ): Promise<ClaudeRunResult> => {
       activeNodeAbort = new AbortController()
@@ -1370,7 +1370,7 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
       try {
         const res = await claudeRunner({
           ...runOpts,
-          cwd: repoRoot,
+          cwd: runOpts.cwd ?? repoRoot,
           authConfig: {
             ...authConfig,
             mergedEnv: {
@@ -1641,6 +1641,7 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
           const urls = [...new Set(planText.match(/https?:\/\/(?:www\.)?figma\.com\/[^\s)>\]]+/gi) ?? [])]
 
           log('▸ [FIGMA_FETCH] Pre-fetching design context via 4-tool Haiku...')
+          const { treeHash: treeHashBefore } = computeWorkingTreeHash(repoRoot)
           const res = await withFigmaMcpConfigFile(figma, async mcpConfigPath =>
             runClaudeNode(
               'FIGMA_FETCH',
@@ -1650,6 +1651,7 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
                   `Use ONLY get_design_context, get_screenshot, get_metadata, get_variable_defs.`,
                   `Save a concise design brief to "${join(figmaDir, 'design-context.md')}" and screenshot metadata/image to "${join(figmaDir, 'reference.png')}" using Write.`,
                 ].join('\n'),
+                cwd: figmaDir,
                 modelFamily: 'haiku',
                 isolation: 'clean-oauth',
                 mcpConfigPath,
@@ -1666,6 +1668,10 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
               signal,
             ),
           )
+          const { treeHash: treeHashAfter } = computeWorkingTreeHash(repoRoot)
+          if (treeHashAfter !== treeHashBefore) {
+            throw new Error('Security error: FIGMA_FETCH modified repository working tree unexpectedly.')
+          }
 
           const requireProxy55 =
             !(authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() &&

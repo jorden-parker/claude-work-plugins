@@ -10,12 +10,15 @@ import {
   assertCleanUrlString,
   blockedHostReason,
   browserAllowedUrlsFileOf,
+  extractEmbeddedIpv4,
   formatAllowedUrlBlockError,
   isLoopbackHostname,
   matchesAllowedUrlRule,
   normalizeHttpOrigin,
   parseAllowedUrlRule,
   parseAllowedUrlsEnv,
+  parseIpv4Octets,
+  parseIpv6Hextets,
   readAllowedUrlsConfig,
 } from './browser-allow.mjs'
 
@@ -35,7 +38,8 @@ export {
 // oxlint-disable-next-line no-control-regex
 const CONTROL_AND_BIDI_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu
 const SECRET_TEXT = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/gi
-const SECRET_ASSIGNMENT = /\b(password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)(\s*[:=]\s*)(['"])[^'"\s]{8,}\3/gi
+const SECRET_ASSIGNMENT =
+  /\b([A-Za-z0-9_-]*(?:password|passwd|secret|api[_-]?key|api[_-]?token|access[_-]?(?:key|token)|client[_-]?secret|auth[_-]?token|token)(?=[_-]|$|\s|[:=])(?:[_-][A-Za-z0-9_-]*)?)(\s*[:=]\s*)(?:(['"])([^'"\r\n]{8,})\3|([^\s'"`,;)}\]&]{8,}))/gi
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi
 const SENSITIVE_QUERY_KEYS = new Set([
   'token', 'access_token', 'id_token', 'refresh_token', 'key', 'api_key', 'apikey',
@@ -470,6 +474,36 @@ export const parseAllowedExtraOrigin = (
   throw new Error(formatAllowedUrlBlockError(parsed, allowedRules))
 }
 
+const isPrivateOrLinkLocalIpv4 = ([a, b]: [number, number, number, number]): boolean => {
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 169 && b === 254) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+/** Return true for RFC1918, IPv4 link-local, CGNAT, and IPv6 ULA/link-local addresses. */
+export const isPrivateOrLinkLocalHost = (hostname: string): boolean => {
+  const lower = hostname.toLowerCase().replace(/\.+$/, '')
+  const ipv4 = parseIpv4Octets(lower)
+  if (ipv4 !== undefined) {
+    return isPrivateOrLinkLocalIpv4(ipv4)
+  }
+  const bracketed = lower.startsWith('[') && lower.endsWith(']') ? lower : `[${lower}]`
+  if (bracketed.includes(':')) {
+    const hextets = parseIpv6Hextets(bracketed)
+    if (hextets === undefined) return false
+    if ((hextets[0] & 0xfe00) === 0xfc00) return true
+    if ((hextets[0] & 0xffc0) === 0xfe80) return true
+    const embedded = extractEmbeddedIpv4(hextets)
+    if (embedded !== undefined) {
+      return isPrivateOrLinkLocalIpv4(embedded)
+    }
+  }
+  return false
+}
+
 const isSafeExternalHttpUrl = (rawUrl: string, { allowWs = false }: { allowWs?: boolean } = {}): URL | undefined => {
   let parsed: URL
   try {
@@ -542,16 +576,23 @@ export const createOriginPolicy = (
     const candidate = rawUrl.startsWith('blob:') ? rawUrl.slice(5) : rawUrl
     const parsed = isSafeExternalHttpUrl(candidate, { allowWs: false })
     if (parsed === undefined) return false
-    if (isPassiveType) return true
-    return PASSIVE_VISUAL_EXT_PATTERN.test(parsed.pathname)
+    if (!isPassiveType && !PASSIVE_VISUAL_EXT_PATTERN.test(parsed.pathname)) return false
+    if (isAllowedHttpOrWs(candidate, false, false)) return true
+    const hostname = parsed.hostname.toLowerCase()
+    if (isPrivateOrLinkLocalHost(hostname)) return false
+    if (isLoopbackHostname(hostname)) return loopbackOrigins.size > 0
+    return true
   }
 
   const isAllowedEmbeddedFrame = (rawUrl: string): boolean => {
     if (rawUrl === 'about:blank' || rawUrl === 'about:srcdoc') return true
-    if (rawUrl.startsWith('blob:')) {
-      return isSafeExternalHttpUrl(rawUrl.slice(5), { allowWs: false }) !== undefined
-    }
-    return isSafeExternalHttpUrl(rawUrl, { allowWs: false }) !== undefined
+    const candidate = rawUrl.startsWith('blob:') ? rawUrl.slice(5) : rawUrl
+    const parsed = isSafeExternalHttpUrl(candidate, { allowWs: false })
+    if (parsed === undefined) return false
+    if (isAllowedHttpOrWs(candidate, false, false)) return true
+    const hostname = parsed.hostname.toLowerCase()
+    if (isPrivateOrLinkLocalHost(hostname)) return false
+    return loopbackOrigins.size > 0 && isLoopbackHostname(hostname)
   }
 
   const hostResolverRules = (): string =>
@@ -574,7 +615,13 @@ export const redactSecrets = (text: string): string => {
   if (typeof text !== 'string') return ''
   return text
     .replace(SECRET_TEXT, '[REDACTED]')
-    .replace(SECRET_ASSIGNMENT, '$1$2$3[REDACTED]$3')
+    .replace(
+      SECRET_ASSIGNMENT,
+      (match, key: string, sep: string, quote: string | undefined, _qVal: string | undefined, uVal: string | undefined) => {
+        if (uVal === 'REDACTED' || uVal === '[REDACTED]') return match
+        return quote ? `${key}${sep}${quote}[REDACTED]${quote}` : `${key}${sep}[REDACTED]`
+      },
+    )
     .replace(BEARER_PATTERN, '$1[REDACTED]')
 }
 

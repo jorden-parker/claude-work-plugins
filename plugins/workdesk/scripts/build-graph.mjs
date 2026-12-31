@@ -1011,7 +1011,7 @@ export const runBuildGraph = async (options) => {
             try {
                 const res = await claudeRunner({
                     ...runOpts,
-                    cwd: repoRoot,
+                    cwd: runOpts.cwd ?? repoRoot,
                     authConfig: {
                         ...authConfig,
                         mergedEnv: {
@@ -1261,12 +1261,14 @@ export const runBuildGraph = async (options) => {
                     const planText = readFileSync(state.planPath, 'utf8');
                     const urls = [...new Set(planText.match(/https?:\/\/(?:www\.)?figma\.com\/[^\s)>\]]+/gi) ?? [])];
                     log('▸ [FIGMA_FETCH] Pre-fetching design context via 4-tool Haiku...');
+                    const { treeHash: treeHashBefore } = computeWorkingTreeHash(repoRoot);
                     const res = await withFigmaMcpConfigFile(figma, async (mcpConfigPath) => runClaudeNode('FIGMA_FETCH', {
                         prompt: [
                             `Fetch Figma design context and screenshot for: ${urls.join(', ') || 'the plan URLs'}.`,
                             `Use ONLY get_design_context, get_screenshot, get_metadata, get_variable_defs.`,
                             `Save a concise design brief to "${join(figmaDir, 'design-context.md')}" and screenshot metadata/image to "${join(figmaDir, 'reference.png')}" using Write.`,
                         ].join('\n'),
+                        cwd: figmaDir,
                         modelFamily: 'haiku',
                         isolation: 'clean-oauth',
                         mcpConfigPath,
@@ -1280,6 +1282,10 @@ export const runBuildGraph = async (options) => {
                         persistSession: false,
                         systemPrompt: 'You fetch Figma design context concisely and write local reference artifacts. Do not edit repository code.',
                     }, signal));
+                    const { treeHash: treeHashAfter } = computeWorkingTreeHash(repoRoot);
+                    if (treeHashAfter !== treeHashBefore) {
+                        throw new Error('Security error: FIGMA_FETCH modified repository working tree unexpectedly.');
+                    }
                     const requireProxy55 = !(authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() &&
                         authConfig.mergedEnv.WORKDESK_HAIKU_WORKER !== '1';
                     const haikuCheck = validateHaikuModelId(res.responseModel, requireProxy55);

@@ -887,6 +887,7 @@ export class BrowserController {
     currentViewport;
     currentTheme;
     refMap;
+    refsByFrame;
     lastSnapshot;
     lastFrames;
     frameByAlias;
@@ -900,6 +901,7 @@ export class BrowserController {
         this.currentViewport = viewport;
         this.currentTheme = theme;
         this.refMap = new Map();
+        this.refsByFrame = new Map();
         this.lastSnapshot = null;
         this.lastFrames = [];
         this.frameByAlias = new Map();
@@ -1413,6 +1415,8 @@ export class BrowserController {
         this.activeFrameId = null;
         this.lastFrames = [];
         this.frameByAlias.clear();
+        this.refMap.clear();
+        this.refsByFrame.clear();
         this.browser.resetEvents();
         let resolveLoad = () => { };
         const loaded = new Promise(resolve => {
@@ -1647,12 +1651,13 @@ export class BrowserController {
             const limit = perFrameKeep.get(f.frameId) ?? 0;
             const slice = list.slice(0, limit);
             const frameLocator = f.locatorChain.length > 0 ? f.locatorChain.join(' >> ') : undefined;
+            const frameRefs = new Map();
             for (const item of slice) {
                 let ref;
                 if (item.isInteractive && item.backendDOMNodeId !== undefined) {
                     ref = `e${nextRef}`;
                     nextRef += 1;
-                    this.refMap.set(ref, {
+                    const entry = {
                         backendNodeId: item.backendDOMNodeId,
                         role: item.role,
                         name: item.name,
@@ -1660,10 +1665,13 @@ export class BrowserController {
                         sessionId: f.sessionId,
                         frameAlias: f.alias,
                         frameLocator,
-                    });
+                    };
+                    this.refMap.set(ref, entry);
+                    frameRefs.set(ref, entry);
                 }
                 kept.push({ ...item, ref });
             }
+            this.refsByFrame.set(f.frameId, frameRefs);
             frameSummaries.push({
                 alias: f.alias,
                 frameId: f.frameId,
@@ -1741,47 +1749,61 @@ export class BrowserController {
             frameLocator,
         };
     }
+    async buildResolvedRefTarget(entry, targetFrame) {
+        const objectId = await this.resolveNodeInFrame(targetFrame, entry.backendNodeId);
+        const stableLocator = await this.computeStableLocatorForNode(entry.backendNodeId, entry.role, entry.name, targetFrame);
+        const frameLocator = targetFrame.locatorChain.length > 0 ? targetFrame.locatorChain.join(' >> ') : entry.frameLocator;
+        return {
+            backendNodeId: entry.backendNodeId,
+            objectId,
+            sessionId: targetFrame.sessionId,
+            frame: targetFrame,
+            role: entry.role,
+            name: entry.name,
+            stableLocator,
+            frameLocator,
+        };
+    }
+    async resolveExplicitTargetFrame(frame, frameParts, allFrames) {
+        let current = frame !== undefined && frame.trim() !== ''
+            ? await this.resolveFrame(frame, { allFrames })
+            : await this.getActiveFrame(allFrames);
+        if (frameParts.length > 0) {
+            current = await this.resolveFrame(frameParts.join(' >> '), { baseFrame: current, allFrames });
+        }
+        return current;
+    }
     async resolveTarget(rawTarget, { frame } = {}) {
         const { frameParts, target: innerTarget } = splitPiercedTarget(rawTarget);
         const spec = parseTargetSpec(innerTarget);
         const hasExplicitFrame = (frame !== undefined && frame.trim() !== '') || frameParts.length > 0;
-        if (spec.kind === 'ref' && !hasExplicitFrame) {
-            const entry = this.refMap.get(spec.ref);
+        const allFrames = await this.listFrames();
+        if (spec.kind === 'ref') {
+            if (hasExplicitFrame) {
+                const targetFrame = await this.resolveExplicitTargetFrame(frame, frameParts, allFrames);
+                const entry = this.refsByFrame.get(targetFrame.frameId)?.get(spec.ref);
+                if (entry === undefined) {
+                    throw new Error(`Unknown ref "${spec.ref}" in frame ${targetFrame.alias}. Run "workdesk browser snapshot --frame ${targetFrame.alias}" to refresh refs.`);
+                }
+                return this.buildResolvedRefTarget(entry, targetFrame);
+            }
+            let entry = this.refMap.get(spec.ref);
+            if (entry === undefined) {
+                const activeFrame = await this.getActiveFrame(allFrames);
+                entry = this.refsByFrame.get(activeFrame.frameId)?.get(spec.ref);
+            }
             if (entry === undefined) {
                 throw new Error(`Unknown ref "${spec.ref}". Run "workdesk browser snapshot" to refresh refs.`);
             }
-            const allFrames = await this.listFrames();
             const targetFrame = allFrames.find(f => f.frameId === entry.frameId);
             if (!targetFrame) {
                 throw new Error(`Frame for ref "${spec.ref}" is no longer attached. Run "workdesk browser snapshot" to refresh refs.`);
             }
-            const objectId = await this.resolveNodeInFrame(targetFrame, entry.backendNodeId);
-            const stableLocator = await this.computeStableLocatorForNode(entry.backendNodeId, entry.role, entry.name, targetFrame);
-            const frameLocator = targetFrame.locatorChain.length > 0 ? targetFrame.locatorChain.join(' >> ') : entry.frameLocator;
-            return {
-                backendNodeId: entry.backendNodeId,
-                objectId,
-                sessionId: targetFrame.sessionId,
-                frame: targetFrame,
-                role: entry.role,
-                name: entry.name,
-                stableLocator,
-                frameLocator,
-            };
-        }
-        const allFrames = await this.listFrames();
-        if (spec.kind === 'ref') {
-            throw new Error(`Ref "${spec.ref}" already identifies its frame; do not combine a ref with --frame or ">>".`);
+            return this.buildResolvedRefTarget(entry, targetFrame);
         }
         let targetFrame;
         if (hasExplicitFrame) {
-            let current = frame !== undefined && frame.trim() !== ''
-                ? await this.resolveFrame(frame, { allFrames })
-                : await this.getActiveFrame(allFrames);
-            if (frameParts.length > 0) {
-                current = await this.resolveFrame(frameParts.join(' >> '), { baseFrame: current, allFrames });
-            }
-            targetFrame = current;
+            targetFrame = await this.resolveExplicitTargetFrame(frame, frameParts, allFrames);
             const hit = await this.tryResolveInFrame(spec, innerTarget, targetFrame);
             if (!hit) {
                 const label = targetFrame.ownerLocator ? `${targetFrame.alias} (${targetFrame.ownerLocator})` : targetFrame.alias;

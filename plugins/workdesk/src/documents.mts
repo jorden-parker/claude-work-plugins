@@ -436,8 +436,11 @@ const runGit = (...gitArguments: string[]): string => {
   return ran.status === 0 ? ran.stdout.trim() : ''
 }
 
+const stripGitPathSuffix = (value: string): string =>
+  value.replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+
 const normalizeRepoUrl = (rawUrl: string): string => {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+  const trimmed = rawUrl.trim()
 
   if (trimmed === '') {
     return ''
@@ -449,26 +452,35 @@ const normalizeRepoUrl = (rawUrl: string): string => {
     const [, scheme, rest] = schemeMatch
 
     if (scheme.toLowerCase() === 'file') {
-      return `local:${rest.replace(/^localhost(?=\/)/i, '')}`
+      return `local:${stripGitPathSuffix(rest).replace(/^localhost(?=\/)/i, '')}`
     }
 
-    const slashIndex = rest.indexOf('/')
-    const authority = slashIndex === -1 ? rest : rest.slice(0, slashIndex)
-    const path = slashIndex === -1 ? '' : rest.slice(slashIndex)
-    const host = authority.replace(/^[^@]*@/, '')
+    try {
+      const parsed = new URL(trimmed)
+      const cleanPath = stripGitPathSuffix(parsed.pathname)
 
-    return `${host}${path}`.toLowerCase()
+      return `${parsed.host}${cleanPath}`.toLowerCase()
+    } catch {
+      const pathFreeOfQuery = rest.split(/[?#]/, 1)[0] ?? ''
+      const slashIndex = pathFreeOfQuery.indexOf('/')
+      const authority = slashIndex === -1 ? pathFreeOfQuery : pathFreeOfQuery.slice(0, slashIndex)
+      const rawPath = slashIndex === -1 ? '' : pathFreeOfQuery.slice(slashIndex)
+      const host = authority.replace(/^.*@/, '')
+
+      return `${host}${stripGitPathSuffix(rawPath)}`.toLowerCase()
+    }
   }
 
-  const scpMatch = /^(?:[^@/:]+@)?([^/:]+):(.+)$/.exec(trimmed)
+  const scpMatch = /^(?:[^/:]*@)?([^/:]+):(.+)$/.exec(trimmed)
 
   if (scpMatch !== null) {
     const [, host, path] = scpMatch
+    const cleanPath = stripGitPathSuffix(path.split(/[?#]/, 1)[0] ?? '')
 
-    return `${host}/${path.replace(/^\/+/, '')}`.toLowerCase()
+    return `${host}/${cleanPath.replace(/^\/+/, '')}`.toLowerCase()
   }
 
-  return `local:${trimmed}`
+  return `local:${stripGitPathSuffix(trimmed)}`
 }
 
 export const resolveRepoIdentity = (): string => {

@@ -33,6 +33,7 @@ const AUTH_SETTINGS_KEYS = [
     'forceLoginOrgUUID',
     'cleanupPeriodDays',
 ];
+const BARE_NATIVE_TOOLS = new Set(['Bash', 'Read', 'Edit']);
 const readJsonFile = (filePath) => {
     if (!existsSync(filePath))
         return null;
@@ -88,13 +89,12 @@ const extractHooksForEvent = (settings, eventName, source, filterMatcher) => {
     }
     return result;
 };
-export const loadClaudeAuthConfig = (cwd, baseEnv = process.env) => {
+export const loadClaudeAuthConfig = (_cwd, baseEnv = process.env) => {
     const claudeConfigDir = (baseEnv.CLAUDE_CONFIG_DIR ?? '').trim() || join(homedir(), '.claude');
+    // Only load user-scoped settings; never read <cwd>/.claude/settings*.json from untrusted repos.
     const candidateFiles = [
         join(claudeConfigDir, 'settings.json'),
         join(claudeConfigDir, 'settings.local.json'),
-        join(cwd, '.claude', 'settings.json'),
-        join(cwd, '.claude', 'settings.local.json'),
     ];
     const settingsPaths = [];
     const settingsEnv = {};
@@ -337,22 +337,27 @@ const mergeCoalescedUsage = (prev, next) => ({
     webSearchRequests: Math.max(prev.webSearchRequests, next.webSearchRequests),
 });
 const SECRET_TEXT_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{12,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})\b/gi;
-const SECRET_ASSIGNMENT_PATTERN = /\b(token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret)(\s*[:=]\s*)(['"]?)([^\s'"&;,]+)\3/gi;
+const SECRET_ASSIGNMENT_PATTERN = /\b((?:[A-Za-z0-9_-]+[_-])?(?:token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret)(?:[_-][A-Za-z0-9_-]+)*)(\s*[:=]\s*)(['"]?)([^\s'"&;,]+)\3/gi;
 const BEARER_TOKEN_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}/gi;
-const sanitizeAndRedactOneLine = (raw, maxLen = 160) => {
-    const redacted = raw
-        .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
-        .replace(SECRET_TEXT_PATTERN, '[REDACTED]')
-        .replace(SECRET_ASSIGNMENT_PATTERN, '$1$2$3[REDACTED]$3')
-        .replace(BEARER_TOKEN_PATTERN, '$1[REDACTED]')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (redacted.length <= maxLen)
-        return redacted;
+const applySecretRedactions = (raw) => raw
+    .replace(SECRET_TEXT_PATTERN, '[REDACTED]')
+    .replace(SECRET_ASSIGNMENT_PATTERN, '$1$2$3[REDACTED]$3')
+    .replace(BEARER_TOKEN_PATTERN, '$1[REDACTED]');
+const truncateWithEllipsis = (text, maxLen) => {
+    if (text.length <= maxLen)
+        return text;
     if (maxLen <= 3)
-        return redacted.slice(0, maxLen);
-    return `${redacted.slice(0, maxLen - 3).trimEnd()}...`;
+        return text.slice(0, maxLen);
+    return `${text.slice(0, maxLen - 3).trimEnd()}...`;
 };
+const sanitizeAndRedactOneLine = (raw, maxLen = 400) => truncateWithEllipsis(applySecretRedactions(raw.replace(/[\p{Cc}\p{Cf}]+/gu, ' '))
+    .replace(/\s+/g, ' ')
+    .trim(), maxLen);
+const sanitizeAndRedactMultiline = (raw, maxLen = 1200) => truncateWithEllipsis(applySecretRedactions(raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/(?:(?![\n\t])[\p{Cc}\p{Cf}])+/gu, ' '))
+    .replace(/\n{3,}/g, '\n\n')
+    .trim(), maxLen);
 const pickInputString = (input, ...keys) => {
     for (const key of keys) {
         const val = input[key];
@@ -373,36 +378,36 @@ export const summarizeToolUse = (toolName, input) => {
         case 'Edit':
         case 'MultiEdit':
         case 'Write':
-            return filePath ? sanitizeAndRedactOneLine(`${name} ${filePath}`, 160) : name;
+            return filePath ? sanitizeAndRedactOneLine(`${name} ${filePath}`, 400) : name;
         case 'Grep': {
             const pattern = pickInputString(rec, 'pattern', 'query');
             const path = pickInputString(rec, 'path');
             if (!pattern)
-                return path ? sanitizeAndRedactOneLine(`Grep in ${path}`, 160) : 'Grep';
-            return sanitizeAndRedactOneLine(`Grep "${pattern}"${path ? ` in ${path}` : ''}`, 160);
+                return path ? sanitizeAndRedactOneLine(`Grep in ${path}`, 400) : 'Grep';
+            return sanitizeAndRedactOneLine(`Grep "${pattern}"${path ? ` in ${path}` : ''}`, 400);
         }
         case 'Glob': {
             const pattern = pickInputString(rec, 'pattern');
             const path = pickInputString(rec, 'path');
             if (!pattern)
-                return path ? sanitizeAndRedactOneLine(`Glob in ${path}`, 160) : 'Glob';
-            return sanitizeAndRedactOneLine(`Glob ${pattern}${path ? ` in ${path}` : ''}`, 160);
+                return path ? sanitizeAndRedactOneLine(`Glob in ${path}`, 400) : 'Glob';
+            return sanitizeAndRedactOneLine(`Glob ${pattern}${path ? ` in ${path}` : ''}`, 400);
         }
         case 'Bash': {
             const command = pickInputString(rec, 'command', 'cmd');
-            return command ? sanitizeAndRedactOneLine(`Bash: ${command}`, 160) : 'Bash';
+            return command ? sanitizeAndRedactOneLine(`Bash: ${command}`, 400) : 'Bash';
         }
         case 'WebFetch': {
             const url = pickInputString(rec, 'url');
-            return url ? sanitizeAndRedactOneLine(`WebFetch ${url}`, 160) : 'WebFetch';
+            return url ? sanitizeAndRedactOneLine(`WebFetch ${url}`, 400) : 'WebFetch';
         }
         case 'WebSearch': {
             const query = pickInputString(rec, 'query');
-            return query ? sanitizeAndRedactOneLine(`WebSearch "${query}"`, 160) : 'WebSearch';
+            return query ? sanitizeAndRedactOneLine(`WebSearch "${query}"`, 400) : 'WebSearch';
         }
         default: {
             const detail = pickInputString(rec, 'description', 'command', 'file_path', 'path', 'url', 'query', 'pattern', 'name', 'target', 'selector', 'title');
-            return detail ? sanitizeAndRedactOneLine(`${name}: ${detail}`, 160) : name;
+            return detail ? sanitizeAndRedactOneLine(`${name}: ${detail}`, 400) : name;
         }
     }
 };
@@ -519,7 +524,7 @@ export const createStreamJsonParser = (options = {}) => {
                     }
                     else if (block.type === 'text' && typeof block.text === 'string') {
                         acc.textParts.push(block.text);
-                        const preview = sanitizeAndRedactOneLine(block.text, 140);
+                        const preview = sanitizeAndRedactMultiline(block.text, 1200);
                         if (preview !== '' && lastTextPreviewByTurn.get(key) !== preview) {
                             lastTextPreviewByTurn.set(key, preview);
                             emit({
@@ -673,7 +678,13 @@ export const buildClaudeArgs = (options, tempFiles) => {
     const isolation = options.isolation ?? 'bare';
     const requestedModel = options.modelOverride?.trim() || options.authConfig.modelByFamily[options.modelFamily];
     const args = ['-p', '--output-format', 'stream-json', '--verbose'];
-    if (isolation === 'bare') {
+    // `--bare` sets CLAUDE_CODE_SIMPLE=1 which strips tools outside Bash/Read/Edit.
+    // When non-bare built-ins (e.g. Glob/Grep/Write) are requested, use `--setting-sources ""`
+    // with explicit isolation flags so those tools exist while still keeping 0 MCPs/hooks/skills.
+    const needsNonBareBuiltins = isolation === 'bare' &&
+        options.tools !== undefined &&
+        options.tools.some(tool => !BARE_NATIVE_TOOLS.has(tool));
+    if (isolation === 'bare' && !needsNonBareBuiltins) {
         args.push('--bare');
         if (tempFiles.settingsFile) {
             args.push('--settings', tempFiles.settingsFile);

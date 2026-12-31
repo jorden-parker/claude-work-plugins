@@ -18,7 +18,7 @@ import { resolveProjectName } from './projects.mjs';
 import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs';
 import { hydrateShortcutContext, normalizeTicketCliArgs, pickShortcutStoryInteractively, } from './shortcut.mjs';
 import { priceUsage } from './spend.mjs';
-import { ansi, renderTerminalMarkdown, shouldUseTerminalColor } from './terminal-markdown.mjs';
+import { ansi, renderTerminalMarkdown, shouldUseTerminalColor, stripUnsafeTerminalControls } from './terminal-markdown.mjs';
 export const PROMPT_SCAN_TOOLS = ['Read', 'Glob', 'Grep'];
 export const ALLOWED_RUN_SUBCOMMANDS = new Set([
     'inspect',
@@ -135,7 +135,17 @@ const realpathSafe = (targetPath) => {
         return targetPath;
     }
 };
-const sanitizeOneLine = (text) => text.replace(/[\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+const CONTROL_OR_ESCAPE_PATTERN = new RegExp(`[${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}-${String.fromCharCode(0x9f)}]`);
+const DISALLOWED_BROWSER_ALLOW_ACTIONS = new Set([
+    'add',
+    'remove',
+    'rm',
+    'del',
+    'delete',
+    'clear',
+    'reset',
+]);
+const sanitizeOneLine = (text) => stripUnsafeTerminalControls(text).replace(/[\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
 const truncateText = (text, maxChars) => {
     if (text.length <= maxChars)
         return text;
@@ -327,6 +337,12 @@ const buildPromptEnhancerSystemPrompt = (scanEnabled) => [
     '- Only reference exact document IDs present in the Local Context Snapshot or attached documents; never guess or invent IDs.',
     '- For intent "claude_prompt", set recommendedCommand to "" (empty string).',
     '',
+    'BREVITY & SCOPE CONTRACT (MANDATORY):',
+    '- `enhancedPrompt`: 1-sentence goal + 3-5 short bullets max (target <= 500 chars total).',
+    '- NO nested sub-bullets, NO multi-phase essays, NO filler boilerplate, and NEVER expand scope beyond what the user asked for.',
+    '- Ground ONLY the user\'s exact request in the 2-4 real files/controls/events found.',
+    '- `recommendedCommand`: Keep the quoted CLI goal crisp and readable (1 sentence, <= 180 chars).',
+    '',
     'Respond with ONLY a single fenced JSON block:',
     '```workdesk-result',
     '{',
@@ -387,13 +403,16 @@ export const parsePromptEnhancerOutput = (text) => {
         const intent = VALID_INTENTS.has(rawIntent)
             ? rawIntent
             : 'claude_prompt';
-        const recommendedCommand = typeof candidate.recommendedCommand === 'string' ? candidate.recommendedCommand.trim() : '';
-        const enhancedPrompt = candidate.enhancedPrompt.trim();
+        const recommendedCommand = typeof candidate.recommendedCommand === 'string'
+            ? stripUnsafeTerminalControls(candidate.recommendedCommand).trim()
+            : '';
+        const enhancedPrompt = stripUnsafeTerminalControls(candidate.enhancedPrompt).trim();
         const why = typeof candidate.why === 'string' ? sanitizeOneLine(candidate.why) : '';
         const notes = Array.isArray(candidate.notes)
             ? candidate.notes
                 .filter((item) => typeof item === 'string' && item.trim() !== '')
                 .map(item => sanitizeOneLine(item))
+                .filter(item => item !== '')
             : [];
         return {
             intent,
@@ -407,7 +426,7 @@ export const parsePromptEnhancerOutput = (text) => {
     return {
         intent: 'claude_prompt',
         recommendedCommand: '',
-        enhancedPrompt: text.trim(),
+        enhancedPrompt: stripUnsafeTerminalControls(text).trim(),
         why: '',
         notes: [],
         usedFallback: true,
@@ -417,7 +436,7 @@ export const parseSafeWorkdeskCommand = (cmd) => {
     if (typeof cmd !== 'string')
         return null;
     const trimmed = cmd.trim();
-    if (trimmed === '' || /[\r\n]/.test(trimmed)) {
+    if (trimmed === '' || CONTROL_OR_ESCAPE_PATTERN.test(trimmed)) {
         return null;
     }
     const tokens = [];
@@ -495,14 +514,34 @@ export const parseSafeWorkdeskCommand = (cmd) => {
     if (tokens.length < 2 || tokens[0] !== 'workdesk') {
         return null;
     }
+    let effectiveArgs;
     if (tokens[1] === 'ai' || tokens[1] === 'doc') {
         if (tokens.length < 3 || !ALLOWED_RUN_SUBCOMMANDS.has(tokens[2])) {
             return null;
         }
-        return tokens.slice(1);
+        effectiveArgs = tokens.slice(2);
     }
-    if (!ALLOWED_RUN_SUBCOMMANDS.has(tokens[1])) {
-        return null;
+    else {
+        if (!ALLOWED_RUN_SUBCOMMANDS.has(tokens[1])) {
+            return null;
+        }
+        effectiveArgs = tokens.slice(1);
+    }
+    for (const tok of effectiveArgs.slice(1)) {
+        if (tok === '--save-spec' || tok.startsWith('--save-spec=')) {
+            return null;
+        }
+    }
+    if (effectiveArgs[0] === 'browser') {
+        const browserSub = effectiveArgs[1];
+        if (browserSub === '__broker') {
+            return null;
+        }
+        if (browserSub === 'allow') {
+            if (effectiveArgs.slice(2).some(arg => DISALLOWED_BROWSER_ALLOW_ACTIONS.has(arg))) {
+                return null;
+            }
+        }
     }
     return tokens.slice(1);
 };

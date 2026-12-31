@@ -64,6 +64,7 @@ const FIRST_WORD_PATTERN = /^\S+?(?=[.,;:!?)'*_]*(?:\s|$))/
 // Files that Finder and Word make beside the real ones.
 const NOT_A_DROPPED_FILE_PATTERN = /^(\.|~\$)/
 const READ_SIZE_BYTES = 1024 * 1024
+const MAX_COPYABLE_FILE_BYTES = 25 * 1024 * 1024
 const CHANGED_SINCE = 'none'
 
 export interface KeptFileEntry {
@@ -160,15 +161,16 @@ export const isInWorkdesk = (path: string): boolean =>
   ].some(folderDir => isInFolder(folderDir, path))
 
 const isInRepository = (path: string): boolean =>
-  spawnSync('git', ['-C', dirname(path), 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' }).stdout?.trim() ===
-  'true'
+  spawnSync('git', ['-C', dirname(realPathOf(path)), 'rev-parse', '--is-inside-work-tree'], {
+    encoding: 'utf8',
+  }).stdout?.trim() === 'true'
 
 export const isHidden = (path: string): boolean => path.split(sep).some(step => step.startsWith('.'))
 
 export const isDocumentFile = (path: string): boolean => DOCUMENT_FILE_TYPES.has(extname(path).toLowerCase())
 
 export const isDocumentToKeep = (path: string): boolean =>
-  isDocumentFile(path) && !isHidden(realPathOf(path)) && !isInRepository(path)
+  isDocumentFile(path) && !isHidden(path) && !isHidden(realPathOf(path)) && !isInRepository(path)
 
 const absolutePathOf = (written: string): string | undefined => {
   const path = written.trim().replace(HOME_PATTERN, homedir())
@@ -331,6 +333,10 @@ export const listFilesUnder = (folderDir: string): string[] => {
 }
 
 const copyInto = (folderDir: string, path: string): string => {
+  const size = statOf(path)?.size
+  if (size !== undefined && size > MAX_COPYABLE_FILE_BYTES) {
+    throw new Error(`file exceeds the ${MAX_COPYABLE_FILE_BYTES / (1024 * 1024)} MB limit`)
+  }
   const extension = extname(path)
   const stem = basename(path, extension).replaceAll('`', "'")
 
@@ -419,7 +425,12 @@ export const keepNamedFiles = (
   }
   const newBody = rewritePaths(body, isWantedSection, path => {
     if (!copies.has(path)) {
-      const isToKeep = isFile(path) && !isInWorkdesk(path) && (path === rawPath || isDocumentToKeep(path))
+      const isToKeep =
+        isFile(path) &&
+        !isInWorkdesk(path) &&
+        !isHidden(path) &&
+        !isHidden(realPathOf(path)) &&
+        (path === rawPath || isDocumentToKeep(path))
       copies.set(path, isToKeep ? keep(path) : undefined)
     }
 

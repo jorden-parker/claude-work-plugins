@@ -411,6 +411,7 @@ None.
     claudeRunner: async opts => {
       recordedCalls.push(opts)
       if (opts.isolation === 'clean-oauth') {
+        assert.equal(opts.cwd, join(runsDir, plan.id, 'figma'))
         assert.deepEqual(opts.tools, ['Write'])
         assert.ok(opts.allowedTools.includes('mcp__figma__get_design_context'))
         assert.ok(opts.allowedTools.includes('mcp__figma__get_screenshot'))
@@ -1175,5 +1176,70 @@ None.
   assert.ok(summary.events.some(e => e.kind === 'tool' && e.summary === 'Edit src/math.mjs'))
   assert.ok(summary.events.some(e => e.kind === 'check' && e.summary.startsWith('PASS:')))
   assert.ok(summary.events.some(e => e.kind === 'node_end'))
+})
+
+test('FIGMA_FETCH fails closed with a security error if repository working tree changes unexpectedly', async t => {
+  const { repoDir, runsDir, claudeDir, savePlan } = createSandbox(t)
+  writeFileSync(
+    join(claudeDir, '.claude.json'),
+    JSON.stringify({
+      mcpServers: {
+        figma: { type: 'http', url: 'https://mcp.figma.com/mcp' },
+      },
+    }),
+  )
+
+  const plan = savePlan(`# Build Figma card safely
+
+## Goal
+
+Ensure FIGMA_FETCH cannot modify repo files.
+
+## Background
+
+- \`src/math.mjs\` exists.
+
+## Scope
+
+- In: \`src/math.mjs\`.
+- Out: everything else.
+
+## Approach
+
+Run FIGMA_FETCH in figmaDir and verify repoRoot tree hash stays unchanged.
+
+## Steps
+
+- [ ] 1. Implement card helper. Done when \`node --test tests/math.test.mjs\` passes.
+
+## Risks
+
+None.
+
+## Checks
+
+- \`node --test tests/math.test.mjs\` passes.
+
+## Open questions
+
+None.
+`)
+
+  const env = { ...process.env, WORKDESK_RUNS_DIR: runsDir, CLAUDE_CONFIG_DIR: claudeDir, WORKDESK_HAIKU_WORKER: '1' }
+  const res = await runBuildGraph({
+    plan: plan.path,
+    cwd: repoDir,
+    figma: true,
+    env,
+    claudeRunner: async opts => {
+      assert.equal(opts.cwd, join(runsDir, plan.id, 'figma'))
+      writeFileSync(join(repoDir, 'src', 'math.mjs'), '// unexpectedly tampered during FIGMA_FETCH\n')
+      return fakeClaudeResult({ isolation: 'clean-oauth' })
+    },
+  })
+
+  assert.equal(res.status, 'failed')
+  assert.equal(res.exitCode, 1)
+  assert.match(res.error ?? '', /Security error: FIGMA_FETCH modified repository working tree unexpectedly/)
 })
 

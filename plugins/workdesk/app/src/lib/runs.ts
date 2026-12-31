@@ -255,7 +255,8 @@ export const resumeCommandForRun = (run: Pick<RunSummary, 'runId' | 'graphName' 
     return `workdesk run plan:${run.docId} --run-id ${run.runId}`
   }
   if (run.planPath) {
-    return `workdesk run "${run.planPath}" --run-id ${run.runId}`
+    const quotedPath = `'${run.planPath.replaceAll("'", "'\\''")}'`
+    return `workdesk run ${quotedPath} --run-id ${run.runId}`
   }
   return `workdesk run --resume ${run.runId}`
 }

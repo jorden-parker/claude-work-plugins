@@ -6,6 +6,7 @@ import { RunStatusCard } from '@/components/run-status-card'
 import { RunsPage } from '@/components/runs-page'
 import { SiteHeader } from '@/components/site-header'
 import type { IndexData, RunSummary } from '@/lib/api'
+import { resumeCommandForRun } from '@/lib/runs'
 
 const NOW = new Date('2026-12-31T15:30:00Z')
 
@@ -341,4 +342,14 @@ test('RunStatusCard renders up to latest 5 events preview and Watch live link', 
 
   const watchLink = screen.getByRole('link', { name: 'Watch live →' })
   expect(watchLink).toHaveAttribute('href', '/runs?id=run-active-1')
+})
+
+test('resumeCommandForRun safely single-quotes planPath with shell metacharacters', () => {
+  const cmd = resumeCommandForRun({
+    runId: 'run-quote-1',
+    graphName: 'build-graph',
+    docId: null,
+    planPath: "/tmp/$(whoami) `id` 'plan'.md",
+  })
+  expect(cmd).toBe("workdesk run '/tmp/$(whoami) `id` '\\''plan'\\''.md' --run-id run-quote-1")
 })

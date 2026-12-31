@@ -212,12 +212,12 @@ export const DOCUMENT_PATH_PATTERN = /\/(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\.md
 export const PLAN_DRAFT_PATH_PATTERN =
   /^(?:\/|[A-Za-z]:[\\/])(?:[^\\/]+[\\/])*workdesk-plan-draft-[A-Za-z0-9]{6}[\\/]plan\.md$/
 export const OPENED_LINE_PATTERN = /^(?:File|Saved [a-z-]+): .*\/([^/]+)\.md$/gm
-export const OPENING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:show|save|tick)\b/
-export const SAVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+save\b/
-export const ARCHIVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+archive\b/
-export const CHECKING_OR_SAVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:save|check|archive|tick)\b/
-export const TICKING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+tick\b/
-export const MARK_VERIFIED_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+mark-verified\b/
+export const OPENING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?(?:show|save|tick)\b/
+export const SAVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?save\b/
+export const ARCHIVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?archive\b/
+export const CHECKING_OR_SAVING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?(?:save|check|archive|tick)\b/
+export const TICKING_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?tick\b/
+export const MARK_VERIFIED_COMMAND_PATTERN = /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?mark-verified\b/
 export const ARCHIVED_DOC_LINE_PATTERN = /^(?:Archived|Already archived:) #([a-z][a-z0-9-]*):([a-z0-9-]+)$/m
 export const RECORD_KEEPING_COMMAND_PATTERN =
   /\b(?:workdesk|workdesk\.mjs)["']?\s+[a-z]|\bgit\s+(?:add|commit|push|status|diff|log|show|branch)\b|^\s*cd(?:\s|$)/
@@ -308,11 +308,12 @@ export const PICKUP_SKILL_PATTERN = /^(?:workdesk:)?pickup$/i
 export const NEW_HANDOFF_ARG_PATTERN = /^--new(?:\s|$)/i
 const SHELL_ENV_PREFIX = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\\s;&|]+)\\s+)*`
 const WORKDESK_CMD_PREFIX = `(?:node\\s+)?["']?(?:\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\\/)?(?:[^;\\s"'|&]+\\/)?(?:workdesk|workdesk\\.mjs)["']?`
+const WORKDESK_NAMESPACE_OPT = '(?:(?:ai|doc|app|dev)\\s+)?'
 export const HANDOFF_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
-  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:save|check|list|show|template|browser|park|assign|search|tick)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
+  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+${WORKDESK_NAMESPACE_OPT}(?:save|check|list|show|template|browser|park|assign|search|tick)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
 )
 export const BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN = new RegExp(
-  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+(?:check|list|show|tick|mark-verified|build-lessons|run-check|stuck-packet|build-packet)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
+  `^(?:${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+${WORKDESK_NAMESPACE_OPT}(?:check|list|show|tick|mark-verified|build-lessons|run-check|stuck-packet|build-packet)\\b|git\\s+(?:status|log|diff|branch|rev-parse|show)\\b|cd(?:\\s|$))`,
 )
 export const AUTO_HANDOFF_DENY_MESSAGE =
   'Workdesk Auto-Handoff: Context limit reached. Stop current work immediately — do not edit code or run non-handoff commands. Run /workdesk:handoff (ticking any finished plan steps and saving via `workdesk save`), then stop.'
@@ -330,9 +331,9 @@ export const DOCUMENT_FILE_ID_PATTERN = /[/\\](\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]
 export const REPLACED_HANDOFF_LINE_PATTERN = /^Replaces: .*[/\\]([^/\\]+)\.md$/m
 export const SHOWN_FILE_LINE_PATTERN = /^File:\s*(.+)$/m
 export const SHOWN_INACTIVE_OR_FOREIGN_PATTERN = /^(?:Replaced by|Archived|Repo mismatch):/m
-export const WORKDESK_SHOW_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+show\b/i
-export const SHOW_HANDOFF_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+show\s+handoff(?:\s|$)/i
-export const SHOW_PLAN_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+show\s+plan(?:\s|$)/i
+export const WORKDESK_SHOW_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+(?:(?:ai|doc|app|dev)\s+)?show\b/i
+export const SHOW_HANDOFF_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+(?:(?:ai|doc|app|dev)\s+)?show\s+handoff(?:\s|$)/i
+export const SHOW_PLAN_COMMAND_PATTERN = /\b(?:workdesk["']?|workdesk\.mjs["']?)\s+(?:(?:ai|doc|app|dev)\s+)?show\s+plan(?:\s|$)/i
 export const PLAN_DIR_PATTERN = /[/\\]Plans[/\\]/i
 export const PLAN_FRONT_MATTER_KIND_PATTERN = /^kind:\s*plan\s*$/m
 export const SAVED_PLAN_LINE_PATTERN = /^Saved plan: .*[/\\]([^/\\]+)\.md$/m
@@ -342,7 +343,7 @@ export const HANDOFF_FRONT_MATTER_KIND_PATTERN = /^kind:\s*handoff\s*$/m
 export const ARCHIVED_FRONT_MATTER_PATTERN = /^archived:\s*/m
 export const REPLACES_FRONT_MATTER_PATTERN = /^replaces:\s*(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)\s*$/m
 export const WORKDESK_SAVE_SEGMENT_PATTERN = new RegExp(
-  `^(\\s*${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+save)\\b(.*)$`,
+  `^(\\s*${SHELL_ENV_PREFIX}${WORKDESK_CMD_PREFIX}\\s+${WORKDESK_NAMESPACE_OPT}save)\\b(.*)$`,
 )
 export const REPLACES_FLAG_PATTERN = /(?:^|\s)--replaces(?:=|\s|$)/
 export const REPLACES_FLAG_VALUE_PATTERN =

@@ -993,6 +993,15 @@ const SONNET_DISALLOWED_WORKDESK_SUBCOMMANDS = new Set([
   'update',
 ])
 
+const WORKDESK_NAMESPACES = new Set(['ai', 'doc', 'app', 'dev'])
+
+export const unwrapWorkdeskNamespace = (args: string[]): string[] => {
+  if (args.length >= 2 && WORKDESK_NAMESPACES.has(args[0] ?? '')) {
+    return args.slice(1)
+  }
+  return args
+}
+
 const isInlineScriptFlag = (cmd: string, arg: string): boolean => {
   if (cmd === 'node') {
     return /^-(?:[A-Za-z]*[ep]|-eval(?:=|$)|-print(?:=|$)|$)/.test(arg)
@@ -1039,7 +1048,8 @@ export const isBashRepoMutating = (
     const tokens = tokenizeSegmentArgs(unwrapped)
     const { cmd, args } = stripShellWrappers(tokens)
     if (cmd === 'workdesk' || cmd === 'workdesk.mjs') {
-      const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+      const workdeskArgs = unwrapWorkdeskNamespace(args)
+      const subcmd = workdeskArgs.find(arg => !arg.startsWith('-')) ?? ''
       if (options?.ignoreWorkdeskSubcommands !== true && SONNET_DISALLOWED_WORKDESK_SUBCOMMANDS.has(subcmd)) {
         return true
       }
@@ -1314,7 +1324,7 @@ export const isStepWorkerDisallowedBash = (
       }
     }
     if (cmd === 'workdesk' || cmd === 'workdesk.mjs') {
-      const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+      const subcmd = unwrapWorkdeskNamespace(args).find(arg => !arg.startsWith('-')) ?? ''
       if (!STEP_WORKER_ALLOWED_WORKDESK_SUBCOMMANDS.has(subcmd)) {
         return { reason: 'cli' }
       }
@@ -1403,13 +1413,14 @@ export const isBrowserAllowlistTamperBash = (
       }
     }
     if (cmd === 'workdesk' || cmd === 'workdesk.mjs') {
-      if (isWorkdeskBrowserAllowMutation(args)) {
+      const workdeskArgs = unwrapWorkdeskNamespace(args)
+      if (isWorkdeskBrowserAllowMutation(workdeskArgs)) {
         return true
       }
-      const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+      const subcmd = workdeskArgs.find(arg => !arg.startsWith('-')) ?? ''
       if (subcmd === 'run-check') {
-        const inner = extractRunCheckUnderlyingCommand(unwrapped)
-        if (inner !== undefined && (depth >= 3 || isBrowserAllowlistTamperBash(inner, customFile, depth + 1))) {
+        const innerCommands = extractRunCheckUnderlyingCommands(unwrapped)
+        if (innerCommands.some(inner => depth >= 3 || isBrowserAllowlistTamperBash(inner, customFile, depth + 1))) {
           return true
         }
       }
@@ -1417,7 +1428,7 @@ export const isBrowserAllowlistTamperBash = (
     }
     if (cmd === 'node') {
       const scriptIdx = args.findIndex(arg => (arg.split('/').at(-1) ?? '') === 'workdesk.mjs')
-      if (scriptIdx !== -1 && isWorkdeskBrowserAllowMutation(args.slice(scriptIdx + 1))) {
+      if (scriptIdx !== -1 && isWorkdeskBrowserAllowMutation(unwrapWorkdeskNamespace(args.slice(scriptIdx + 1)))) {
         return true
       }
     }
@@ -1490,7 +1501,7 @@ const hasDisallowedPlanUpdaterWorkdeskCli = (command: string, depth = 0): boolea
       }
     }
     if (cmd === 'workdesk' || cmd === 'workdesk.mjs') {
-      const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+      const subcmd = unwrapWorkdeskNamespace(args).find(arg => !arg.startsWith('-')) ?? ''
       if (!PLAN_UPDATER_ALLOWED_WORKDESK_SUBCOMMANDS.has(subcmd)) {
         return true
       }
@@ -1533,7 +1544,7 @@ export const isPlanUpdaterWrapupAllowedBash = (command: string): boolean => {
     if (cmd !== 'workdesk' && cmd !== 'workdesk.mjs') {
       return false
     }
-    const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+    const subcmd = unwrapWorkdeskNamespace(args).find(arg => !arg.startsWith('-')) ?? ''
     if (subcmd === 'build-lessons') {
       return true
     }
@@ -1557,7 +1568,7 @@ export const isPlanUpdaterWrapupAllowedBash = (command: string): boolean => {
   if (secondParsed.cmd !== 'workdesk' && secondParsed.cmd !== 'workdesk.mjs') {
     return false
   }
-  const subcmd = secondParsed.args.find(arg => !arg.startsWith('-')) ?? ''
+  const subcmd = unwrapWorkdeskNamespace(secondParsed.args).find(arg => !arg.startsWith('-')) ?? ''
   return subcmd === 'build-lessons'
 }
 
@@ -1574,7 +1585,7 @@ export const isBuildLessonsRecordBash = (command: string): boolean => {
     if (cmd !== 'workdesk' && cmd !== 'workdesk.mjs') {
       return false
     }
-    const positionals = args.filter(arg => !arg.startsWith('-'))
+    const positionals = unwrapWorkdeskNamespace(args).filter(arg => !arg.startsWith('-'))
     return positionals[0] === 'build-lessons' && positionals[1] === 'record'
   })
 }
@@ -1721,7 +1732,8 @@ const isBuildResetSafeBash = (command: string): boolean => {
     segment =>
       BUILD_RESET_SAFE_BASH_SEGMENT_PATTERN.test(segment.text) &&
       isReadOnlyGitSegment(segment.text) &&
-      !(/\b(?:workdesk|workdesk\.mjs)["']?\s+run-check\b/.test(segment.text) && isBashRepoMutating(segment.text)),
+      !(/\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?run-check\b/.test(segment.text) &&
+        isBashRepoMutating(segment.text)),
   )
 }
 
@@ -2682,13 +2694,13 @@ export const normalizePlanContract = (markdown: string): string => {
 }
 
 const DIRECT_BROWSER_SHOT_CMD_PATTERN =
-  /\b(?:workdesk|workdesk\.mjs)["']?\s+browser\s+(?:verify|screenshot)\b/
+  /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?browser\s+(?:verify|screenshot)\b/
 
 export const extractDirectBrowserScreenshots = (command: string, output: string): string[] => {
   const head = command.split('<<')[0] ?? ''
   if (
     !DIRECT_BROWSER_SHOT_CMD_PATTERN.test(head) ||
-    /\b(?:workdesk|workdesk\.mjs)["']?\s+run-check\b/.test(head)
+    /\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?run-check\b/.test(head)
   ) {
     return []
   }
@@ -2799,7 +2811,7 @@ export const extractRunCheckUnderlyingCommands = (bashCommand: string): string[]
     heredoc !== undefined && heredoc.valid
       ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ')
       : (bashCommand.split('<<')[0] ?? '')
-  if (!/\b(?:workdesk|workdesk\.mjs)["']?\s+run-check\b/.test(head)) {
+  if (!/\b(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?run-check\b/.test(head)) {
     return []
   }
   const scanned = scanShellCommand(head)
@@ -2810,14 +2822,15 @@ export const extractRunCheckUnderlyingCommands = (bashCommand: string): string[]
     if (cmd !== 'workdesk' && cmd !== 'workdesk.mjs') {
       continue
     }
-    const subIdx = args.findIndex(arg => !arg.startsWith('-'))
-    if (subIdx === -1 || args[subIdx] !== 'run-check') {
+    const workdeskArgs = unwrapWorkdeskNamespace(args)
+    const subIdx = workdeskArgs.findIndex(arg => !arg.startsWith('-'))
+    if (subIdx === -1 || workdeskArgs[subIdx] !== 'run-check') {
       continue
     }
-    for (let i = subIdx + 1; i < args.length; i += 1) {
-      const arg = args[i] ?? ''
+    for (let i = subIdx + 1; i < workdeskArgs.length; i += 1) {
+      const arg = workdeskArgs[i] ?? ''
       if (arg === '--command') {
-        const value = (args[i + 1] ?? '').trim()
+        const value = (workdeskArgs[i + 1] ?? '').trim()
         if (value !== '' && !extracted.includes(value)) {
           extracted.push(value)
         }
@@ -2832,7 +2845,7 @@ export const extractRunCheckUnderlyingCommands = (bashCommand: string): string[]
         continue
       }
       if (arg === '--') {
-        const rest = args.slice(i + 1).join(' ').trim()
+        const rest = workdeskArgs.slice(i + 1).join(' ').trim()
         if (rest !== '' && !extracted.includes(rest)) {
           extracted.push(rest)
         }
@@ -2853,7 +2866,7 @@ export const extractErrorSignatureFromOutput = (output: string): string | undefi
 
 export const isThrashNoiseBash = (command: string): boolean => {
   const first = (command.split('<<')[0] ?? '').trim()
-  return /^(?:mktemp\b|cd(?:\s|$)|pwd\b|git\s+(?:status|diff|log|rev-parse|branch|show)\b|(?:node\s+)?["']?(?:[^;\s"'|&]+\/)?(?:workdesk|workdesk\.mjs)["']?\s+(?:show|list|check|tick|plan-draft|build-lessons|stuck-packet|build-packet|park)\b)/.test(
+  return /^(?:mktemp\b|cd(?:\s|$)|pwd\b|git\s+(?:status|diff|log|rev-parse|branch|show)\b|(?:node\s+)?["']?(?:[^;\s"'|&]+\/)?(?:workdesk|workdesk\.mjs)["']?\s+(?:(?:ai|doc|app|dev)\s+)?(?:show|list|check|tick|plan-draft|build-lessons|stuck-packet|build-packet|park)\b)/.test(
     first,
   )
 }

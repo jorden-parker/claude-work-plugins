@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 
+import { ActivityMarkdown } from '@/components/activity-markdown'
 import { CopyButton } from '@/components/copy-button'
 import { Desk, DeskLamp } from '@/components/desk'
 import { PageSkeleton } from '@/components/page-skeleton'
@@ -604,34 +605,38 @@ const SelectedRunPanel = ({
           ) : (
             <ul
               aria-label="Live tool and activity timeline"
-              className="max-h-[34rem] divide-y divide-border overflow-y-auto"
+              className="max-h-[42rem] divide-y divide-border overflow-y-auto"
             >
               {orderedEvents.map(event => {
                 const badge = eventBadgeOf(event)
                 return (
                   <li
                     key={`${event.seq}-${event.ts}`}
-                    className="grid grid-cols-1 items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-xs sm:grid-cols-[4.5rem_auto_auto_minmax(0,1fr)_auto]"
+                    className="grid grid-cols-1 gap-1.5 px-4 py-3 text-xs"
                   >
-                    <span className="font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
-                      {formatTimeOfDay(event.ts)}
-                    </span>
-                    <Badge
-                      variant="outline"
-                      className={cn('h-5 w-fit px-1.5 font-mono text-[0.625rem]', badge.className)}
-                    >
-                      {badge.label}
-                    </Badge>
-                    <span className="font-mono text-[0.6875rem] text-muted-foreground">{event.node}</span>
-                    <span className="min-w-0 truncate text-foreground" title={event.summary}>
-                      {event.summary}
-                    </span>
-                    <span className="flex shrink-0 items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
-                      {event.turn !== undefined ? <span>t{event.turn}</span> : null}
-                      {event.usd !== undefined ? (
-                        <span className="text-foreground">{formatRunUsd(event.usd)}</span>
-                      ) : null}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
+                          {formatTimeOfDay(event.ts)}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={cn('h-5 w-fit px-1.5 font-mono text-[0.625rem]', badge.className)}
+                        >
+                          {badge.label}
+                        </Badge>
+                        <span className="font-mono text-[0.6875rem] text-muted-foreground">
+                          {event.node}
+                        </span>
+                      </div>
+                      <span className="flex shrink-0 items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
+                        {event.turn !== undefined ? <span>t{event.turn}</span> : null}
+                        {event.usd !== undefined ? (
+                          <span className="text-foreground">{formatRunUsd(event.usd)}</span>
+                        ) : null}
+                      </span>
+                    </div>
+                    <ActivityMarkdown text={event.summary} className="text-xs" />
                   </li>
                 )
               })}

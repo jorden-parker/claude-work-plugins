@@ -24,7 +24,7 @@ export const RUN_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/
 
 const MAX_STRING_LEN = 240
 const MAX_TITLE_LEN = 160
-const MAX_EVENT_SUMMARY_LEN = 200
+const MAX_EVENT_SUMMARY_LEN = 1200
 const MAX_EVENTS = 80
 const MAX_AGENTS = 32
 const MAX_LOOP_ENTRIES = 64
@@ -43,7 +43,7 @@ const VALID_EVENT_KINDS = new Set([
 const SECRET_TEXT_PATTERN =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{12,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})\b/gi
 const SECRET_ASSIGNMENT_PATTERN =
-  /\b(token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret)(\s*[:=]\s*)(['"]?)([^\s'"&;,]+)\3/gi
+  /\b((?:[A-Za-z0-9_-]+[_-])?(?:token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret)(?:[_-][A-Za-z0-9_-]+)*)(\s*[:=]\s*)(['"]?)([^\s'"&;,]+)\3/gi
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}/gi
 
 export interface PauseChoiceSummary {
@@ -117,18 +117,29 @@ export interface RunSummary {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
-export const redactRunText = (value: string): string =>
+const applySecretRedactions = (value: string): string =>
   value
-    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
     .replace(SECRET_TEXT_PATTERN, '[REDACTED]')
     .replace(SECRET_ASSIGNMENT_PATTERN, '$1$2$3[REDACTED]$3')
     .replace(BEARER_PATTERN, '$1[REDACTED]')
+
+export const redactRunText = (value: string): string =>
+  applySecretRedactions(value.replace(/[\p{Cc}\p{Cf}]+/gu, ' '))
     .replace(/\s+/g, ' ')
     .trim()
 
-const sanitizeText = (value: unknown, maxLen = MAX_STRING_LEN): string | null => {
+const redactRunSummaryText = (value: string): string =>
+  applySecretRedactions(
+    value
+      .replace(/\r\n?/g, '\n')
+      .replace(/(?:(?![\n\t])[\p{Cc}\p{Cf}])+/gu, ' '),
+  )
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+const sanitizeText = (value: unknown, maxLen = MAX_STRING_LEN, preserveNewlines = false): string | null => {
   if (typeof value !== 'string') return null
-  const cleaned = redactRunText(value)
+  const cleaned = preserveNewlines ? redactRunSummaryText(value) : redactRunText(value)
   if (cleaned === '') return null
   return cleaned.length <= maxLen ? cleaned : `${cleaned.slice(0, maxLen - 3).trimEnd()}...`
 }
@@ -319,7 +330,7 @@ export const sanitizeActivityEvent = (
   if (!isRecord(raw)) return undefined
   if (!isValidEventKind(raw.kind)) return undefined
 
-  const summary = sanitizeText(raw.summary, MAX_EVENT_SUMMARY_LEN)
+  const summary = sanitizeText(raw.summary, MAX_EVENT_SUMMARY_LEN, true)
   if (summary === null) return undefined
 
   const seq =

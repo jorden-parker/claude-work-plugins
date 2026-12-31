@@ -16,6 +16,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -903,4 +904,41 @@ test('/api/doc returns section emphasis, linkDetails, and backlinks from active 
     ].sort((a, b) => b.id.localeCompare(a.id)),
   )
   assert.equal('backlinks' in handoff, false)
+})
+
+test('kept-files never copies hidden files as rawPath or symlink, symlinked repo files, or files over 25 MB', () => {
+  mkdirSync(downloadsDir(), { recursive: true })
+  const hiddenEnv = join(downloadsDir(), '.env')
+  writeFileSync(hiddenEnv, 'SECRET=123\n')
+  const sshDir = join(homeDir(), '.ssh')
+  mkdirSync(sshDir, { recursive: true })
+  const privateKey = join(sshDir, 'id_rsa')
+  writeFileSync(privateKey, 'PRIVATE KEY\n')
+
+  const symlinkToEnv = join(downloadsDir(), 'notes.txt')
+  symlinkSync(hiddenEnv, symlinkToEnv)
+
+  const repoSecret = join(sandbox.repositoryDir, 'repo-doc.md')
+  writeFileSync(repoSecret, '# Repo doc\n')
+  const symlinkToRepo = join(downloadsDir(), 'external-link.md')
+  symlinkSync(repoSecret, symlinkToRepo)
+
+  const oversized = join(downloadsDir(), 'huge.pdf')
+  writeFileSync(oversized, '')
+  truncateSync(oversized, 25 * 1024 * 1024 + 1)
+
+  for (const hiddenCandidate of [hiddenEnv, privateKey, symlinkToEnv]) {
+    const res = save('context', contextFrom(`\`${hiddenCandidate}\``))
+    assert.equal(res.status, 0, res.stderr)
+    assert.doesNotMatch(res.stdout, /Kept in Workdesk:/)
+    assert.equal(existsSync(rawDirOf()) ? readdirSync(rawDirOf()).length : 0, 0)
+  }
+
+  const epicWithSymlinksAndBig = save(
+    'epic',
+    epicNaming(`- \`${symlinkToRepo}\`: symlink into repo.\n- \`${oversized}\`: too large.`),
+  )
+  assert.equal(epicWithSymlinksAndBig.status, 0, epicWithSymlinksAndBig.stderr)
+  assert.deepEqual(readdirSync(ownerRawDirOf('faster-checkout')), [])
+  assert.match(epicWithSymlinksAndBig.stdout, /Not kept in Workdesk:.*huge\.pdf.*25 MB/i)
 })

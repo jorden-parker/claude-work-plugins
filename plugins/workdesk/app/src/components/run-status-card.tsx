@@ -3,6 +3,7 @@
 import { PauseCircleIcon } from 'lucide-react'
 import Link from 'next/link'
 
+import { ActivityMarkdown } from '@/components/activity-markdown'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import type { RunSummary } from '@/lib/api'
@@ -154,19 +155,19 @@ export const RunStatusCard = ({ run }: { run: RunSummary }) => {
               {recentEvents.map(event => {
                 const badge = eventBadgeOf(event)
                 return (
-                  <li key={`${event.seq}-${event.ts}`} className="flex items-center gap-2 text-[0.6875rem]">
-                    <Badge
-                      variant="outline"
-                      className={cn('h-4 shrink-0 px-1.5 font-mono text-[0.625rem]', badge.className)}
-                    >
-                      {badge.label}
-                    </Badge>
-                    <span className="min-w-0 flex-1 truncate text-foreground" title={event.summary}>
-                      {event.summary}
-                    </span>
-                    <span className="shrink-0 font-mono text-[0.625rem] text-muted-foreground tabular-nums">
-                      {formatTimeOfDay(event.ts)}
-                    </span>
+                  <li key={`${event.seq}-${event.ts}`} className="grid grid-cols-1 gap-1 text-[0.6875rem]">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge
+                        variant="outline"
+                        className={cn('h-4 shrink-0 px-1.5 font-mono text-[0.625rem]', badge.className)}
+                      >
+                        {badge.label}
+                      </Badge>
+                      <span className="shrink-0 font-mono text-[0.625rem] text-muted-foreground tabular-nums">
+                        {formatTimeOfDay(event.ts)}
+                      </span>
+                    </div>
+                    <ActivityMarkdown text={event.summary} className="text-[0.6875rem]" />
                   </li>
                 )
               })}

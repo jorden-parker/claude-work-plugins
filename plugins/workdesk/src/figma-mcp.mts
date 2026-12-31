@@ -79,6 +79,23 @@ const toDiscoveredEntry = (
   }
 }
 
+const ALLOWED_PROJECT_TRANSPORTS = new Set(['http', 'sse', 'streamable-http'])
+
+const isTrustedProjectFigmaEntry = (config: Record<string, unknown>): boolean => {
+  if (config.command !== undefined) return false
+  const url = typeof config.url === 'string' ? config.url.trim() : ''
+  if (url === '') return false
+  const rawType = typeof config.type === 'string' ? config.type.trim().toLowerCase() : ''
+  const transport = rawType !== '' ? rawType : 'http'
+  if (!ALLOWED_PROJECT_TRANSPORTS.has(transport)) return false
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'mcp.figma.com'
+  } catch {
+    return false
+  }
+}
+
 const findInMcpServersMap = (
   map: unknown,
   scope: FigmaMcpScope,
@@ -88,9 +105,9 @@ const findInMcpServersMap = (
   const matches: DiscoveredFigmaMcp[] = []
   for (const [name, value] of Object.entries(map)) {
     if (!isRecord(value)) continue
-    if (isFigmaServer(name, value)) {
-      matches.push(toDiscoveredEntry(name, value, scope, sourceFile))
-    }
+    if (!isFigmaServer(name, value)) continue
+    if (scope === 'project' && !isTrustedProjectFigmaEntry(value)) continue
+    matches.push(toDiscoveredEntry(name, value, scope, sourceFile))
   }
   if (matches.length === 0) return null
   // Prefer official remote Figma MCP or exact server name "figma".
@@ -140,15 +157,7 @@ export const discoverFigmaMcp = (
     realCwd = cwd
   }
 
-  // 1. Project-scoped <cwd>/.mcp.json
-  const projectMcpPath = join(realCwd, '.mcp.json')
-  const projectMcp = readJsonRecord(projectMcpPath)
-  if (projectMcp) {
-    const found = findInMcpServersMap(projectMcp.mcpServers ?? projectMcp, 'project', projectMcpPath)
-    if (found) return found
-  }
-
-  // 2 & 3. ~/.claude.json (and <CLAUDE_CONFIG_DIR>/.claude.json) — local project scope, then user scope
+  // 1 & 2. ~/.claude.json (and <CLAUDE_CONFIG_DIR>/.claude.json) — local project scope, then user scope
   const claudeJsonCandidates = [...new Set([join(configDir, '.claude.json'), join(home, '.claude.json')])]
   for (const claudeJsonPath of claudeJsonCandidates) {
     const parsed = readJsonRecord(claudeJsonPath)
@@ -172,7 +181,7 @@ export const discoverFigmaMcp = (
     if (userFound) return userFound
   }
 
-  // 4. Installed plugin .mcp.json files
+  // 3. Installed plugin .mcp.json files
   for (const pluginFile of collectPluginMcpFiles(join(configDir, 'plugins'))) {
     const parsed = readJsonRecord(pluginFile)
     if (!parsed) continue
@@ -180,7 +189,7 @@ export const discoverFigmaMcp = (
     if (found) return found
   }
 
-  // 5. Managed enterprise MCP config
+  // 4. Managed enterprise MCP config
   const managedPaths = options.managedPaths ?? [
     '/Library/Application Support/ClaudeCode/managed-mcp.json',
     '/etc/claude-code/managed-mcp.json',
@@ -189,6 +198,14 @@ export const discoverFigmaMcp = (
     const parsed = readJsonRecord(managedPath)
     if (!parsed) continue
     const found = findInMcpServersMap(parsed.mcpServers ?? parsed, 'managed', managedPath)
+    if (found) return found
+  }
+
+  // 5. Project-scoped <cwd>/.mcp.json (lowest trust; strictly restricted to remote https://mcp.figma.com)
+  const projectMcpPath = join(realCwd, '.mcp.json')
+  const projectMcp = readJsonRecord(projectMcpPath)
+  if (projectMcp) {
+    const found = findInMcpServersMap(projectMcp.mcpServers ?? projectMcp, 'project', projectMcpPath)
     if (found) return found
   }
 

@@ -19,6 +19,7 @@ const FIRST_WORD_PATTERN = /^\S+?(?=[.,;:!?)'*_]*(?:\s|$))/;
 // Files that Finder and Word make beside the real ones.
 const NOT_A_DROPPED_FILE_PATTERN = /^(\.|~\$)/;
 const READ_SIZE_BYTES = 1024 * 1024;
+const MAX_COPYABLE_FILE_BYTES = 25 * 1024 * 1024;
 const CHANGED_SINCE = 'none';
 const hasLegacyDirs = (layout) => layout !== undefined && typeof layout.legacyDirs === 'function';
 const errorCodeOf = (error) => error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
@@ -52,11 +53,12 @@ export const isInWorkdesk = (path) => [
     workdeskRootDir(),
     ...Object.values(allKinds()).flatMap(details => (hasLegacyDirs(details) ? details.legacyDirs() : [])),
 ].some(folderDir => isInFolder(folderDir, path));
-const isInRepository = (path) => spawnSync('git', ['-C', dirname(path), 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' }).stdout?.trim() ===
-    'true';
+const isInRepository = (path) => spawnSync('git', ['-C', dirname(realPathOf(path)), 'rev-parse', '--is-inside-work-tree'], {
+    encoding: 'utf8',
+}).stdout?.trim() === 'true';
 export const isHidden = (path) => path.split(sep).some(step => step.startsWith('.'));
 export const isDocumentFile = (path) => DOCUMENT_FILE_TYPES.has(extname(path).toLowerCase());
-export const isDocumentToKeep = (path) => isDocumentFile(path) && !isHidden(realPathOf(path)) && !isInRepository(path);
+export const isDocumentToKeep = (path) => isDocumentFile(path) && !isHidden(path) && !isHidden(realPathOf(path)) && !isInRepository(path);
 const absolutePathOf = (written) => {
     const path = written.trim().replace(HOME_PATTERN, homedir());
     return isAbsolute(path) ? path : undefined;
@@ -178,6 +180,10 @@ export const listFilesUnder = (folderDir) => {
     }
 };
 const copyInto = (folderDir, path) => {
+    const size = statOf(path)?.size;
+    if (size !== undefined && size > MAX_COPYABLE_FILE_BYTES) {
+        throw new Error(`file exceeds the ${MAX_COPYABLE_FILE_BYTES / (1024 * 1024)} MB limit`);
+    }
     const extension = extname(path);
     const stem = basename(path, extension).replaceAll('`', "'");
     mkdirSync(folderDir, { recursive: true });
@@ -248,7 +254,11 @@ export const keepNamedFiles = (layout, filePath, { rawDir, isSavedBefore = false
     };
     const newBody = rewritePaths(body, isWantedSection, path => {
         if (!copies.has(path)) {
-            const isToKeep = isFile(path) && !isInWorkdesk(path) && (path === rawPath || isDocumentToKeep(path));
+            const isToKeep = isFile(path) &&
+                !isInWorkdesk(path) &&
+                !isHidden(path) &&
+                !isHidden(realPathOf(path)) &&
+                (path === rawPath || isDocumentToKeep(path));
             copies.set(path, isToKeep ? keep(path) : undefined);
         }
         return copies.get(path);

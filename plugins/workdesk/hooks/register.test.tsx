@@ -7857,13 +7857,20 @@ test('mark-verified gate unlocks after real-format Sonnet PASS, survives handoff
 
   await $.command.run(typedBuild(PLAN_ID))
 
-  // 1. Premature mark-verified explains no verifier has completed yet
+  // 1. Premature mark-verified (flat and namespaced) explains no verifier has completed yet
   const beforeVerify = await $.tool.call({
     tool: 'Bash',
     command: `workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`,
   })
   expect(beforeVerify.deny).toContain('Workdesk verification gate')
   expect(beforeVerify.deny).toContain('No independent Sonnet verification has completed')
+
+  const beforeVerifyNamespaced = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk dev mark-verified "${PLAN_PATH}" --revision ${rev}`,
+  })
+  expect(beforeVerifyNamespaced.deny).toContain('Workdesk verification gate')
+  expect(beforeVerifyNamespaced.deny).toContain('No independent Sonnet verification has completed')
 
   // 2. Full build-verifier run with real Claude Code outputs unlocks mark-verified
   await $.agent.spawn({
@@ -8004,6 +8011,8 @@ test('tool.call blocks agents from mutating the browser URL allowlist or overrid
     'node /tmp/plugin/scripts/workdesk.mjs browser allow add https://staging.example.com',
     'node --no-warnings /tmp/plugin/scripts/workdesk.mjs browser allow clear',
     'workdesk run-check plan.md -- workdesk browser allow add https://staging.example.com',
+    'workdesk dev run-check plan.md --command "echo ok" -- workdesk browser allow add https://staging.example.com',
+    'workdesk app browser allow add https://staging.example.com',
     'WORKDESK_BROWSER_ALLOWED_URLS=https://evil.example workdesk browser verify https://evil.example',
     'WORKDESK_BROWSER_EXTRA_ORIGINS=https://evil.example workdesk browser verify https://evil.example',
     'WORKDESK_BROWSER_ALLOWED_URLS_FILE=/tmp/custom.json workdesk browser verify https://evil.example',
@@ -8922,4 +8931,45 @@ test('terminal StatusLine ui.render draws styled row, preserves custom user stat
   expect(await ui.findAll({ type: 'Text' })).toEqual([])
 
   await ui.unmount()
+})
+
+test('read-only Sonnet subagents block namespaced workdesk doc archive and chained run-check mutations', async ($, on) => {
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-sonnet-5-5', agentId: 'sonnet-ro-1' }))
+  on('agent.list', () => ({
+    value: [
+      {
+        id: 'sonnet-ro-1',
+        type: 'workdesk:build-verifier',
+        status: 'running',
+        description: 'inspect',
+        model: 'global.anthropic.claude-sonnet-5-5',
+      },
+    ] as never,
+  }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.agent.spawn({
+    tool_use_id: 'tu-sonnet-ro',
+    prompt: 'inspect',
+    description: 'inspect',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-opus-5-5',
+    background: false,
+    fork: false,
+  })
+
+  const deniedArchive = await $.tool.call({
+    agentId: 'sonnet-ro-1',
+    tool: 'Bash',
+    command: 'workdesk doc archive 2026-12-31-100000-plan',
+  })
+  expect(deniedArchive.deny).toContain('Workdesk blocks repository code edits from Sonnet subagents')
+
+  const deniedChainedRunCheck = await $.tool.call({
+    agentId: 'sonnet-ro-1',
+    tool: 'Bash',
+    command: 'workdesk dev run-check plan.md --command "echo ok" -- workdesk browser allow add https://evil.example',
+  })
+  expect(deniedChainedRunCheck.deny).toContain('blocks agents from modifying the browser URL allowlist')
 })
