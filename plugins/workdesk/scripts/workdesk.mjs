@@ -36,7 +36,7 @@ const COMMAND_GUIDE = [
     { name: 'plan-draft', takes: '--in <folder>', purpose: 'allocate a private temporary plan file path for writing a plan once before saving' },
     { name: 'save', takes: '<layout>', purpose: 'read a document on standard input (or --from-draft <path> for a private plan draft), check its layout, save it with a copy of its images and of the documents it names, and open its page (--replaces <id>: in place of that earlier one, --keep-checkout: with the branch, commit and folder of that earlier one, --for <epic or tool>: as part of that one, --in <folder>: with the project in that folder, --raw-folder <name>: keep the raw document it was made from in that raw folder, --no-open: only save)' },
     { name: 'check', takes: '<layout> <file>', purpose: 'check that a saved file still follows its layout, number its steps, take over a changed title, copy in the images and documents it names, and open its page (--no-open: only check)' },
-    { name: 'tick', takes: '<file|#kind:id> <step...>', purpose: 'tick or untick top-level checklist steps in a saved document (--undo: untick, --force: bypass dependency or receipt checks, --manual <reason>: record manual attestation receipt, --require-receipt: require a passing run-check receipt)' },
+    { name: 'tick', takes: '<file|#kind:id> <step...>', purpose: 'tick or untick top-level checklist steps in a saved document (--undo: untick, --force: bypass dependency or receipt checks, --manual <reason>: record manual attestation receipt, --require-receipt: require a passing run-check receipt, --screenshot <path>: attach an after screenshot under the ticked step, repeatable; also auto-attaches passing browser verify screenshots from the check ledger)' },
     { name: 'run-check', takes: '<file> -- <cmd...>', purpose: 'run a check command, save its sanitized log and receipt with working-tree hash, and print a bounded summary (--step <N>, --red, --command <cmd>)' },
     { name: 'assign', takes: '<kind> <id> <epic or tool>', purpose: 'say which epic or tool a saved document belongs to, or none' },
     { name: 'archive', takes: '<kind> <id>', purpose: 'archive a saved document without deleting it, or restore it (--restore; also accepts #<kind>:<id> or a file path)' },
@@ -122,8 +122,9 @@ const TICK_OPTIONS = {
     force: { type: 'boolean', purpose: 'bypass dependency and receipt checks when ticking' },
     manual: { type: 'string', purpose: 'record a manual check attestation reason for the ticked step' },
     'require-receipt': { type: 'boolean', purpose: 'require a matching passing run-check receipt on the current working tree' },
+    screenshot: { type: 'string', multiple: true, purpose: 'attach an after screenshot image under the ticked step (repeatable)' },
 };
-const TICK_USAGE = 'tick takes <file> or #<kind>:<id>, one or more 1-based step numbers, and optional --undo, --force, --manual <reason>, or --require-receipt.\n';
+const TICK_USAGE = 'tick takes <file> or #<kind>:<id>, one or more 1-based step numbers, and optional --undo, --force, --manual <reason>, --require-receipt, or --screenshot <path>.\n';
 const RUN_CHECK_OPTIONS = {
     step: { type: 'string' },
     red: { type: 'boolean' },
@@ -213,7 +214,12 @@ const loadCompletionsByShell = async () => {
             takesKind: name === 'kind',
         })),
         archiveOptions: Object.entries(ARCHIVE_OPTIONS).map(([name, { type, purpose }]) => ({ name, type, purpose })),
-        tickOptions: Object.entries(TICK_OPTIONS).map(([name, { type, purpose }]) => ({ name, type, purpose })),
+        tickOptions: Object.entries(TICK_OPTIONS).map(([name, { type, purpose }]) => ({
+            name,
+            type,
+            purpose,
+            ...(name === 'screenshot' ? { takesFile: true } : {}),
+        })),
     });
 };
 const LAUNCHER = IS_PLUGIN_CACHE_COPY
@@ -649,7 +655,7 @@ const check = async (...checkArguments) => {
     if (documentFile === undefined || !existsSync(documentFile)) {
         exitWith(2, `check needs a saved file to check. ${documentFile ?? 'None was named'} is not one.\n`);
     }
-    const { documentProgress, findProblemsInFile, findWarningsInFile, finishCheckedFile, formatPlanChecks, revisionOf } = await import('./documents.mjs');
+    const { attachScreenshotsToDocument, documentProgress, findProblemsInFile, findWarningsInFile, finishCheckedFile, formatPlanChecks, resolveRepoIdentity, revisionOf, } = await import('./documents.mjs');
     const problems = findProblemsInFile(layout, documentFile);
     if (problems.length > 0) {
         exitWith(1, `${documentFile} does not follow the ${layout.kind} layout. Fix these in the file:\n${listProblems(problems)}\n`);
@@ -659,7 +665,41 @@ const check = async (...checkArguments) => {
     const rawFolderOutput = await describeRawFolder(layout, documentFile);
     const { keepNamedFiles } = await import('./kept-files.mjs');
     const keptFiles = keepNamedFiles(layout, documentFile);
-    const checkedDocument = await findDocumentForFile(layout.kind, documentFile);
+    let checkedDocument = await findDocumentForFile(layout.kind, documentFile);
+    let attachedScreenshotLines = '';
+    if (checkedDocument !== undefined &&
+        (layout.kind === 'plan' || layout.kind === 'handoff') &&
+        (checkedDocument.fields.repo === undefined || checkedDocument.fields.repo === resolveRepoIdentity())) {
+        const topLevel = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+        if (topLevel.status === 0 && topLevel.stdout.trim() !== '') {
+            const realGitRoot = realpathSync(topLevel.stdout.trim());
+            const { computeWorkingTreeHash, findUnattachedLedgerScreenshots, readCheckLedger } = await import('./check-runner.mjs');
+            if (readCheckLedger(documentFile) !== undefined) {
+                try {
+                    const { treeHash } = computeWorkingTreeHash(realGitRoot);
+                    const unattached = findUnattachedLedgerScreenshots(documentFile, checkedDocument, treeHash);
+                    if (unattached.length > 0) {
+                        const attachedRes = attachScreenshotsToDocument(layout, documentFile, unattached.map(item => ({
+                            path: item.path,
+                            alt: item.label,
+                            ...(item.step === undefined ? { section: item.section } : { step: item.step }),
+                        })));
+                        if (attachedRes.attached.length > 0) {
+                            checkedDocument = await findDocumentForFile(layout.kind, documentFile);
+                            attachedScreenshotLines = attachedRes.attached
+                                .map(entry => entry.step === undefined
+                                ? `Attached screenshot (## ${entry.section}): ${entry.savedPath}\n`
+                                : `Attached screenshot (step ${entry.step}): ${entry.savedPath}\n`)
+                                .join('');
+                        }
+                    }
+                }
+                catch {
+                    // Best effort when check ledger or git state is unavailable
+                }
+            }
+        }
+    }
     if (checkedDocument !== undefined) {
         const { recordChanges } = await import('./changes.mjs');
         recordChanges(checkedDocument);
@@ -668,19 +708,19 @@ const check = async (...checkArguments) => {
     const progressLine = progress === undefined ? '' : `Progress: ${progress.done}/${progress.total}\n`;
     const revisionLine = layout.kind === 'plan' ? `Revision: ${revisionOf(documentFile)}\n` : '';
     const requiredChecksBlock = layout.kind === 'plan' && checkedDocument !== undefined ? formatPlanChecks(checkedDocument) : '';
-    process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${progressLine}${revisionLine}${requiredChecksBlock}${describeWarnings(warnings)}${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`);
+    process.stdout.write(`${documentFile} follows the ${layout.kind} layout.\n${progressLine}${revisionLine}${attachedScreenshotLines}${requiredChecksBlock}${describeWarnings(warnings)}${describeKeptFiles(keptFiles)}${rawFolderOutput}${describeOpening(checkArguments, documentFile)}`);
 };
 const shellSingleQuote = (value) => `'${value.replace(/'/g, "'\\''")}'`;
 const tickCommand = async (...tickArguments) => {
-    const { values: { undo: isUndoing = false, force = false, manual, 'require-receipt': requireReceipt = false }, positionals: [target, ...stepArgs], } = readOptions(tickArguments, TICK_OPTIONS, TICK_USAGE);
+    const { values: { undo: isUndoing = false, force = false, manual, 'require-receipt': requireReceipt = false, screenshot: screenshotArgs = [], }, positionals: [target, ...stepArgs], } = readOptions(tickArguments, TICK_OPTIONS, TICK_USAGE);
     if (target === undefined || stepArgs.length === 0 || !stepArgs.every(arg => POSITIVE_INT_PATTERN.test(arg.trim()))) {
         exitWith(2, TICK_USAGE);
     }
-    if (isUndoing && (manual !== undefined || requireReceipt)) {
+    if (isUndoing && (manual !== undefined || requireReceipt || screenshotArgs.length > 0)) {
         exitWith(2, TICK_USAGE);
     }
     await refresh();
-    const [{ allKinds, documentProgress, extractPlanChecks, isActive, listDocuments, resolveRepoIdentity, revisionOf, setStepsDone }, { recordChanges }] = await Promise.all([
+    const [{ IMAGE_CONTENT_TYPES, allKinds, attachScreenshotsToDocument, documentProgress, extractPlanChecks, isActive, listDocuments, readDocument, resolveRepoIdentity, revisionOf, setStepsDone, }, { recordChanges },] = await Promise.all([
         import('./documents.mjs'),
         import('./changes.mjs'),
     ]);
@@ -721,24 +761,41 @@ const tickCommand = async (...tickArguments) => {
         exitWith(1, 'That document belongs to a different repository.\n');
     }
     const stepNumbers = stepArgs.map(arg => Number(arg.trim()));
+    const uniqueStepNumbers = [...new Set(stepNumbers)];
+    if (screenshotArgs.length > 0 && uniqueStepNumbers.length > 1) {
+        exitWith(2, '--screenshot can only be used when ticking a single step.\n');
+    }
+    for (const rawShot of screenshotArgs) {
+        const resolvedShot = resolve(rawShot.trim().replace(/^~(?=\/|$)/, homedir()));
+        const shotStats = lstatSync(resolvedShot, { throwIfNoEntry: false });
+        const ext = resolvedShot.includes('.') ? `.${resolvedShot.split('.').at(-1).toLowerCase()}` : '';
+        if (shotStats === undefined ||
+            !shotStats.isFile() ||
+            shotStats.size === 0 ||
+            shotStats.size > 16 * 1024 * 1024 ||
+            !Object.hasOwn(IMAGE_CONTENT_TYPES, ext)) {
+            exitWith(1, `--screenshot must name a readable image file (${Object.keys(IMAGE_CONTENT_TYPES).join(', ')}): ${rawShot}\n`);
+        }
+    }
     let realGitRoot;
+    let currentTreeHash;
     if (!isUndoing) {
         const topLevel = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
         if (topLevel.status === 0 && topLevel.stdout.trim() !== '') {
             realGitRoot = realpathSync(topLevel.stdout.trim());
         }
     }
+    const planChecks = document.kind === 'plan' ? extractPlanChecks(document) : undefined;
     if (!isUndoing && requireReceipt && !force && manual === undefined) {
         if (realGitRoot === undefined) {
             exitWith(1, 'Cannot verify check receipt outside a Git checkout (use --manual "<reason>" or --force).\n');
         }
         const { computeWorkingTreeHash, findPassingReceipt } = await import('./check-runner.mjs');
-        const { treeHash } = computeWorkingTreeHash(realGitRoot);
-        const checks = document.kind === 'plan' ? extractPlanChecks(document) : undefined;
-        for (const stepNumber of new Set(stepNumbers)) {
-            const stepCommands = (checks?.commands ?? []).filter(entry => entry.sources.includes(`Step ${stepNumber}`));
+        currentTreeHash = computeWorkingTreeHash(realGitRoot).treeHash;
+        for (const stepNumber of uniqueStepNumbers) {
+            const stepCommands = (planChecks?.commands ?? []).filter(entry => entry.sources.includes(`Step ${stepNumber}`));
             for (const entry of stepCommands) {
-                if (findPassingReceipt(document.path, entry.command, treeHash) === undefined) {
+                if (findPassingReceipt(document.path, entry.command, currentTreeHash) === undefined) {
                     exitWith(1, `Step ${stepNumber} has no passing run-check receipt on the current working tree for \`${entry.command}\`. Run \`workdesk run-check "${document.path}" --step ${stepNumber} --command ${shellSingleQuote(entry.command)}\` first.\n`);
                 }
             }
@@ -746,16 +803,63 @@ const tickCommand = async (...tickArguments) => {
     }
     if (!isUndoing && manual !== undefined && manual.trim() !== '' && realGitRoot !== undefined) {
         const { recordManualCheckReceipt } = await import('./check-runner.mjs');
-        for (const stepNumber of new Set(stepNumbers)) {
+        for (const stepNumber of uniqueStepNumbers) {
             recordManualCheckReceipt(document.path, realGitRoot, stepNumber, manual);
         }
     }
     recordChanges(document);
-    const result = setStepsDone(document.kind, document.project, document.id, stepNumbers, !isUndoing, allKinds(), { force });
+    const kinds = allKinds();
+    const result = setStepsDone(document.kind, document.project, document.id, stepNumbers, !isUndoing, kinds, { force });
     if ('error' in result) {
         exitWith(1, `${result.error}\n`);
     }
-    const { document: updated, warnings } = result;
+    let updated = result.document;
+    const { warnings } = result;
+    let attachedScreenshotLines = '';
+    if (!isUndoing && (updated.kind === 'plan' || updated.kind === 'handoff')) {
+        const attachments = [];
+        for (const shotPath of screenshotArgs) {
+            attachments.push({ path: shotPath, step: uniqueStepNumbers[0] });
+        }
+        const { computeWorkingTreeHash, passingScreenshotsForStep, readCheckLedger, stepHasNoScreenshotNote } = await import('./check-runner.mjs');
+        if (readCheckLedger(updated.path) !== undefined) {
+            if (currentTreeHash === undefined && realGitRoot !== undefined) {
+                try {
+                    currentTreeHash = computeWorkingTreeHash(realGitRoot).treeHash;
+                }
+                catch {
+                    // Best effort when git tree hash is unavailable
+                }
+            }
+            for (const stepNumber of uniqueStepNumbers) {
+                if (screenshotArgs.length === 0 && stepHasNoScreenshotNote(updated, stepNumber)) {
+                    continue;
+                }
+                const stepCommands = (planChecks?.commands ?? [])
+                    .filter(entry => entry.sources.includes(`Step ${stepNumber}`))
+                    .map(entry => entry.command);
+                const ledgerShots = passingScreenshotsForStep(updated.path, stepNumber, stepCommands, currentTreeHash);
+                for (const shot of ledgerShots) {
+                    attachments.push({ path: shot.path, alt: shot.label, step: stepNumber });
+                }
+            }
+        }
+        if (attachments.length > 0) {
+            const docLayout = kinds[updated.kind];
+            if (docLayout !== undefined) {
+                const attachedRes = attachScreenshotsToDocument(docLayout, updated.path, attachments);
+                if (attachedRes.problems.length > 0 && screenshotArgs.length > 0) {
+                    exitWith(1, `${attachedRes.problems.join('\n')}\n`);
+                }
+                if (attachedRes.attached.length > 0) {
+                    updated = readDocument(updated.kind, updated.project, updated.id, kinds) ?? updated;
+                    attachedScreenshotLines = attachedRes.attached
+                        .map(entry => `Attached screenshot (step ${entry.step ?? uniqueStepNumbers[0]}): ${entry.savedPath}\n`)
+                        .join('');
+                }
+            }
+        }
+    }
     recordChanges(updated);
     if (!isUndoing && realGitRoot !== undefined && result.changed.length > 0) {
         const { recordStepCheckpoint } = await import('./check-runner.mjs');
@@ -766,9 +870,9 @@ const tickCommand = async (...tickArguments) => {
     const progressLine = progress === undefined ? '' : `Progress: ${progress.done}/${progress.total}\n`;
     const revisionLine = updated.kind === 'plan' ? `Revision: ${revisionOf(updated.path)}\n` : '';
     const verb = isUndoing ? 'Unticked' : 'Ticked';
-    const label = stepNumbers.length === 1 ? `step ${stepNumbers[0]}` : `steps ${[...new Set(stepNumbers)].join(', ')}`;
+    const label = stepNumbers.length === 1 ? `step ${stepNumbers[0]}` : `steps ${uniqueStepNumbers.join(', ')}`;
     const warningLines = warnings.map(warning => `Warning: ${warning}\n`).join('');
-    process.stdout.write(`${verb} ${label} in #${updated.kind}:${updated.id}${progressText}\nFile: ${updated.path}\n${progressLine}${revisionLine}${warningLines}`);
+    process.stdout.write(`${verb} ${label} in #${updated.kind}:${updated.id}${progressText}\nFile: ${updated.path}\n${progressLine}${revisionLine}${attachedScreenshotLines}${warningLines}`);
 };
 const runCheckCommand = async (...rawArgs) => {
     const sepIndex = rawArgs.indexOf('--');
@@ -1094,7 +1198,26 @@ const show = async (...showArguments) => {
     if (isChecksOnly) {
         const progressLine = progress === undefined ? '' : `Progress: ${progress.done}/${progress.total}\n`;
         const requiredChecksBlock = formatPlanChecks(document);
-        process.stdout.write(`File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${repoMismatch}${progressLine}${verificationLine}${revisionLine}${requiredChecksBlock}`);
+        let screenshotStatusLines = '';
+        if (repoMismatch === '') {
+            const topLevel = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+            const realGitRoot = topLevel.status === 0 && topLevel.stdout.trim() !== '' ? realpathSync(topLevel.stdout.trim()) : undefined;
+            const { inspectPlanScreenshotStatus } = await import('./check-runner.mjs');
+            const status = inspectPlanScreenshotStatus(document, realGitRoot);
+            if (status.uncopiedImages.length > 0) {
+                screenshotStatusLines += `Uncopied screenshots: ${status.uncopiedImages.length}\n`;
+            }
+            if (status.unattachedLedger.length > 0) {
+                screenshotStatusLines += `Unattached screenshots: ${status.unattachedLedger.length}\n`;
+            }
+            if (status.missingRequiredScreenshots &&
+                progress !== undefined &&
+                progress.done === progress.total &&
+                progress.total > 0) {
+                screenshotStatusLines += 'Missing screenshots: yes\n';
+            }
+        }
+        process.stdout.write(`File: ${path}\n${replacedBy === undefined ? '' : `Replaced by: #${kind}:${replacedBy}\n`}${isArchived ? `Archived: ${fields.archived}\n` : ''}${repoMismatch}${progressLine}${verificationLine}${revisionLine}${screenshotStatusLines}${requiredChecksBlock}`);
         return;
     }
     let continuedByLine = '';
@@ -1462,10 +1585,25 @@ const markVerified = async (...markArguments) => {
             throw new Error('Finish and check every plan step before marking verification.');
         let commit = commitArg;
         let verifiedTree;
+        let realGitRoot;
         const topLevel = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
         if (topLevel.status === 0 && topLevel.stdout.trim() !== '') {
-            const { computeWorkingTreeHash } = await import('./check-runner.mjs');
-            verifiedTree = computeWorkingTreeHash(realpathSync(topLevel.stdout.trim())).treeHash.slice(0, 16);
+            realGitRoot = realpathSync(topLevel.stdout.trim());
+        }
+        const { computeWorkingTreeHash, inspectPlanScreenshotStatus } = await import('./check-runner.mjs');
+        const screenshotStatus = inspectPlanScreenshotStatus(plan, realGitRoot);
+        const planLayoutPath = join(PLUGIN_DIR, 'layouts', 'plan.json');
+        if (screenshotStatus.uncopiedImages.length > 0) {
+            throw new Error(`The plan references screenshot(s) not yet copied into Workdesk (${screenshotStatus.uncopiedImages.join(', ')}). Run \`workdesk check "${planLayoutPath}" "${plan.path}"\` so they are saved beside the plan before marking verification.`);
+        }
+        if (screenshotStatus.unattachedLedger.length > 0) {
+            throw new Error(`Browser verification captured ${screenshotStatus.unattachedLedger.length} screenshot${screenshotStatus.unattachedLedger.length === 1 ? '' : 's'} not yet added to the plan. Run \`workdesk check "${planLayoutPath}" "${plan.path}"\` to attach and copy them into the plan, then complete visual verification before marking verification.`);
+        }
+        if (screenshotStatus.missingRequiredScreenshots) {
+            throw new Error(`This plan requires browser verification screenshots, but none are added under ## Steps or ## Checks. Attach the after screenshot(s) via \`workdesk tick "${plan.path}" <step> --screenshot <path>\` or \`workdesk check "${planLayoutPath}" "${plan.path}"\` (or write \`No screenshot: <reason>\`), then complete visual verification before marking verification.`);
+        }
+        if (realGitRoot !== undefined) {
+            verifiedTree = computeWorkingTreeHash(realGitRoot).treeHash.slice(0, 16);
         }
         if (!commit) {
             const ran = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' });

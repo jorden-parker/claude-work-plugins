@@ -160,6 +160,7 @@ import {
   evaluateVerifierOutcome,
   extractArchivedDocument,
   extractBuildPlanUpdate,
+  extractDirectBrowserScreenshots,
   extractErrorSignatureFromOutput,
   extractHardStepPlanFix,
   extractHandoffReadyCounts,
@@ -173,6 +174,7 @@ import {
   extractRunCheckUnderlyingCommand,
   extractRunCheckUnderlyingCommands,
   extractSavedHandoffId,
+  extractShowChecksScreenshotIssues,
   extractTargetFilePath,
   findMissingExecutedCommands,
   formatWorkdeskStatusLine,
@@ -668,6 +670,7 @@ export const register: Register = on => {
     verifierMeta.set(agentId, entry)
   }
   const builderRanCommands: string[] = []
+  const pendingDirectBuildScreenshots = new Set<string>()
   let buildThrash = {
     editedSinceLastBash: false,
     hasFailedSinceTick: false,
@@ -893,28 +896,35 @@ export const register: Register = on => {
         mainActivity.buildTargetKind !== 'handoff' &&
         call.tool === 'Bash' &&
         MARK_VERIFIED_COMMAND_PATTERN.test(call.command.split('<<')[0] ?? '') &&
-        !/\s--clear(?:\s|$)/.test(call.command.split('<<')[0] ?? '') &&
-        mainActivity.buildVerifierOutcome !== 'passed'
+        !/\s--clear(?:\s|$)/.test(call.command.split('<<')[0] ?? '')
       ) {
-        const [sessionModel, modelEnv, locoHome] = await Promise.all([
-          $.session.model().catch(() => ''),
-          readModelEnv($),
-          $.env.get('LOCO_HOME').catch(() => undefined),
-        ])
-        const effectiveModel = lastLoopModel.get('main') ?? mainActivity.buildPinnedModel ?? sessionModel
-        const isLocal =
-          LOCAL_MODEL_PATTERN.test(effectiveModel) ||
-          (modelFamily(effectiveModel, modelEnv) === 'unknown' &&
-            !BEDROCK_ARN_PATTERN.test(effectiveModel) &&
-            locoHome !== undefined)
-        if (!isLocal) {
-          const detail =
-            mainActivity.buildVerifierReason !== undefined
-              ? ` Reason: ${mainActivity.buildVerifierReason}.`
-              : mainActivity.buildVerifierOutcome === undefined
-                ? ' No independent Sonnet verification has completed on the current state yet.'
-                : ''
-          return { deny: `${MARK_VERIFIED_GATE_DENY}${detail}` }
+        if (pendingDirectBuildScreenshots.size > 0) {
+          const list = [...pendingDirectBuildScreenshots].join(', ')
+          return {
+            deny: `Workdesk screenshot gate: workdesk browser verify captured screenshot(s) not yet added to the plan (${list}). Attach them with \`workdesk tick "<plan file>" <step> --screenshot "<path>"\` (or embed \`![After: ...](...)\` and run \`workdesk check\`), then complete visual verification before running \`workdesk mark-verified\`.`,
+          }
+        }
+        if (mainActivity.buildVerifierOutcome !== 'passed') {
+          const [sessionModel, modelEnv, locoHome] = await Promise.all([
+            $.session.model().catch(() => ''),
+            readModelEnv($),
+            $.env.get('LOCO_HOME').catch(() => undefined),
+          ])
+          const effectiveModel = lastLoopModel.get('main') ?? mainActivity.buildPinnedModel ?? sessionModel
+          const isLocal =
+            LOCAL_MODEL_PATTERN.test(effectiveModel) ||
+            (modelFamily(effectiveModel, modelEnv) === 'unknown' &&
+              !BEDROCK_ARN_PATTERN.test(effectiveModel) &&
+              locoHome !== undefined)
+          if (!isLocal) {
+            const detail =
+              mainActivity.buildVerifierReason !== undefined
+                ? ` Reason: ${mainActivity.buildVerifierReason}.`
+                : mainActivity.buildVerifierOutcome === undefined
+                  ? ' No independent Sonnet verification has completed on the current state yet.'
+                  : ''
+            return { deny: `${MARK_VERIFIED_GATE_DENY}${detail}` }
+          }
         }
       }
       if (
@@ -1083,6 +1093,54 @@ export const register: Register = on => {
           for (const runCheckInner of extractRunCheckUnderlyingCommands(e.command)) {
             builderRanCommands.push(runCheckInner)
           }
+          const directShots = extractDirectBrowserScreenshots(e.command, answer.text ?? '')
+          if (directShots.length > 0 && (await read($, sessionActivity)).isBuildActive) {
+            for (const shot of directShots) {
+              if (pendingDirectBuildScreenshots.size >= 20) {
+                const oldest = pendingDirectBuildScreenshots.values().next().value
+                if (oldest !== undefined) pendingDirectBuildScreenshots.delete(oldest)
+              }
+              pendingDirectBuildScreenshots.add(shot)
+            }
+          }
+        }
+        if (tickCommand && answer.isError !== true && pendingDirectBuildScreenshots.size > 0) {
+          for (const shot of pendingDirectBuildScreenshots) {
+            const unprefixed = shot.replace(/^\/private(?=\/(?:var|tmp)\/)/, '')
+            if (e.command.includes(shot) || e.command.includes(unprefixed)) {
+              pendingDirectBuildScreenshots.delete(shot)
+            }
+          }
+          if (pendingDirectBuildScreenshots.size > 0) {
+            const actForShot = await read($, sessionActivity)
+            if (actForShot.isBuildActive && actForShot.buildTargetKind !== 'handoff') {
+              const remaining = [...pendingDirectBuildScreenshots]
+              verifierGuardNotes.push(
+                `Workdesk screenshot reminder: direct \`workdesk browser\` screenshot(s) are not yet added to the plan (${remaining.join(', ')}). Attach them with \`workdesk tick "<plan file>" <step> --screenshot "${remaining[0]}"\` (or embed \`![After: ...](...)\` and run \`workdesk check\`) before verification.`,
+              )
+            }
+          }
+        }
+      } else if (e.agentId === undefined && documentEdited && answer.isError !== true && pendingDirectBuildScreenshots.size > 0) {
+        const editedText =
+          call.tool === 'Write'
+            ? typeof call.content === 'string'
+              ? call.content
+              : ''
+            : call.tool === 'Edit'
+              ? typeof call.new_string === 'string'
+                ? call.new_string
+                : ''
+              : ''
+        if (/\bNo screenshot:/i.test(editedText)) {
+          pendingDirectBuildScreenshots.clear()
+        } else {
+          for (const shot of pendingDirectBuildScreenshots) {
+            const unprefixed = shot.replace(/^\/private(?=\/(?:var|tmp)\/)/, '')
+            if (editedText.includes(shot) || editedText.includes(unprefixed)) {
+              pendingDirectBuildScreenshots.delete(shot)
+            }
+          }
         }
       } else if (
         e.agentId !== undefined &&
@@ -1218,6 +1276,7 @@ export const register: Register = on => {
           call.tool === 'Bash' && !markVerifiedCommand && isBashVerificationInvalidating(call.command)
         if (isCandidateFileEdit || isVerificationBashEdit) {
           builderRanCommands.length = 0
+          pendingDirectBuildScreenshots.clear()
         }
         const currentAct = await read($, sessionActivity)
         const editedIds = documentEdited || tickCommand ? editedDocumentIdsOf(e, answer.text ?? '') : []
@@ -2130,9 +2189,17 @@ export const register: Register = on => {
                     missingBuilder.length > 0
                       ? ` Missing final checks not yet run by the builder: ${missingBuilder.map(cmd => `\`${cmd}\``).join(', ')}.`
                       : ''
+                  const shotIssues = extractShowChecksScreenshotIssues(shown.stdout)
+                  const shotNote =
+                    pendingDirectBuildScreenshots.size > 0 ||
+                    shotIssues.uncopied > 0 ||
+                    shotIssues.unattached > 0 ||
+                    shotIssues.missing
+                      ? ' Browser verification screenshots still need to be added/copied into the plan via `workdesk check` or `workdesk tick --screenshot`.'
+                      : ''
                   return {
                     ...answer,
-                    block: `All steps of #plan:${planId} are ticked, but independent Sonnet verification has not run on the final state (\`Verification: pending\`).${missingNote} Complete Section 3 (\`workdesk check\`, run every required check, independent Sonnet review, and \`workdesk mark-verified\` on an explicit pass), or explain what blocks verification before stopping.`,
+                    block: `All steps of #plan:${planId} are ticked, but independent Sonnet verification has not run on the final state (\`Verification: pending\`).${missingNote}${shotNote} Complete Section 3 (\`workdesk check\`, run every required check, independent Sonnet review, and \`workdesk mark-verified\` on an explicit pass), or explain what blocks verification before stopping.`,
                   }
                 }
               }
@@ -2149,6 +2216,7 @@ export const register: Register = on => {
     }
     if (resetBuildActive) {
       builderRanCommands.length = 0
+      pendingDirectBuildScreenshots.clear()
     }
 
     const now = await nowMs($)
@@ -2864,6 +2932,7 @@ export const register: Register = on => {
       if (command === BUILD_COMMAND && !isBuildFollowupAnswer) {
         resetBuildThrash()
         builderRanCommands.length = 0
+        pendingDirectBuildScreenshots.clear()
       }
       await update(
         $,
@@ -3178,6 +3247,42 @@ export const register: Register = on => {
       e.subagentType === BUILD_VERIFIER_AGENT ||
       e.subagentType === FOCUSED_VERIFIER_AGENT ||
       e.subagentType === UI_CRITIC_AGENT
+    if (
+      isVerifier &&
+      capActivity.isBuildActive &&
+      capActivity.buildTargetKind !== 'handoff' &&
+      capPlanId !== undefined &&
+      e.parentAgentId === undefined
+    ) {
+      if (pendingDirectBuildScreenshots.size > 0) {
+        const list = [...pendingDirectBuildScreenshots].join(', ')
+        return {
+          deny: `Workdesk screenshot gate: direct \`workdesk browser\` screenshot(s) are not yet added to the plan (${list}). Attach them with \`workdesk tick "<plan file>" <step> --screenshot "<path>"\` (or embed \`![After: ...](...)\` and run \`workdesk check\`) before spawning ${e.subagentType}.`,
+        }
+      }
+      const shown = await $.process
+        .run([`${$.plugin.root}/bin/workdesk`, 'show', 'plan', capPlanId, '--checks'])
+        .catch(() => undefined)
+      if (shown?.exitCode === 0 && !SHOWN_INACTIVE_OR_FOREIGN_PATTERN.test(shown.stdout)) {
+        const shotIssues = extractShowChecksScreenshotIssues(shown.stdout)
+        if (shotIssues.uncopied > 0 || shotIssues.unattached > 0 || shotIssues.missing) {
+          const planFile = SHOWN_FILE_LINE_PATTERN.exec(shown.stdout)?.[1]?.trim() ?? '<plan file>'
+          const layoutFile = `${$.plugin.root}/layouts/plan.json`
+          if (shotIssues.unattached > 0 || shotIssues.uncopied > 0) {
+            const detail =
+              shotIssues.unattached > 0
+                ? `${shotIssues.unattached} passing browser verify screenshot(s) are not yet added to the plan`
+                : `${shotIssues.uncopied} screenshot(s) in the plan are not yet copied beside the document`
+            return {
+              deny: `Workdesk screenshot gate: ${detail}. Run \`workdesk check "${layoutFile}" "${planFile}"\` first to embed/copy them and refresh \`Revision:\` before spawning ${e.subagentType}.`,
+            }
+          }
+          return {
+            deny: `Workdesk screenshot gate: this plan requires browser verification screenshots, but none are added under ## Steps or ## Checks yet. Run the browser verify check(s) with \`--screenshot\` (via \`workdesk run-check\`) and attach them via \`workdesk tick "${planFile}" <step> --screenshot <path>\` or \`workdesk check "${layoutFile}" "${planFile}"\` (or write \`No screenshot: <reason>\`) before spawning ${e.subagentType}.`,
+          }
+        }
+      }
+    }
     const spawnRequest =
       isVerifier && (e.model === undefined || modelFamily(e.model, modelEnv) !== 'sonnet')
         ? { ...e, model: 'sonnet', background: false }
@@ -3388,6 +3493,7 @@ export const register: Register = on => {
     verifierTelemetry.clear()
     verifierMeta.clear()
     builderRanCommands.length = 0
+    pendingDirectBuildScreenshots.clear()
     resetBuildThrash()
     const loaded = await next(e)
     if (loaded.skip === undefined) {

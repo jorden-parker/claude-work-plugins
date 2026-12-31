@@ -15,9 +15,23 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { isActive, listDocuments, resolveRepoIdentity, revisionOf } from './documents.mjs'
+import {
+  IMAGE_CONTENT_TYPES,
+  describeScreenshotLabel,
+  extractPlanChecks,
+  findUncopiedImagesInFile,
+  isActive,
+  isBrowserScreenshotCommand,
+  listDocuments,
+  listSavedImages,
+  nonFencedBody,
+  planHasAfterScreenshotOrNote,
+  resolveRepoIdentity,
+  revisionOf,
+  stepsOf,
+} from './documents.mjs'
 import { isFromRemovedCheckoutOf } from './build-lessons.mjs'
 import type { DocumentRecord } from './types.mjs'
 
@@ -49,6 +63,13 @@ const SECRET_ASSIGNMENT_UNQUOTED =
 const ERROR_LINE_PATTERN =
   /(?:^\s*(?:✖|FAIL\b|ERROR\b|Error:|TypeError:|ReferenceError:|AssertionError|SyntaxError:|FAILED\b|Traceback|panic:|not ok\b|error TS\d+|error\[E\d+\])|\b(?:AssertionError|Expected|Received|found \d+ error|\d+ failed)\b)/i
 
+export interface CheckScreenshot {
+  path: string
+  url?: string
+  viewport?: string
+  label?: string
+}
+
 export interface CheckReceipt {
   seq: number
   ts: string
@@ -67,6 +88,7 @@ export interface CheckReceipt {
   logSha256: string
   errorSignature?: string
   manualReason?: string
+  screenshots?: CheckScreenshot[]
 }
 
 export interface StepCheckpoint {
@@ -506,6 +528,68 @@ const normalizeDisplayCommand = (
   }
 }
 
+const SCREENSHOT_LINE_PATTERN = /^Screenshot:\s*(.+\.(?:png|jpe?g|gif|webp))\s*$/i
+const MAX_SCREENSHOT_FILE_BYTES = 16 * 1024 * 1024
+
+export const extractBrowserScreenshots = (output: string): CheckScreenshot[] => {
+  const screenshots: CheckScreenshot[] = []
+  const seen = new Set<string>()
+  let currentVerdict: 'PASS' | 'FAIL' | undefined
+  let currentUrl: string | undefined
+  let currentViewport: string | undefined
+
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.trim()
+    if (line === '') continue
+    const verdictMatch = /^Browser verification:\s*(PASS|FAIL)$/i.exec(line)
+    if (verdictMatch !== null) {
+      currentVerdict = verdictMatch[1].toUpperCase() as 'PASS' | 'FAIL'
+      currentUrl = undefined
+      currentViewport = undefined
+      continue
+    }
+    const urlMatch = /^URL:\s*(.+)$/.exec(line)
+    if (urlMatch !== null) {
+      currentUrl = urlMatch[1].trim()
+      continue
+    }
+    const vpMatch = /^Viewport:\s*(.+)$/.exec(line)
+    if (vpMatch !== null) {
+      currentViewport = vpMatch[1].trim()
+      continue
+    }
+    const shotMatch = SCREENSHOT_LINE_PATTERN.exec(line)
+    if (shotMatch !== null) {
+      const shotPath = shotMatch[1].trim()
+      if (currentVerdict === 'FAIL' || !isAbsolute(shotPath) || seen.has(shotPath)) {
+        continue
+      }
+      seen.add(shotPath)
+      screenshots.push({
+        path: shotPath,
+        ...(currentUrl === undefined ? {} : { url: currentUrl }),
+        ...(currentViewport === undefined ? {} : { viewport: currentViewport }),
+        label: describeScreenshotLabel(shotPath, currentUrl, currentViewport),
+      })
+    }
+  }
+  return screenshots
+}
+
+const isUsableScreenshotFile = (shotPath: string): boolean => {
+  if (!isAbsolute(shotPath) || !Object.hasOwn(IMAGE_CONTENT_TYPES, extname(shotPath).toLowerCase())) {
+    return false
+  }
+  const stats = lstatSync(shotPath, { throwIfNoEntry: false })
+  if (stats === undefined || !stats.isFile() || stats.size === 0 || stats.size > MAX_SCREENSHOT_FILE_BYTES) {
+    return false
+  }
+  if (process.getuid !== undefined && stats.uid !== process.getuid()) {
+    return false
+  }
+  return true
+}
+
 const extractTestSummaryLines = (lines: string[]): string[] => {
   const summaryLines: string[] = []
   for (let i = 0; i < lines.length; i += 1) {
@@ -513,14 +597,14 @@ const extractTestSummaryLines = (lines: string[]): string[] => {
     if (/^[ℹ#]\s+(?:tests|pass|fail|cancelled|skipped|todo)\s+\d+/i.test(line)) {
       summaryLines.push(line)
     } else if (
-      /^(?:Browser verification:|Checks:\s+\d+\/\d+|Tests?\s+\d+\s+(?:passed|failed)|Ran\s+\d+\s+test|\d+\s+passed\b|\d+\s+failed\b|PASS\b|FAIL\b|ok\s+\S+)/i.test(
+      /^(?:Browser verification:|Viewport:|Checks:\s+\d+\/\d+|Screenshot:|Pixel diff:|Tests?\s+\d+\s+(?:passed|failed)|Ran\s+\d+\s+test|\d+\s+passed\b|\d+\s+failed\b|PASS\b|FAIL\b|ok\s+\S+)/i.test(
         line.trim(),
       )
     ) {
       summaryLines.push(line)
     }
   }
-  return summaryLines.slice(-10)
+  return summaryLines.slice(-14)
 }
 
 const formatCheckSummary = (receipt: CheckReceipt, cleanOutput: string): string => {
@@ -536,7 +620,10 @@ const formatCheckSummary = (receipt: CheckReceipt, cleanOutput: string): string 
   if (receipt.exitCode === 0) {
     const testSummaries = extractTestSummaryLines(nonEmpty)
     const tail = nonEmpty.slice(-12)
-    body = [...new Set([...testSummaries, ...tail])].slice(-18)
+    const shotLines = (receipt.screenshots ?? []).map(shot => `Screenshot: ${shot.path}`)
+    const base = [...new Set([...testSummaries, ...tail])].slice(-18)
+    const missingShots = shotLines.filter(line => !base.includes(line))
+    body = [...base, ...missingShots]
   } else {
     const firstErrIdx = nonEmpty.findIndex(line => ERROR_LINE_PATTERN.test(line))
     const tailStart = Math.max(0, nonEmpty.length - 20)
@@ -650,6 +737,278 @@ export const findPassingReceipt = (docPath: string, command: string, treeHash: s
     }
   }
   return undefined
+}
+
+const screenshotsOfReceipt = (receipt: CheckReceipt, docPath: string): CheckScreenshot[] => {
+  if (receipt.exitCode !== 0 || receipt.red || receipt.manualReason !== undefined) {
+    return []
+  }
+  if (Array.isArray(receipt.screenshots)) {
+    return receipt.screenshots.filter(shot => isUsableScreenshotFile(shot.path))
+  }
+  const validated = validateReceiptLog(receipt, docPath)
+  if (!validated.valid || validated.raw === undefined) {
+    return []
+  }
+  return extractBrowserScreenshots(validated.raw).filter(shot => isUsableScreenshotFile(shot.path))
+}
+
+const latestActivePassingReceipts = (
+  receipts: CheckReceipt[],
+  treeHash?: string,
+): CheckReceipt[] => {
+  const byCommand = new Map<string, CheckReceipt | undefined>()
+  for (const receipt of receipts) {
+    if (receipt.manualReason !== undefined || receipt.red) continue
+    const key = normalizeCommandForMatch(receipt.command)
+    if (receipt.exitCode === 0) {
+      byCommand.set(key, receipt)
+    } else {
+      byCommand.set(key, undefined)
+    }
+  }
+  const passing = [...byCommand.values()].filter((r): r is CheckReceipt => r !== undefined)
+  if (treeHash === undefined) return passing
+  const onTree = passing.filter(r => r.treeHash === treeHash)
+  return onTree.length > 0 ? onTree : passing
+}
+
+export const passingScreenshotsForStep = (
+  docPath: string,
+  step: number,
+  stepCommands: string[] = [],
+  treeHash?: string,
+): CheckScreenshot[] => {
+  const ledger = readCheckLedger(docPath)
+  if (ledger === undefined || ledger.receipts.length === 0) return []
+  const normalizedStepCmds = new Set(stepCommands.map(normalizeCommandForMatch))
+  const relevant = ledger.receipts.filter(
+    receipt =>
+      receipt.manualReason === undefined &&
+      !receipt.red &&
+      (receipt.step === step ||
+        (receipt.step === undefined && normalizedStepCmds.has(normalizeCommandForMatch(receipt.command)))),
+  )
+  const active = latestActivePassingReceipts(relevant, treeHash)
+  const out: CheckScreenshot[] = []
+  const seen = new Set<string>()
+  for (const receipt of active) {
+    for (const shot of screenshotsOfReceipt(receipt, docPath)) {
+      if (!seen.has(shot.path)) {
+        seen.add(shot.path)
+        out.push(shot)
+      }
+    }
+  }
+  return out
+}
+
+export const passingScreenshotsForPlan = (
+  docPath: string,
+  plan: Pick<DocumentRecord, 'sections'>,
+  treeHash: string,
+): { byStep: Map<number, CheckScreenshot[]>; checks: CheckScreenshot[] } => {
+  const byStep = new Map<number, CheckScreenshot[]>()
+  const checks: CheckScreenshot[] = []
+  const ledger = readCheckLedger(docPath)
+  if (ledger === undefined || ledger.receipts.length === 0) {
+    return { byStep, checks }
+  }
+
+  const stepsSection = plan.sections.find(section => section.name === 'Steps')
+  const parsedSteps = stepsSection === undefined ? [] : stepsOf(stepsSection)
+  const doneSteps = new Set(parsedSteps.filter(step => step.isDone).map(step => step.number))
+  const extracted = extractPlanChecks(plan)
+  const finalCmds = new Set(extracted.finalCommands.map(normalizeCommandForMatch))
+  const stepsForCommand = new Map<string, number[]>()
+  for (const entry of extracted.commands) {
+    const key = normalizeCommandForMatch(entry.command)
+    const nums = entry.sources
+      .map(source => /^Step (\d+)$/.exec(source)?.[1])
+      .filter((n): n is string => n !== undefined)
+      .map(Number)
+    if (nums.length > 0) stepsForCommand.set(key, nums)
+  }
+
+  // Group receipts per (command, step) so step-tagged runs stay with their step and final checks stay with ## Checks
+  const latestByBucket = new Map<string, CheckReceipt | undefined>()
+  for (const receipt of ledger.receipts) {
+    if (receipt.manualReason !== undefined || receipt.red) continue
+    const cmdKey = normalizeCommandForMatch(receipt.command)
+    const bucketKey = `${receipt.step ?? 'checks'}\u001e${cmdKey}`
+    if (receipt.exitCode === 0) {
+      latestByBucket.set(bucketKey, receipt)
+    } else {
+      latestByBucket.set(bucketKey, undefined)
+      // A newer failure for the same command also cancels older untagged passes
+      if (receipt.step === undefined) {
+        latestByBucket.set(`checks\u001e${cmdKey}`, undefined)
+      }
+    }
+  }
+
+  const seenPaths = new Set<string>()
+  for (const receipt of latestByBucket.values()) {
+    if (receipt === undefined) continue
+    const isStepTagged = receipt.step !== undefined
+    if (!isStepTagged && receipt.treeHash !== treeHash) continue
+    const shots = screenshotsOfReceipt(receipt, docPath).filter(shot => !seenPaths.has(shot.path))
+    if (shots.length === 0) continue
+
+    if (isStepTagged) {
+      if (!doneSteps.has(receipt.step!)) continue
+      const list = byStep.get(receipt.step!) ?? []
+      for (const shot of shots) {
+        seenPaths.add(shot.path)
+        list.push(shot)
+      }
+      byStep.set(receipt.step!, list)
+      continue
+    }
+
+    const cmdKey = normalizeCommandForMatch(receipt.command)
+    const matchedSteps = (stepsForCommand.get(cmdKey) ?? []).filter(num => doneSteps.has(num))
+    if (!finalCmds.has(cmdKey) && matchedSteps.length === 1) {
+      const targetStep = matchedSteps[0]
+      const list = byStep.get(targetStep) ?? []
+      for (const shot of shots) {
+        seenPaths.add(shot.path)
+        list.push(shot)
+      }
+      byStep.set(targetStep, list)
+      continue
+    }
+
+    for (const shot of shots) {
+      seenPaths.add(shot.path)
+      checks.push(shot)
+    }
+  }
+
+  return { byStep, checks }
+}
+
+export const stepHasNoScreenshotNote = (
+  plan: Pick<DocumentRecord, 'sections'>,
+  stepNumber: number,
+): boolean => {
+  const stepsSection = plan.sections.find(section => section.name === 'Steps' || section.name === 'Next steps')
+  if (stepsSection === undefined) return false
+  const target = stepsOf(stepsSection).find(step => step.number === stepNumber)
+  if (target === undefined) return false
+  return /(?:^|\n)\s*(?:[-*+]\s+)?No screenshot:/i.test(nonFencedBody(target.lines.join('\n')))
+}
+
+export interface UnattachedLedgerScreenshot {
+  path: string
+  label?: string
+  step?: number
+  section: string
+}
+
+const readSavedBytes = (filePath: string): Buffer | undefined => {
+  try {
+    return readFileSync(filePath)
+  } catch {
+    return undefined
+  }
+}
+
+export const findUnattachedLedgerScreenshots = (
+  docPath: string,
+  plan: Pick<DocumentRecord, 'id' | 'path' | 'sections'>,
+  treeHash: string,
+): UnattachedLedgerScreenshot[] => {
+  const { byStep, checks } = passingScreenshotsForPlan(docPath, plan, treeHash)
+  if (byStep.size === 0 && checks.length === 0) {
+    return []
+  }
+
+  const docSavedBytes: Buffer[] = []
+  for (const section of plan.sections) {
+    for (const ref of listSavedImages(plan, section.body)) {
+      const bytes = readSavedBytes(ref.path)
+      if (bytes !== undefined) docSavedBytes.push(bytes)
+    }
+  }
+
+  const stepsSection = plan.sections.find(section => section.name === 'Steps' || section.name === 'Next steps')
+  const stepSavedBytes = new Map<number, Buffer[]>()
+  if (stepsSection !== undefined) {
+    for (const step of stepsOf(stepsSection)) {
+      const bytesList: Buffer[] = []
+      for (const ref of listSavedImages(plan, step.lines.join('\n'))) {
+        const bytes = readSavedBytes(ref.path)
+        if (bytes !== undefined) bytesList.push(bytes)
+      }
+      stepSavedBytes.set(step.number, bytesList)
+    }
+  }
+
+  const unattached: UnattachedLedgerScreenshot[] = []
+  const seenBytes: Buffer[] = []
+
+  for (const [stepNumber, shots] of byStep.entries()) {
+    if (stepHasNoScreenshotNote(plan, stepNumber)) continue
+    const existing = stepSavedBytes.get(stepNumber) ?? []
+    for (const shot of shots) {
+      const bytes = readSavedBytes(shot.path)
+      if (bytes === undefined) continue
+      if (existing.some(buf => buf.equals(bytes)) || seenBytes.some(buf => buf.equals(bytes))) {
+        continue
+      }
+      seenBytes.push(bytes)
+      unattached.push({
+        path: shot.path,
+        ...(shot.label === undefined ? {} : { label: shot.label }),
+        step: stepNumber,
+        section: stepsSection?.name ?? 'Steps',
+      })
+    }
+  }
+
+  for (const shot of checks) {
+    const bytes = readSavedBytes(shot.path)
+    if (bytes === undefined) continue
+    if (docSavedBytes.some(buf => buf.equals(bytes)) || seenBytes.some(buf => buf.equals(bytes))) {
+      continue
+    }
+    seenBytes.push(bytes)
+    unattached.push({
+      path: shot.path,
+      ...(shot.label === undefined ? {} : { label: shot.label }),
+      section: 'Checks',
+    })
+  }
+
+  return unattached
+}
+
+export interface PlanScreenshotStatus {
+  uncopiedImages: string[]
+  unattachedLedger: UnattachedLedgerScreenshot[]
+  missingRequiredScreenshots: boolean
+}
+
+export const inspectPlanScreenshotStatus = (
+  plan: Pick<DocumentRecord, 'id' | 'path' | 'sections'>,
+  realGitRoot?: string,
+): PlanScreenshotStatus => {
+  const uncopiedImages = findUncopiedImagesInFile(plan.path)
+  let unattachedLedger: UnattachedLedgerScreenshot[] = []
+  if (realGitRoot !== undefined && readCheckLedger(plan.path) !== undefined) {
+    try {
+      const { treeHash } = computeWorkingTreeHash(realGitRoot)
+      unattachedLedger = findUnattachedLedgerScreenshots(plan.path, plan, treeHash)
+    } catch {
+      // Best effort if git tree hash is unavailable
+    }
+  }
+  const requiresScreenshots = extractPlanChecks(plan).commands.some(entry =>
+    isBrowserScreenshotCommand(entry.command),
+  )
+  const missingRequiredScreenshots = requiresScreenshots && !planHasAfterScreenshotOrNote(plan)
+  return { uncopiedImages, unattachedLedger, missingRequiredScreenshots }
 }
 
 export const latestFailingReceipt = (docPath: string, step?: number): CheckReceipt | undefined => {
@@ -827,6 +1186,7 @@ export const runCheck = (options: RunCheckOptions): RunCheckResult => {
   const persisted = truncateUtf8Bytes(cleanOutput, MAX_SAVED_LOG_BYTES)
   const realDocPath = realpathSync(doc.path)
   const errorSignature = exitCode !== 0 ? computeErrorSignature(cleanOutput) : undefined
+  const screenshots = exitCode === 0 && !red ? extractBrowserScreenshots(cleanOutput) : []
 
   const receipt = withLedgerLock(dir, () => {
     const ledger = readJsonFile<CheckLedger>(join(dir, 'receipts.json'), {
@@ -855,6 +1215,7 @@ export const runCheck = (options: RunCheckOptions): RunCheckResult => {
       logBytes: Buffer.byteLength(persisted, 'utf8'),
       logSha256: sha256(persisted),
       ...(errorSignature === undefined ? {} : { errorSignature }),
+      ...(screenshots.length === 0 ? {} : { screenshots }),
     }
     ledger.receipts.push(entry)
     writeLedger(dir, ledger)

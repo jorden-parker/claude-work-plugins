@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { checkLedgerDirOf, computeErrorSignature, readCheckLedger } from '../scripts/check-runner.mjs'
+import { checkLedgerDirOf, computeErrorSignature, extractBrowserScreenshots, readCheckLedger } from '../scripts/check-runner.mjs'
 
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..')
 const CLI = join(PLUGIN, 'scripts', 'workdesk.mjs')
@@ -331,4 +331,198 @@ test('run-check executes argv directly without shell mangling, rejects stale/sup
   assert.match(blockedByNewFail.stderr, /no passing run-check receipt/)
   const packetAfterFail = run(['build-packet', planFile, '--revision', revOf(planFile), '--baseline', baseline, '--from-ledger'])
   assert.match(packetAfterFail, /^Mode: full/m)
+})
+
+const SAMPLE_PNG_A = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=',
+  'base64',
+)
+const SAMPLE_PNG_B = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+const SAMPLE_PNG_C = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+test('browser verify screenshots are preserved by run-check, auto-attached by tick and check, ignored by extractPlanChecks, and gated by mark-verified', t => {
+  const { root, put, run, runRaw, savePlan, revOf } = fixture(t)
+  const shotsDir = realpathSync(mkdtempSync(join(tmpdir(), 'workdesk-browser-shots-test-')))
+  t.after(() => rmSync(shotsDir, { recursive: true, force: true }))
+  const stepShot = join(shotsDir, 'after-header-desktop.png')
+  const directShot = join(shotsDir, 'after-direct-modal.png')
+  const checkShot = join(shotsDir, 'after-mobile.png')
+  const failShot = join(shotsDir, 'failed-shot.png')
+  writeFileSync(stepShot, SAMPLE_PNG_A)
+  writeFileSync(directShot, SAMPLE_PNG_B)
+  writeFileSync(checkShot, SAMPLE_PNG_C)
+  writeFileSync(failShot, SAMPLE_PNG_A)
+
+  // extractBrowserScreenshots skips FAIL blocks and pairs URL/Viewport with PASS blocks
+  const parsedShots = extractBrowserScreenshots(
+    [
+      'Browser verification: FAIL',
+      'URL: http://127.0.0.1:4747/broken',
+      'Viewport: 1280x800 (light)',
+      `Screenshot: ${failShot}`,
+      'Browser verification: PASS',
+      'URL: http://127.0.0.1:4747/settings',
+      'Viewport: 390x844 (dark)',
+      `Screenshot: ${checkShot}`,
+    ].join('\n'),
+  )
+  assert.equal(parsedShots.length, 1)
+  assert.equal(parsedShots[0].path, checkShot)
+  assert.equal(parsedShots[0].viewport, '390x844 (dark)')
+  assert.match(parsedShots[0].label, /^After: mobile \(390x844 dark\)$/)
+
+  const planFile = savePlan(
+    [
+      '- [ ] 1. Redesign header in `src/app.mjs` (about 10 minutes)',
+      '  - Done when: `workdesk browser verify http://127.0.0.1:4747/ --viewport 1280x800 --screenshot --name after-header-desktop` passes.',
+      '- [ ] 2. Update modal in `src/app.mjs` (about 10 minutes)',
+      '  - Depends on: step 1',
+      '  - Done when: `node --test tests/app.test.mjs` passes.',
+    ].join('\n'),
+    [
+      '- `workdesk browser verify http://127.0.0.1:4747/ --viewport 390x844 --theme dark --screenshot --name after-mobile` passes.',
+      '- `node --test tests/app.test.mjs` passes.',
+    ].join('\n'),
+  )
+  const planId = basename(planFile, '.md')
+  const planImagesDir = planFile.replace(/\.md$/, '')
+
+  put('src/app.mjs', 'export const value = 2\n')
+
+  // Failing check screenshot must NOT be recorded or attached
+  const failRun = runRaw([
+    'run-check',
+    planFile,
+    '--step',
+    '1',
+    '--command',
+    `node -e "console.log('Browser verification: FAIL\\nURL: http://127.0.0.1:4747/\\nViewport: 1280x800 (light)\\nScreenshot: ${failShot}'); process.exit(1)"`,
+  ])
+  assert.equal(failRun.status, 1)
+
+  // Passing compound run-check with >20 trailing lines MUST still preserve Screenshot: in stdout and receipt
+  const passStep1 = runRaw([
+    'run-check',
+    planFile,
+    '--step',
+    '1',
+    '--command',
+    `node -e "console.log('Browser verification: PASS\\nURL: http://127.0.0.1:4747/\\nViewport: 1280x800 (light)\\nChecks: 6/6 passed (consoleErrors=0, pageErrors=0, nonBlank=yes)\\nScreenshot: ${stepShot}'); for (let i = 0; i < 25; i++) console.log('trailing line ' + i)"`,
+  ])
+  assert.equal(passStep1.status, 0, passStep1.stdout + passStep1.stderr)
+  assert.match(passStep1.stdout, new RegExp(`Screenshot: ${stepShot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+  const ledgerAfterStep1 = readCheckLedger(planFile)
+  assert.equal(ledgerAfterStep1.receipts.at(-1).screenshots?.length, 1)
+  assert.equal(ledgerAfterStep1.receipts.at(-1).screenshots[0].path, stepShot)
+
+  // workdesk tick step 1 auto-attaches and copies the passing ledger screenshot under step 1
+  const ticked1 = run(['tick', planFile, '1'])
+  assert.match(ticked1, /Attached screenshot \(step 1\):/)
+  const textAfterStep1 = readFileSync(planFile, 'utf8')
+  assert.match(textAfterStep1, new RegExp(`  !\\[After: header desktop \\(1280x800 light\\)\\]\\(${planId}/after-header-desktop\\.png\\)`))
+  assert.deepEqual(readFileSync(join(planImagesDir, 'after-header-desktop.png')), SAMPLE_PNG_A)
+
+  // Re-ticking step 1 is idempotent (no duplicate screenshot)
+  const reticked1 = run(['tick', planFile, '1'])
+  assert.doesNotMatch(reticked1, /Attached screenshot/)
+  assert.equal(readFileSync(planFile, 'utf8'), textAfterStep1)
+
+  // workdesk tick --screenshot rejects a missing image atomically without ticking step 2
+  const badShotTick = runRaw(['tick', planFile, '2', '--screenshot', '/no/such/file.png'])
+  assert.equal(badShotTick.status, 1)
+  assert.match(badShotTick.stderr, /--screenshot must name a readable image file/)
+  assert.match(readFileSync(planFile, 'utf8'), /^- \[ \] 2\./m)
+
+  // workdesk tick step 2 with explicit --screenshot attaches and copies it under step 2
+  const ticked2 = run(['tick', planFile, '2', '--screenshot', directShot])
+  assert.match(ticked2, /Attached screenshot \(step 2\):/)
+  assert.deepEqual(readFileSync(join(planImagesDir, 'after-direct-modal.png')), SAMPLE_PNG_B)
+
+  // Section 3 final ## Checks browser verify produces a screenshot in the ledger (untagged step)
+  const passFinal = runRaw([
+    'run-check',
+    planFile,
+    '--command',
+    `node -e "console.log('Browser verification: PASS\\nURL: http://127.0.0.1:4747/\\nViewport: 390x844 (dark)\\nChecks: 6/6 passed (consoleErrors=0, pageErrors=0, nonBlank=yes)\\nScreenshot: ${checkShot}')"`,
+  ])
+  assert.equal(passFinal.status, 0)
+
+  // Before workdesk check: show --checks reports Unattached screenshots: 1 and mark-verified refuses
+  const checksBefore = run(['show', 'plan', planId, '--checks'])
+  assert.match(checksBefore, /^Unattached screenshots: 1$/m)
+  const blockedMark = runRaw(['mark-verified', planFile, '--revision', revOf(planFile)])
+  assert.notEqual(blockedMark.status, 0)
+  assert.match(blockedMark.stderr, /not yet added to the plan/i)
+
+  // workdesk check auto-attaches the ## Checks screenshot, copies it, and is idempotent on repeat runs
+  const checked1 = run(['check', '--no-open', PLAN_LAYOUT, planFile])
+  assert.match(checked1, /Attached screenshot \(## Checks\):/)
+  const textAfterCheck = readFileSync(planFile, 'utf8')
+  assert.match(textAfterCheck, new RegExp(`^!\\[After: mobile \\(390x844 dark\\)\\]\\(${planId}/after-mobile\\.png\\)$`, 'm'))
+  assert.deepEqual(readFileSync(join(planImagesDir, 'after-mobile.png')), SAMPLE_PNG_C)
+
+  const checked2 = run(['check', '--no-open', PLAN_LAYOUT, planFile])
+  assert.doesNotMatch(checked2, /Attached screenshot/)
+  assert.equal(readFileSync(planFile, 'utf8'), textAfterCheck)
+
+  // extractPlanChecks / show --checks must NOT treat embedded screenshots in ## Checks as [manual] checks
+  const checksAfter = run(['show', 'plan', planId, '--checks'])
+  assert.doesNotMatch(checksAfter, /Unattached screenshots:|Uncopied screenshots:|Missing screenshots:/)
+  assert.doesNotMatch(checksAfter, /\[manual\]/)
+  assert.match(checksAfter, /^Required checks \(3\):$/m)
+
+  // workdesk show prints all three Image: paths for build-verifier / ui-critic
+  const shown = run(['show', 'plan', planId])
+  assert.match(shown, /after-header-desktop\.png/)
+  assert.match(shown, /after-direct-modal\.png/)
+  assert.match(shown, /after-mobile\.png/)
+
+  // Now mark-verified succeeds cleanly
+  const verified = run(['mark-verified', planFile, '--revision', revOf(planFile)])
+  assert.match(verified, /^Verified:/m)
+})
+
+test('mark-verified rejects uncopied external screenshots and missing required browser verify screenshots', t => {
+  const { run, runRaw, savePlan, revOf } = fixture(t)
+  const shotsDir = realpathSync(mkdtempSync(join(tmpdir(), 'workdesk-browser-shots-gate-')))
+  t.after(() => rmSync(shotsDir, { recursive: true, force: true }))
+  const extShot = join(shotsDir, 'after-page.png')
+  writeFileSync(extShot, SAMPLE_PNG_A)
+
+  const planFile = savePlan(
+    [
+      '- [ ] 1. Update page styles in `src/app.mjs` (about 10 minutes)',
+      '  - Done when: `workdesk browser verify http://127.0.0.1:4747/ --viewport 1280x800 --screenshot` passes.',
+    ].join('\n'),
+    '- `workdesk browser verify http://127.0.0.1:4747/ --viewport 1280x800 --screenshot` passes.',
+  )
+  const planId = basename(planFile, '.md')
+  run(['tick', planFile, '1'])
+
+  // Missing required screenshots -> show --checks flags Missing screenshots: yes and mark-verified refuses
+  assert.match(run(['show', 'plan', planId, '--checks']), /^Missing screenshots: yes$/m)
+  const missingBlocked = runRaw(['mark-verified', planFile, '--revision', revOf(planFile)])
+  assert.notEqual(missingBlocked.status, 0)
+  assert.match(missingBlocked.stderr, /requires browser verification screenshots/i)
+
+  // Raw uncopied external image hand-edited into the plan -> show --checks flags Uncopied and mark-verified refuses
+  writeFileSync(
+    planFile,
+    readFileSync(planFile, 'utf8').replace('## Risks', `  ![After: page](${extShot})\n\n## Risks`),
+  )
+  assert.match(run(['show', 'plan', planId, '--checks']), /^Uncopied screenshots: 1$/m)
+  const uncopiedBlocked = runRaw(['mark-verified', planFile, '--revision', revOf(planFile)])
+  assert.notEqual(uncopiedBlocked.status, 0)
+  assert.match(uncopiedBlocked.stderr, /not yet copied into Workdesk/i)
+
+  // Running workdesk check copies the screenshot beside the plan and unblocks mark-verified
+  run(['check', '--no-open', PLAN_LAYOUT, planFile])
+  assert.doesNotMatch(run(['show', 'plan', planId, '--checks']), /Uncopied|Unattached|Missing/)
+  assert.match(run(['mark-verified', planFile, '--revision', revOf(planFile)]), /^Verified:/m)
 })

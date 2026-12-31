@@ -9,7 +9,9 @@ import {
   compactPlanSkillPrompt,
   compactToolOutput,
   evaluateVerifierOutcome,
+  extractDirectBrowserScreenshots,
   extractRunCheckUnderlyingCommands,
+  extractShowChecksScreenshotIssues,
   findMissingExecutedCommands,
   isBashRepoMutating,
   isBashVerificationInvalidating,
@@ -8039,4 +8041,111 @@ test('tool.call blocks agents from mutating the browser URL allowlist or overrid
 
   const allowedVerify = await $.tool.call({ tool: 'Bash', command: 'workdesk browser verify https://staging.example.com' })
   expect(allowedVerify.deny).toBeUndefined()
+})
+
+test('plan-contract guard allows bulleted screenshot edits and screenshot gate blocks verification until browser verify screenshots are attached', async ($, on) => {
+  // Bulleted screenshot and No screenshot: lines are allowed by normalizePlanContract
+  expect(normalizePlanContract('# P\n\n- [ ] 1. Update header\n  - Done when: `npm test`\n')).toBe(
+    normalizePlanContract(
+      '# P\n\n- [x] 1. Update header\n  - Done when: `npm test`\n  - ![After: header](/tmp/header.png)\n',
+    ),
+  )
+  expect(normalizePlanContract('# P\n\n- [ ] 1. Update header\n')).toBe(
+    normalizePlanContract('# P\n\n- [x] 1. Update header\n  - No screenshot: headless browser unavailable\n'),
+  )
+
+  // Helper extraction checks
+  expect(
+    extractDirectBrowserScreenshots(
+      'workdesk browser verify http://127.0.0.1:4747/ --screenshot',
+      'Browser verification: PASS\nScreenshot: /private/var/folders/x/after.png\n',
+    ),
+  ).toEqual(['/private/var/folders/x/after.png'])
+  expect(
+    extractDirectBrowserScreenshots(
+      'workdesk run-check plan.md -- workdesk browser verify http://127.0.0.1:4747/ --screenshot',
+      'Browser verification: PASS\nScreenshot: /private/var/folders/x/after.png\n',
+    ),
+  ).toEqual([])
+  expect(
+    extractShowChecksScreenshotIssues('File: /plan.md\nUnattached screenshots: 2\nUncopied screenshots: 1\nMissing screenshots: yes\n'),
+  ).toEqual({ uncopied: 1, unattached: 2, missing: true })
+
+  const directShot = '/private/var/folders/xx/workdesk-browser-shots-abc/after-home.png'
+  let checksOutput = [
+    `File: ${PLAN_PATH}`,
+    'Progress: 1/1',
+    'Verification: pending',
+    'Revision: 0123456789abcdef',
+    'Unattached screenshots: 1',
+    'Required checks (1):',
+    '  1. `workdesk browser verify http://127.0.0.1:4747/ --screenshot` (Step 1)',
+  ].join('\n')
+
+  on('command.run', () => ({ text: 'ok' }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('process.run', () => exitedWith(0, checksOutput))
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-sonnet-5-5', agentId: 'bv-shot' }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash' && e.command.includes('workdesk browser verify')) {
+      return {
+        result: 'ok',
+        text: `Browser verification: PASS\nURL: http://127.0.0.1:4747/\nViewport: 1280x800 (light)\nScreenshot: ${directShot}\n`,
+      } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+
+  // 1. Direct browser verify screenshot triggers reminder on tick without --screenshot
+  await $.tool.call({ tool: 'Bash', command: 'workdesk browser verify http://127.0.0.1:4747/ --screenshot' })
+  const bareTick = await $.tool.call({ tool: 'Bash', command: `workdesk tick "${PLAN_PATH}" 1` })
+  expect((bareTick.context ?? []).join('\n')).toContain('Workdesk screenshot reminder')
+
+  // 2. Spawning build-verifier or ui-critic and running mark-verified are denied while direct screenshot is unattached
+  const blockedSpawnDirect = await $.agent.spawn({
+    tool_use_id: 'tu-shot-1',
+    description: 'verify',
+    prompt: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  expect(blockedSpawnDirect.deny).toContain('Workdesk screenshot gate')
+  expect(blockedSpawnDirect.deny).toContain(directShot)
+
+  const blockedMarkDirect = await $.tool.call({ tool: 'Bash', command: `workdesk mark-verified "${PLAN_PATH}"` })
+  expect(blockedMarkDirect.deny).toContain('Workdesk screenshot gate')
+
+  // 3. Attaching the direct screenshot via tick --screenshot clears direct pending state; ledger unattached still blocks verifier
+  await $.tool.call({ tool: 'Bash', command: `workdesk tick "${PLAN_PATH}" 1 --screenshot "${directShot}"` })
+  const blockedSpawnLedger = await $.agent.spawn({
+    tool_use_id: 'tu-shot-2',
+    description: 'critique',
+    prompt: 'critique',
+    subagentType: 'workdesk:ui-critic',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  expect(blockedSpawnLedger.deny).toContain('Workdesk screenshot gate')
+  expect(blockedSpawnLedger.deny).toContain('workdesk check')
+
+  // 4. Once workdesk check resolves unattached screenshots, verifier spawn succeeds
+  checksOutput = checksOutput.replace('Unattached screenshots: 1\n', '')
+  const allowedSpawn = await $.agent.spawn({
+    tool_use_id: 'tu-shot-3',
+    description: 'verify',
+    prompt: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  expect(allowedSpawn.deny).toBeUndefined()
 })

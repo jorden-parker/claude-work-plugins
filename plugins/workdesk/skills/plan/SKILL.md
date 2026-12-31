@@ -145,7 +145,7 @@ Checked rules:
 
 **Risks.** What could go wrong, step, signal, and mitigation. For >=2 risks, use a 4-column table (`Risk | Step | Signal | Mitigation`).
 
-**Checks.** Exact commands/tests and expected results. For UI/front-end changes on a local loopback app, write concrete `workdesk browser verify <url> ...` commands (`--viewport`, `--theme`, `--wait-text`, `--assert-visible`, `--check-contrast`, `--screenshot`) in step `Done when:` lines and under `## Checks`, not vague manual checks or external browser tools.
+**Checks.** Exact commands/tests and expected results. For UI/front-end changes on a local loopback app, write concrete `workdesk browser verify <url> ...` commands with `--screenshot` (plus `--viewport`, `--theme`, `--name <slug>` for multi-view/viewport captures, `--wait-text`, `--assert-visible`, `--check-contrast`) in step `Done when:` lines and under `## Checks` — never vague manual checks or external browser tools — so `/workdesk:build` automatically attaches the captured screenshots to the plan for verification.
 
 **Open questions.** Split into `### Needs an answer` and `### Assumptions` when both exist. Nothing here may change a step.
 

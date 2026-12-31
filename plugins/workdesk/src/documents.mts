@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -97,6 +98,7 @@ export {
   folderNameOf,
   isKind,
   isLayoutStoredFor,
+  nonFencedBody,
   normalizeMarkdown,
   parseDocument,
   progressOf,
@@ -168,6 +170,15 @@ export const isPlanCommand = (text: string): boolean => {
   }
   return ZERO_ARG_PLAN_COMMAND_PATTERN.test(trimmed) || ARG_REQUIRED_PLAN_COMMAND_PATTERN.test(trimmed)
 }
+
+export const isBrowserVerifyCommand = (command: string): boolean =>
+  /(?:^|[\s;&|(])workdesk\s+browser\s+verify(?:\s|$)/.test(command)
+
+export const isBrowserScreenshotCommand = (command: string): boolean =>
+  /(?:^|[\s;&|(])workdesk\s+browser\s+(?:verify\b[^\n]*?(?:--screenshot\b|--before\b)|screenshot(?:\s|$))/.test(command)
+
+const CHECKS_EVIDENCE_LINE_PATTERN =
+  /^\s*(?:[-*+]\s+)?(?:!\[[^\]]*\]\([^)\n]+\)\s*$|No screenshot:\s*.+)$/i
 
 export interface PlanCheckEntry {
   command: string
@@ -300,7 +311,7 @@ export const extractPlanChecks = (plan: Pick<DocumentRecord, 'sections'>): PlanC
         continue
       }
       const line = block.text
-      if (/^#{3,}\s/.test(line) || line === NOTHING_TO_RECORD) {
+      if (/^#{3,}\s/.test(line) || line === NOTHING_TO_RECORD || CHECKS_EVIDENCE_LINE_PATTERN.test(line)) {
         continue
       }
       const foundCommands = inlineCodeSpansOf(line).filter(isPlanCommand)
@@ -876,6 +887,323 @@ export const listSavedImages = (document: Pick<DocumentRecord, 'id' | 'path'>, m
   })
 
   return [...images.values()]
+}
+
+const GENERIC_SHOT_STEM_PATTERN = /^shot-\d{10,}-[a-f0-9]+$/i
+const MAX_ATTACHED_IMAGE_BYTES = 16 * 1024 * 1024
+
+export const describeScreenshotLabel = (shotPath: string, url?: string, viewport?: string): string => {
+  const clean = (value: string): string => value.replace(/[\r\n[\]]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const ext = extname(shotPath)
+  const rawStem = basename(shotPath, ext).trim()
+  const strippedStem = rawStem.replace(/^after[-_\s]+/i, '').replace(/[-_]+/g, ' ').trim()
+  const isGeneric = rawStem === '' || GENERIC_SHOT_STEM_PATTERN.test(rawStem)
+  const cleanViewport = viewport === undefined ? '' : clean(viewport).replace(/[()]/g, '').replace(/\s+/g, ' ').trim()
+  let pathHint = ''
+  if (url !== undefined && url.trim() !== '') {
+    try {
+      const parsed = new URL(url.trim())
+      if (parsed.pathname !== '' && parsed.pathname !== '/') {
+        pathHint = clean(parsed.pathname)
+      }
+    } catch {
+      // ignore unparseable URL
+    }
+  }
+  const baseLabel = !isGeneric && strippedStem !== '' ? clean(strippedStem) : pathHint || 'verified page'
+  const firstVpToken = cleanViewport.split(' ')[0]?.toLowerCase() ?? ''
+  const suffix =
+    cleanViewport !== '' && (firstVpToken === '' || !baseLabel.toLowerCase().includes(firstVpToken))
+      ? ` (${cleanViewport})`
+      : ''
+  return `After: ${baseLabel}${suffix}`
+}
+
+export const findUncopiedImagesInFile = (filePath: string): string[] => {
+  const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
+  const { body } = splitFrontMatter(fileText)
+  const docId = basename(filePath, '.md')
+  const uncopied: string[] = []
+
+  rewriteImages(body, ({ written, target }) => {
+    const [folderName, name, ...deeper] = target.split('/')
+    const isSavedBeside =
+      folderName === docId &&
+      name !== undefined &&
+      name !== '' &&
+      deeper.length === 0 &&
+      findSavedImage({ path: filePath }, name) !== undefined
+    if (!isSavedBeside && !uncopied.includes(target)) {
+      uncopied.push(target)
+    }
+    return written
+  })
+
+  return uncopied
+}
+
+export const planHasAfterScreenshotOrNote = (
+  plan: Pick<DocumentRecord, 'id' | 'path' | 'sections'>,
+): boolean => {
+  for (const section of plan.sections) {
+    if (section.name !== 'Steps' && section.name !== 'Checks') continue
+    if (listSavedImages(plan, section.body).length > 0) return true
+    if (/(?:^|\n)\s*(?:[-*+]\s+)?No screenshot:/i.test(nonFencedBody(section.body))) return true
+  }
+  return false
+}
+
+export interface ScreenshotAttachmentInput {
+  path: string
+  alt?: string
+  step?: number
+  section?: string
+}
+
+export interface AttachedScreenshotEntry {
+  sourcePath: string
+  savedPath: string
+  target: string
+  step?: number
+  section: string
+}
+
+export interface AttachScreenshotsResult {
+  attached: AttachedScreenshotEntry[]
+  skipped: Array<{ sourcePath: string; reason: string }>
+  problems: string[]
+}
+
+const collectBytesInMarkdown = (filePath: string, markdown: string): Buffer[] => {
+  const docDir = dirname(resolve(filePath))
+  const found: Buffer[] = []
+  rewriteImages(markdown, ({ written, target }) => {
+    const resolved = resolve(docDir, target.replace(/^~(?=\/)/, homedir()))
+    const bytes = readFileOrNothing(resolved)
+    if (bytes !== undefined) found.push(bytes)
+    return written
+  })
+  return found
+}
+
+const formatImageTarget = (path: string): string => (/[\s()]/.test(path) ? `<${path}>` : path)
+
+export const attachScreenshotsToDocument = (
+  layout: Layout,
+  filePath: string,
+  attachments: ScreenshotAttachmentInput[],
+): AttachScreenshotsResult => {
+  if (attachments.length === 0) {
+    return { attached: [], skipped: [], problems: [] }
+  }
+  const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
+  const { body } = splitFrontMatter(fileText)
+  const frontMatter = fileText.slice(0, fileText.length - body.length)
+  const bodyLines = body.split('\n')
+
+  const checklistNames = new Set(
+    (layout.sections ?? []).filter(section => section.isChecklist).map(section => section.name),
+  )
+  const sectionRanges = new Map<string, { start: number; end: number; name: string }>()
+  const topLevelSteps: Array<{ number: number; isDone: boolean; section: string; start: number; end: number }> = []
+  const fences = createFenceTracker()
+  let currentSection: { start: number; end: number; name: string } | undefined
+
+  for (let i = 0; i < bodyLines.length; i += 1) {
+    const trimmedEnd = bodyLines[i].trimEnd()
+    const { isFenceLine, isInFence } = fences.step(trimmedEnd)
+    if (isFenceLine || isInFence) continue
+    const sectionMatch = SECTION_LINE_PATTERN.exec(trimmedEnd)
+    if (sectionMatch !== null) {
+      if (currentSection !== undefined) currentSection.end = i
+      if (topLevelSteps.length > 0 && topLevelSteps[topLevelSteps.length - 1].end === -1) {
+        topLevelSteps[topLevelSteps.length - 1].end = i
+      }
+      currentSection = { start: i, end: bodyLines.length, name: sectionMatch[1].trim() }
+      sectionRanges.set(currentSection.name, currentSection)
+      continue
+    }
+    if (currentSection !== undefined && checklistNames.has(currentSection.name) && CHECKLIST_ITEM_PATTERN.test(bodyLines[i])) {
+      if (topLevelSteps.length > 0 && topLevelSteps[topLevelSteps.length - 1].end === -1) {
+        topLevelSteps[topLevelSteps.length - 1].end = i
+      }
+      topLevelSteps.push({
+        number: topLevelSteps.length + 1,
+        isDone: !UNTICKED_ITEM_PATTERN.test(bodyLines[i]),
+        section: currentSection.name,
+        start: i,
+        end: -1,
+      })
+    }
+  }
+  if (topLevelSteps.length > 0 && topLevelSteps[topLevelSteps.length - 1].end === -1) {
+    topLevelSteps[topLevelSteps.length - 1].end = bodyLines.length
+  }
+
+  const docBytes = collectBytesInMarkdown(filePath, body)
+  const stepBytes = new Map<number, Buffer[]>()
+  for (const step of topLevelSteps) {
+    stepBytes.set(step.number, collectBytesInMarkdown(filePath, bodyLines.slice(step.start, step.end).join('\n')))
+  }
+
+  interface PlannedInsertion {
+    anchorEnd: number
+    anchorStart: number
+    indent: string
+    line: string
+    sourcePath: string
+    bytes: Buffer
+    step?: number
+    section: string
+  }
+
+  const insertions: PlannedInsertion[] = []
+  const skipped: Array<{ sourcePath: string; reason: string }> = []
+  const problems: string[] = []
+
+  for (const item of attachments) {
+    const expanded = item.path.trim().replace(/^~(?=\/|$)/, homedir())
+    const resolved = resolve(expanded)
+    const stats = lstatSync(resolved, { throwIfNoEntry: false })
+    if (stats === undefined || !stats.isFile() || stats.size === 0 || stats.size > MAX_ATTACHED_IMAGE_BYTES) {
+      problems.push(`Screenshot is missing or not a readable regular image file: ${item.path}`)
+      continue
+    }
+    if (!isImageName(resolved)) {
+      problems.push(`${item.path} is not a supported image (${Object.keys(IMAGE_CONTENT_TYPES).join(', ')}).`)
+      continue
+    }
+    const bytes = readFileOrNothing(resolved)
+    if (bytes === undefined) {
+      problems.push(`Could not read screenshot file: ${item.path}`)
+      continue
+    }
+    const alt = (item.alt?.trim() || describeScreenshotLabel(resolved)).replace(/[\r\n[\]]+/g, ' ').replace(/\s+/g, ' ').trim()
+
+    if (item.step !== undefined) {
+      const targetStep = topLevelSteps.find(entry => entry.number === item.step)
+      if (targetStep === undefined) {
+        problems.push(`Step ${item.step} does not exist in this document.`)
+        continue
+      }
+      const existing = stepBytes.get(targetStep.number) ?? []
+      if (existing.some(buf => buf.equals(bytes))) {
+        skipped.push({ sourcePath: resolved, reason: 'already attached to step' })
+        continue
+      }
+      existing.push(bytes)
+      stepBytes.set(targetStep.number, existing)
+      docBytes.push(bytes)
+      insertions.push({
+        anchorStart: targetStep.start,
+        anchorEnd: targetStep.end,
+        indent: '  ',
+        line: `  ![${alt}](${formatImageTarget(resolved)})`,
+        sourcePath: resolved,
+        bytes,
+        step: targetStep.number,
+        section: targetStep.section,
+      })
+      continue
+    }
+
+    if (docBytes.some(buf => buf.equals(bytes))) {
+      skipped.push({ sourcePath: resolved, reason: 'already attached to document' })
+      continue
+    }
+
+    const wantedSectionName = item.section ?? 'Checks'
+    const targetSection = sectionRanges.get(wantedSectionName)
+    const sectionBody =
+      targetSection === undefined ? '' : bodyLines.slice(targetSection.start + 1, targetSection.end).join('\n').trim()
+    if (targetSection !== undefined && sectionBody !== '' && sectionBody !== NOTHING_TO_RECORD) {
+      docBytes.push(bytes)
+      insertions.push({
+        anchorStart: targetSection.start + 1,
+        anchorEnd: targetSection.end,
+        indent: '',
+        line: `![${alt}](${formatImageTarget(resolved)})`,
+        sourcePath: resolved,
+        bytes,
+        section: targetSection.name,
+      })
+      continue
+    }
+
+    const fallbackStep = [...topLevelSteps].reverse().find(entry => entry.isDone) ?? topLevelSteps.at(-1)
+    if (fallbackStep === undefined) {
+      skipped.push({ sourcePath: resolved, reason: `no ${wantedSectionName} section or step available` })
+      continue
+    }
+    const existing = stepBytes.get(fallbackStep.number) ?? []
+    if (existing.some(buf => buf.equals(bytes))) {
+      skipped.push({ sourcePath: resolved, reason: 'already attached to step' })
+      continue
+    }
+    existing.push(bytes)
+    stepBytes.set(fallbackStep.number, existing)
+    docBytes.push(bytes)
+    insertions.push({
+      anchorStart: fallbackStep.start,
+      anchorEnd: fallbackStep.end,
+      indent: '  ',
+      line: `  ![${alt}](${formatImageTarget(resolved)})`,
+      sourcePath: resolved,
+      bytes,
+      step: fallbackStep.number,
+      section: fallbackStep.section,
+    })
+  }
+
+  if (insertions.length === 0) {
+    return { attached: [], skipped, problems }
+  }
+
+  const groupedByAnchor = new Map<number, { anchorStart: number; items: PlannedInsertion[] }>()
+  for (const ins of insertions) {
+    const group = groupedByAnchor.get(ins.anchorEnd)
+    if (group === undefined) {
+      groupedByAnchor.set(ins.anchorEnd, { anchorStart: ins.anchorStart, items: [ins] })
+    } else {
+      group.items.push(ins)
+    }
+  }
+
+  const sortedAnchors = [...groupedByAnchor.entries()].sort(([a], [b]) => b - a)
+  const nextBodyLines = [...bodyLines]
+  for (const [anchorEnd, { anchorStart, items }] of sortedAnchors) {
+    let lastNonEmpty = anchorEnd - 1
+    while (lastNonEmpty >= anchorStart && nextBodyLines[lastNonEmpty].trim() === '') {
+      lastNonEmpty -= 1
+    }
+    const insertAt = Math.max(anchorStart, lastNonEmpty + 1)
+    const prevLine = lastNonEmpty >= anchorStart ? nextBodyLines[lastNonEmpty] : ''
+    const isPrevImage = /^\s*(?:[-*+]\s+)?!\[/.test(prevLine)
+    const toInsert = [...(isPrevImage ? [] : ['']), ...items.map(entry => entry.line)]
+    nextBodyLines.splice(insertAt, 0, ...toInsert)
+  }
+
+  writeFileAtomic(filePath, frontMatter + nextBodyLines.join('\n'))
+  invalidateDocumentCache(filePath)
+  finishCheckedFile(layout, filePath)
+
+  const finalText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
+  const docId = basename(filePath, '.md')
+  const savedRefs = listSavedImages({ id: docId, path: filePath }, splitFrontMatter(finalText).body)
+  const savedWithBytes = savedRefs.map(ref => ({ ref, bytes: readFileOrNothing(ref.path) }))
+
+  const attached: AttachedScreenshotEntry[] = insertions.map(ins => {
+    const matched = savedWithBytes.find(entry => entry.bytes !== undefined && entry.bytes.equals(ins.bytes))
+    return {
+      sourcePath: ins.sourcePath,
+      savedPath: matched?.ref.path ?? ins.sourcePath,
+      target: matched?.ref.target ?? ins.sourcePath,
+      ...(ins.step === undefined ? {} : { step: ins.step }),
+      section: ins.section,
+    }
+  })
+
+  return { attached, skipped, problems }
 }
 
 export interface PlanDraftLike {

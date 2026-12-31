@@ -58,7 +58,7 @@ Run steps one at a time from the top, waiting until every `Depends on:` step is 
    - **Environment/tool blocker:** fix once if safe and in scope, else escalate or ask.
    - **Flaky/transient:** re-run once before editing code.
    - Otherwise retry once if the cause and fix are clear; after two genuine failed checks, escalate to `workdesk:plan-updater`.
-5. When `Done when:` passes: add an after screenshot (below) if visible UI changed, then immediately tick via `workdesk tick "<the plan's file>" <step-number>` (or `Edit` if adding a screenshot/subtask) before the next step.
+5. When `Done when:` passes: add an after screenshot (below) if visible UI changed, then immediately tick via `workdesk tick "<the plan's file>" <step-number>` (which automatically embeds and copies any passing `workdesk browser verify --screenshot` images from this step's `run-check` ledger; pass `--screenshot "<path>"` for direct browser screenshots, or `Edit` when also adding subtasks) before the next step.
 
 **Escalation on Opus (no code-vs-plan guessing on Haiku):**
 - **`Needs judgement:` step (or security/data-loss risk)** -> escalate immediately to `workdesk:hard-step` (Opus writes code).
@@ -83,8 +83,10 @@ Keep successful edits on every escalation. Never spawn a separate subagent for e
 For every step changing visible UI/data, before you tick it:
 
 1. For local loopback apps (`localhost`, `127.0.0.1`, `[::1]`), use `workdesk browser verify <url> --viewport <same width> --screenshot` (add `--before <before-screenshot>` when a baseline exists; use `workdesk browser start`/`open`/`snapshot`/`click`/`screenshot`/`stop` for interactive flows). Do not use external browser skills or tools for local loopback apps.
-2. Show the changed part with data loaded, matching `## Background` width. Save to a file and inspect it; if broken, the step is unfinished.
-3. Add under the step after a blank line, indented two spaces:
+2. Show the changed part with data loaded, matching `## Background` width. Save to a file and inspect it with `Read`; if broken, the step is unfinished.
+3. Attach the screenshot to the step (and copy it beside the plan):
+   - If `workdesk browser verify ... --screenshot` already ran through `workdesk run-check "<the plan's file>" --step <N>`, running `workdesk tick "<the plan's file>" <N>` automatically embeds and copies the screenshot(s) under that step.
+   - If you captured a screenshot directly (outside `run-check`), pass `--screenshot "/full/path/to/screenshot.png"` (repeatable) to `workdesk tick "<the plan's file>" <N>` — or add it manually under the step after a blank line, indented two spaces:
 
    ```markdown
      ![After: what the screenshot shows](/full/path/to/screenshot.png)
@@ -100,7 +102,7 @@ After the requested steps, run an independent Sonnet subagent review (even on So
 workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"
 ```
 
-Confirm `Progress: N/N` for a whole-plan build and save the fresh `Revision:`. **In BOTH Focused review and Full review, run EVERY required check command against the final state** using `workdesk run-check` (each distinct command once). When a plan has a `Design Contract` or before/after `Image:` screenshots, also call `workdesk:ui-critic` with the screenshot paths and `workdesk browser verify` output.
+Confirm `Progress: N/N` for a whole-plan build and save the fresh `Revision:`. **In BOTH Focused review and Full review, run EVERY required check command against the final state** using `workdesk run-check` (each distinct command once). For UI/front-end plans (or whenever final `## Checks` run `workdesk browser verify ... --screenshot`), run `workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<the plan's file>"` again after those final browser checks so every passing screenshot from `workdesk run-check` is embedded into the plan and copied beside it (`<plan-id>/`) and capture the fresh `Revision:` + `Image:` paths (`workdesk show plan <id>`) **before** calling `workdesk:build-verifier` or `workdesk:ui-critic`. When a plan has a `Design Contract` or before/after `Image:` screenshots, also call `workdesk:ui-critic` with the screenshot paths and `workdesk browser verify` output.
 
 ### Focused review (the default)
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { findSavedPlan, isFromRemovedCheckoutOf } from './build-lessons.mjs';
 import { computeWorkingTreeHash, normalizeCommandForMatch, readCheckLedger, validateReceiptLog } from './check-runner.mjs';
-import { documentProgress, extractPlanChecks, isActive, isPlanCommand, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf } from './documents.mjs';
+import { documentProgress, extractPlanChecks, isActive, isBrowserScreenshotCommand, isPlanCommand, resolveRepoIdentity, revisionOf, splitFrontMatter, stepsOf, } from './documents.mjs';
 const MAX_PACKET_BYTES = 56 * 1024;
 const MAX_PACKET_LINES = 1600;
 const MAX_PLAN_BYTES = 20 * 1024;
@@ -193,6 +193,7 @@ const planDetails = (plan) => {
     requireFocused(checks.stepsAmbiguousRed.length === 0, 'A test step has ambiguous failing regression-check evidence.');
     requireFocused(checks.finalCommands.length > 0, 'The plan has no explicit final check command.');
     requireFocused(checks.unparsedFinalChecks.length === 0, 'A check in ## Checks requires manual or unrecognized verification.');
+    requireFocused(!checks.commands.some(entry => isBrowserScreenshotCommand(entry.command)), 'The plan runs browser screenshot verification and needs full visual review with embedded screenshots.');
     return {
         instructions,
         commands: checks.commands.map(entry => entry.command),
@@ -329,6 +330,7 @@ const checkBrowserEvidence = ({ command, exitCode, output }) => {
     const stats = summaries[0][3];
     requireFocused(total > 0 && passed <= total, 'The browser verification output has invalid check counts.');
     if (exitCode === 0) {
+        requireFocused(!/^Screenshot:\s+\S+/m.test(output), 'Browser verification captured a screenshot; attach it to the plan and run full visual review.');
         requireFocused(passed === total &&
             /\bconsoleErrors=0\b/.test(stats) &&
             /\bpageErrors=0\b/.test(stats) &&

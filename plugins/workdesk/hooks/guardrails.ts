@@ -2502,11 +2502,54 @@ export const normalizePlanContract = (markdown: string): string => {
   const body = normalized.replace(/^---\n[\s\S]*?\n---\n*/, '')
   return body
     .split('\n')
-    .filter(line => line.trim() !== '' && !/^(?:\s*(?:!\[|No screenshot:)|\s+[-*+]\s+\[[ xX]\]\s)/.test(line))
+    .filter(
+      line =>
+        line.trim() !== '' &&
+        !/^(?:\s*(?:[-*+]\s+)?(?:!\[|No screenshot:)|\s+[-*+]\s+\[[ xX]\]\s)/.test(line),
+    )
     .map(line => line.replace(/^([-*+]\s+)\[[ xX]\]/, '$1[ ]').trimEnd())
     .join('\n')
     .trim()
 }
+
+const DIRECT_BROWSER_SHOT_CMD_PATTERN =
+  /\b(?:workdesk|workdesk\.mjs)["']?\s+browser\s+(?:verify|screenshot)\b/
+
+export const extractDirectBrowserScreenshots = (command: string, output: string): string[] => {
+  const head = command.split('<<')[0] ?? ''
+  if (
+    !DIRECT_BROWSER_SHOT_CMD_PATTERN.test(head) ||
+    /\b(?:workdesk|workdesk\.mjs)["']?\s+run-check\b/.test(head)
+  ) {
+    return []
+  }
+  const paths: string[] = []
+  let currentVerdict: 'PASS' | 'FAIL' | undefined
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    const verdict = /^Browser verification:\s*(PASS|FAIL)$/i.exec(line)
+    if (verdict?.[1] !== undefined) {
+      currentVerdict = verdict[1].toUpperCase() as 'PASS' | 'FAIL'
+      continue
+    }
+    const shot = /^Screenshot:\s*(\/.+\.(?:png|jpe?g|gif|webp))$/i.exec(line)
+    if (shot?.[1] !== undefined && currentVerdict !== 'FAIL') {
+      const shotPath = shot[1].trim()
+      if (!paths.includes(shotPath)) {
+        paths.push(shotPath)
+      }
+    }
+  }
+  return paths
+}
+
+export const extractShowChecksScreenshotIssues = (
+  checksOutput: string,
+): { uncopied: number; unattached: number; missing: boolean } => ({
+  uncopied: Number(/^Uncopied screenshots:\s*(\d+)\s*$/m.exec(checksOutput)?.[1] ?? 0),
+  unattached: Number(/^Unattached screenshots:\s*(\d+)\s*$/m.exec(checksOutput)?.[1] ?? 0),
+  missing: /^Missing screenshots:\s*yes\s*$/m.test(checksOutput),
+})
 
 const sliceUtf8Head = (text: string, maxBytes: number): string => {
   if (maxBytes <= 0 || text === '') return ''

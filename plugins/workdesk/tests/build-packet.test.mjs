@@ -286,6 +286,18 @@ test('focused review validates workdesk browser verify summaries and rejects fai
   assert.match(packet(file, [log(mismatchedLog, cmd, 0)]).output, /^Mode: full[\s\S]*browser verification/)
 
   assert.match(packet(file, [log('Browser verification: PASS\n', cmd, 0)]).output, /^Mode: full[\s\S]*browser verification/)
+
+  // A log containing Screenshot: forces full visual review even if no ![ is embedded in the plan yet
+  const passWithShot = `${passLog}Screenshot: /tmp/workdesk-browser-shots-abc/after.png\n`
+  assert.match(packet(file, [log(passWithShot, cmd, 0)]).output, /^Mode: full[\s\S]*screenshot/i)
+
+  // A plan requiring workdesk browser verify --screenshot forces full visual review even before screenshots are embedded
+  const shotCmd = 'workdesk browser verify http://127.0.0.1:4747/ --viewport 1280x800 --screenshot'
+  const shotFile = save({
+    steps: `- [ ] 1. Update \`src/source.mjs\` (about 5 minutes)\n  - Done when: \`${shotCmd}\` passes.`,
+    checks: `- \`${shotCmd}\` passes.`,
+  })
+  assert.match(packet(shotFile, [log(passLog, shotCmd, 0)]).output, /^Mode: full[\s\S]*visual review/i)
 })
 
 test('focused packets allow linked document IDs, assumptions-only open questions, and benign filenames', t => {
