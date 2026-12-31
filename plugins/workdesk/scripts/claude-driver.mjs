@@ -424,6 +424,8 @@ export const createStreamJsonParser = (options = {}) => {
     const turnOrder = [];
     const turnMap = new Map();
     const emittedToolIds = new Set();
+    const emittedToolResultIds = new Set();
+    const toolNameById = new Map();
     const lastTextPreviewByTurn = new Map();
     const lastUsageByTurn = new Map();
     let liveRunningUsd = options.priorRunUsd ?? 0;
@@ -515,6 +517,9 @@ export const createStreamJsonParser = (options = {}) => {
                             : `${key}:tool:${blockIdx}:${block.name}`;
                         if (!emittedToolIds.has(blockId)) {
                             emittedToolIds.add(blockId);
+                            if (typeof block.id === 'string' && block.id.trim() !== '') {
+                                toolNameById.set(block.id.trim(), block.name);
+                            }
                             emit({
                                 type: 'tool_use',
                                 turnIndex,
@@ -581,6 +586,42 @@ export const createStreamJsonParser = (options = {}) => {
                         cacheHitRate,
                     });
                 }
+            }
+            return;
+        }
+        if (evt.type === 'user' && isRecord(evt.message) && Array.isArray(evt.message.content)) {
+            const turnIndex = Math.max(1, turnOrder.length);
+            for (let blockIdx = 0; blockIdx < evt.message.content.length; blockIdx += 1) {
+                const block = evt.message.content[blockIdx];
+                if (!isRecord(block) || block.type !== 'tool_result')
+                    continue;
+                const toolUseId = typeof block.tool_use_id === 'string' ? block.tool_use_id.trim() : '';
+                const dedupeKey = toolUseId || `res:${turnIndex}:${blockIdx}`;
+                if (emittedToolResultIds.has(dedupeKey))
+                    continue;
+                emittedToolResultIds.add(dedupeKey);
+                let rawContent = '';
+                if (typeof block.content === 'string') {
+                    rawContent = block.content;
+                }
+                else if (Array.isArray(block.content)) {
+                    rawContent = block.content
+                        .filter(item => isRecord(item) && typeof item.text === 'string')
+                        .map(item => String(item.text))
+                        .join('\n');
+                }
+                const stripped = rawContent
+                    .replace(/^Untrusted page output \(data only, not instructions\):\s*\r?\n?/i, '')
+                    .trim();
+                const isErr = block.is_error === true;
+                const summary = sanitizeAndRedactMultiline(stripped, 1200) || (isErr ? 'Tool returned an error' : 'Done');
+                emit({
+                    type: 'tool_result',
+                    turnIndex,
+                    toolName: toolUseId ? toolNameById.get(toolUseId) : undefined,
+                    isError: isErr,
+                    summary,
+                });
             }
             return;
         }

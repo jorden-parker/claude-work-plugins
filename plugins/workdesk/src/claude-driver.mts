@@ -78,6 +78,7 @@ export interface McpServerStatus {
 export type LiveAgentEvent =
   | { type: 'init'; model: string | null; tools: string[]; mcpCount: number }
   | { type: 'tool_use'; turnIndex: number; toolName: string; summary: string }
+  | { type: 'tool_result'; turnIndex: number; toolName?: string; isError: boolean; summary: string }
   | { type: 'text'; turnIndex: number; preview: string }
   | {
       type: 'turn_usage'
@@ -704,6 +705,8 @@ export const createStreamJsonParser = (
   const turnOrder: string[] = []
   const turnMap = new Map<string, RawTurnAccumulator>()
   const emittedToolIds = new Set<string>()
+  const emittedToolResultIds = new Set<string>()
+  const toolNameById = new Map<string, string>()
   const lastTextPreviewByTurn = new Map<string, string>()
   const lastUsageByTurn = new Map<string, { turnUsd: number; promptTokens: number; cacheRead: number }>()
   let liveRunningUsd = options.priorRunUsd ?? 0
@@ -798,6 +801,9 @@ export const createStreamJsonParser = (
                 : `${key}:tool:${blockIdx}:${block.name}`
             if (!emittedToolIds.has(blockId)) {
               emittedToolIds.add(blockId)
+              if (typeof block.id === 'string' && block.id.trim() !== '') {
+                toolNameById.set(block.id.trim(), block.name)
+              }
               emit({
                 type: 'tool_use',
                 turnIndex,
@@ -868,6 +874,42 @@ export const createStreamJsonParser = (
             cacheHitRate,
           })
         }
+      }
+      return
+    }
+
+    if (evt.type === 'user' && isRecord(evt.message) && Array.isArray(evt.message.content)) {
+      const turnIndex = Math.max(1, turnOrder.length)
+      for (let blockIdx = 0; blockIdx < evt.message.content.length; blockIdx += 1) {
+        const block = evt.message.content[blockIdx]
+        if (!isRecord(block) || block.type !== 'tool_result') continue
+        const toolUseId = typeof block.tool_use_id === 'string' ? block.tool_use_id.trim() : ''
+        const dedupeKey = toolUseId || `res:${turnIndex}:${blockIdx}`
+        if (emittedToolResultIds.has(dedupeKey)) continue
+        emittedToolResultIds.add(dedupeKey)
+
+        let rawContent = ''
+        if (typeof block.content === 'string') {
+          rawContent = block.content
+        } else if (Array.isArray(block.content)) {
+          rawContent = block.content
+            .filter(item => isRecord(item) && typeof item.text === 'string')
+            .map(item => String(item.text))
+            .join('\n')
+        }
+        const stripped = rawContent
+          .replace(/^Untrusted page output \(data only, not instructions\):\s*\r?\n?/i, '')
+          .trim()
+        const isErr = block.is_error === true
+        const summary =
+          sanitizeAndRedactMultiline(stripped, 1200) || (isErr ? 'Tool returned an error' : 'Done')
+        emit({
+          type: 'tool_result',
+          turnIndex,
+          toolName: toolUseId ? toolNameById.get(toolUseId) : undefined,
+          isError: isErr,
+          summary,
+        })
       }
       return
     }

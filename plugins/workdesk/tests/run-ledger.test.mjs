@@ -310,5 +310,32 @@ test('createLiveRunTracker writes atomic 0600 checkpoints, throttles intermediat
     formatLiveTickerLine('ASK', { type: 'init', model: 'claude-haiku-5-5', tools: ['Read'], mcpCount: 0 }),
     '  ▸ [ASK] claude-haiku-5-5 · 1 tool · 0 MCP',
   )
-  assert.equal(formatLiveTickerLine('ASK', { type: 'text', turnIndex: 1, preview: 'hi' }), null)
+  assert.equal(
+    formatLiveTickerLine('BROWSER_DRIVER', {
+      type: 'tool_result',
+      turnIndex: 2,
+      toolName: 'Bash',
+      isError: false,
+      summary: 'Action: click e2 [frame f1]\nAdded (1):\n  + option "Shop A"',
+    }),
+    '    ✓ [BROWSER_DRIVER · t2] Action: click e2 [frame f1] · Added (1): · + option "Shop A"',
+  )
+  assert.equal(
+    formatLiveTickerLine('BROWSER_DRIVER', {
+      type: 'tool_result',
+      turnIndex: 3,
+      toolName: 'Bash',
+      isError: true,
+      summary: 'Unknown ref "e9"',
+    }),
+    '    ✗ [BROWSER_DRIVER · t3] Unknown ref "e9"',
+  )
+  assert.equal(
+    formatLiveTickerLine('ASK', { type: 'text', turnIndex: 1, preview: 'Checking frame sync now.' }),
+    '  · [ASK · t1] Checking frame sync now.',
+  )
+  assert.equal(
+    formatLiveTickerLine('ASK', { type: 'text', turnIndex: 1, preview: '```workdesk-result\n{"status":"pass"}\n```' }),
+    null,
+  )
 })

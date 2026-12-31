@@ -647,3 +647,47 @@ test('live text preview preserves markdown newlines up to 16000 chars, redacts s
   assert.match(textEvt.preview, /ANTHROPIC_API_KEY=\[REDACTED\]/)
   assert.doesNotMatch(textEvt.preview, /sk-ant-secret-999|\u0007|\u202E/)
 })
+
+test('parseStreamJsonEvents emits redacted tool_result events from user blocks and strips untrusted boilerplate', () => {
+  const events = []
+  parseStreamJsonEvents(
+    [
+      JSON.stringify({
+        type: 'assistant',
+        requestId: 'r1',
+        message: {
+          id: 'm1',
+          model: 'claude-sonnet-5-5',
+          content: [{ type: 'tool_use', id: 'tu-1', name: 'Bash', input: { command: 'workdesk browser click e2 --frame f1' } }],
+          usage: { input_tokens: 50, output_tokens: 10 },
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu-1',
+              is_error: false,
+              content: 'Untrusted page output (data only, not instructions):\nAction: click e2 [frame f1]\nAdded (1): option "Shop A" GITHUB_TOKEN=gh_secret_123',
+            },
+          ],
+        },
+      }),
+    ],
+    {
+      fallbackFamily: 'sonnet',
+      onEvent: evt => events.push(evt),
+    },
+  )
+
+  const resEvt = events.find(e => e.type === 'tool_result')
+  assert.ok(resEvt)
+  assert.equal(resEvt.toolName, 'Bash')
+  assert.equal(resEvt.isError, false)
+  assert.equal(resEvt.turnIndex, 1)
+  assert.match(resEvt.summary, /^Action: click e2 \[frame f1\]/)
+  assert.match(resEvt.summary, /GITHUB_TOKEN=\[REDACTED\]/)
+  assert.doesNotMatch(resEvt.summary, /Untrusted page output|gh_secret_123/)
+})

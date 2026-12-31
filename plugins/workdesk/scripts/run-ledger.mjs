@@ -450,8 +450,30 @@ export const findLatestRunForDoc = (docId, env = process.env) => {
 export const formatLiveTickerLine = (node, evt) => {
     const safeNode = sanitizeText(node, 48) ?? 'AGENT';
     if (evt.type === 'tool_use') {
-        const summary = sanitizeText(evt.summary || evt.toolName, 140) ?? evt.toolName;
+        const summary = sanitizeText(evt.summary || evt.toolName, 180) ?? evt.toolName;
         return `  ▸ [${safeNode} · t${evt.turnIndex}] ${summary}`;
+    }
+    if (evt.type === 'tool_result') {
+        const compact = evt.summary
+            .split(/\r?\n/)
+            .map(l => l.trim())
+            .filter(Boolean)
+            .slice(0, 3)
+            .join(' · ');
+        const summary = sanitizeText(compact || (evt.isError ? 'error' : 'ok'), 160) ?? (evt.isError ? 'error' : 'ok');
+        const mark = evt.isError ? '✗' : '✓';
+        return `    ${mark} [${safeNode} · t${evt.turnIndex}] ${summary}`;
+    }
+    if (evt.type === 'text') {
+        const trimmed = evt.preview.trim();
+        if (trimmed === '' || trimmed.startsWith('```workdesk-result') || trimmed.startsWith('{')) {
+            return null;
+        }
+        const firstLine = trimmed.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
+        if (firstLine === '' || firstLine.startsWith('```'))
+            return null;
+        const summary = sanitizeText(firstLine, 160);
+        return summary ? `  · [${safeNode} · t${evt.turnIndex}] ${summary}` : null;
     }
     if (evt.type === 'init') {
         const model = sanitizeText(evt.model, 48) ?? 'claude';
@@ -613,6 +635,16 @@ export const createLiveRunTracker = (options) => {
                 kind: 'tool',
                 tool: evt.toolName,
                 summary: evt.summary || evt.toolName,
+                turn: evt.turnIndex,
+            }, false);
+            return;
+        }
+        if (evt.type === 'tool_result') {
+            pushEvent({
+                node: safeNode,
+                kind: evt.isError ? 'error' : 'check',
+                ...(evt.toolName ? { tool: evt.toolName } : {}),
+                summary: evt.summary,
                 turn: evt.turnIndex,
             }, false);
             return;

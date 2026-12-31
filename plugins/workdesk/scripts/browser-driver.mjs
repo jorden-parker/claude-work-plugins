@@ -962,7 +962,25 @@ export const runInspect = async (options) => {
         env,
         enabled: options.trackRun !== false,
     });
+    let activeStageName = 'BROWSER_DRIVER';
+    let activeTurnNum = 0;
+    let lastActionSummary = 'starting';
+    let lastActivityAt = Date.now();
     const emitTicker = (node, evt) => {
+        activeStageName = node;
+        lastActivityAt = Date.now();
+        if (evt.type === 'tool_use') {
+            activeTurnNum = evt.turnIndex;
+            lastActionSummary = evt.summary || evt.toolName;
+        }
+        else if (evt.type === 'tool_result') {
+            activeTurnNum = evt.turnIndex;
+            lastActionSummary = evt.isError ? 'handling tool error' : 'analyzing browser output';
+        }
+        else if (evt.type === 'text') {
+            activeTurnNum = evt.turnIndex;
+            lastActionSummary = 'thinking';
+        }
         tracker.recordLiveEvent(node, evt);
         if (!options.json) {
             const line = formatLiveTickerLine(node, evt);
@@ -970,6 +988,24 @@ export const runInspect = async (options) => {
                 writeTicker(`${line}\n`);
         }
     };
+    const effectiveHeartbeatMs = options.heartbeatMs !== undefined
+        ? options.heartbeatMs
+        : options.json || options.writeTicker !== undefined
+            ? 0
+            : 10_000;
+    let heartbeatTimer;
+    if (effectiveHeartbeatMs > 0) {
+        heartbeatTimer = setInterval(() => {
+            const idleSec = Math.round((Date.now() - lastActivityAt) / 1000);
+            if (idleSec >= Math.floor(effectiveHeartbeatMs / 1000)) {
+                const totalSec = Math.round((Date.now() - startedAt) / 1000);
+                const turnTag = activeTurnNum > 0 ? ` · t${activeTurnNum}` : '';
+                const brief = lastActionSummary.length > 90 ? `${lastActionSummary.slice(0, 87)}...` : lastActionSummary;
+                writeTicker(`  … [${activeStageName}${turnTag}] working (${totalSec}s elapsed · ${brief})\n`);
+            }
+        }, effectiveHeartbeatMs);
+        heartbeatTimer.unref();
+    }
     if (!options.json) {
         writeTicker(`Live monitor: http://127.0.0.1:4747/runs?id=${runId}\n`);
     }
@@ -1015,6 +1051,13 @@ export const runInspect = async (options) => {
             const startCommand = buildStartCommand({ headed, allowOrigins, viewport, theme });
             try {
                 tracker.startNode('BROWSER_SCOUT', authConfig.modelByFamily[driverModelFamily]);
+                activeStageName = 'BROWSER_SCOUT';
+                activeTurnNum = 0;
+                lastActionSummary = 'mapping screens and flows';
+                lastActivityAt = Date.now();
+                if (!options.json) {
+                    writeTicker(`  ▸ [BROWSER_SCOUT] Mapping app screens & flows (up to ${maxFlows})...\n`);
+                }
                 const scoutRes = await runWithFinalize('BROWSER_SCOUT', {
                     prompt: buildBrowserScoutPrompt({
                         url: parsedTarget.url,
@@ -1059,12 +1102,23 @@ export const runInspect = async (options) => {
                     isTurnCapExhausted: scoutRes.isTurnCapExhausted,
                 });
                 const plan = parseSweepPlan(scoutRes, goal, maxFlows);
+                if (!options.json) {
+                    const flowList = plan.flows.map((f, idx) => `${idx + 1}. ${f.title}`).join(' · ');
+                    writeTicker(`  ✓ [BROWSER_SCOUT] Planned ${plan.flows.length} flow(s): ${flowList}\n`);
+                }
                 const flowRuns = [];
                 const priorFlowNotes = [];
                 for (let i = 0; i < plan.flows.length; i += 1) {
                     const flow = plan.flows[i];
                     const stageName = `BROWSER_FLOW_${i + 1}`;
                     tracker.startNode(stageName, authConfig.modelByFamily[driverModelFamily]);
+                    activeStageName = stageName;
+                    activeTurnNum = 0;
+                    lastActionSummary = flow.title;
+                    lastActivityAt = Date.now();
+                    if (!options.json) {
+                        writeTicker(`  ▸ [${stageName}] Flow ${i + 1}/${plan.flows.length}: ${flow.title}\n`);
+                    }
                     const flowRes = await runWithFinalize(stageName, {
                         prompt: buildBrowserFlowPrompt({
                             url: parsedTarget.url,
@@ -1226,6 +1280,13 @@ export const runInspect = async (options) => {
                 findings,
             });
             tracker.startNode('CODE_TRACE', authConfig.modelByFamily[traceModelFamily]);
+            activeStageName = 'CODE_TRACE';
+            activeTurnNum = 0;
+            lastActionSummary = 'tracing root causes in repo';
+            lastActivityAt = Date.now();
+            if (!options.json) {
+                writeTicker('  ▸ [CODE_TRACE] Tracing root causes in repo...\n');
+            }
             let traceRes = await runner({
                 prompt: tracePrompt,
                 cwd,
@@ -1393,6 +1454,11 @@ export const runInspect = async (options) => {
     catch (error) {
         tracker.finish('failed', error instanceof Error ? error.message : String(error));
         throw error;
+    }
+    finally {
+        if (heartbeatTimer !== undefined) {
+            clearInterval(heartbeatTimer);
+        }
     }
 };
 export const inspectCommand = async (...args) => {
