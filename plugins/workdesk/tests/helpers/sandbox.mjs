@@ -1011,6 +1011,10 @@ export const homeEnv = () => {
   delete env.XDG_CONFIG_HOME
   delete env.XDG_DATA_HOME
   delete env.CLAUDE_CONFIG_DIR
+  delete env.ZDOTDIR
+  delete env.WORKDESK_BROWSER_ALLOWED_URLS
+  delete env.WORKDESK_BROWSER_EXTRA_ORIGINS
+  delete env.WORKDESK_BROWSER_ALLOWED_URLS_FILE
   mkdirSync(homeDir, { recursive: true })
 
   return env

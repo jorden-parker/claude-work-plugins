@@ -13,7 +13,7 @@ What to verify: $ARGUMENTS
 
 ## Precedence rule
 
-For local loopback web apps (`localhost`, `*.localhost` such as `portless`, `127.0.0.1`, `[::1]`, or hosts explicitly opted into via `WORKDESK_BROWSER_EXTRA_ORIGINS`), always use `workdesk browser`. Do not use external browser skills or tools when `workdesk browser` applies. Fall back to another browser tool only for non-loopback external websites or if `workdesk browser` cannot run (and say why).
+For local loopback web apps (`localhost`, `*.localhost` such as `portless`, `127.0.0.1`, `[::1]`) and URLs explicitly allowed by the user via `workdesk browser allow` or `WORKDESK_BROWSER_ALLOWED_URLS` / `WORKDESK_BROWSER_EXTRA_ORIGINS`, always use `workdesk browser`. Do not use external browser skills or tools when `workdesk browser` applies. Fall back to another browser tool only for non-allowed external websites or if `workdesk browser` cannot run (and say why).
 
 ## 1. Start the app if needed
 
@@ -100,6 +100,9 @@ Always run `workdesk browser stop` when finished (idle sessions also auto-stop a
 - When embedding a screenshot in a Workdesk plan or handoff, write `![What the screenshot shows](/full/path/to/screenshot.png)` on a line of its own (indented by two spaces under a ticked step) and run `workdesk check` so Workdesk copies the file beside the document.
 - Report the `Browser verification:` verdict, `Checks:` summary, any failures or console/network errors, and what the screenshot shows.
 
-## Security boundary
+## Security boundary and allowed URLs
 
 `workdesk browser` is loopback-only by default, runs an ephemeral profile over `--remote-debugging-pipe` with no open debugging TCP port, blocks external origins, downloads, file pickers, and popups, and exposes no arbitrary JS eval. Never try to bypass the origin jail.
+
+- You may inspect what non-loopback URLs are permitted with `workdesk browser allow list`.
+- Agents are blocked from modifying the allowlist or overriding `WORKDESK_BROWSER_ALLOWED_URLS` / `WORKDESK_BROWSER_EXTRA_ORIGINS`. If a target URL is blocked, ask the user to add it in their terminal with `workdesk browser allow add <url>` (accepts origins like `https://app.dev`, path prefixes like `https://host/app`, and subdomain wildcards like `https://*.preview.example.com`).

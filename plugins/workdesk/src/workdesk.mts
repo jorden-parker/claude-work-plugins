@@ -67,9 +67,9 @@ const COMMAND_GUIDE: CommandGuideEntry[] = [
   { name: 'build-lessons', takes: '[plan file]', purpose: 'show recent escalation and verification lessons from this repository, or record a lesson with record <plan file> <step or review> <from> <to> and why/lesson JSON on standard input' },
   { name: 'build-packet', takes: '<plan file>', purpose: 'prepare bounded independent review evidence from a saved plan and Git (--revision <revision>, --baseline <commit>, check results as JSON on standard input, --fingerprint: compare the review state without writing a packet)' },
   { name: 'stuck-packet', takes: '<plan file>', purpose: 'prepare a bounded <=48 KB cold-safe diagnostic packet for a stuck step or review repair (--step <N> | --review, --baseline <commit>, --command <cmd>, --exit-code <n>, --log <file>, --finding <text>)' },
-  { name: 'browser', takes: '<verify|start|...>', purpose: 'verify or interactively drive a local loopback web app in a sandboxed headless browser' },
+  { name: 'browser', takes: '<verify|allow|start|...>', purpose: 'verify or interactively drive a local loopback or allowed web app in a sandboxed headless browser, or manage allowed URLs' },
   { name: 'park', takes: '[text...]', purpose: 'capture a tangent thought in the Parking Lot without starting a session (--list, --all, --project <name>, --no-project)' },
-  { name: 'trim', takes: '[status|apply|off|on|reset]', purpose: 'disable unused Claude Code tools and MCP server prefixes to shrink prompt-schema context (--web, --json)' },
+  { name: 'trim', takes: '[status|apply|allow|off|on|reset]', purpose: 'disable unused Claude Code tools and MCP server prefixes to shrink prompt-schema context (--web, --json)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
   { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --project <name or path such as . or ./feature>, --top [n], --current [--json], or for one document id)' },
@@ -85,7 +85,7 @@ const COMMAND_GUIDE: CommandGuideEntry[] = [
   { name: 'help', takes: '', purpose: 'print this' },
 ]
 const COMMANDS_TAKING_FILES = ['save', 'template', 'check']
-const COMMANDS_TAKING_A_KIND = ['list', 'show', 'archive']
+const COMMANDS_TAKING_A_KIND = ['list', 'show', 'archive', 'assign']
 const ORGANISE_WORDS = ['apply', 'undo', 'set', 'asked']
 const NO_OPEN_FLAG = '--no-open'
 const SAVE_OPTIONS = {
@@ -138,7 +138,6 @@ const SEARCH_OPTIONS = {
   kind: { type: 'string', purpose: 'only search one kind of document' },
   archived: { type: 'boolean', purpose: 'also search archived documents' },
 } as const
-const SEARCH_FLAGS = Object.keys(SEARCH_OPTIONS).map(optionName => `--${optionName}`)
 const SEARCH_USAGE = 'search takes a query, optional --kind <kind>, and optional --archived.\n'
 const SAFE_KIND_PATTERN = /^[a-z][a-z0-9-]*$/
 const MARK_VERIFIED_USAGE = 'mark-verified takes <file or #plan:id> and an optional [commit], --clear or --revision <revision>.\n'
@@ -149,7 +148,6 @@ const TICK_OPTIONS = {
   manual: { type: 'string', purpose: 'record a manual check attestation reason for the ticked step' },
   'require-receipt': { type: 'boolean', purpose: 'require a matching passing run-check receipt on the current working tree' },
 } as const
-const TICK_FLAGS = Object.keys(TICK_OPTIONS).map(optionName => `--${optionName}`)
 const TICK_USAGE = 'tick takes <file> or #<kind>:<id>, one or more 1-based step numbers, and optional --undo, --force, --manual <reason>, or --require-receipt.\n'
 const RUN_CHECK_OPTIONS = {
   step: { type: 'string' },
@@ -188,11 +186,9 @@ const ASSIGN_USAGE = 'assign takes a kind, the id of a saved document, and the e
 const ARCHIVE_OPTIONS = {
   restore: { type: 'boolean', purpose: 'restore an archived document' },
 } as const
-const ARCHIVE_FLAGS = Object.keys(ARCHIVE_OPTIONS).map(optionName => `--${optionName}`)
 const ARCHIVE_USAGE =
   'archive takes <kind> <id>, #<kind>:<id>, or <file>, and optional --restore to make an archived document active again.\n'
 const ARCHIVE_REF_PATTERN = /^#?([a-z][a-z0-9-]*):([a-z0-9-]+)$/
-const LIST_FLAGS = Object.keys(LIST_OPTIONS).map(optionName => `--${optionName}`)
 const LIST_USAGE =
   'list takes a kind, --all for every project, --for <epic or tool> for the documents that belong to it, --fast to list without updating change logs or looking for misplaced files, --history for the documents that are archived or that a newer one replaces, and --since <YYYY-MM-DD>.\n'
 const NAMES_USAGE = 'names takes nothing, a name to look for, or a name and the words to write in its place. Put quotes around each.\n'
@@ -230,109 +226,24 @@ A layout is the JSON file a plugin ships for one kind of document. A kind is han
 
 const quoteForShell = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`
 
-const fishConditionAt = (position: number, commandNames: string[] = []): string =>
-  quoteForShell(
-    `test (count (commandline -opc)) -eq ${position}${
-      commandNames.length === 0 ? '' : `; and contains -- (commandline -opc)[2] ${commandNames.join(' ')}`
-    }`,
-  )
-
-const COMPLETIONS_BY_SHELL: Record<string, string> = {
-  fish: [
-    `complete -c ${APP_NAME} -f`,
-    ...COMMAND_GUIDE.map(
-      ({ name, purpose }) => `complete -c ${APP_NAME} -n ${fishConditionAt(1)} -a ${name} -d ${quoteForShell(purpose)}`,
-    ),
-    `complete -c ${APP_NAME} -n ${fishConditionAt(2, COMMANDS_TAKING_A_KIND)} -a '(${APP_NAME} kinds 2>/dev/null)'`,
-    ...Object.entries(LIST_OPTIONS).map(
-      ([optionName, { type, purpose }]) =>
-        `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] list')} -l ${optionName}${
-          type === 'string' ? ' -x' : ''
-        } -d ${quoteForShell(purpose)}`,
-    ),
-    ...Object.entries(SEARCH_OPTIONS).map(
-      ([optionName, { type, purpose }]) =>
-        `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] search')} -l ${optionName}${
-          type === 'string' ? ` -x -a '(${APP_NAME} kinds 2>/dev/null)'` : ''
-        } -d ${quoteForShell(purpose)}`,
-    ),
-    ...Object.entries(ARCHIVE_OPTIONS).map(
-      ([optionName, { purpose }]) =>
-        `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] archive')} -l ${optionName} -d ${quoteForShell(purpose)}`,
-    ),
-    ...Object.entries(TICK_OPTIONS).map(
-      ([optionName, { purpose }]) =>
-        `complete -c ${APP_NAME} -n ${quoteForShell('contains -- (commandline -opc)[2] tick')} -l ${optionName} -d ${quoteForShell(purpose)}`,
-    ),
-    `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['organise'])} -F -a '${ORGANISE_WORDS.join(' ')} (${APP_NAME} kinds 2>/dev/null)'`,
-    `complete -c ${APP_NAME} -n ${fishConditionAt(2, ['completions'])} -a ${quoteForShell(SHELLS.join(' '))}`,
-    `complete -c ${APP_NAME} -n ${fishConditionAt(2, [...COMMANDS_TAKING_FILES, 'tick'])} -F`,
-    `complete -c ${APP_NAME} -n ${fishConditionAt(3, ['check'])} -F`,
-  ].join('\n'),
-  zsh: `#compdef ${APP_NAME}
-local -a workdesk_commands
-workdesk_commands=(
-${COMMAND_GUIDE.map(({ name, purpose }) => `  ${quoteForShell(`${name}:${purpose}`)}`).join('\n')}
-)
-if (( CURRENT == 2 )); then
-  _describe 'command' workdesk_commands
-elif [[ $words[2] == list && $words[CURRENT] == -* ]]; then
-  compadd -- ${LIST_FLAGS.join(' ')}
-elif [[ $words[2] == search && $words[CURRENT] == -* ]]; then
-  compadd -- ${SEARCH_FLAGS.join(' ')}
-elif [[ $words[2] == archive && $words[CURRENT] == -* ]]; then
-  compadd -- ${ARCHIVE_FLAGS.join(' ')}
-elif [[ $words[2] == tick && $words[CURRENT] == -* ]]; then
-  compadd -- ${TICK_FLAGS.join(' ')}
-elif [[ $words[2] == search && $words[CURRENT-1] == --kind ]]; then
-  compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"}
-elif (( CURRENT == 3 )); then
-  case $words[2] in
-    ${COMMANDS_TAKING_A_KIND.join('|')}) compadd -- \${(f)"$(${APP_NAME} kinds 2>/dev/null)"} ;;
-    completions) compadd ${SHELLS.join(' ')} ;;
-    ${COMMANDS_TAKING_FILES.join('|')}|tick) _files ;;
-    organise) compadd ${ORGANISE_WORDS.join(' ')} \${(f)"$(${APP_NAME} kinds 2>/dev/null)"}; _files -/ ;;
-  esac
-elif (( CURRENT == 4 )) && [[ $words[2] == check ]]; then
-  _files
-fi`,
-  bash: `_${APP_NAME}() {
-  local current="\${COMP_WORDS[COMP_CWORD]}"
-  if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W ${quoteForShell(COMMAND_GUIDE.map(command => command.name).join(' '))} -- "$current"))
-    return
-  fi
-  case "\${COMP_WORDS[1]}" in
-    ${COMMANDS_TAKING_FILES.join('|')}) COMPREPLY=($(compgen -f -- "$current")) ;;
-    tick)
-      case "$current" in
-        -*) COMPREPLY=($(compgen -W ${quoteForShell(TICK_FLAGS.join(' '))} -- "$current")) ;;
-        *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -f -- "$current")) ;;
-      esac ;;
-    list)
-      case "$current" in
-        -*) COMPREPLY=($(compgen -W ${quoteForShell(LIST_FLAGS.join(' '))} -- "$current")) ;;
-        *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
-      esac ;;
-    show) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
-    archive)
-      case "$current" in
-        -*) COMPREPLY=($(compgen -W ${quoteForShell(ARCHIVE_FLAGS.join(' '))} -- "$current")) ;;
-        *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
-      esac ;;
-    search)
-      if [ "$COMP_CWORD" -ge 3 ] && [ "\${COMP_WORDS[COMP_CWORD-1]}" = "--kind" ]; then
-        COMPREPLY=($(compgen -W "$(${APP_NAME} kinds 2>/dev/null)" -- "$current"))
-      else
-        case "$current" in
-          -*) COMPREPLY=($(compgen -W ${quoteForShell(SEARCH_FLAGS.join(' '))} -- "$current")) ;;
-        esac
-      fi ;;
-    organise) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -d -W "${ORGANISE_WORDS.join(' ')} $(${APP_NAME} kinds 2>/dev/null)" -- "$current")) ;;
-    completions) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W ${quoteForShell(SHELLS.join(' '))} -- "$current")) ;;
-  esac
-}
-complete -F _${APP_NAME} ${APP_NAME}`,
+const loadCompletionsByShell = async (): Promise<Record<'fish' | 'zsh' | 'bash', string>> => {
+  const { buildCompletionsByShell } = await import('./shell-completions.mjs')
+  return buildCompletionsByShell({
+    appName: APP_NAME,
+    commandGuide: COMMAND_GUIDE,
+    commandsTakingKind: COMMANDS_TAKING_A_KIND,
+    commandsTakingFiles: COMMANDS_TAKING_FILES,
+    shells: SHELLS,
+    listOptions: Object.entries(LIST_OPTIONS).map(([name, { type, purpose }]) => ({ name, type, purpose })),
+    searchOptions: Object.entries(SEARCH_OPTIONS).map(([name, { type, purpose }]) => ({
+      name,
+      type,
+      purpose,
+      takesKind: name === 'kind',
+    })),
+    archiveOptions: Object.entries(ARCHIVE_OPTIONS).map(([name, { type, purpose }]) => ({ name, type, purpose })),
+    tickOptions: Object.entries(TICK_OPTIONS).map(([name, { type, purpose }]) => ({ name, type, purpose })),
+  })
 }
 const LAUNCHER = IS_PLUGIN_CACHE_COPY
   ? `#!/bin/sh
@@ -2245,15 +2156,18 @@ const install = async (): Promise<void> => {
 
   writeInstalledFile(launcher, LAUNCHER)
   chmodSync(launcher, 0o755)
+  const completionsByShell = await loadCompletionsByShell()
   for (const [shell, completionsPath] of Object.entries(completions)) {
-    writeInstalledFile(completionsPath, `${COMPLETIONS_BY_SHELL[shell]}\n`)
+    writeInstalledFile(completionsPath, `${completionsByShell[shell as 'fish' | 'zsh' | 'bash']}\n`)
   }
+  const { enableShellCompletions } = await import('./shell-completions.mjs')
+  const enabledCompletions = enableShellCompletions(completions)
 
   const isOnPath = (process.env.PATH ?? '').split(':').includes(dirname(launcher))
   const { addClaudeSettings } = await import('./claude-settings.mjs')
 
   process.stdout.write(
-    `Installed ${APP_NAME} ${VERSION}:\n${listPaths([launcher, ...Object.values(completions)])}${
+    `Installed ${APP_NAME} ${VERSION}:\n${listPaths([launcher, ...Object.values(completions)])}${enabledCompletions}${
       isOnPath
         ? `Open a new terminal, then run: ${APP_NAME}\n`
         : `${dirname(launcher)} is not on your PATH. Add it, open a new terminal, then run: ${APP_NAME}\n`
@@ -2420,11 +2334,14 @@ const update = async (): Promise<void> => {
 const uninstall = async (): Promise<void> => {
   const { launcher, completions } = findInstallPaths()
   const { removeClaudeSettings } = await import('./claude-settings.mjs')
+  const { disableShellCompletions } = await import('./shell-completions.mjs')
   const removedSettings = removeClaudeSettings()
+  const removedShellCompletions = disableShellCompletions()
 
   if (!isOurLauncher(launcher)) {
+    const removedExtras = `${removedShellCompletions}${removedSettings}`
     process.stdout.write(
-      `${removedSettings}Workdesk is not installed as a command. ${removedSettings === '' ? 'Nothing' : 'Nothing else'} was removed.\n`,
+      `${removedExtras}Workdesk is not installed as a command. ${removedExtras === '' ? 'Nothing' : 'Nothing else'} was removed.\n`,
     )
     return
   }
@@ -2436,15 +2353,16 @@ const uninstall = async (): Promise<void> => {
 
   removedPaths.forEach(path => rmSync(path))
   process.stdout.write(
-    `Removed:\n${listPaths(removedPaths)}${removedSettings}${hasStoppedServer ? 'Stopped the web app.\n' : ''}Your documents and the Claude Code plugin are untouched.\n`,
+    `Removed:\n${listPaths(removedPaths)}${removedShellCompletions}${removedSettings}${hasStoppedServer ? 'Stopped the web app.\n' : ''}Your documents and the Claude Code plugin are untouched.\n`,
   )
 }
 
-const printCompletions = (shell?: string): void => {
-  if (!Object.hasOwn(COMPLETIONS_BY_SHELL, shell ?? '')) {
+const printCompletions = async (shell?: string): Promise<void> => {
+  const completionsByShell = await loadCompletionsByShell()
+  if (!Object.hasOwn(completionsByShell, shell ?? '')) {
     exitWith(2, 'completions needs a shell: fish, zsh or bash.\n')
   }
-  process.stdout.write(`${COMPLETIONS_BY_SHELL[shell ?? '']}\n`)
+  process.stdout.write(`${completionsByShell[shell as 'fish' | 'zsh' | 'bash']}\n`)
 }
 
 const printVersion = (): void => {

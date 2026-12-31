@@ -1188,6 +1188,124 @@ export const isStepWorkerDisallowedBash = (
   return undefined
 }
 
+const BROWSER_ALLOW_ENV_OVERRIDE_PATTERN =
+  /(?:^|\s)WORKDESK_BROWSER_(?:ALLOWED_URLS|EXTRA_ORIGINS|ALLOWED_URLS_FILE)=/
+const BROWSER_ALLOW_ENV_NAME_PATTERN =
+  /\bWORKDESK_BROWSER_(?:ALLOWED_URLS|EXTRA_ORIGINS|ALLOWED_URLS_FILE)\b/
+const BROWSER_ALLOWLIST_FILE_PATTERN = /(?:^|[/\\])browser-allowed-urls\.json$/i
+const BROWSER_ALLOWLIST_BASH_PATH_PATTERN = /(?:^|[\s'"=:/\\])browser-allowed-urls\.json\b/i
+
+const isBrowserAllowlistFilePath = (filePath: string, customFile?: string): boolean => {
+  const trimmed = filePath.trim()
+  if (trimmed === '') return false
+  if (BROWSER_ALLOWLIST_FILE_PATTERN.test(trimmed)) return true
+  if (customFile !== undefined && customFile.trim() !== '') {
+    const customTrimmed = customFile.trim()
+    if (trimmed === customTrimmed) return true
+    const customBase = customTrimmed.split(/[/\\]/).at(-1)
+    if (customBase !== undefined && customBase !== '' && trimmed.endsWith(`/${customBase}`)) {
+      return trimmed.includes(customTrimmed)
+    }
+  }
+  return false
+}
+
+const isWorkdeskBrowserAllowMutation = (args: string[]): boolean => {
+  const positionals = args.filter(arg => !arg.startsWith('-'))
+  if (positionals[0] !== 'browser' || positionals[1] !== 'allow') return false
+  const allowAction = (positionals[2] ?? '').toLowerCase()
+  return allowAction !== '' && allowAction !== 'list' && allowAction !== 'status'
+}
+
+export const isBrowserAllowlistTamperBash = (
+  command: string,
+  customFile?: string,
+  depth = 0,
+): boolean => {
+  const heredoc = splitHandoffHeredoc(command)
+  if (heredoc !== undefined && heredoc.valid && heredoc.hasExtraAfterClosing) {
+    if (depth >= 3) return true
+    if (isBrowserAllowlistTamperBash(heredoc.afterClosing, customFile, depth + 1)) return true
+  }
+  const head =
+    heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
+  for (const sub of extractCommandSubstitutions(head)) {
+    if (depth >= 3) return true
+    if (isBrowserAllowlistTamperBash(sub, customFile, depth + 1)) return true
+  }
+  const scanned = scanShellCommand(head)
+  if (scanned.unsafeRedirects.some(target => isBrowserAllowlistFilePath(target, customFile))) {
+    return true
+  }
+  for (const { text } of scanned.segments) {
+    const unwrapped = text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+    const tokens = tokenizeSegmentArgs(unwrapped)
+    if (tokens.some(token => BROWSER_ALLOW_ENV_OVERRIDE_PATTERN.test(token))) {
+      return true
+    }
+    const { cmd, args } = stripShellWrappers(tokens)
+    if (cmd === 'sh' || cmd === 'bash' || cmd === 'zsh') {
+      const cIdx = args.findIndex(arg => /^-[a-zA-Z]*c$/.test(arg))
+      const innerScript = cIdx !== -1 ? args[cIdx + 1] : undefined
+      if (innerScript !== undefined) {
+        if (depth >= 3) return true
+        if (isBrowserAllowlistTamperBash(innerScript, customFile, depth + 1)) return true
+      }
+      if (heredoc !== undefined && heredoc.valid && heredoc.body.trim() !== '') {
+        if (depth >= 3) return true
+        if (isBrowserAllowlistTamperBash(heredoc.body, customFile, depth + 1)) return true
+      }
+    }
+    if (cmd === 'workdesk' || cmd === 'workdesk.mjs') {
+      if (isWorkdeskBrowserAllowMutation(args)) {
+        return true
+      }
+      const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+      if (subcmd === 'run-check') {
+        const inner = extractRunCheckUnderlyingCommand(unwrapped)
+        if (inner !== undefined && (depth >= 3 || isBrowserAllowlistTamperBash(inner, customFile, depth + 1))) {
+          return true
+        }
+      }
+      continue
+    }
+    if (cmd === 'node') {
+      const scriptIdx = args.findIndex(arg => (arg.split('/').at(-1) ?? '') === 'workdesk.mjs')
+      if (scriptIdx !== -1 && isWorkdeskBrowserAllowMutation(args.slice(scriptIdx + 1))) {
+        return true
+      }
+    }
+    if (
+      (cmd === 'node' || cmd === 'python' || cmd === 'python3' || cmd === 'ruby' || cmd === 'perl') &&
+      args.some(arg => isInlineScriptFlag(cmd, arg) || (cmd === 'perl' && /^-[A-Za-z]*e$/.test(arg))) &&
+      BROWSER_ALLOW_ENV_NAME_PATTERN.test(unwrapped)
+    ) {
+      return true
+    }
+    const mentionsAllowFile =
+      BROWSER_ALLOWLIST_BASH_PATH_PATTERN.test(unwrapped) ||
+      (customFile !== undefined && customFile.trim() !== '' && unwrapped.includes(customFile.trim()))
+    if (mentionsAllowFile && isBashRepoMutating(unwrapped, depth)) {
+      return true
+    }
+  }
+  return false
+}
+
+export const isBrowserAllowlistTamperTool = (
+  call: ToolCallInput,
+  customFile?: string,
+): boolean => {
+  if (FILE_CHANGING_TOOLS.includes(call.tool)) {
+    const target = extractTargetFilePath(call)
+    return target !== undefined && isBrowserAllowlistFilePath(target, customFile)
+  }
+  if (call.tool === 'Bash' && typeof call.command === 'string') {
+    return isBrowserAllowlistTamperBash(call.command, customFile)
+  }
+  return false
+}
+
 const hasDisallowedPlanUpdaterWorkdeskCli = (command: string, depth = 0): boolean => {
   const heredoc = splitHandoffHeredoc(command)
   if (heredoc !== undefined && heredoc.valid && heredoc.hasExtraAfterClosing) {
