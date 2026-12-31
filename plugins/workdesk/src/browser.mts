@@ -54,7 +54,7 @@ Manage allowed URLs (persistent user allowlist; loopback is always allowed):
   allow clear [--json]            Remove all saved allowed URLs (alias: reset)
 
 Interactive session (loopback + allowed URLs, no TCP debug port):
-  start [--headed] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
+  start [--headed|--headless] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
   open <url>
   frames
   frame [main|top|parent|fN|<selector>]
@@ -405,19 +405,28 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
   if (sub === 'start') {
     const { values, positionals } = parseOrExit(rest, {
       headed: { type: 'boolean' },
+      headless: { type: 'boolean' },
       'allow-origin': { type: 'string', multiple: true },
       'idle-seconds': { type: 'string' },
       viewport: { type: 'string' },
       theme: { type: 'string' },
     })
     if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
+    if (values.headed && values.headless) {
+      exitWith(2, `Cannot combine --headed and --headless.\n\n${BROWSER_USAGE}`)
+    }
     const idleSeconds = values['idle-seconds'] !== undefined ? Number(values['idle-seconds']) : 180
     if (!Number.isFinite(idleSeconds) || idleSeconds < 30 || idleSeconds > 600) {
       exitWith(2, '--idle-seconds must be between 30 and 600.')
     }
+    const headed = values.headed
+      ? true
+      : values.headless
+        ? false
+        : Boolean(process.stdin.isTTY) && process.env.WORKDESK_BROWSER_HEADLESS !== '1' && !process.env.CI
     try {
       const started = await startSession({
-        headed: Boolean(values.headed),
+        headed,
         allowOrigins: values['allow-origin'] ?? [],
         idleSeconds,
         viewport: values.viewport ?? '1280x800',

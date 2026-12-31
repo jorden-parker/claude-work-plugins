@@ -1,5 +1,6 @@
 // Ultra-cheap read-only Q&A (`workdesk ask`) over saved Workdesk documents or the codebase.
 // Runs in --bare mode with strictly 0 MCPs and read-only tools (Read, Glob, Grep).
+import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
@@ -9,6 +10,7 @@ import { loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { pickDocumentInteractively } from './doc-picker.mjs';
 import { findReferencedDocument, isKind, listDocuments, parseDocument, splitFrontMatter, } from './documents.mjs';
 import { resolveProjectName } from './projects.mjs';
+import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs';
 import { normalizeModelId, priceUsage } from './spend.mjs';
 export const ASK_TOOLS = ['Read', 'Glob', 'Grep'];
 const ASK_DEFAULT_KINDS = ['plan', 'handoff', 'doc'];
@@ -296,29 +298,62 @@ export const runAsk = async (options = {}) => {
             };
         }
     }
-    const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, options.env ?? process.env);
+    const env = options.env ?? process.env;
+    const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, env);
     const runner = options.claudeRunner ?? runClaudeHeadless;
+    const writeTicker = options.writeTicker ?? ((text) => process.stderr.write(text));
     const effort = modelFamily === 'opus' ? 'medium' : 'low';
-    const res = await runner({
-        prompt: buildAskUserPrompt(question, resolvedDocs),
-        cwd,
-        authConfig,
-        modelFamily,
-        modelOverride: options.modelOverride,
-        isolation: 'bare',
-        tools: [...ASK_TOOLS],
-        allowedTools: [...ASK_TOOLS],
-        permissionMode: 'default',
-        maxTurns: 6,
-        effort,
-        systemPrompt: buildAskSystemPrompt(resolvedDocs.length > 0),
-        persistSession: false,
-        pricer: spendPricer,
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const runId = options.runId ??
+        `ask-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-${randomBytes(3).toString('hex')}`;
+    const tracker = createLiveRunTracker({
+        runId,
+        graphName: 'ask',
+        title: question,
+        docId: resolvedDocs[0]?.id ?? null,
+        planPath: resolvedDocs[0]?.path ?? null,
+        maxRunUsd: null,
+        env,
+        enabled: options.trackRun !== false,
     });
-    if (res.isError && res.text.trim() === '') {
-        const detail = (res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`).trim();
-        throw new Error(`Ask failed: ${detail}`);
+    tracker.startNode('ASK', authConfig.modelByFamily[modelFamily]);
+    let res;
+    try {
+        res = await runner({
+            prompt: buildAskUserPrompt(question, resolvedDocs),
+            cwd,
+            authConfig,
+            modelFamily,
+            modelOverride: options.modelOverride,
+            isolation: 'bare',
+            tools: [...ASK_TOOLS],
+            allowedTools: [...ASK_TOOLS],
+            permissionMode: 'default',
+            maxTurns: 6,
+            effort,
+            systemPrompt: buildAskSystemPrompt(resolvedDocs.length > 0),
+            persistSession: false,
+            pricer: spendPricer,
+            onEvent: (evt) => {
+                tracker.recordLiveEvent('ASK', evt);
+                if (!options.json) {
+                    const line = formatLiveTickerLine('ASK', evt);
+                    if (line !== null)
+                        writeTicker(`${line}\n`);
+                }
+            },
+        });
+        if (res.isError && res.text.trim() === '') {
+            const detail = (res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`).trim();
+            throw new Error(`Ask failed: ${detail}`);
+        }
     }
+    catch (error) {
+        tracker.finish('failed', error instanceof Error ? error.message : String(error));
+        throw error;
+    }
+    tracker.finish('completed');
     const answer = res.text.trim();
     const modelLabel = formatModelLabel(res.responseModel ?? res.requestedModel, modelFamily);
     const turns = res.turns.length;

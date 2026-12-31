@@ -18,7 +18,8 @@ import { computeWorkingTreeHash, findPassingReceipt, inspectPlanScreenshotStatus
 import { extractFencedWorkdeskResult, loadClaudeAuthConfig, runClaudeHeadless, runPreToolUseBashHooks, runSessionStartHooks, } from './claude-driver.mjs';
 import { allKinds, attachScreenshotsToDocument, documentProgress, extractPlanChecks, findProblemsInFile, finishCheckedFile, isActive, isPlanCommand, listDocuments, nonFencedBody, readLayout, resolveProjectName, resolveRepoIdentity, revisionOf, setFrontMatterFields, setStepsDone, splitFrontMatter, stepDependenciesOf, stepsOf, } from './documents.mjs';
 import { discoverFigmaMcp, withFigmaMcpConfigFile } from './figma-mcp.mjs';
-import { acquireRepoLock, defineGraph, listCheckpoints, loadCheckpoint, releaseRepoLock, runGraph, runsDirOf, } from './graph-runtime.mjs';
+import { acquireRepoLock, defineGraph, listCheckpoints, loadCheckpoint, releaseRepoLock, runGraph, runsDirOf, saveCheckpoint, } from './graph-runtime.mjs';
+import { appendActivityEvent, formatLiveTickerLine, sanitizeActivityEvents, sanitizeActivityTitle, } from './run-ledger.mjs';
 import { priceUsage } from './spend.mjs';
 import { createStuckPacket } from './stuck-packet.mjs';
 const MAX_CLAUDE_MD_BYTES = 4096;
@@ -933,6 +934,63 @@ export const runBuildGraph = async (options) => {
         }
         const hookBridge = createHookBridge(authConfig, repoRoot, env, initialState, options.commandRunner);
         await hookBridge.refreshSessionStart();
+        const planTitle = sanitizeActivityTitle(plan.title);
+        let liveEvents = sanitizeActivityEvents(resumeCp?.events ?? []);
+        let latestCheckpoint = resumeCp;
+        let liveWriteTimer;
+        let lastLiveWriteAt = 0;
+        let liveDirty = false;
+        const clearLiveTimer = () => {
+            if (liveWriteTimer !== undefined) {
+                clearTimeout(liveWriteTimer);
+                liveWriteTimer = undefined;
+            }
+            liveDirty = false;
+        };
+        const flushBuildLiveCheckpoint = () => {
+            clearLiveTimer();
+            if (!latestCheckpoint)
+                return;
+            lastLiveWriteAt = Date.now();
+            latestCheckpoint.title = planTitle;
+            latestCheckpoint.startedAt = latestCheckpoint.startedAt ?? latestCheckpoint.createdAt;
+            latestCheckpoint.updatedAt = new Date().toISOString();
+            latestCheckpoint.events = [...liveEvents];
+            try {
+                saveCheckpoint(latestCheckpoint, env);
+            }
+            catch {
+                // Never crash graph execution on live telemetry writes.
+            }
+        };
+        const scheduleBuildLiveWrite = () => {
+            if (!latestCheckpoint)
+                return;
+            liveDirty = true;
+            const elapsed = Date.now() - lastLiveWriteAt;
+            if (elapsed >= 150) {
+                flushBuildLiveCheckpoint();
+                return;
+            }
+            if (liveWriteTimer === undefined) {
+                liveWriteTimer = setTimeout(() => {
+                    liveWriteTimer = undefined;
+                    if (liveDirty) {
+                        flushBuildLiveCheckpoint();
+                    }
+                }, Math.max(1, 150 - elapsed));
+                liveWriteTimer.unref?.();
+            }
+        };
+        const pushBuildActivity = (input, immediate = false) => {
+            liveEvents = appendActivityEvent(liveEvents, input);
+            if (immediate) {
+                flushBuildLiveCheckpoint();
+            }
+            else {
+                scheduleBuildLiveWrite();
+            }
+        };
         let liveCombinedUsd = resumeCp?.totalUsd ?? 0;
         const runClaudeNode = async (nodeLabel, runOpts, graphSignal) => {
             activeNodeAbort = new AbortController();
@@ -943,6 +1001,12 @@ export const runBuildGraph = async (options) => {
                 onParentAbort();
             else
                 graphSignal.addEventListener('abort', onParentAbort, { once: true });
+            pushBuildActivity({
+                node: nodeLabel,
+                kind: 'node_start',
+                summary: `Started ${nodeLabel}`,
+                model: runOpts.modelOverride ?? runOpts.modelFamily,
+            }, true);
             const baseUsdBeforeNode = liveCombinedUsd;
             try {
                 const res = await claudeRunner({
@@ -959,6 +1023,37 @@ export const runBuildGraph = async (options) => {
                     priorRunUsd: baseUsdBeforeNode,
                     claudeBinary: options.claudeBinary,
                     signal: activeNodeAbort.signal,
+                    onEvent: (evt) => {
+                        if (evt.type === 'init') {
+                            pushBuildActivity({
+                                node: nodeLabel,
+                                kind: 'node_start',
+                                summary: `Init ${evt.model ?? 'claude'} (${evt.tools.length} tools, ${evt.mcpCount} MCP)`,
+                                ...(evt.model ? { model: evt.model } : {}),
+                            });
+                        }
+                        else if (evt.type === 'tool_use') {
+                            pushBuildActivity({
+                                node: nodeLabel,
+                                kind: 'tool',
+                                tool: evt.toolName,
+                                summary: evt.summary || evt.toolName,
+                                turn: evt.turnIndex,
+                            });
+                        }
+                        else if (evt.type === 'text') {
+                            pushBuildActivity({
+                                node: nodeLabel,
+                                kind: 'text',
+                                summary: evt.preview,
+                                turn: evt.turnIndex,
+                            });
+                        }
+                        const tickerLine = formatLiveTickerLine(nodeLabel, evt);
+                        if (tickerLine !== null) {
+                            log(tickerLine);
+                        }
+                    },
                     onTurn: (turn) => {
                         liveCombinedUsd = turn.runUsd;
                         const tools = turn.tools.length > 0 ? turn.tools.join(',') : 'none';
@@ -1514,6 +1609,7 @@ export const runBuildGraph = async (options) => {
                         });
                         forceFirstHookRefresh = false;
                         if (checkRes.blocked) {
+                            pushBuildActivity({ node: 'STEP_CHECK', kind: 'pause', summary: checkRes.blocked }, true);
                             return {
                                 type: 'pause',
                                 reason: { kind: 'env_blocker', message: checkRes.blocked, stepNumber: stepMeta.number },
@@ -1521,6 +1617,11 @@ export const runBuildGraph = async (options) => {
                             };
                         }
                         const exitCode = checkRes.receipt?.exitCode ?? 1;
+                        pushBuildActivity({
+                            node: 'STEP_CHECK',
+                            kind: 'check',
+                            summary: `${exitCode === 0 ? 'PASS' : 'FAIL'}: ${cmd}`,
+                        });
                         if (exitCode === 127 || ENV_BLOCKER_OUTPUT_PATTERN.test(checkRes.output)) {
                             return {
                                 type: 'pause',
@@ -1725,6 +1826,7 @@ export const runBuildGraph = async (options) => {
                         });
                         forceFirstHookRefresh = false;
                         if (checkRes.blocked) {
+                            pushBuildActivity({ node: 'VERIFY_GATE_1', kind: 'pause', summary: checkRes.blocked }, true);
                             return {
                                 type: 'pause',
                                 reason: { kind: 'env_blocker', message: checkRes.blocked },
@@ -1732,6 +1834,11 @@ export const runBuildGraph = async (options) => {
                             };
                         }
                         const exitCode = checkRes.receipt?.exitCode ?? 1;
+                        pushBuildActivity({
+                            node: 'VERIFY_GATE_1',
+                            kind: 'check',
+                            summary: `${exitCode === 0 ? 'PASS' : 'FAIL'}: ${entry.command}`,
+                        });
                         if (exitCode === 127 || ENV_BLOCKER_OUTPUT_PATTERN.test(checkRes.output)) {
                             return {
                                 type: 'pause',
@@ -1999,6 +2106,7 @@ export const runBuildGraph = async (options) => {
         }
         const result = await runGraph(graph, {
             runId,
+            title: planTitle,
             docId: plan.id,
             planPath: plan.path,
             repoRoot,
@@ -2008,7 +2116,31 @@ export const runBuildGraph = async (options) => {
             maxRunUsd: options.maxBudget ?? DEFAULT_MAX_RUN_USD,
             env,
             signal: options.signal,
+            beforeSave: cp => {
+                clearLiveTimer();
+                lastLiveWriteAt = Date.now();
+                cp.title = planTitle;
+                cp.startedAt = cp.startedAt ?? cp.createdAt;
+                cp.events = [...liveEvents];
+                latestCheckpoint = cp;
+            },
+            onPause: cp => {
+                if (cp.pauseReason) {
+                    pushBuildActivity({
+                        node: cp.currentNode,
+                        kind: 'pause',
+                        summary: cp.pauseReason.message,
+                    }, true);
+                }
+            },
         });
+        clearLiveTimer();
+        if (result.status === 'completed') {
+            pushBuildActivity({ node: result.checkpoint.currentNode, kind: 'node_end', summary: 'Build completed' }, true);
+        }
+        else if (result.status === 'failed') {
+            pushBuildActivity({ node: result.checkpoint.currentNode, kind: 'error', summary: result.error ?? 'Build failed' }, true);
+        }
         const cpPath = join(runsDirOf(env), `${result.checkpoint.runId}.json`);
         if (result.status === 'paused' && result.checkpoint.pauseReason) {
             log(`\n⏸ Paused (${result.checkpoint.pauseReason.kind}): ${result.checkpoint.pauseReason.message}`);

@@ -169,6 +169,9 @@ const routeRead = (
   if (pathname === '/') {
     return webPage(webDir, 'index.html')
   }
+  if (pathname === '/runs') {
+    return webPage(webDir, 'runs.html')
+  }
   if (pathname === '/doc') {
     const [kind, project, id] = ['kind', 'project', 'id'].map(name => searchParams.get(name))
 

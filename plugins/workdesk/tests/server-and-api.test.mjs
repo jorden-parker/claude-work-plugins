@@ -298,7 +298,8 @@ test('the server serves every file of the built web app, its fonts and icon, and
     await typeOf(path)
   }
   for (const [, path] of page.body.matchAll(/(?:src|href)="(\/[^"]+)"/g)) {
-    assert.match(await typeOf(path), /^(text\/javascript|text\/css|image\/svg\+xml|font\/woff2)/, path)
+    const expectedType = path === '/runs' ? /^text\/html/ : /^(text\/javascript|text\/css|image\/svg\+xml|font\/woff2)/
+    assert.match(await typeOf(path), expectedType, path)
   }
   assert.match(await typeOf('/doc.txt?_rsc=abc'), /^text\/plain/, 'page data for moving between pages without a reload')
   assert.match(await typeOf('/assets/icon.svg'), /^image\/svg\+xml/)
@@ -914,4 +915,22 @@ test('GET /api/runs and GET /api/runs/:runId serve sanitized run summaries, enfo
   assert.equal(docWithRun.status, 200)
   assert.equal(docWithRun.body.latestRun.runId, 'run-2026-12-31-alpha')
   assert.equal(docWithRun.body.latestRun.status, 'running')
+})
+
+test('GET /runs and HEAD /runs serve runs.html with 200 and CSP headers', async t => {
+  const baseUrl = await startServer(t)
+
+  const page = await fetchPage(`${baseUrl}/runs`)
+  assert.equal(page.status, 200)
+  assert.match(page.headers.get('content-type'), /^text\/html/)
+  assert.match(page.headers.get('content-security-policy'), /^default-src 'self'/)
+  assert.ok(page.body.includes(WEB_APP_MARK))
+
+  const withQuery = await fetchPage(`${baseUrl}/runs?id=run-123`)
+  assert.equal(withQuery.status, 200)
+  assert.match(withQuery.headers.get('content-security-policy'), /^default-src 'self'/)
+
+  const head = await fetch(`${baseUrl}/runs`, { method: 'HEAD' })
+  assert.equal(head.status, 200)
+  assert.match(head.headers.get('content-security-policy'), /^default-src 'self'/)
 })

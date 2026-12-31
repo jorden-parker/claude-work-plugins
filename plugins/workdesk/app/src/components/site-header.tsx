@@ -10,7 +10,7 @@ import { PaperPal } from '@/components/paper-pal'
 import { TextSizeControls } from '@/components/text-size-controls'
 import { Button } from '@/components/ui/button'
 import { indexAddress, readDocumentIdentity } from '@/lib/addresses'
-import { fetchIndexAhead, parkThought, reasonOf, useDocument } from '@/lib/api'
+import { fetchIndexAhead, parkThought, reasonOf, useDocument, useRuns } from '@/lib/api'
 import { isProjectFolder, projectNameOf } from '@/lib/project-name'
 import { NAV_BACK } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
@@ -62,6 +62,36 @@ const DocumentCrumbs = () => {
         </span>
       ))}
     </div>
+  )
+}
+
+const HeaderRunsLink = () => {
+  const pathname = usePathname()
+  const { data: runs } = useRuns()
+  const activeCount = (runs ?? []).filter(run => run.status.toLowerCase() === 'running').length
+  const isCurrent = pathname === '/runs'
+
+  return (
+    <Link
+      href="/runs"
+      aria-current={isCurrent ? 'page' : undefined}
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm transition-colors hover:bg-muted hover:text-foreground',
+        isCurrent
+          ? 'bg-card font-medium text-foreground shadow-(--surface-shadow) ring-1 ring-border'
+          : 'text-muted-foreground',
+      )}
+    >
+      {activeCount > 0 ? (
+        <span aria-hidden className="size-2 shrink-0 rounded-full bg-ds-blue-700 animate-pulse" />
+      ) : null}
+      <span>Runs</span>
+      {activeCount > 0 ? (
+        <span className="rounded-full bg-ds-blue-100 px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none font-medium text-ds-blue-900 tabular-nums">
+          · {activeCount}
+        </span>
+      ) : null}
+    </Link>
   )
 }
 
@@ -211,6 +241,9 @@ export const SiteHeader = () => (
       </Link>
       <Suspense>
         <DocumentCrumbs />
+      </Suspense>
+      <Suspense>
+        <HeaderRunsLink />
       </Suspense>
       <TextSizeControls />
       <span aria-hidden className="hidden h-4 w-px bg-border sm:block" />

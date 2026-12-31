@@ -29,6 +29,7 @@ import {
   type ClaudeAuthConfig,
   type ClaudeRunOptions,
   type ClaudeRunResult,
+  type LiveAgentEvent,
   type ModelFamily,
   type TurnTelemetry,
   type UsagePricer,
@@ -50,6 +51,13 @@ import {
 import { numberSteps } from './layout.mjs'
 import { CHECKLIST_ITEM_PATTERN, SECTION_LINE_PATTERN, createFenceTracker } from './markdown-parser.mjs'
 import { resolveProjectDir, resolveProjectName } from './projects.mjs'
+import {
+  type RunActivityEvent,
+  appendActivityEvent,
+  formatLiveTickerLine,
+  sanitizeActivityEvents,
+  sanitizeActivityTitle,
+} from './run-ledger.mjs'
 import { priceUsage } from './spend.mjs'
 import type { Layout } from './types.mjs'
 
@@ -210,7 +218,9 @@ export interface PlanCheckpoint {
   version: 1
   graphName: 'plan'
   runId: string
+  title?: string | null
   createdAt: string
+  startedAt?: string
   updatedAt: string
   status: PlanCheckpointStatus
   cwd: string
@@ -243,6 +253,7 @@ export interface PlanCheckpoint {
     totalUsd: number
   }
   ledger: AgentCostEntry[]
+  events?: RunActivityEvent[]
   lastError?: string
 }
 
@@ -411,7 +422,9 @@ const sanitizeCheckpoint = (cp: PlanCheckpoint): PlanCheckpoint => ({
   version: 1,
   graphName: 'plan',
   runId: cp.runId,
+  title: sanitizeActivityTitle(cp.title ?? cp.draftTitle ?? cp.goal),
   createdAt: cp.createdAt,
+  startedAt: cp.startedAt ?? cp.createdAt,
   updatedAt: cp.updatedAt,
   status: cp.status,
   cwd: cp.cwd,
@@ -435,6 +448,7 @@ const sanitizeCheckpoint = (cp: PlanCheckpoint): PlanCheckpoint => ({
   counters: { ...cp.counters },
   budget: { ...cp.budget },
   ledger: [...cp.ledger],
+  events: sanitizeActivityEvents(cp.events ?? [], cp.updatedAt),
   ...(cp.lastError ? { lastError: cp.lastError } : {}),
 })
 
@@ -555,15 +569,21 @@ const readRecipesSnippet = (repoRoot: string, project: string, runsDir: string):
 }
 
 const readRepoClaudeMdExcerpt = (repoRoot: string): string => {
-  const claudePath = join(repoRoot, 'CLAUDE.md')
-  if (!existsSync(claudePath)) return ''
-  try {
-    const raw = readFileSync(claudePath, 'utf8').trim()
-    if (raw === '') return ''
-    return truncateUtf8(raw, MAX_CLAUDE_MD_BYTES).text
-  } catch {
-    return ''
+  const candidates = ['CLAUDE.md', 'AGENTS.md', join('.claude', 'CLAUDE.md')]
+  const parts: string[] = []
+  for (const rel of candidates) {
+    const filePath = join(repoRoot, rel)
+    if (!existsSync(filePath)) continue
+    try {
+      const raw = readFileSync(filePath, 'utf8').trim()
+      if (raw === '') continue
+      parts.push(`<!-- ${rel} -->\n${raw}`)
+    } catch {
+      // Ignore unreadable instruction files.
+    }
   }
+  if (parts.length === 0) return ''
+  return truncateUtf8(parts.join('\n\n'), MAX_CLAUDE_MD_BYTES).text
 }
 
 const readBuildLessonsSafe = (cwd: string): string => {
@@ -1505,8 +1525,9 @@ const runScoutBarrier = async (params: {
   ledger: AgentCostEntry[]
   log: (line: string) => void
   onTurn?: (nodeLabel: string, turn: TurnTelemetry) => void
+  onEvent?: (nodeLabel: string, event: LiveAgentEvent) => void
 }): Promise<ScoutBarrierOutcome> => {
-  const { partitions, pack, goal, authConfig, runner, claudeBinary, maxRunUsd, signal, ledger, log, onTurn } = params
+  const { partitions, pack, goal, authConfig, runner, claudeBinary, maxRunUsd, signal, ledger, log, onTurn, onEvent } = params
   let runningUsd = params.priorRunUsd
   const knownSet = new Set(pack.allTrackedFiles.map(normalizeRepoRelPath))
 
@@ -1539,6 +1560,7 @@ const runScoutBarrier = async (params: {
         turnEmitted = true
         onTurn?.(nodeLabel, turn)
       },
+      onEvent: evt => onEvent?.(nodeLabel, evt),
       signal: branchSignal,
       claudeBinary,
     })
@@ -1734,6 +1756,9 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
   if (options.resumeRunId) {
     checkpoint = readCheckpoint(runsDir, options.resumeRunId)
     checkpoint.updatedAt = new Date().toISOString()
+    checkpoint.startedAt = checkpoint.startedAt ?? checkpoint.createdAt
+    checkpoint.title = sanitizeActivityTitle(checkpoint.title ?? checkpoint.draftTitle ?? checkpoint.goal)
+    checkpoint.events = sanitizeActivityEvents(checkpoint.events ?? [], checkpoint.updatedAt)
     // Clear warm session ID if resuming from an unexpected interrupt rather than a clean gate.
     if (checkpoint.status !== 'awaiting_approval' && checkpoint.status !== 'clarifying') {
       checkpoint.drafterSessionId = undefined
@@ -1750,7 +1775,9 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
       version: 1,
       graphName: 'plan',
       runId,
+      title: sanitizeActivityTitle(options.goal),
       createdAt: now.toISOString(),
+      startedAt: now.toISOString(),
       updatedAt: now.toISOString(),
       status: 'initialized',
       cwd: packInit.cwd,
@@ -1775,18 +1802,110 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
         totalUsd: 0,
       },
       ledger: [],
+      events: [],
+    }
+  }
+
+  let liveWriteTimer: ReturnType<typeof setTimeout> | undefined
+  let lastLiveWriteAt = 0
+  let liveDirty = false
+
+  const clearLiveTimer = (): void => {
+    if (liveWriteTimer !== undefined) {
+      clearTimeout(liveWriteTimer)
+      liveWriteTimer = undefined
+    }
+    liveDirty = false
+  }
+
+  const flushCheckpointLive = (): void => {
+    clearLiveTimer()
+    lastLiveWriteAt = Date.now()
+    checkpoint.updatedAt = new Date().toISOString()
+    try {
+      checkpointPath = writeCheckpointAtomic(runsDir, checkpoint.runId, checkpoint)
+    } catch {
+      // Never crash graph execution on live telemetry writes.
+    }
+  }
+
+  const scheduleLiveCheckpointWrite = (): void => {
+    liveDirty = true
+    const elapsed = Date.now() - lastLiveWriteAt
+    if (elapsed >= 150) {
+      flushCheckpointLive()
+      return
+    }
+    if (liveWriteTimer === undefined) {
+      liveWriteTimer = setTimeout(() => {
+        liveWriteTimer = undefined
+        if (liveDirty) {
+          flushCheckpointLive()
+        }
+      }, Math.max(1, 150 - elapsed))
+      liveWriteTimer.unref?.()
+    }
+  }
+
+  const recordActivity = (input: Omit<RunActivityEvent, 'seq' | 'ts'>, immediate = false): void => {
+    checkpoint.events = appendActivityEvent(checkpoint.events ?? [], input)
+    if (immediate) {
+      flushCheckpointLive()
+    } else {
+      scheduleLiveCheckpointWrite()
+    }
+  }
+
+  const emitLiveAgentEvent = (nodeLabel: string, evt: LiveAgentEvent): void => {
+    if (evt.type === 'init') {
+      recordActivity({
+        node: nodeLabel,
+        kind: 'node_start',
+        summary: `Init ${evt.model ?? 'claude'} (${evt.tools.length} tools, ${evt.mcpCount} MCP)`,
+        ...(evt.model ? { model: evt.model } : {}),
+      })
+    } else if (evt.type === 'tool_use') {
+      recordActivity({
+        node: nodeLabel,
+        kind: 'tool',
+        tool: evt.toolName,
+        summary: evt.summary || evt.toolName,
+        turn: evt.turnIndex,
+      })
+    } else if (evt.type === 'text') {
+      recordActivity({
+        node: nodeLabel,
+        kind: 'text',
+        summary: evt.preview,
+        turn: evt.turnIndex,
+      })
+    }
+    const tickerLine = formatLiveTickerLine(nodeLabel, evt)
+    if (tickerLine !== null) {
+      log(tickerLine)
     }
   }
 
   let checkpointPath = writeCheckpointAtomic(runsDir, checkpoint.runId, checkpoint)
+  lastLiveWriteAt = Date.now()
   const saveCp = (status?: PlanCheckpointStatus): void => {
+    clearLiveTimer()
     if (status) checkpoint.status = status
+    if (checkpoint.draftTitle) {
+      checkpoint.title = sanitizeActivityTitle(checkpoint.draftTitle) ?? checkpoint.title
+    }
     checkpoint.updatedAt = new Date().toISOString()
     checkpointPath = writeCheckpointAtomic(runsDir, checkpoint.runId, checkpoint)
+    lastLiveWriteAt = Date.now()
   }
 
   const pauseWithExit20 = (reason?: string): PlanGraphResult => {
     if (reason) checkpoint.lastError = reason
+    checkpoint.events = appendActivityEvent(checkpoint.events ?? [], {
+      node: checkpoint.status,
+      kind: 'pause',
+      summary: reason ?? 'Paused for user input',
+    })
     saveCp('paused')
     return {
       status: 'paused',
@@ -1804,6 +1923,11 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
 
   const failRun = (error: string): PlanGraphResult => {
     checkpoint.lastError = error
+    checkpoint.events = appendActivityEvent(checkpoint.events ?? [], {
+      node: checkpoint.status,
+      kind: 'error',
+      summary: error,
+    })
     saveCp('failed')
     return {
       status: 'failed',
@@ -1855,6 +1979,7 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
     if (rail) return rail
     saveCp('scouting')
     const partitions = chooseScoutPartitions(checkpoint.goal, pack.allTrackedFiles, options.scoutMode ?? 'auto')
+    recordActivity({ node: 'CODE_SCOUT', kind: 'node_start', summary: `Scouting (${partitions.join(' || ')})` }, true)
     log(`▸ [1/4] CODE_SCOUT (${partitions.join(' || ')})...`)
 
     const scoutOutcome = await runScoutBarrier({
@@ -1870,6 +1995,7 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
       ledger: checkpoint.ledger,
       log,
       onTurn: emitTurn,
+      onEvent: emitLiveAgentEvent,
     })
 
     checkpoint.budget.totalUsd = scoutOutcome.totalUsd
@@ -1893,6 +2019,7 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
   // Helper: call warm Opus PLAN_DRAFTER
   const runDrafter = async (prompt: string, maxTurns = 5): Promise<ClaudeRunResult> => {
     const nodeLabel = checkpoint.drafterSessionId ? 'PLAN_DRAFTER:warm' : 'PLAN_DRAFTER'
+    recordActivity({ node: nodeLabel, kind: 'node_start', summary: `Drafting plan (${nodeLabel})`, model: 'opus' }, true)
     let turnEmitted = false
     const res = await runner({
       prompt,
@@ -1917,6 +2044,7 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
         turnEmitted = true
         emitTurn(nodeLabel, turn)
       },
+      onEvent: evt => emitLiveAgentEvent(nodeLabel, evt),
       signal: options.signal,
       claudeBinary: options.claudeBinary,
     })
@@ -2073,6 +2201,7 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
     log(
       `▸ [3/4] ${nodeLabel} (${modelFamily === 'haiku' ? 'Haiku 5.5 <=2-step teach-back' : 'Sonnet 5.5 adversarial'}, --bare)...`,
     )
+    recordActivity({ node: nodeLabel, kind: 'node_start', summary: `Auditing draft (${modelFamily})`, model: modelFamily }, true)
 
     const skepticPrompt = [
       'Audit this draft Workdesk plan against the actual repository files and the 4-bullet anti-slop rubric.',
@@ -2102,6 +2231,7 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
         turnEmitted = true
         emitTurn(nodeLabel, turn)
       },
+      onEvent: evt => emitLiveAgentEvent(nodeLabel, evt),
       signal: options.signal,
       claudeBinary: options.claudeBinary,
     })
@@ -2145,6 +2275,7 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
           repairTurnEmitted = true
           emitTurn(`${nodeLabel}:repair`, turn)
         },
+        onEvent: evt => emitLiveAgentEvent(`${nodeLabel}:repair`, evt),
         signal: options.signal,
         claudeBinary: options.claudeBinary,
       })
@@ -2287,8 +2418,15 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
       return failRun(`saveDocument rejected plan: ${saved.problems.join(' | ') || 'unknown save error'}`)
     }
 
+    clearLiveTimer()
     checkpoint.docId = saved.id
     checkpoint.docPath = saved.path
+    checkpoint.title = sanitizeActivityTitle(checkpoint.draftTitle ?? parseDocument(checkpoint.draftMarkdown!).title ?? checkpoint.goal)
+    checkpoint.events = appendActivityEvent(checkpoint.events ?? [], {
+      node: 'APPROVAL',
+      kind: 'node_end',
+      summary: `Saved plan #plan:${saved.id}`,
+    })
     checkpoint.status = 'completed'
     checkpoint.updatedAt = new Date().toISOString()
 

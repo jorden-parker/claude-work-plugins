@@ -160,6 +160,7 @@ const BROWSER_VERIFY_OPTIONS = [
 ];
 const BROWSER_START_OPTIONS = [
     { name: 'headed', type: 'boolean', purpose: 'open a visible Chromium window' },
+    { name: 'headless', type: 'boolean', purpose: 'run Chromium headless without a visible window' },
     { name: 'allow-origin', type: 'string', purpose: 'allow an extra loopback origin (repeatable)' },
     { name: 'idle-seconds', type: 'string', purpose: 'idle auto-stop timeout in seconds (30..600)' },
     { name: 'viewport', type: 'string', purpose: 'viewport size WxH (default 1280x800)' },
@@ -318,7 +319,8 @@ const PROMPT_OPTIONS_GUIDE = [
     { name: 'help', type: 'boolean', purpose: 'print prompt usage' },
 ];
 const INSPECT_OPTIONS_GUIDE = [
-    { name: 'headed', type: 'boolean', purpose: 'open a visible Chromium window' },
+    { name: 'headed', type: 'boolean', purpose: 'open a visible Chromium window (default)' },
+    { name: 'headless', type: 'boolean', purpose: 'run Chromium headless without a visible window' },
     { name: 'allow-origin', type: 'string', purpose: 'extra allowed origin (repeatable)' },
     { name: 'viewport', type: 'string', purpose: 'browser viewport size WxH (default 1280x800)' },
     { name: 'theme', type: 'string', purpose: 'color scheme preference (light or dark)', values: ['light', 'dark'] },

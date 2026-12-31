@@ -75,6 +75,20 @@ export interface McpServerStatus {
   status: string
 }
 
+export type LiveAgentEvent =
+  | { type: 'init'; model: string | null; tools: string[]; mcpCount: number }
+  | { type: 'tool_use'; turnIndex: number; toolName: string; summary: string }
+  | { type: 'text'; turnIndex: number; preview: string }
+  | {
+      type: 'turn_usage'
+      turnIndex: number
+      model: string | null
+      promptTokens: number
+      turnUsd: number
+      runUsd: number
+      cacheHitRate: number | null
+    }
+
 export interface ClaudeRunOptions {
   prompt: string
   cwd: string
@@ -99,6 +113,7 @@ export interface ClaudeRunOptions {
   pricer?: UsagePricer
   priorRunUsd?: number
   onTurn?: (turn: TurnTelemetry) => void
+  onEvent?: (event: LiveAgentEvent) => void
   signal?: AbortSignal
   timeoutMs?: number
   claudeBinary?: string
@@ -563,10 +578,99 @@ export interface ParsedStreamSummary {
   isTurnCapExhausted: boolean
 }
 
-export const parseStreamJsonEvents = (
-  lines: string[],
-  options: { fallbackFamily?: ModelFamily; pricer?: UsagePricer; priorRunUsd?: number } = {},
-): ParsedStreamSummary => {
+const SECRET_TEXT_PATTERN =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{12,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})\b/gi
+const SECRET_ASSIGNMENT_PATTERN =
+  /\b(token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret)(\s*[:=]\s*)(['"]?)([^\s'"&;,]+)\3/gi
+const BEARER_TOKEN_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}/gi
+
+const sanitizeAndRedactOneLine = (raw: string, maxLen = 160): string => {
+  const redacted = raw
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(SECRET_TEXT_PATTERN, '[REDACTED]')
+    .replace(SECRET_ASSIGNMENT_PATTERN, '$1$2$3[REDACTED]$3')
+    .replace(BEARER_TOKEN_PATTERN, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (redacted.length <= maxLen) return redacted
+  if (maxLen <= 3) return redacted.slice(0, maxLen)
+  return `${redacted.slice(0, maxLen - 3).trimEnd()}...`
+}
+
+const pickInputString = (input: Record<string, unknown>, ...keys: string[]): string => {
+  for (const key of keys) {
+    const val = input[key]
+    if (typeof val === 'string' && val.trim() !== '') {
+      return val.trim()
+    }
+  }
+  return ''
+}
+
+export const summarizeToolUse = (toolName: string, input: unknown): string => {
+  const name = sanitizeAndRedactOneLine(toolName || 'Tool', 64) || 'Tool'
+  const rec = isRecord(input) ? input : null
+  if (!rec) return name
+
+  const filePath = pickInputString(rec, 'file_path', 'path', 'filePath')
+  switch (name) {
+    case 'Read':
+    case 'Edit':
+    case 'MultiEdit':
+    case 'Write':
+      return filePath ? sanitizeAndRedactOneLine(`${name} ${filePath}`, 160) : name
+    case 'Grep': {
+      const pattern = pickInputString(rec, 'pattern', 'query')
+      const path = pickInputString(rec, 'path')
+      if (!pattern) return path ? sanitizeAndRedactOneLine(`Grep in ${path}`, 160) : 'Grep'
+      return sanitizeAndRedactOneLine(`Grep "${pattern}"${path ? ` in ${path}` : ''}`, 160)
+    }
+    case 'Glob': {
+      const pattern = pickInputString(rec, 'pattern')
+      const path = pickInputString(rec, 'path')
+      if (!pattern) return path ? sanitizeAndRedactOneLine(`Glob in ${path}`, 160) : 'Glob'
+      return sanitizeAndRedactOneLine(`Glob ${pattern}${path ? ` in ${path}` : ''}`, 160)
+    }
+    case 'Bash': {
+      const command = pickInputString(rec, 'command', 'cmd')
+      return command ? sanitizeAndRedactOneLine(`Bash: ${command}`, 160) : 'Bash'
+    }
+    case 'WebFetch': {
+      const url = pickInputString(rec, 'url')
+      return url ? sanitizeAndRedactOneLine(`WebFetch ${url}`, 160) : 'WebFetch'
+    }
+    case 'WebSearch': {
+      const query = pickInputString(rec, 'query')
+      return query ? sanitizeAndRedactOneLine(`WebSearch "${query}"`, 160) : 'WebSearch'
+    }
+    default: {
+      const detail = pickInputString(
+        rec,
+        'description',
+        'command',
+        'file_path',
+        'path',
+        'url',
+        'query',
+        'pattern',
+        'name',
+        'target',
+        'selector',
+        'title',
+      )
+      return detail ? sanitizeAndRedactOneLine(`${name}: ${detail}`, 160) : name
+    }
+  }
+}
+
+export const createStreamJsonParser = (
+  options: {
+    fallbackFamily?: ModelFamily
+    pricer?: UsagePricer
+    priorRunUsd?: number
+    onEvent?: (event: LiveAgentEvent) => void
+  } = {},
+): { pushLine: (rawLine: string) => void; finalize: () => ParsedStreamSummary } => {
   let sessionId: string | null = null
   let responseModel: string | null = null
   let initTools: string[] = []
@@ -578,18 +682,31 @@ export const parseStreamJsonEvents = (
 
   const turnOrder: string[] = []
   const turnMap = new Map<string, RawTurnAccumulator>()
+  const emittedToolIds = new Set<string>()
+  const lastTextPreviewByTurn = new Map<string, string>()
+  const lastUsageByTurn = new Map<string, { turnUsd: number; promptTokens: number; cacheRead: number }>()
+  let liveRunningUsd = options.priorRunUsd ?? 0
   let syntheticIdx = 0
 
-  for (const rawLine of lines) {
+  const emit = (event: LiveAgentEvent): void => {
+    if (!options.onEvent) return
+    try {
+      options.onEvent(event)
+    } catch {
+      // Never let telemetry handlers crash a run.
+    }
+  }
+
+  const pushLine = (rawLine: string): void => {
     const line = rawLine.trim()
-    if (!line.startsWith('{')) continue
+    if (!line.startsWith('{')) return
     let evt: unknown
     try {
       evt = JSON.parse(line)
     } catch {
-      continue
+      return
     }
-    if (!isRecord(evt)) continue
+    if (!isRecord(evt)) return
 
     if (typeof evt.session_id === 'string' && evt.session_id.trim() !== '') {
       sessionId = evt.session_id.trim()
@@ -610,7 +727,13 @@ export const parseStreamJsonEvents = (
             status: typeof s.status === 'string' ? s.status : 'unknown',
           }))
       }
-      continue
+      emit({
+        type: 'init',
+        model: responseModel,
+        tools: [...initTools],
+        mcpCount: initMcpServers.length,
+      })
+      return
     }
 
     if (evt.type === 'assistant' && isRecord(evt.message)) {
@@ -633,6 +756,7 @@ export const parseStreamJsonEvents = (
         turnMap.set(key, acc)
         turnOrder.push(key)
       }
+      const turnIndex = turnOrder.indexOf(key) + 1
 
       if (typeof msg.model === 'string' && msg.model.trim() !== '') {
         acc.model = msg.model.trim()
@@ -640,12 +764,35 @@ export const parseStreamJsonEvents = (
       }
 
       if (Array.isArray(msg.content)) {
-        for (const block of msg.content) {
+        for (let blockIdx = 0; blockIdx < msg.content.length; blockIdx += 1) {
+          const block = msg.content[blockIdx]
           if (!isRecord(block)) continue
           if (block.type === 'tool_use' && typeof block.name === 'string') {
             acc.tools.add(block.name)
+            const blockId =
+              typeof block.id === 'string' && block.id.trim() !== ''
+                ? block.id.trim()
+                : `${key}:tool:${blockIdx}:${block.name}`
+            if (!emittedToolIds.has(blockId)) {
+              emittedToolIds.add(blockId)
+              emit({
+                type: 'tool_use',
+                turnIndex,
+                toolName: block.name,
+                summary: summarizeToolUse(block.name, block.input),
+              })
+            }
           } else if (block.type === 'text' && typeof block.text === 'string') {
             acc.textParts.push(block.text)
+            const preview = sanitizeAndRedactOneLine(block.text, 140)
+            if (preview !== '' && lastTextPreviewByTurn.get(key) !== preview) {
+              lastTextPreviewByTurn.set(key, preview)
+              emit({
+                type: 'text',
+                turnIndex,
+                preview,
+              })
+            }
           }
         }
       }
@@ -658,8 +805,48 @@ export const parseStreamJsonEvents = (
         if (typeof msg.usage.inference_geo === 'string') {
           acc.inferenceGeo = msg.usage.inference_geo
         }
+
+        const estimate = options.pricer
+          ? options.pricer({
+              model: acc.model,
+              fallbackFamily: options.fallbackFamily,
+              speed: acc.speed,
+              inferenceGeo: acc.inferenceGeo,
+              ...acc.usage,
+            })
+          : {
+              usd: 0,
+              promptTokens: acc.usage.input + acc.usage.cacheRead + acc.usage.cacheWrite5m + acc.usage.cacheWrite1h,
+              pricedBy: 'unpriced' as const,
+            }
+
+        const prev = lastUsageByTurn.get(key)
+        if (
+          prev === undefined ||
+          estimate.promptTokens !== prev.promptTokens ||
+          estimate.usd !== prev.turnUsd ||
+          acc.usage.cacheRead !== prev.cacheRead
+        ) {
+          const deltaUsd = Math.max(0, estimate.usd - (prev?.turnUsd ?? 0))
+          liveRunningUsd += deltaUsd
+          lastUsageByTurn.set(key, {
+            turnUsd: estimate.usd,
+            promptTokens: estimate.promptTokens,
+            cacheRead: acc.usage.cacheRead,
+          })
+          const cacheHitRate = estimate.promptTokens > 0 ? acc.usage.cacheRead / estimate.promptTokens : null
+          emit({
+            type: 'turn_usage',
+            turnIndex,
+            model: acc.model ?? responseModel,
+            promptTokens: estimate.promptTokens,
+            turnUsd: estimate.usd,
+            runUsd: liveRunningUsd,
+            cacheHitRate,
+          })
+        }
       }
-      continue
+      return
     }
 
     if (evt.type === 'result') {
@@ -672,66 +859,86 @@ export const parseStreamJsonEvents = (
     }
   }
 
-  let runningUsd = options.priorRunUsd ?? 0
-  let totalUsd = 0
-  let totalUsage = emptyUsage()
-  const turns: TurnTelemetry[] = []
+  const finalize = (): ParsedStreamSummary => {
+    let runningUsd = options.priorRunUsd ?? 0
+    let totalUsd = 0
+    let totalUsage = emptyUsage()
+    const turns: TurnTelemetry[] = []
 
-  turnOrder.forEach((key, idx) => {
-    const acc = turnMap.get(key)
-    if (!acc) return
-    const estimate = options.pricer
-      ? options.pricer({
-          model: acc.model,
-          fallbackFamily: options.fallbackFamily,
-          speed: acc.speed,
-          inferenceGeo: acc.inferenceGeo,
-          ...acc.usage,
-        })
-      : {
-          usd: 0,
-          promptTokens: acc.usage.input + acc.usage.cacheRead + acc.usage.cacheWrite5m + acc.usage.cacheWrite1h,
-          pricedBy: 'unpriced' as const,
-        }
+    turnOrder.forEach((key, idx) => {
+      const acc = turnMap.get(key)
+      if (!acc) return
+      const estimate = options.pricer
+        ? options.pricer({
+            model: acc.model,
+            fallbackFamily: options.fallbackFamily,
+            speed: acc.speed,
+            inferenceGeo: acc.inferenceGeo,
+            ...acc.usage,
+          })
+        : {
+            usd: 0,
+            promptTokens: acc.usage.input + acc.usage.cacheRead + acc.usage.cacheWrite5m + acc.usage.cacheWrite1h,
+            pricedBy: 'unpriced' as const,
+          }
 
-    totalUsd += estimate.usd
-    runningUsd += estimate.usd
-    totalUsage = addUsage(totalUsage, acc.usage)
+      totalUsd += estimate.usd
+      runningUsd += estimate.usd
+      totalUsage = addUsage(totalUsage, acc.usage)
 
-    turns.push({
-      turnIndex: idx + 1,
-      requestKey: acc.requestKey,
-      model: acc.model,
-      tools: [...acc.tools],
-      usage: acc.usage,
-      promptTokens: estimate.promptTokens,
-      turnUsd: estimate.usd,
-      runUsd: runningUsd,
-      isWarm: acc.usage.cacheRead > 0,
-      pricedBy: estimate.pricedBy,
+      turns.push({
+        turnIndex: idx + 1,
+        requestKey: acc.requestKey,
+        model: acc.model,
+        tools: [...acc.tools],
+        usage: acc.usage,
+        promptTokens: estimate.promptTokens,
+        turnUsd: estimate.usd,
+        runUsd: runningUsd,
+        isWarm: acc.usage.cacheRead > 0,
+        pricedBy: estimate.pricedBy,
+      })
     })
-  })
 
-  const fallbackText = turnOrder
-    .map(k => turnMap.get(k)?.textParts.join('') ?? '')
-    .filter(Boolean)
-    .join('\n')
-    .trim()
+    const fallbackText = turnOrder
+      .map(k => turnMap.get(k)?.textParts.join('') ?? '')
+      .filter(Boolean)
+      .join('\n')
+      .trim()
 
-  return {
-    sessionId,
-    responseModel,
-    initTools,
-    initMcpServers,
-    turns,
-    usage: totalUsage,
-    totalUsd,
-    reportedCostUsd,
-    text: resultText || fallbackText,
-    subtype,
-    isError,
-    isTurnCapExhausted: subtype === 'error_max_turns' || subtype === 'error_max_budget_usd',
+    return {
+      sessionId,
+      responseModel,
+      initTools,
+      initMcpServers,
+      turns,
+      usage: totalUsage,
+      totalUsd,
+      reportedCostUsd,
+      text: resultText || fallbackText,
+      subtype,
+      isError,
+      isTurnCapExhausted: subtype === 'error_max_turns' || subtype === 'error_max_budget_usd',
+    }
   }
+
+  return { pushLine, finalize }
+}
+
+export const parseStreamJsonEvents = (
+  lines: string[],
+  options: {
+    fallbackFamily?: ModelFamily
+    pricer?: UsagePricer
+    priorRunUsd?: number
+    onEvent?: (event: LiveAgentEvent) => void
+  } = {},
+): ParsedStreamSummary => {
+  const parser = createStreamJsonParser(options)
+  for (const rawLine of lines) {
+    parser.pushLine(rawLine)
+  }
+  return parser.finalize()
 }
 
 export const extractFencedWorkdeskResult = (text: string): Record<string, unknown> | null => {
@@ -854,7 +1061,12 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
     }
 
     const claudeBin = options.claudeBinary ?? 'claude'
-    const rawLines: string[] = []
+    const parser = createStreamJsonParser({
+      fallbackFamily: options.modelFamily,
+      pricer: options.pricer,
+      priorRunUsd: options.priorRunUsd,
+      onEvent: options.onEvent,
+    })
     let stderr = ''
     let timedOut = false
     let aborted = false
@@ -902,7 +1114,7 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
         const parts = buffer.split('\n')
         buffer = parts.pop() ?? ''
         for (const line of parts) {
-          if (line.trim() !== '') rawLines.push(line)
+          if (line.trim() !== '') parser.pushLine(line)
         }
       })
 
@@ -924,7 +1136,7 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
         clearTimeout(timer)
         if (killTimer) clearTimeout(killTimer)
         options.signal?.removeEventListener('abort', onAbort)
-        if (buffer.trim() !== '') rawLines.push(buffer)
+        if (buffer.trim() !== '') parser.pushLine(buffer)
         exitCode = code
         resolve()
       })
@@ -932,11 +1144,7 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
       child.stdin.end(options.prompt)
     })
 
-    const parsed = parseStreamJsonEvents(rawLines, {
-      fallbackFamily: options.modelFamily,
-      pricer: options.pricer,
-      priorRunUsd: options.priorRunUsd,
-    })
+    const parsed = parser.finalize()
 
     if (options.onTurn) {
       for (const turn of parsed.turns) {

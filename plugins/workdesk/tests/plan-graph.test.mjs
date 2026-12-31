@@ -34,6 +34,7 @@ import {
   validatePlanDraft,
   validateScoutBrief,
 } from '../scripts/plan-graph.mjs'
+import { readRunSummary } from '../scripts/run-ledger.mjs'
 
 const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -799,4 +800,47 @@ test('PLAN_SKEPTIC 1-turn warm format-repair retry and maxSkepticCycles cap surf
   assert.equal(res.status, 'saved', res.error)
   assert.equal(skepticCalls, 3)
   assert.equal(surfacedCritique, true)
+})
+
+test('runPlanGraph records title, startedAt, and sanitized live events[] in checkpoint and emits ticker lines', async t => {
+  const { repoDir, runsDir, authConfig } = makeSandbox(t)
+  const logs = []
+
+  const res = await runPlanGraph({
+    goal: 'Add session expiry check',
+    cwd: repoDir,
+    runsDir,
+    authConfig,
+    scoutMode: 'single',
+    autoApprove: true,
+    log: line => logs.push(line),
+    claudeRunner: async opts => {
+      opts.onEvent?.({
+        type: 'tool_use',
+        turnIndex: 1,
+        toolName: 'Read',
+        summary: 'Read src/auth.ts',
+      })
+      if (opts.systemPrompt?.includes('You are CODE_SCOUT')) {
+        return makeRunResult({
+          text: '```workdesk-result\n{"partition":"focused","summary":"Auth module summary","relevantFiles":[{"path":"src/auth.ts","fact":"auth"}],"callersOrConfig":["src/router.ts"],"checkCommands":["npm test"],"gaps":[]}\n```',
+        })
+      }
+      if (opts.modelFamily === 'opus') {
+        return makeRunResult({ model: 'global.anthropic.claude-opus-5-5', sessionId: 'opus-live-1', text: VALID_DRAFT_MD })
+      }
+      return makeRunResult({
+        text: '```workdesk-result\n{"verdict":"PASS","summary":"OK","tradeoffs":[],"critiques":[]}\n```',
+      })
+    },
+  })
+
+  assert.equal(res.status, 'saved', res.error)
+  assert.ok(logs.some(l => l.includes('▸ [CODE_SCOUT:focused · t1] Read src/auth.ts')))
+  const summary = readRunSummary(res.runId, { WORKDESK_RUNS_DIR: runsDir })
+  assert.ok(summary)
+  assert.equal(summary.title, 'Add Session Expiry Check')
+  assert.ok(summary.startedAt)
+  assert.ok(summary.events.some(e => e.kind === 'tool' && e.summary === 'Read src/auth.ts'))
+  assert.ok(summary.events.some(e => e.kind === 'node_end'))
 })

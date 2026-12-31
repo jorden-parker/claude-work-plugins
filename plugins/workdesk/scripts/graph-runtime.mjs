@@ -340,6 +340,8 @@ export const runGraph = async (graph, options) => {
         const prev = options.resumeCheckpoint;
         checkpoint = {
             ...prev,
+            title: prev.title ?? options.title ?? null,
+            startedAt: prev.startedAt ?? prev.createdAt ?? now,
             status: 'running',
             pauseReason: null,
             maxRunUsd,
@@ -353,6 +355,7 @@ export const runGraph = async (graph, options) => {
                 errorSignatures: { ...prev.telemetry.errorSignatures },
                 loopCapHits: { ...prev.telemetry.loopCapHits },
             },
+            events: Array.isArray(prev.events) ? [...prev.events] : [],
             state: options.initialState !== undefined ? options.initialState : prev.state,
         };
     }
@@ -364,6 +367,7 @@ export const runGraph = async (graph, options) => {
             version: 1,
             runId: options.runId ?? defaultRunId(graph.name),
             graphName: graph.name,
+            ...(options.title !== undefined ? { title: options.title } : {}),
             docId: options.docId ?? null,
             planPath: options.planPath ?? null,
             repoRoot: options.repoRoot,
@@ -371,16 +375,22 @@ export const runGraph = async (graph, options) => {
             currentNode: graph.start,
             supersteps: 0,
             createdAt: now,
+            startedAt: now,
             updatedAt: now,
             totalUsd: 0,
             maxRunUsd,
             loopCounts: {},
             pauseReason: null,
             telemetry: emptyTelemetry(),
+            events: [],
             state: options.initialState,
         };
     }
-    saveCheckpoint(checkpoint, env);
+    const persistCheckpoint = () => {
+        options.beforeSave?.(checkpoint);
+        saveCheckpoint(checkpoint, env);
+    };
+    persistCheckpoint();
     const internalAbort = new AbortController();
     const onAbort = () => {
         internalAbort.abort(options.signal?.reason);
@@ -397,7 +407,7 @@ export const runGraph = async (graph, options) => {
                 checkpoint.status = 'paused';
                 checkpoint.pauseReason = { kind: 'user_pause', message: 'Run paused by abort signal.' };
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 options.onPause?.(checkpoint);
                 return { status: 'paused', exitCode: 20, checkpoint };
             }
@@ -408,7 +418,7 @@ export const runGraph = async (graph, options) => {
                     message: `Maximum supersteps (${maxSupersteps}) reached.`,
                 };
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 options.onPause?.(checkpoint);
                 return { status: 'paused', exitCode: 20, checkpoint };
             }
@@ -419,7 +429,7 @@ export const runGraph = async (graph, options) => {
                     message: `Run budget $${checkpoint.totalUsd.toFixed(4)} reached maxRunUsd ($${checkpoint.maxRunUsd.toFixed(2)}).`,
                 };
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 options.onPause?.(checkpoint);
                 return { status: 'paused', exitCode: 20, checkpoint };
             }
@@ -429,7 +439,7 @@ export const runGraph = async (graph, options) => {
                 const msg = `Unknown graph node "${nodeName}"`;
                 checkpoint.status = 'failed';
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 return { status: 'failed', exitCode: 1, checkpoint, error: msg };
             }
             checkpoint.supersteps += 1;
@@ -451,7 +461,7 @@ export const runGraph = async (graph, options) => {
                 const msg = toError(error).message;
                 checkpoint.status = 'failed';
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 return { status: 'failed', exitCode: 1, checkpoint, error: msg };
             }
             applyTelemetryDelta(checkpoint, nodeName, outcome);
@@ -462,14 +472,14 @@ export const runGraph = async (graph, options) => {
                 checkpoint.status = 'completed';
                 checkpoint.pauseReason = null;
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 return { status: 'completed', exitCode: 0, checkpoint };
             }
             if (outcome.type === 'fail') {
                 checkpoint.status = 'failed';
                 checkpoint.pauseReason = null;
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 return { status: 'failed', exitCode: 1, checkpoint, error: outcome.error };
             }
             if (outcome.type === 'pause') {
@@ -479,7 +489,7 @@ export const runGraph = async (graph, options) => {
                     checkpoint.currentNode = outcome.resumeAt;
                 }
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 options.onPause?.(checkpoint);
                 return { status: 'paused', exitCode: 20, checkpoint };
             }
@@ -489,7 +499,7 @@ export const runGraph = async (graph, options) => {
                 const msg = `Undeclared graph transition: ${nodeName} -> ${outcome.to}`;
                 checkpoint.status = 'failed';
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 return { status: 'failed', exitCode: 1, checkpoint, error: msg };
             }
             const effectiveLoopKey = outcome.loopKey ?? matchingEdge.loopKey;
@@ -505,7 +515,7 @@ export const runGraph = async (graph, options) => {
                         message: `Loop cap exceeded for "${effectiveLoopKey}" (${nextCount} > ${cap}).`,
                     };
                     checkpoint.updatedAt = new Date().toISOString();
-                    saveCheckpoint(checkpoint, env);
+                    persistCheckpoint();
                     options.onPause?.(checkpoint);
                     return { status: 'paused', exitCode: 20, checkpoint };
                 }
@@ -513,7 +523,7 @@ export const runGraph = async (graph, options) => {
             }
             checkpoint.currentNode = outcome.to;
             checkpoint.updatedAt = new Date().toISOString();
-            saveCheckpoint(checkpoint, env);
+            persistCheckpoint();
             options.onCheckpoint?.(checkpoint);
             if (checkpoint.maxRunUsd > 0 && checkpoint.totalUsd >= checkpoint.maxRunUsd) {
                 checkpoint.status = 'paused';
@@ -522,7 +532,7 @@ export const runGraph = async (graph, options) => {
                     message: `Run budget $${checkpoint.totalUsd.toFixed(4)} reached maxRunUsd ($${checkpoint.maxRunUsd.toFixed(2)}).`,
                 };
                 checkpoint.updatedAt = new Date().toISOString();
-                saveCheckpoint(checkpoint, env);
+                persistCheckpoint();
                 options.onPause?.(checkpoint);
                 return { status: 'paused', exitCode: 20, checkpoint };
             }

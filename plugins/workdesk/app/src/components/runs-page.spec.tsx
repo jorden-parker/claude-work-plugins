@@ -1,0 +1,344 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { SWRConfig } from 'swr'
+
+import { RunStatusCard } from '@/components/run-status-card'
+import { RunsPage } from '@/components/runs-page'
+import { SiteHeader } from '@/components/site-header'
+import type { IndexData, RunSummary } from '@/lib/api'
+
+const NOW = new Date('2026-12-31T15:30:00Z')
+
+const SAMPLE_INDEX: IndexData = {
+  kinds: {
+    plan: { label: 'Plan', pluralLabel: 'Plans', tone: 'violet', titleLabel: 'title', attributesLabel: 'Fields' },
+  },
+  documents: [
+    {
+      kind: 'plan',
+      project: 'acme-api',
+      id: '2026-12-31-140000-auth-gateway',
+      title: 'Migrate auth gateway',
+      progress: { done: 1, total: 3 },
+    },
+  ],
+}
+
+const ACTIVE_RUN: RunSummary = {
+  runId: 'run-active-1',
+  graphName: 'build-graph',
+  title: 'Build auth gateway step 2',
+  startedAt: '2026-12-31T15:25:00Z',
+  docId: '2026-12-31-140000-auth-gateway',
+  planPath: '/desk/Plans/auth.md',
+  status: 'running',
+  currentNode: 'STEP_EDITOR',
+  supersteps: 4,
+  totalUsd: 0.0842,
+  maxRunUsd: 2.5,
+  updatedAt: '2026-12-31T15:29:45Z',
+  pauseReason: null,
+  telemetry: {
+    cacheHitRate: 0.87,
+    totalTurns: 7,
+    byAgent: {
+      STEP_EDITOR: { usd: 0.052, turns: 5, cacheHitRate: 0.9, model: 'claude-sonnet-4-5' },
+      VERIFIER: { usd: 0.0322, turns: 2, cacheHitRate: 0.78, model: 'claude-haiku-4-5' },
+    },
+  },
+  loopCounts: { stepAttempts: 1 },
+  events: [
+    {
+      seq: 1,
+      ts: '2026-12-31T15:25:05Z',
+      node: 'SELECT_STEP',
+      kind: 'node_start',
+      summary: 'Selected step 2: Add rate limiter',
+    },
+    {
+      seq: 2,
+      ts: '2026-12-31T15:26:12Z',
+      node: 'STEP_EDITOR',
+      kind: 'tool',
+      tool: 'Read',
+      summary: 'Read src/middleware/rate-limit.ts',
+      turn: 1,
+    },
+    {
+      seq: 3,
+      ts: '2026-12-31T15:27:30Z',
+      node: 'STEP_EDITOR',
+      kind: 'tool',
+      tool: 'Edit',
+      summary: 'Edited src/middleware/rate-limit.ts',
+      turn: 2,
+      usd: 0.0124,
+    },
+    {
+      seq: 4,
+      ts: '2026-12-31T15:28:40Z',
+      node: 'VERIFIER',
+      kind: 'tool',
+      tool: 'Bash',
+      summary: 'Running npm test -- auth',
+      turn: 3,
+    },
+    {
+      seq: 5,
+      ts: '2026-12-31T15:29:15Z',
+      node: 'VERIFIER',
+      kind: 'check',
+      summary: 'All 14 auth tests passed',
+      turn: 4,
+      usd: 0.0085,
+    },
+  ],
+}
+
+const PAUSED_RUN: RunSummary = {
+  runId: 'run-paused-2',
+  graphName: 'plan-graph',
+  title: 'Plan billing webhooks',
+  startedAt: '2026-12-31T15:10:00Z',
+  docId: null,
+  planPath: null,
+  status: 'paused',
+  currentNode: 'OPUS_RESCUE',
+  supersteps: 6,
+  totalUsd: 0.215,
+  maxRunUsd: 1.0,
+  updatedAt: '2026-12-31T15:20:00Z',
+  pauseReason: {
+    code: 'approve_opus',
+    message: 'Circuit breaker triggered; approve Opus rescue?',
+    choices: [
+      { key: 'Enter', label: 'Run Opus rescue' },
+      { key: 'q', label: 'Pause run' },
+    ],
+  },
+  telemetry: {
+    cacheHitRate: 0.72,
+    totalTurns: 9,
+    byAgent: {
+      DRAFTER: { usd: 0.215, turns: 9, model: 'claude-sonnet-4-5' },
+    },
+  },
+  loopCounts: {},
+}
+
+const COMPLETED_RUN: RunSummary = {
+  runId: 'run-done-3',
+  graphName: 'inspect-graph',
+  docId: null,
+  planPath: null,
+  status: 'completed',
+  currentNode: null,
+  supersteps: 3,
+  totalUsd: 0.0195,
+  maxRunUsd: null,
+  updatedAt: '2026-12-31T15:30:00Z',
+  pauseReason: null,
+  telemetry: {
+    cacheHitRate: 0.91,
+    totalTurns: 3,
+    byAgent: {
+      INSPECTOR: { usd: 0.0195, turns: 3 },
+    },
+  },
+  loopCounts: {},
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  window.history.replaceState(null, '', '/')
+})
+
+test('empty state shows friendly card with copyable starter commands', () => {
+  render(<RunsPage initialRuns={[]} now={NOW} />)
+
+  expect(screen.getByRole('heading', { name: 'Agent Runs' })).toBeInTheDocument()
+  expect(screen.getByText('Idle')).toBeInTheDocument()
+  expect(screen.getByText('No agent runs yet')).toBeInTheDocument()
+  expect(screen.getByText(/workdesk ai prompt/)).toBeInTheDocument()
+  expect(screen.getByText(/workdesk ai inspect http:\/\/localhost:3000/)).toBeInTheDocument()
+  expect(screen.getByText(/workdesk ai plan/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Copy Enhance a prompt command' })).toBeInTheDocument()
+})
+
+test('renders active, paused, and completed runs, auto-selects active run, and switches runs on click', async () => {
+  render(<RunsPage initialRuns={[COMPLETED_RUN, PAUSED_RUN, ACTIVE_RUN]} initialIndex={SAMPLE_INDEX} now={NOW} />)
+
+  expect(screen.getByText('Live · updating every 1s')).toBeInTheDocument()
+
+  const runList = screen.getByRole('complementary', { name: 'Agent runs list' })
+  const cards = within(runList).getAllByRole('button')
+  // Sorted newest-first: COMPLETED_RUN (15:30:00), ACTIVE_RUN (15:29:45), PAUSED_RUN (15:20:00)
+  expect(cards).toHaveLength(3)
+  expect(cards[0]).toHaveTextContent('run-done-3')
+  expect(cards[1]).toHaveTextContent('Build auth gateway step 2')
+  expect(cards[2]).toHaveTextContent('Plan billing webhooks')
+
+  // Active run is auto-selected over newer completed run
+  const monitor = screen.getByRole('region', { name: 'Selected run monitor' })
+  expect(within(monitor).getByRole('heading', { name: 'Build auth gateway step 2' })).toBeInTheDocument()
+  expect(within(monitor).getByText('5m 0s')).toBeInTheDocument()
+  expect(within(monitor).getByText('$0.0842')).toBeInTheDocument()
+  expect(within(monitor).getByText('/ $2.50')).toBeInTheDocument()
+  expect(within(monitor).getByRole('progressbar', { name: 'Run budget usage' })).toBeInTheDocument()
+  expect(within(monitor).getByRole('link', { name: 'Migrate auth gateway' })).toHaveAttribute(
+    'href',
+    '/doc?kind=plan&project=acme-api&id=2026-12-31-140000-auth-gateway',
+  )
+
+  // Per-agent cost strip
+  const agents = within(monitor).getByRole('region', { name: 'Per-agent cost breakdown' })
+  expect(within(agents).getByText('STEP_EDITOR')).toBeInTheDocument()
+  expect(within(agents).getByText('claude-sonnet-4-5')).toBeInTheDocument()
+  expect(within(agents).getByText('$0.0520')).toBeInTheDocument()
+  expect(within(agents).getByText('VERIFIER')).toBeInTheDocument()
+  expect(within(agents).getByText('$0.0322')).toBeInTheDocument()
+
+  // Live tool events timeline defaults to newest-first and toggles to chronological
+  const timeline = within(monitor).getByRole('list', { name: 'Live tool and activity timeline' })
+  const itemsNewest = within(timeline).getAllByRole('listitem')
+  expect(itemsNewest).toHaveLength(5)
+  expect(itemsNewest[0]).toHaveTextContent('All 14 auth tests passed')
+  expect(itemsNewest[0]).toHaveTextContent('15:29:15')
+  expect(itemsNewest[0]).toHaveTextContent('t4')
+  expect(itemsNewest[0]).toHaveTextContent('$0.0085')
+  expect(itemsNewest[4]).toHaveTextContent('Selected step 2: Add rate limiter')
+
+  await userEvent.click(within(monitor).getByRole('button', { name: 'Chronological' }))
+  const itemsChrono = within(timeline).getAllByRole('listitem')
+  expect(itemsChrono[0]).toHaveTextContent('Selected step 2: Add rate limiter')
+  expect(itemsChrono[4]).toHaveTextContent('All 14 auth tests passed')
+
+  // Switch to paused run and check pause banner + legacy empty-events notice
+  await userEvent.click(cards[2])
+  expect(within(monitor).getByRole('heading', { name: 'Plan billing webhooks' })).toBeInTheDocument()
+  const pauseBanner = within(monitor).getByRole('status', { name: 'Run pause reason' })
+  expect(pauseBanner).toHaveTextContent('Circuit breaker triggered; approve Opus rescue?')
+  expect(pauseBanner).toHaveTextContent('[Enter]')
+  expect(pauseBanner).toHaveTextContent('Run Opus rescue')
+  expect(pauseBanner).toHaveTextContent('workdesk plan --resume run-paused-2')
+  expect(within(pauseBanner).getByRole('button', { name: 'Copy resume command workdesk plan --resume run-paused-2' })).toBeInTheDocument()
+  expect(within(monitor).getByText('Step-level telemetry recorded; live tool events appear for newer runs.')).toBeInTheDocument()
+})
+
+test('filter pills filter runs by status and update counts', async () => {
+  render(<RunsPage initialRuns={[ACTIVE_RUN, PAUSED_RUN, COMPLETED_RUN]} now={NOW} />)
+
+  const filterGroup = screen.getByRole('group', { name: 'Filter runs by status' })
+  expect(within(filterGroup).getByRole('button', { name: /All\s*3/ })).toBeInTheDocument()
+  expect(within(filterGroup).getByRole('button', { name: /Active\s*1/ })).toBeInTheDocument()
+  expect(within(filterGroup).getByRole('button', { name: /Paused\s*1/ })).toBeInTheDocument()
+  expect(within(filterGroup).getByRole('button', { name: /Done\s*1/ })).toBeInTheDocument()
+
+  await userEvent.click(within(filterGroup).getByRole('button', { name: /Paused/ }))
+  const runList = screen.getByRole('complementary', { name: 'Agent runs list' })
+  expect(within(runList).getAllByRole('button')).toHaveLength(1)
+  expect(within(runList).getByText('Plan billing webhooks')).toBeInTheDocument()
+
+  await userEvent.click(within(filterGroup).getByRole('button', { name: /Done/ }))
+  expect(within(runList).getAllByRole('button')).toHaveLength(1)
+  expect(within(runList).getByText('run-done-3')).toBeInTheDocument()
+})
+
+test('live RunsPage fetches /api/runs, /api/runs/:runId, and /api/index and respects ?id param', async () => {
+  const fetchMock = vi.fn(async (address: string) => {
+    if (address === '/api/runs') {
+      return new Response(JSON.stringify({ runs: [COMPLETED_RUN, ACTIVE_RUN] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (address === '/api/runs/run-done-3') {
+      return new Response(JSON.stringify(COMPLETED_RUN), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (address === '/api/index') {
+      return new Response(JSON.stringify(SAMPLE_INDEX), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ error: 'not found' }), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(
+    <SWRConfig value={{ provider: () => new Map() }}>
+      <RunsPage initialRunId="run-done-3" />
+    </SWRConfig>,
+  )
+
+  const monitor = await screen.findByRole('region', { name: 'Selected run monitor' })
+  expect(within(monitor).getByRole('heading', { name: 'run-done-3' })).toBeInTheDocument()
+  expect(fetchMock).toHaveBeenCalledWith('/api/runs')
+  expect(fetchMock).toHaveBeenCalledWith('/api/runs/run-done-3')
+})
+
+test('SiteHeader renders Runs link with pulsing count when runs are active, and swallows fetch errors cleanly', async () => {
+  const fetchMock = vi.fn(async (address: string) => {
+    if (address === '/api/runs') {
+      return new Response(JSON.stringify({ runs: [ACTIVE_RUN, COMPLETED_RUN] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ error: 'not found' }), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const { unmount } = render(
+    <SWRConfig value={{ provider: () => new Map() }}>
+      <SiteHeader />
+    </SWRConfig>,
+  )
+
+  const runsLink = await screen.findByRole('link', { name: /Runs\s*·\s*1/ })
+  expect(runsLink).toHaveAttribute('href', '/runs')
+  expect(runsLink.querySelector('.animate-pulse')).not.toBeNull()
+
+  unmount()
+
+  // Swallows fetch failure silently
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')))
+  render(
+    <SWRConfig value={{ provider: () => new Map() }}>
+      <SiteHeader />
+    </SWRConfig>,
+  )
+  const quietRunsLink = screen.getByRole('link', { name: 'Runs' })
+  expect(quietRunsLink).toHaveAttribute('href', '/runs')
+  expect(quietRunsLink.querySelector('.animate-pulse')).toBeNull()
+})
+
+test('RunStatusCard renders up to latest 5 events preview and Watch live link', () => {
+  const sixEventsRun: RunSummary = {
+    ...ACTIVE_RUN,
+    events: [
+      ...(ACTIVE_RUN.events ?? []),
+      {
+        seq: 6,
+        ts: '2026-12-31T15:29:50Z',
+        node: 'STEP_EDITOR',
+        kind: 'node_end',
+        summary: 'Completed step 2 cleanly',
+      },
+    ],
+  }
+
+  render(<RunStatusCard run={sixEventsRun} />)
+
+  const recentList = screen.getByRole('list', { name: 'Recent run events' })
+  const items = within(recentList).getAllByRole('listitem')
+  expect(items).toHaveLength(5)
+  expect(items[0]).toHaveTextContent('Completed step 2 cleanly')
+  expect(screen.queryByText('Selected step 2: Add rate limiter')).toBeNull()
+
+  const watchLink = screen.getByRole('link', { name: 'Watch live →' })
+  expect(watchLink).toHaveAttribute('href', '/runs?id=run-active-1')
+})

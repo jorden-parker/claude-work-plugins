@@ -12,6 +12,7 @@ import {
   runClaudeHeadless,
   runPreToolUseBashHooks,
   runSessionStartHooks,
+  summarizeToolUse,
 } from '../scripts/claude-driver.mjs'
 import { discoverFigmaMcp, filterFigmaReadOnlyTools, withFigmaMcpConfigFile } from '../scripts/figma-mcp.mjs'
 import { priceUsage } from '../scripts/spend.mjs'
@@ -363,4 +364,124 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
   const settingsMatch = /--settings\n([^\n]+)/.exec(passedArgs)
   assert.ok(settingsMatch)
   assert.equal(existsSync(settingsMatch[1]), false, 'temp settings file must be cleaned up after exit')
+})
+
+test('summarizeToolUse formats concise redacted summaries for core and custom tools', () => {
+  assert.equal(summarizeToolUse('Read', { file_path: 'src/foo.ts' }), 'Read src/foo.ts')
+  assert.equal(summarizeToolUse('Edit', { file_path: 'src/bar.ts' }), 'Edit src/bar.ts')
+  assert.equal(summarizeToolUse('Write', { file_path: 'src/baz.ts' }), 'Write src/baz.ts')
+  assert.equal(summarizeToolUse('Grep', { pattern: 'postMessage' }), 'Grep "postMessage"')
+  assert.equal(summarizeToolUse('Grep', { pattern: 'postMessage', path: 'src' }), 'Grep "postMessage" in src')
+  assert.equal(summarizeToolUse('Glob', { pattern: '**/*.ts' }), 'Glob **/*.ts')
+  assert.equal(summarizeToolUse('Bash', { command: 'workdesk   browser\nframes' }), 'Bash: workdesk browser frames')
+  assert.equal(
+    summarizeToolUse('Bash', {
+      command:
+        'curl -H "Authorization: Bearer super_secret_token_123" https://api.example.com?token=abc987&password=pwvalue123 sk-ant-secret-9999 AKIAIOSFODNN7EXAMPLE',
+    }),
+    'Bash: curl -H "Authorization: Bearer [REDACTED]" https://api.example.com?token=[REDACTED]&password=[REDACTED] [REDACTED] [REDACTED]',
+  )
+})
+
+test('parseStreamJsonEvents and runClaudeHeadless emit LiveAgentEvent live, deduplicate by block.id, and swallow handler errors', async t => {
+  const dir = makeTempDir(t, 'workdesk-live-stream-')
+
+  // 1. Deduplication by block.id across multi-snapshot assistant messages + error swallowing
+  const liveEvents = []
+  parseStreamJsonEvents(
+    [
+      JSON.stringify({
+        type: 'system',
+        subtype: 'init',
+        session_id: 's-live-1',
+        model: 'claude-haiku-5-5',
+        tools: ['Read', 'Bash'],
+        mcp_servers: [],
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        requestId: 'r1',
+        message: {
+          id: 'm1',
+          model: 'claude-haiku-5-5',
+          content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'src/foo.ts' } }],
+          usage: { input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 10 },
+        },
+      }),
+      // Duplicate snapshot of the same message & block.id plus text block
+      JSON.stringify({
+        type: 'assistant',
+        requestId: 'r1',
+        message: {
+          id: 'm1',
+          model: 'claude-haiku-5-5',
+          content: [
+            { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'src/foo.ts' } },
+            { type: 'text', text: 'Checking foo.ts now' },
+          ],
+          usage: { input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 30 },
+        },
+      }),
+    ],
+    {
+      fallbackFamily: 'haiku',
+      pricer: input => priceUsage(input),
+      onEvent: evt => {
+        liveEvents.push(evt)
+        if (evt.type === 'tool_use') throw new Error('monitoring callback exploded')
+      },
+    },
+  )
+
+  const toolUses = liveEvents.filter(e => e.type === 'tool_use')
+  assert.equal(toolUses.length, 1, 'duplicate block.id must only emit once')
+  assert.equal(toolUses[0].summary, 'Read src/foo.ts')
+  assert.equal(liveEvents.some(e => e.type === 'init' && e.model === 'claude-haiku-5-5'), true)
+  assert.equal(liveEvents.some(e => e.type === 'text' && e.preview === 'Checking foo.ts now'), true)
+  assert.equal(liveEvents.some(e => e.type === 'turn_usage' && e.promptTokens === 1000 && e.cacheHitRate === 0.9), true)
+
+  // 2. Live streaming timing test: events arrive BEFORE child process exits
+  const fakeBin = join(dir, 'live-claude')
+  writeFileSync(
+    fakeBin,
+    `#!${process.execPath}
+process.stdin.resume()
+process.stdin.once('end', () => {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'live-1', model: 'claude-haiku-5-5', tools: ['Bash'], mcp_servers: [] }))
+  setTimeout(() => {
+    console.log(JSON.stringify({ type: 'assistant', requestId: 'r1', message: { id: 'm1', model: 'claude-haiku-5-5', content: [{ type: 'tool_use', id: 'tu-1', name: 'Bash', input: { command: 'workdesk browser frames' } }], usage: { input_tokens: 200, output_tokens: 20 } } }))
+  }, 40)
+  setTimeout(() => {
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'live-1', result: 'done' }))
+  }, 140)
+})
+`,
+  )
+  chmodSync(fakeBin, 0o755)
+
+  const authConfig = loadClaudeAuthConfig(dir, {
+    CLAUDE_CONFIG_DIR: join(dir, 'missing-claude'),
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-5-5',
+  })
+
+  const eventTimes = []
+  const res = await runClaudeHeadless({
+    prompt: 'stream test',
+    cwd: dir,
+    authConfig,
+    modelFamily: 'haiku',
+    isolation: 'bare',
+    tools: ['Bash'],
+    pricer: input => priceUsage(input),
+    onEvent: evt => {
+      eventTimes.push({ type: evt.type, t: Date.now() })
+    },
+    claudeBinary: fakeBin,
+  })
+  const finishedAt = Date.now()
+
+  assert.equal(res.text, 'done')
+  const toolEvt = eventTimes.find(e => e.type === 'tool_use')
+  assert.ok(toolEvt, 'tool_use must be emitted')
+  assert.ok(finishedAt - toolEvt.t >= 40, `expected tool_use to fire live before process exit (delta=${finishedAt - toolEvt.t}ms)`)
 })

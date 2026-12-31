@@ -1,85 +1,25 @@
 'use client'
 
 import { PauseCircleIcon } from 'lucide-react'
+import Link from 'next/link'
 
 import { Badge } from '@/components/ui/badge'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import type { RunPauseReason, RunSummary } from '@/lib/api'
+import type { RunSummary } from '@/lib/api'
+import {
+  eventBadgeOf,
+  formatBudgetUsd,
+  formatRunUsd,
+  formatTimeOfDay,
+  formatTimestamp,
+  normalizePauseReason,
+  statusPresentationOf,
+} from '@/lib/runs'
 import { formatCacheRate } from '@/lib/spend'
+import { NAV_FORWARD } from '@/lib/transitions'
 import { cn } from '@/lib/utils'
 
-const formatRunUsd = (usd: number): string => {
-  if (!Number.isFinite(usd) || usd <= 0) return '$0.00'
-  return usd < 1 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`
-}
-
-const formatBudgetUsd = (usd: number): string => `$${usd.toFixed(2)}`
-
-const formatTimestamp = (iso: string): string => {
-  if (iso.length >= 16 && iso[10] === 'T') {
-    return `${iso.slice(0, 10)} ${iso.slice(11, 16)}`
-  }
-  return iso
-}
-
-interface StatusPresentation {
-  label: string
-  variant: 'default' | 'secondary' | 'destructive' | 'outline'
-  className?: string
-}
-
-const statusPresentationOf = (status: string): StatusPresentation => {
-  switch (status.toLowerCase()) {
-    case 'running':
-      return {
-        label: 'Running',
-        variant: 'outline',
-        className: 'border-ds-blue-700/30 bg-ds-blue-100 text-ds-blue-900',
-      }
-    case 'paused':
-      return {
-        label: 'Paused',
-        variant: 'outline',
-        className: 'border-ds-amber-700/35 bg-ds-amber-100 text-ds-amber-900',
-      }
-    case 'completed':
-    case 'verified':
-    case 'done':
-      return {
-        label: 'Completed',
-        variant: 'outline',
-        className: 'border-ds-green-700/30 bg-ds-green-100 text-ds-green-900',
-      }
-    case 'budget_exceeded':
-      return { label: 'Budget cap', variant: 'destructive' }
-    case 'aborted':
-      return { label: 'Aborted', variant: 'destructive' }
-    case 'failed':
-    case 'error':
-      return { label: 'Failed', variant: 'destructive' }
-    default:
-      return {
-        label: status.replace(/[_-]+/g, ' ').replace(/^\w/, ch => ch.toUpperCase()) || 'Unknown',
-        variant: 'secondary',
-      }
-  }
-}
-
-const normalizePauseReason = (
-  pauseReason: RunPauseReason | null,
-): { message: string; choices: Array<{ key: string; label: string }> } | undefined => {
-  if (pauseReason === null) return undefined
-  if (typeof pauseReason === 'string') {
-    const trimmed = pauseReason.trim()
-    return trimmed === '' ? undefined : { message: trimmed, choices: [] }
-  }
-  const message = pauseReason.message.trim()
-  if (message === '') return undefined
-  return {
-    message,
-    choices: pauseReason.choices ?? [],
-  }
-}
+const RECENT_EVENTS_LIMIT = 5
 
 export const RunStatusCard = ({ run }: { run: RunSummary }) => {
   const statusInfo = statusPresentationOf(run.status)
@@ -88,6 +28,7 @@ export const RunStatusCard = ({ run }: { run: RunSummary }) => {
     ([nameA, a], [nameB, b]) => b.usd - a.usd || nameA.localeCompare(nameB),
   )
   const cacheHitRate = run.telemetry?.cacheHitRate
+  const recentEvents = run.events && run.events.length > 0 ? run.events.slice(-RECENT_EVENTS_LIMIT).toReversed() : []
 
   return (
     <Card size="sm" className="gap-3">
@@ -102,6 +43,9 @@ export const RunStatusCard = ({ run }: { run: RunSummary }) => {
         </CardTitle>
         <CardAction>
           <Badge variant={statusInfo.variant} className={cn('font-mono text-[0.6875rem]', statusInfo.className)}>
+            {statusInfo.isRunning ? (
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-ds-blue-700 animate-pulse" />
+            ) : null}
             {statusInfo.label}
           </Badge>
         </CardAction>
@@ -201,9 +145,48 @@ export const RunStatusCard = ({ run }: { run: RunSummary }) => {
           </div>
         )}
 
+        {recentEvents.length === 0 ? null : (
+          <div className="grid grid-cols-1 gap-1.5 border-t border-border pt-2.5">
+            <h3 className="font-mono text-[0.6875rem] font-medium uppercase tracking-[0.05em] text-muted-foreground">
+              Recent activity
+            </h3>
+            <ul aria-label="Recent run events" className="grid grid-cols-1 gap-1.5">
+              {recentEvents.map(event => {
+                const badge = eventBadgeOf(event)
+                return (
+                  <li key={`${event.seq}-${event.ts}`} className="flex items-center gap-2 text-[0.6875rem]">
+                    <Badge
+                      variant="outline"
+                      className={cn('h-4 shrink-0 px-1.5 font-mono text-[0.625rem]', badge.className)}
+                    >
+                      {badge.label}
+                    </Badge>
+                    <span className="min-w-0 flex-1 truncate text-foreground" title={event.summary}>
+                      {event.summary}
+                    </span>
+                    <span className="shrink-0 font-mono text-[0.625rem] text-muted-foreground tabular-nums">
+                      {formatTimeOfDay(event.ts)}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 font-mono text-[0.6875rem] text-muted-foreground">
           <span className="wrap-anywhere">{run.graphName}</span>
           <span className="tabular-nums">{formatTimestamp(run.updatedAt)}</span>
+        </div>
+
+        <div className="flex items-center justify-end border-t border-border pt-2">
+          <Link
+            href={`/runs?id=${encodeURIComponent(run.runId)}`}
+            transitionTypes={NAV_FORWARD}
+            className="inline-flex items-center gap-1 font-mono text-xs font-medium text-ds-blue-900 underline-offset-4 hover:underline"
+          >
+            Watch live →
+          </Link>
         </div>
       </CardContent>
     </Card>

@@ -18,6 +18,7 @@ import {
   listCompletionCandidates,
   pickDocumentInteractively,
 } from '../scripts/doc-picker.mjs'
+import { readRunSummary } from '../scripts/run-ledger.mjs'
 import { buildCompletionsByShell } from '../scripts/shell-completions.mjs'
 import { priceUsage } from '../scripts/spend.mjs'
 import {
@@ -40,14 +41,17 @@ import {
 let prevCwd
 let prevWorkdeskDir
 let prevHandoffsDir
+let prevRunsDir
 
 beforeEach(() => {
   prevCwd = process.cwd()
   prevWorkdeskDir = process.env.CLAUDE_WORKDESK_DIR
   prevHandoffsDir = process.env.CLAUDE_HANDOFFS_DIR
+  prevRunsDir = process.env.WORKDESK_RUNS_DIR
   setupSandbox()
   process.env.CLAUDE_WORKDESK_DIR = sandbox.env.CLAUDE_WORKDESK_DIR
   process.env.CLAUDE_HANDOFFS_DIR = sandbox.env.CLAUDE_HANDOFFS_DIR
+  process.env.WORKDESK_RUNS_DIR = join(sandbox.dir, 'runs')
   process.chdir(sandbox.repositoryDir)
 })
 
@@ -62,6 +66,11 @@ afterEach(() => {
     delete process.env.CLAUDE_HANDOFFS_DIR
   } else {
     process.env.CLAUDE_HANDOFFS_DIR = prevHandoffsDir
+  }
+  if (prevRunsDir === undefined) {
+    delete process.env.WORKDESK_RUNS_DIR
+  } else {
+    process.env.WORKDESK_RUNS_DIR = prevRunsDir
   }
   teardownSandbox()
 })
@@ -747,4 +756,54 @@ exit 0
     assert.ok(completeFish('workdesk ask --').includes('--opus'))
     assert.ok(completeFish('workdesk ai prompt --').includes('--no-scan'))
   }
+})
+
+test('runAsk streams live ticker lines and writes live run ledger checkpoint', async () => {
+  const runsDir = join(sandbox.dir, 'ask-live-runs')
+  const tickerLines = []
+  const runner = async opts => {
+    opts.onEvent?.({ type: 'init', model: 'claude-haiku-5-5', tools: ['Read', 'Glob', 'Grep'], mcpCount: 0 })
+    opts.onEvent?.({ type: 'tool_use', turnIndex: 1, toolName: 'Read', summary: 'Read src/foo.ts' })
+    return {
+      exitCode: 0,
+      timedOut: false,
+      aborted: false,
+      sessionId: 'sess-ask-live',
+      requestedModel: 'claude-haiku-5-5',
+      responseModel: 'claude-haiku-5-5',
+      isolation: 'bare',
+      text: 'Answer from src/foo.ts:1.',
+      subtype: 'success',
+      isError: false,
+      isTurnCapExhausted: false,
+      errorText: '',
+      initTools: ['Read', 'Glob', 'Grep'],
+      initMcpServers: [],
+      turns: [],
+      usage: { input: 200, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 30, webSearchRequests: 0 },
+      totalUsd: 0.0003,
+      reportedCostUsd: null,
+      durationMs: 9,
+    }
+  }
+
+  await runAsk({
+    question: 'What is in foo.ts?',
+    noDoc: true,
+    runId: 'ask-live-01',
+    cwd: sandbox.repositoryDir,
+    env: { ...process.env, WORKDESK_RUNS_DIR: runsDir },
+    claudeRunner: runner,
+    write: () => {},
+    writeTicker: line => tickerLines.push(line),
+  })
+
+  assert.ok(tickerLines.some(l => l.includes('▸ [ASK · t1] Read src/foo.ts')))
+  const summary = readRunSummary('ask-live-01', { WORKDESK_RUNS_DIR: runsDir })
+  assert.ok(summary)
+  assert.equal(summary.graphName, 'ask')
+  assert.equal(summary.title, 'What is in foo.ts?')
+  assert.equal(summary.status, 'completed')
+  assert.ok(summary.startedAt)
+  assert.ok(summary.events.some(e => e.kind === 'tool' && e.summary === 'Read src/foo.ts'))
 })

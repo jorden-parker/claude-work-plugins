@@ -185,9 +185,23 @@ export type RunTelemetrySummary = {
   loopCapHits?: Record<string, number>
 }
 
+export type RunActivityEvent = {
+  seq: number
+  ts: string
+  node: string
+  kind: 'node_start' | 'tool' | 'text' | 'check' | 'pause' | 'node_end' | 'error'
+  tool?: string
+  summary: string
+  turn?: number
+  usd?: number
+  model?: string
+}
+
 export type RunSummary = {
   runId: string
   graphName: string
+  title?: string | null
+  startedAt?: string | null
   docId: string | null
   planPath: string | null
   status: string
@@ -199,6 +213,7 @@ export type RunSummary = {
   pauseReason: RunPauseReason | null
   telemetry: RunTelemetrySummary
   loopCounts: Record<string, number>
+  events?: RunActivityEvent[]
 }
 
 export type RunsResponse = {
@@ -386,6 +401,46 @@ export const useBuildLessons = (project?: string) => {
   )
 }
 
+const fetchRuns = async (address: string): Promise<RunSummary[] | undefined> => {
+  try {
+    const data = await fetchJson<Partial<RunsResponse>>(address)
+
+    return Array.isArray(data?.runs) ? data.runs : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export const useRuns = (enabled = true) =>
+  useSWR<RunSummary[] | undefined>(enabled ? '/api/runs' : null, fetchRuns, {
+    shouldRetryOnError: false,
+    revalidateOnFocus: true,
+    refreshInterval: runs => (runs?.some(run => run.status === 'running') ? 1_200 : 10_000),
+    keepPreviousData: false,
+  })
+
+const fetchRun = async (address: string): Promise<RunSummary | undefined> => {
+  try {
+    const data = await fetchJson<Partial<RunSummary>>(address)
+
+    return typeof data?.runId === 'string' ? (data as RunSummary) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export const useRun = (runId?: string) =>
+  useSWR<RunSummary | undefined>(
+    runId === undefined || runId === '' ? null : `/api/runs/${encodeURIComponent(runId)}`,
+    fetchRun,
+    {
+      shouldRetryOnError: false,
+      revalidateOnFocus: true,
+      refreshInterval: run => (run?.status === 'running' ? 1_000 : 0),
+      keepPreviousData: false,
+    },
+  )
+
 const fetchDocLatestRun = async (address: string): Promise<RunSummary | undefined> => {
   try {
     const data = await fetchJson<Partial<RunsResponse>>(address)
@@ -405,7 +460,7 @@ export const useDocRun = (docId?: string) =>
     {
       shouldRetryOnError: false,
       revalidateOnFocus: true,
-      refreshInterval: latest => (latest?.status === 'running' ? 5_000 : 0),
+      refreshInterval: latest => (latest?.status === 'running' ? 2_000 : 0),
       keepPreviousData: false,
     },
   )

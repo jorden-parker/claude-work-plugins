@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { describeRun, describeRuns } from '../scripts/api.mjs'
-import { findLatestRunForDoc, isValidRunId, listRunSummaries, readRunSummary, runsDirOf } from '../scripts/run-ledger.mjs'
+import {
+  createLiveRunTracker,
+  findLatestRunForDoc,
+  formatLiveTickerLine,
+  isValidRunId,
+  listRunSummaries,
+  readRunSummary,
+  runsDirOf,
+} from '../scripts/run-ledger.mjs'
 
 const makeTempRuns = t => {
   const dir = mkdtempSync(join(tmpdir(), 'workdesk-runs-test-'))
@@ -71,18 +79,24 @@ test('run-ledger whitelist-sanitizes checkpoints and never leaks env, secrets, o
   assert.deepEqual(Object.keys(summary).sort(), [
     'currentNode',
     'docId',
+    'events',
     'graphName',
     'loopCounts',
     'maxRunUsd',
     'pauseReason',
     'planPath',
     'runId',
+    'startedAt',
     'status',
     'supersteps',
     'telemetry',
+    'title',
     'totalUsd',
     'updatedAt',
   ])
+  assert.equal(summary.title, null)
+  assert.equal(summary.startedAt, null)
+  assert.deepEqual(summary.events, [])
 
   const serialized = JSON.stringify(summary)
   assert.doesNotMatch(serialized, /AWS_SECRET_ACCESS_KEY|ANTHROPIC_API_KEY|super-secret|sk-ant|TOP SECRET|password123|secretPrompt|dangerousSecret|rawAuth|secretDebugDump/)
@@ -156,4 +170,133 @@ test('isValidRunId enforces strict regex and rejects path traversal', () => {
     assert.equal(isValidRunId(bad), false, `expected invalid runId: ${bad}`)
     assert.equal(readRunSummary(bad), undefined)
   }
+})
+
+test('run-ledger sanitizes title, startedAt, and 80-event ring buffer with secret redaction', t => {
+  const { runsDir, env } = makeTempRuns(t)
+  const rawEvents = Array.from({ length: 100 }, (_, i) => ({
+    seq: i + 1,
+    ts: `2026-12-31T10:00:${String(i % 60).padStart(2, '0')}Z`,
+    node: 'BROWSER_DRIVER',
+    kind: 'tool',
+    tool: 'Bash',
+    summary: `evt ${i + 1}\u0007 Bearer secret_bearer_token_123 sk-ant-secret-999 AKIAIOSFODNN7EXAMPLE token=tok123 password=pw123 ${'z'.repeat(240)}`,
+    extraLeak: 'should-be-stripped',
+  }))
+  rawEvents.push({ seq: 101, ts: '2026-12-31T10:02:00Z', node: 'X', kind: 'bogus_kind', summary: 'ignored' })
+
+  writeFileSync(
+    join(runsDir, 'live-events-01.json'),
+    JSON.stringify({
+      runId: 'live-events-01',
+      graphName: 'inspect',
+      title: `Inspect app\n\u0007 Bearer secret_tok_999 ${'a'.repeat(200)}`,
+      startedAt: '2026-12-31T10:00:00.000Z',
+      updatedAt: '2026-12-31T10:02:00.000Z',
+      status: 'running',
+      events: rawEvents,
+    }),
+  )
+
+  const summary = readRunSummary('live-events-01', env)
+  assert.ok(summary)
+  assert.equal(summary.startedAt, '2026-12-31T10:00:00.000Z')
+  assert.ok(summary.title && summary.title.length <= 160)
+  assert.doesNotMatch(summary.title, /secret_tok_999|[\u0000-\u001f]/)
+  assert.equal(summary.events.length, 80, 'events ring buffer must cap to last 80 valid events')
+  assert.equal(summary.events[0].seq, 21)
+  assert.equal(summary.events[79].seq, 100)
+  for (const evt of summary.events) {
+    assert.ok(evt.summary.length <= 200)
+    assert.doesNotMatch(evt.summary, /secret_bearer_token_123|sk-ant-secret-999|AKIAIOSFODNN7EXAMPLE|tok123|pw123|[\u0000-\u001f]/)
+    assert.equal('extraLeak' in evt, false)
+  }
+})
+
+test('createLiveRunTracker writes atomic 0600 checkpoints, throttles intermediate writes, and formats live ticker lines', async t => {
+  const { runsDir, env } = makeTempRuns(t)
+  const tracker = createLiveRunTracker({
+    runId: 'live-tracker-01',
+    graphName: 'inspect',
+    title: 'Inspect localhost:3000',
+    env,
+    throttleMs: 120,
+  })
+
+  tracker.startNode('BROWSER_DRIVER', 'claude-haiku-5-5')
+  const filePath = join(runsDir, 'live-tracker-01.json')
+  assert.equal(statSync(filePath).mode & 0o777, 0o600)
+
+  tracker.recordLiveEvent('BROWSER_DRIVER', {
+    type: 'init',
+    model: 'claude-haiku-5-5',
+    tools: ['Read', 'Bash'],
+    mcpCount: 0,
+  })
+  tracker.recordLiveEvent('BROWSER_DRIVER', {
+    type: 'tool_use',
+    turnIndex: 1,
+    toolName: 'Bash',
+    summary: 'Bash: workdesk browser frames',
+  })
+  tracker.recordLiveEvent('BROWSER_DRIVER', {
+    type: 'turn_usage',
+    turnIndex: 1,
+    model: 'claude-haiku-5-5',
+    promptTokens: 1000,
+    turnUsd: 0.0005,
+    runUsd: 0.0005,
+    cacheHitRate: 0.8,
+  })
+  // Same turnIndex update should not double-count turn count
+  tracker.recordLiveEvent('BROWSER_DRIVER', {
+    type: 'turn_usage',
+    turnIndex: 1,
+    model: 'claude-haiku-5-5',
+    promptTokens: 1200,
+    turnUsd: 0.0007,
+    runUsd: 0.0007,
+    cacheHitRate: 0.75,
+  })
+
+  tracker.finish('completed')
+  const finalSummary = readRunSummary('live-tracker-01', env)
+  assert.ok(finalSummary)
+  assert.equal(finalSummary.status, 'completed')
+  assert.equal(finalSummary.currentNode, 'BROWSER_DRIVER')
+  assert.equal(finalSummary.supersteps, 1)
+  assert.equal(finalSummary.telemetry.totalTurns, 1)
+  assert.ok(Math.abs(finalSummary.totalUsd - 0.0007) < 1e-9)
+  assert.equal(finalSummary.telemetry.cacheHitRate, 0.75)
+  assert.ok(finalSummary.events.some(e => e.kind === 'tool' && e.summary === 'Bash: workdesk browser frames'))
+  assert.ok(finalSummary.events.some(e => e.kind === 'node_end'))
+
+  // Never throws when target path is blocked by an existing file used as dir
+  const blockedFile = join(runsDir, 'not-a-dir')
+  writeFileSync(blockedFile, 'block')
+  const badTracker = createLiveRunTracker({
+    runId: 'safe-fail-01',
+    graphName: 'ask',
+    env: { WORKDESK_RUNS_DIR: blockedFile },
+  })
+  assert.doesNotThrow(() => {
+    badTracker.startNode('ASK')
+    badTracker.finish('completed')
+  })
+  assert.equal(readFileSync(blockedFile, 'utf8'), 'block')
+
+  assert.equal(
+    formatLiveTickerLine('BROWSER_DRIVER', {
+      type: 'tool_use',
+      turnIndex: 2,
+      toolName: 'Bash',
+      summary: 'Bash: workdesk browser frames',
+    }),
+    '  ▸ [BROWSER_DRIVER · t2] Bash: workdesk browser frames',
+  )
+  assert.equal(
+    formatLiveTickerLine('ASK', { type: 'init', model: 'claude-haiku-5-5', tools: ['Read'], mcpCount: 0 }),
+    '  ▸ [ASK] claude-haiku-5-5 · 1 tools · 0 MCP',
+  )
+  assert.equal(formatLiveTickerLine('ASK', { type: 'text', turnIndex: 1, preview: 'hi' }), null)
 })

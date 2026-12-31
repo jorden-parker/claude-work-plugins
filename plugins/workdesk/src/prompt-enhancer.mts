@@ -5,6 +5,7 @@
 // and a --no-scan 0-tool opt-out (maxTurns=1).
 
 import { spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -21,6 +22,7 @@ import {
   type ClaudeAuthConfig,
   type ClaudeRunOptions,
   type ClaudeRunResult,
+  type LiveAgentEvent,
   type ModelFamily,
   type TokenUsage,
   type UsagePricer,
@@ -31,6 +33,7 @@ import {
 import { listCompletionCandidates, pickDocumentInteractively } from './doc-picker.mjs'
 import { isActive, listDocuments, splitFrontMatter } from './documents.mjs'
 import { resolveProjectName } from './projects.mjs'
+import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs'
 import { priceUsage } from './spend.mjs'
 
 export type PromptIntent = 'inspect' | 'ask' | 'plan' | 'run' | 'start' | 'claude_prompt'
@@ -51,8 +54,9 @@ export const ALLOWED_RUN_SUBCOMMANDS: ReadonlySet<string> = new Set([
 ])
 
 export const MAX_REFINEMENTS = 5
-export const MAX_LOCAL_CONTEXT_CHARS = 1600
+export const MAX_LOCAL_CONTEXT_CHARS = 2400
 export const MAX_GOALS_CONTEXT_CHARS = 500
+export const MAX_REPO_INSTRUCTIONS_CHARS = 700
 const MAX_DOC_PROMPT_CHARS = 24_000
 const WORKDESK_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'workdesk.mjs')
 
@@ -116,6 +120,8 @@ export interface RunPromptEnhancerOptions {
   copyCmd?: boolean
   dryRun?: boolean
   json?: boolean
+  runId?: string
+  trackRun?: boolean
   cwd?: string
   env?: NodeJS.ProcessEnv
   authConfig?: ClaudeAuthConfig
@@ -124,6 +130,7 @@ export interface RunPromptEnhancerOptions {
   readKey?: () => Promise<string>
   readLine?: (prompt: string) => Promise<string>
   write?: (text: string) => void
+  writeTicker?: (text: string) => void
   copyToClipboard?: (text: string) => Promise<boolean> | boolean
   runWorkdeskCommand?: (args: string[], cwd: string) => Promise<number> | number
 }
@@ -292,6 +299,47 @@ const readActiveGoalsSummary = (): string => {
   }
 }
 
+const readRepoInstructionsSummary = (cwd: string): string => {
+  const roots = [cwd]
+  try {
+    const top = spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      timeout: 2000,
+    })
+    const gitRoot = top.status === 0 ? top.stdout.trim() : ''
+    if (gitRoot !== '' && realpathSafe(gitRoot) !== realpathSafe(cwd)) {
+      roots.push(gitRoot)
+    }
+  } catch {
+    // Ignore git root lookup failures.
+  }
+
+  const seen = new Set<string>()
+  const parts: string[] = []
+  const candidates = ['CLAUDE.md', 'AGENTS.md', join('.claude', 'CLAUDE.md')]
+
+  for (const root of roots) {
+    for (const rel of candidates) {
+      const fullPath = join(root, rel)
+      if (!existsSync(fullPath)) continue
+      try {
+        if (!lstatSync(fullPath).isFile()) continue
+        const canonical = realpathSafe(fullPath)
+        if (seen.has(canonical)) continue
+        seen.add(canonical)
+        const content = readFileSync(fullPath, 'utf8').replace(/\r/g, '').trim()
+        if (content === '') continue
+        parts.push(`[${rel}]\n${content}`)
+      } catch {
+        // Ignore unreadable instruction files.
+      }
+    }
+  }
+
+  if (parts.length === 0) return ''
+  return truncateText(parts.join('\n\n'), MAX_REPO_INSTRUCTIONS_CHARS)
+}
+
 export const buildLocalContextSnapshot = (cwd: string = process.cwd()): string => {
   const sections: string[] = []
   const projectName = resolveProjectName(cwd)
@@ -301,6 +349,11 @@ export const buildLocalContextSnapshot = (cwd: string = process.cwd()): string =
   const scriptsLine = readRepoScriptsLine(cwd)
   if (scriptsLine !== '') {
     sections.push(scriptsLine)
+  }
+
+  const repoInstructions = readRepoInstructionsSummary(cwd)
+  if (repoInstructions !== '') {
+    sections.push(`Repo instructions (CLAUDE.md / AGENTS.md):\n${repoInstructions}`)
   }
 
   try {
@@ -817,14 +870,31 @@ export const runPromptEnhancer = async (
     }
   }
 
-  const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, options.env ?? process.env)
+  const env = options.env ?? process.env
+  const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, env)
   const runner = options.claudeRunner ?? runClaudeHeadless
+  const writeTicker = options.writeTicker ?? ((text: string) => process.stderr.write(text))
   const effort = modelFamily === 'opus' ? 'medium' : 'low'
   const scanEnabled = options.noScan !== true
   const activeTools = scanEnabled ? [...PROMPT_SCAN_TOOLS] : []
   const maxTurns = scanEnabled ? 4 : 1
   const systemPrompt = buildPromptEnhancerSystemPrompt(scanEnabled)
   const localContext = buildLocalContextSnapshot(cwd)
+  const now = new Date()
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const runId =
+    options.runId ??
+    `prompt-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-${randomBytes(3).toString('hex')}`
+  const tracker = createLiveRunTracker({
+    runId,
+    graphName: 'prompt',
+    title: goal,
+    docId: resolvedDocs[0]?.id ?? null,
+    planPath: resolvedDocs[0]?.path ?? null,
+    maxRunUsd: null,
+    env,
+    enabled: options.trackRun !== false,
+  })
 
   let totalUsage = emptyUsage()
   let totalUsd = 0
@@ -839,6 +909,8 @@ export const runPromptEnhancer = async (
     previousResult?: ParsedEnhancement,
     refinement?: string,
   ): Promise<ParsedEnhancement> => {
+    const nodeLabel = refinements > 0 ? `PROMPT_ENHANCER:refine-${refinements}` : 'PROMPT_ENHANCER'
+    tracker.startNode(nodeLabel, authConfig.modelByFamily[modelFamily])
     const res = await runner({
       prompt: buildPromptEnhancerUserPrompt({
         goal,
@@ -860,6 +932,13 @@ export const runPromptEnhancer = async (
       systemPrompt,
       persistSession: false,
       pricer: spendPricer,
+      onEvent: (evt: LiveAgentEvent) => {
+        tracker.recordLiveEvent(nodeLabel, evt)
+        if (!options.json) {
+          const line = formatLiveTickerLine(nodeLabel, evt)
+          if (line !== null) writeTicker(`${line}\n`)
+        }
+      },
     })
 
     if (res.isError && res.text.trim() === '') {
@@ -878,7 +957,13 @@ export const runPromptEnhancer = async (
     return parsePromptEnhancerOutput(res.text)
   }
 
-  let current = await invokeModel()
+  let current: ParsedEnhancement
+  try {
+    current = await invokeModel()
+  } catch (error) {
+    tracker.finish('failed', error instanceof Error ? error.message : String(error))
+    throw error
+  }
   let safeArgs = parseSafeWorkdeskCommand(current.recommendedCommand)
   let modelLabel = formatModelLabel(responseModel ?? requestedModel, modelFamily)
   let footer = formatPromptCostFooter({
@@ -901,6 +986,7 @@ export const runPromptEnhancer = async (
   }
 
   if (options.json) {
+    tracker.finish('completed')
     write(
       `${JSON.stringify(
         {
@@ -1037,7 +1123,12 @@ export const runPromptEnhancer = async (
           continue
         }
         refinements += 1
-        current = await invokeModel(current, tweak)
+        try {
+          current = await invokeModel(current, tweak)
+        } catch (error) {
+          tracker.finish('failed', error instanceof Error ? error.message : String(error))
+          throw error
+        }
         safeArgs = parseSafeWorkdeskCommand(current.recommendedCommand)
         modelLabel = formatModelLabel(responseModel ?? requestedModel, modelFamily)
         footer = formatPromptCostFooter({
@@ -1054,6 +1145,8 @@ export const runPromptEnhancer = async (
       write('\n')
     }
   }
+
+  tracker.finish('completed')
 
   return {
     status: 'completed',

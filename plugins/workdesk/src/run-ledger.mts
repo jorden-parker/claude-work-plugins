@@ -3,15 +3,48 @@
 // (or WORKDESK_RUNS_DIR / XDG_DATA_HOME) and whitelist-sanitizes ONLY
 // display-safe fields so env, secrets, prompts, and raw state never leak.
 
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
+
+import type { LiveAgentEvent } from './claude-driver.mjs'
 
 export const RUN_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/
 
 const MAX_STRING_LEN = 240
+const MAX_TITLE_LEN = 160
+const MAX_EVENT_SUMMARY_LEN = 200
+const MAX_EVENTS = 80
 const MAX_AGENTS = 32
 const MAX_LOOP_ENTRIES = 64
+const DEFAULT_FLUSH_THROTTLE_MS = 150
+
+const VALID_EVENT_KINDS = new Set([
+  'node_start',
+  'tool',
+  'text',
+  'check',
+  'pause',
+  'node_end',
+  'error',
+] as const)
+
+const SECRET_TEXT_PATTERN =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{12,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})\b/gi
+const SECRET_ASSIGNMENT_PATTERN =
+  /\b(token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret)(\s*[:=]\s*)(['"]?)([^\s'"&;,]+)\3/gi
+const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}/gi
 
 export interface PauseChoiceSummary {
   key: string
@@ -41,9 +74,31 @@ export interface RunTelemetrySummary {
   loopCapHits?: Record<string, number>
 }
 
+export type RunActivityEventKind =
+  | 'node_start'
+  | 'tool'
+  | 'text'
+  | 'check'
+  | 'pause'
+  | 'node_end'
+  | 'error'
+
+export interface RunActivityEvent {
+  seq: number
+  ts: string
+  node: string
+  kind: RunActivityEventKind
+  tool?: string
+  summary: string
+  turn?: number
+  usd?: number
+  model?: string
+}
+
 export interface RunSummary {
   runId: string
   graphName: string
+  title: string | null
   docId: string | null
   planPath: string | null
   status: string
@@ -51,21 +106,34 @@ export interface RunSummary {
   supersteps: number
   totalUsd: number
   maxRunUsd: number | null
+  startedAt: string | null
   updatedAt: string
   pauseReason: PauseReasonSummary | null
   telemetry: RunTelemetrySummary
   loopCounts: Record<string, number>
+  events: RunActivityEvent[]
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
+export const redactRunText = (value: string): string =>
+  value
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(SECRET_TEXT_PATTERN, '[REDACTED]')
+    .replace(SECRET_ASSIGNMENT_PATTERN, '$1$2$3[REDACTED]$3')
+    .replace(BEARER_PATTERN, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+
 const sanitizeText = (value: unknown, maxLen = MAX_STRING_LEN): string | null => {
   if (typeof value !== 'string') return null
-  const cleaned = value.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()
+  const cleaned = redactRunText(value)
   if (cleaned === '') return null
   return cleaned.length <= maxLen ? cleaned : `${cleaned.slice(0, maxLen - 3).trimEnd()}...`
 }
+
+export const sanitizeActivityTitle = (value: unknown): string | null => sanitizeText(value, MAX_TITLE_LEN)
 
 const nonNegativeNumber = (value: unknown, fallback = 0): number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback
@@ -233,6 +301,84 @@ const sanitizeUpdatedAt = (raw: unknown, fallbackIso: string): string => {
   return fallbackIso
 }
 
+const sanitizeOptionalIso = (raw: unknown): string | null => {
+  if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Date.parse(raw))) {
+    return raw.trim()
+  }
+  return null
+}
+
+const isValidEventKind = (value: unknown): value is RunActivityEventKind =>
+  typeof value === 'string' && (VALID_EVENT_KINDS as ReadonlySet<string>).has(value)
+
+export const sanitizeActivityEvent = (
+  raw: unknown,
+  fallbackSeq: number,
+  fallbackIso: string,
+): RunActivityEvent | undefined => {
+  if (!isRecord(raw)) return undefined
+  if (!isValidEventKind(raw.kind)) return undefined
+
+  const summary = sanitizeText(raw.summary, MAX_EVENT_SUMMARY_LEN)
+  if (summary === null) return undefined
+
+  const seq =
+    typeof raw.seq === 'number' && Number.isFinite(raw.seq) && raw.seq >= 0
+      ? Math.floor(raw.seq)
+      : fallbackSeq
+  const ts = sanitizeOptionalIso(raw.ts) ?? fallbackIso
+  const node = sanitizeText(raw.node, 80) ?? 'unknown'
+  const tool = sanitizeText(raw.tool, 64) ?? undefined
+  const turn =
+    typeof raw.turn === 'number' && Number.isFinite(raw.turn) && raw.turn >= 0
+      ? Math.floor(raw.turn)
+      : undefined
+  const usd =
+    typeof raw.usd === 'number' && Number.isFinite(raw.usd) && raw.usd >= 0
+      ? raw.usd
+      : undefined
+  const model = sanitizeText(raw.model, 80) ?? undefined
+
+  return {
+    seq,
+    ts,
+    node,
+    kind: raw.kind,
+    ...(tool !== undefined ? { tool } : {}),
+    summary,
+    ...(turn !== undefined ? { turn } : {}),
+    ...(usd !== undefined ? { usd } : {}),
+    ...(model !== undefined ? { model } : {}),
+  }
+}
+
+export const sanitizeActivityEvents = (
+  raw: unknown,
+  fallbackIso: string = new Date(0).toISOString(),
+): RunActivityEvent[] => {
+  if (!Array.isArray(raw)) return []
+  const cleaned: RunActivityEvent[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const evt = sanitizeActivityEvent(raw[i], i + 1, fallbackIso)
+    if (evt !== undefined) {
+      cleaned.push(evt)
+    }
+  }
+  return cleaned.length <= MAX_EVENTS ? cleaned : cleaned.slice(-MAX_EVENTS)
+}
+
+export const appendActivityEvent = (
+  events: RunActivityEvent[],
+  input: Omit<RunActivityEvent, 'seq' | 'ts'> & { ts?: string },
+): RunActivityEvent[] => {
+  const nextSeq = (events.at(-1)?.seq ?? 0) + 1
+  const ts = sanitizeOptionalIso(input.ts) ?? new Date().toISOString()
+  const sanitized = sanitizeActivityEvent({ ...input, seq: nextSeq, ts }, nextSeq, ts)
+  if (sanitized === undefined) return events
+  const next = [...events, sanitized]
+  return next.length <= MAX_EVENTS ? next : next.slice(-MAX_EVENTS)
+}
+
 const extractDocId = (raw: Record<string, unknown>): string | null => {
   const direct = sanitizeText(raw.docId, 120)
   if (direct !== null && isValidRunId(direct)) {
@@ -260,6 +406,7 @@ const sanitizeRunCheckpoint = (
   if (!isValidRunId(runId)) return undefined
 
   const graphName = sanitizeText(raw.graphName, 80) ?? 'agent-graph'
+  const title = sanitizeActivityTitle(raw.title)
   const docId = extractDocId(raw)
   const planPath = sanitizeText(raw.planPath, 512)
   const status = sanitizeText(raw.status, 48) ?? 'unknown'
@@ -267,14 +414,17 @@ const sanitizeRunCheckpoint = (
   const supersteps = nonNegativeInt(raw.supersteps, 0)
   const totalUsd = nonNegativeNumber(raw.totalUsd, 0)
   const maxRunUsd = nonNegativeNumberOrNull(raw.maxRunUsd)
+  const startedAt = sanitizeOptionalIso(raw.startedAt)
   const updatedAt = sanitizeUpdatedAt(raw.updatedAt, fallbackUpdatedAt)
   const pauseReason = sanitizePauseReason(raw.pauseReason)
   const telemetry = sanitizeTelemetry(raw.telemetry)
   const loopCounts = sanitizeNumericMap(raw.loopCounts)
+  const events = sanitizeActivityEvents(raw.events, updatedAt)
 
   return {
     runId,
     graphName,
+    title,
     docId,
     planPath,
     status,
@@ -282,10 +432,12 @@ const sanitizeRunCheckpoint = (
     supersteps,
     totalUsd,
     maxRunUsd,
+    startedAt,
     updatedAt,
     pauseReason,
     telemetry,
     loopCounts,
+    events,
   }
 }
 
@@ -398,4 +550,297 @@ export const findLatestRunForDoc = (
 ): RunSummary | undefined => {
   if (!isValidRunId(docId)) return undefined
   return listRunSummaries(env).find(run => matchesDocId(run, docId))
+}
+
+export const formatLiveTickerLine = (node: string, evt: LiveAgentEvent): string | null => {
+  const safeNode = sanitizeText(node, 48) ?? 'AGENT'
+  if (evt.type === 'tool_use') {
+    const summary = sanitizeText(evt.summary || evt.toolName, 140) ?? evt.toolName
+    return `  ▸ [${safeNode} · t${evt.turnIndex}] ${summary}`
+  }
+  if (evt.type === 'init') {
+    const model = sanitizeText(evt.model, 48) ?? 'claude'
+    return `  ▸ [${safeNode}] ${model} · ${evt.tools.length} tools · ${evt.mcpCount} MCP`
+  }
+  return null
+}
+
+export interface CreateLiveRunTrackerOptions {
+  runId: string
+  graphName: string
+  title?: string | null
+  docId?: string | null
+  planPath?: string | null
+  maxRunUsd?: number | null
+  env?: NodeJS.ProcessEnv
+  enabled?: boolean
+  throttleMs?: number
+  startedAt?: string
+}
+
+export interface LiveRunCustomEventInput {
+  node: string
+  kind: RunActivityEventKind
+  tool?: string
+  summary: string
+  turn?: number
+  usd?: number
+  model?: string
+}
+
+export interface LiveRunTracker {
+  readonly runId: string
+  startNode: (node: string, model?: string | null) => void
+  recordLiveEvent: (node: string, evt: LiveAgentEvent) => void
+  recordCustomEvent: (evt: LiveRunCustomEventInput) => void
+  finish: (status: string, pauseReason?: PauseReasonSummary | null) => void
+  flush: () => void
+}
+
+export const createLiveRunTracker = (options: CreateLiveRunTrackerOptions): LiveRunTracker => {
+  const env = options.env ?? process.env
+  const validId = isValidRunId(options.runId)
+  const enabled =
+    options.enabled !== false &&
+    env.WORKDESK_DISABLE_RUN_LEDGER !== '1' &&
+    validId
+  const throttleMs =
+    typeof options.throttleMs === 'number' && Number.isFinite(options.throttleMs) && options.throttleMs >= 0
+      ? options.throttleMs
+      : DEFAULT_FLUSH_THROTTLE_MS
+
+  const startedAt = sanitizeOptionalIso(options.startedAt) ?? new Date().toISOString()
+  const state: RunSummary = {
+    runId: validId ? options.runId : 'invalid-run',
+    graphName: sanitizeText(options.graphName, 80) ?? 'agent-graph',
+    title: sanitizeActivityTitle(options.title),
+    docId: options.docId && isValidRunId(options.docId) ? options.docId : null,
+    planPath: sanitizeText(options.planPath, 512),
+    status: 'running',
+    currentNode: null,
+    supersteps: 0,
+    totalUsd: 0,
+    maxRunUsd: nonNegativeNumberOrNull(options.maxRunUsd),
+    startedAt,
+    updatedAt: startedAt,
+    pauseReason: null,
+    telemetry: {
+      cacheHitRate: null,
+      totalTurns: 0,
+      byAgent: {},
+    },
+    loopCounts: {},
+    events: [],
+  }
+
+  let nodeInvocationSeq = 0
+  const seenTurnUsage = new Map<string, { usd: number }>()
+  let lastWriteAt = 0
+  let dirty = false
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined
+
+  const writeSnapshotNow = (): void => {
+    if (!enabled) return
+    const runsDir = runsDirOf(env)
+    const target = join(runsDir, `${state.runId}.json`)
+    const temp = join(runsDir, `.${state.runId}.${process.pid}.${randomUUID()}.tmp`)
+    try {
+      mkdirSync(runsDir, { recursive: true, mode: 0o700 })
+      state.updatedAt = new Date().toISOString()
+      const payload = `${JSON.stringify(state, null, 2)}\n`
+      writeFileSync(temp, payload, { flag: 'wx', mode: 0o600 })
+      renameSync(temp, target)
+      chmodSync(target, 0o600)
+    } catch {
+      // Never throw on filesystem errors during live telemetry tracking.
+    } finally {
+      try {
+        rmSync(temp, { force: true })
+      } catch {
+        // Ignore cleanup failure.
+      }
+    }
+  }
+
+  const scheduleFlush = (immediate: boolean): void => {
+    dirty = true
+    if (!enabled) return
+    if (immediate) {
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer)
+        pendingTimer = undefined
+      }
+      dirty = false
+      lastWriteAt = Date.now()
+      writeSnapshotNow()
+      return
+    }
+    const elapsed = Date.now() - lastWriteAt
+    if (elapsed >= throttleMs) {
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer)
+        pendingTimer = undefined
+      }
+      dirty = false
+      lastWriteAt = Date.now()
+      writeSnapshotNow()
+      return
+    }
+    if (pendingTimer === undefined) {
+      pendingTimer = setTimeout(() => {
+        pendingTimer = undefined
+        if (dirty) {
+          dirty = false
+          lastWriteAt = Date.now()
+          writeSnapshotNow()
+        }
+      }, Math.max(1, throttleMs - elapsed))
+      pendingTimer.unref?.()
+    }
+  }
+
+  const ensureAgent = (node: string, model?: string | null): AgentCostSummary => {
+    const safeNode = sanitizeText(node, 64) ?? 'AGENT'
+    let agent = state.telemetry.byAgent[safeNode]
+    if (!agent) {
+      agent = { usd: 0, turns: 0 }
+      state.telemetry.byAgent[safeNode] = agent
+    }
+    const cleanModel = sanitizeText(model, 80)
+    if (cleanModel !== null) {
+      agent.model = cleanModel
+    }
+    return agent
+  }
+
+  const pushEvent = (input: LiveRunCustomEventInput, immediate: boolean): void => {
+    const prevLen = state.events.length
+    state.events = appendActivityEvent(state.events, input)
+    if (state.events.length !== prevLen || immediate) {
+      scheduleFlush(immediate)
+    }
+  }
+
+  const startNode = (node: string, model?: string | null): void => {
+    const safeNode = sanitizeText(node, 80) ?? 'AGENT'
+    nodeInvocationSeq += 1
+    state.currentNode = safeNode
+    state.supersteps += 1
+    const cleanModel = sanitizeText(model, 80) ?? undefined
+    ensureAgent(safeNode, cleanModel)
+    pushEvent(
+      {
+        node: safeNode,
+        kind: 'node_start',
+        summary: cleanModel ? `Started ${safeNode} (${cleanModel})` : `Started ${safeNode}`,
+        ...(cleanModel !== undefined ? { model: cleanModel } : {}),
+      },
+      true,
+    )
+  }
+
+  const recordLiveEvent = (node: string, evt: LiveAgentEvent): void => {
+    const safeNode = sanitizeText(node, 80) ?? 'AGENT'
+    if (evt.type === 'init') {
+      const cleanModel = sanitizeText(evt.model, 80) ?? undefined
+      ensureAgent(safeNode, cleanModel)
+      pushEvent(
+        {
+          node: safeNode,
+          kind: 'node_start',
+          summary: `Init ${cleanModel ?? 'claude'} (${evt.tools.length} tools, ${evt.mcpCount} MCP)`,
+          ...(cleanModel !== undefined ? { model: cleanModel } : {}),
+        },
+        false,
+      )
+      return
+    }
+    if (evt.type === 'tool_use') {
+      pushEvent(
+        {
+          node: safeNode,
+          kind: 'tool',
+          tool: evt.toolName,
+          summary: evt.summary || evt.toolName,
+          turn: evt.turnIndex,
+        },
+        false,
+      )
+      return
+    }
+    if (evt.type === 'text') {
+      pushEvent(
+        {
+          node: safeNode,
+          kind: 'text',
+          summary: evt.preview,
+          turn: evt.turnIndex,
+        },
+        false,
+      )
+      return
+    }
+    if (evt.type === 'turn_usage') {
+      const agent = ensureAgent(safeNode, evt.model)
+      const turnKey = `${nodeInvocationSeq}:${safeNode}:${evt.turnIndex}`
+      const prev = seenTurnUsage.get(turnKey)
+      if (prev === undefined) {
+        agent.turns += 1
+        state.telemetry.totalTurns += 1
+      }
+      const nextTurnUsd = nonNegativeNumber(evt.turnUsd, 0)
+      const deltaUsd = Math.max(0, nextTurnUsd - (prev?.usd ?? 0))
+      seenTurnUsage.set(turnKey, { usd: Math.max(prev?.usd ?? 0, nextTurnUsd) })
+      agent.usd += deltaUsd
+      state.totalUsd += deltaUsd
+      const rate = nonNegativeNumberOrNull(evt.cacheHitRate)
+      if (rate !== null) {
+        agent.cacheHitRate = rate
+        state.telemetry.cacheHitRate = rate
+      }
+      scheduleFlush(false)
+    }
+  }
+
+  const recordCustomEvent = (evt: LiveRunCustomEventInput): void => {
+    const immediate = evt.kind === 'pause' || evt.kind === 'error'
+    pushEvent(evt, immediate)
+  }
+
+  const finish = (status: string, pauseReason?: PauseReasonSummary | null): void => {
+    state.status = sanitizeText(status, 48) ?? 'completed'
+    state.pauseReason = sanitizePauseReason(pauseReason)
+    const activeNode = state.currentNode ?? state.graphName
+    if (state.status === 'paused' || state.pauseReason !== null) {
+      const msg =
+        typeof state.pauseReason === 'string'
+          ? state.pauseReason
+          : state.pauseReason?.message ?? `Finished with status ${state.status}`
+      state.events = appendActivityEvent(state.events, {
+        node: activeNode,
+        kind: state.status === 'failed' ? 'error' : 'pause',
+        summary: msg,
+      })
+    } else {
+      state.events = appendActivityEvent(state.events, {
+        node: activeNode,
+        kind: state.status === 'failed' ? 'error' : 'node_end',
+        summary: `Finished (${state.status})`,
+      })
+    }
+    scheduleFlush(true)
+  }
+
+  const flush = (): void => {
+    scheduleFlush(true)
+  }
+
+  return {
+    runId: state.runId,
+    startNode,
+    recordLiveEvent,
+    recordCustomEvent,
+    finish,
+    flush,
+  }
 }

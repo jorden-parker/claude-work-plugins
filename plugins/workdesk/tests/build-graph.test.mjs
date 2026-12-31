@@ -29,6 +29,7 @@ import {
   saveDocument,
 } from '../scripts/documents.mjs'
 import { loadCheckpoint } from '../scripts/graph-runtime.mjs'
+import { readRunSummary } from '../scripts/run-ledger.mjs'
 
 const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PLAN_LAYOUT = readLayout(join(PLUGIN_DIR, 'layouts', 'plan.json'))
@@ -1100,5 +1101,79 @@ None.
   assert.equal(res.exitCode, 20)
   assert.equal(res.checkpoint.pauseReason?.kind, 'human_gate')
   assert.match(res.checkpoint.pauseReason?.message ?? '', /ceiling \(1\/build\)/)
+})
+
+test('runBuildGraph persists title, startedAt, and sanitized live events[] in checkpoint and emits live ticker lines', async t => {
+  const { repoDir, runsDir, savePlan } = createSandbox(t)
+  const plan = savePlan(`# Live telemetry build
+
+## Goal
+
+Verify live events in build checkpoint.
+
+## Background
+
+- \`src/math.mjs\` exists.
+
+## Scope
+
+- In: \`src/math.mjs\`.
+- Out: rest.
+
+## Approach
+
+Implement and verify.
+
+## Steps
+
+- [ ] 1. Update math helper. Done when \`node --test tests/math.test.mjs\` passes.
+
+## Risks
+
+None.
+
+## Checks
+
+- \`node --test tests/math.test.mjs\` passes.
+
+## Open questions
+
+None.
+`)
+
+  const env = { ...process.env, WORKDESK_RUNS_DIR: runsDir, WORKDESK_HAIKU_WORKER: '1' }
+  const logs = []
+  const res = await runBuildGraph({
+    plan: plan.path,
+    cwd: repoDir,
+    env,
+    onLog: line => logs.push(line),
+    claudeRunner: async opts => {
+      opts.onEvent?.({
+        type: 'tool_use',
+        turnIndex: 1,
+        toolName: 'Edit',
+        summary: 'Edit src/math.mjs',
+      })
+      if (opts.modelFamily === 'sonnet') {
+        return fakeClaudeResult({
+          modelFamily: 'sonnet',
+          responseModel: 'claude-sonnet-5-5',
+          text: '```workdesk-result\n{"verdict":"PASS","summary":"Verified."}\n```',
+        })
+      }
+      return fakeClaudeResult()
+    },
+  })
+
+  assert.equal(res.status, 'completed', res.error)
+  assert.ok(logs.some(l => l.includes('▸ [STEP_EDITOR · t1] Edit src/math.mjs')))
+  const summary = readRunSummary(res.runId, { WORKDESK_RUNS_DIR: runsDir })
+  assert.ok(summary)
+  assert.equal(summary.title, 'Live telemetry build')
+  assert.ok(summary.startedAt)
+  assert.ok(summary.events.some(e => e.kind === 'tool' && e.summary === 'Edit src/math.mjs'))
+  assert.ok(summary.events.some(e => e.kind === 'check' && e.summary.startsWith('PASS:')))
+  assert.ok(summary.events.some(e => e.kind === 'node_end'))
 })
 

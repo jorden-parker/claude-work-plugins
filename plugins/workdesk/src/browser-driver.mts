@@ -21,6 +21,7 @@ import {
   type ClaudeAuthConfig,
   type ClaudeRunOptions,
   type ClaudeRunResult,
+  type LiveAgentEvent,
   type ModelFamily,
   type TokenUsage,
   type TurnTelemetry,
@@ -29,6 +30,7 @@ import {
   loadClaudeAuthConfig,
   runClaudeHeadless,
 } from './claude-driver.mjs'
+import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs'
 import { normalizeModelId, priceUsage } from './spend.mjs'
 
 export const BROWSER_DRIVER_TOOLS = ['Read', 'Bash'] as const
@@ -46,6 +48,7 @@ const STOP_BROWSER_TIMEOUT_MS = 5_000
 
 const INSPECT_OPTIONS = {
   headed: { type: 'boolean' },
+  headless: { type: 'boolean' },
   'allow-origin': { type: 'string', multiple: true },
   viewport: { type: 'string' },
   theme: { type: 'string' },
@@ -65,7 +68,8 @@ Run a general-purpose, read-only browser driver over \`workdesk browser\` to tes
 or diagnose a local or allowed web app, with optional read-only code tracing.
 
 Options:
-  --headed               Open a visible Chromium window
+  --headed               Open a visible Chromium window (default)
+  --headless             Run Chromium headless without a visible window
   --allow-origin <url>   Extra allowed origin (repeatable)
   --viewport <WxH>       Browser viewport size (default: 1280x800)
   --theme <light|dark>   Color scheme preference (default: light)
@@ -136,6 +140,7 @@ export interface RunInspectOptions {
   url: string
   goal: string
   headed?: boolean
+  headless?: boolean
   allowOrigins?: readonly string[]
   viewport?: string
   theme?: string
@@ -147,16 +152,20 @@ export interface RunInspectOptions {
   opusTrace?: boolean
   saveSpec?: string
   json?: boolean
+  runId?: string
+  trackRun?: boolean
   cwd?: string
   env?: NodeJS.ProcessEnv
   authConfig?: ClaudeAuthConfig
   claudeRunner?: (options: ClaudeRunOptions) => Promise<ClaudeRunResult>
   stopBrowser?: () => Promise<void>
   write?: (text: string) => void
+  writeTicker?: (text: string) => void
 }
 
 export interface RunInspectResult {
   exitCode: 0 | 1
+  runId: string
   status: InspectStatus
   url: string
   goal: string
@@ -318,7 +327,7 @@ const BROWSER_DRIVER_SYSTEM_PROMPT = [
   'You are BROWSER_DRIVER, a general-purpose, read-only interactive browser tester and diagnostician using `workdesk browser`.',
   '',
   'WORKFLOW:',
-  '1. Start a browser session with `workdesk browser start` using the exact flags provided in the user prompt (--headed, --allow-origin, --viewport, --theme).',
+  '1. Start a browser session with `workdesk browser start` using the exact start command provided in the user prompt (includes `--headed` when visible, omits `--headed` when headless, plus `--allow-origin`, `--viewport`, `--theme`).',
   '2. Open the target URL with `workdesk browser open <url>`.',
   '3. Inspect the DOM/accessibility tree with `workdesk browser snapshot`, and run `workdesk browser frames` when inspecting interactive apps.',
   '   If the page contains iframes, interact with them naturally using `--frame <fN>` (for click, fill, select, press, hover, scroll, wait, style, snapshot).',
@@ -637,11 +646,31 @@ const formatHumanOutput = (input: {
   return `${lines.join('\n')}\n`
 }
 
+const buildInspectRunId = (): string => {
+  const now = new Date()
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const ts = [
+    now.getFullYear(),
+    pad(now.getMonth() + 1),
+    pad(now.getDate()),
+    '-',
+    pad(now.getHours()),
+    pad(now.getMinutes()),
+    pad(now.getSeconds()),
+  ].join('')
+  return `inspect-${ts}-${randomBytes(3).toString('hex')}`
+}
+
 export const runInspect = async (options: RunInspectOptions): Promise<RunInspectResult> => {
   const startedAt = Date.now()
   const cwd = options.cwd ?? process.cwd()
   const env = options.env ?? process.env
   const write = options.write ?? ((text: string) => process.stdout.write(text))
+  const writeTicker = options.writeTicker ?? ((text: string) => process.stderr.write(text))
+
+  if (options.headed && options.headless) {
+    throw new Error('Cannot combine --headed and --headless.')
+  }
 
   const rawUrl = (options.url ?? '').trim()
   const goal = (options.goal ?? '').trim()
@@ -667,7 +696,12 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
     parseAllowedExtraOrigin(extra, allowedRules)
   }
 
-  const headed = Boolean(options.headed)
+  const headed =
+    options.headed === true
+      ? true
+      : options.headless === true
+        ? false
+        : env.WORKDESK_BROWSER_HEADLESS !== '1'
   const driverModelFamily: ModelFamily =
     options.modelFamily ??
     (options.sonnet ? 'sonnet' : undefined) ??
@@ -677,193 +711,231 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
   const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, env)
   const runner = options.claudeRunner ?? runClaudeHeadless
   const stopBrowser = options.stopBrowser ?? defaultStopBrowser
+  const runId = options.runId ?? buildInspectRunId()
+  const tracker = createLiveRunTracker({
+    runId,
+    graphName: 'inspect',
+    title: `Inspect ${parsedTarget.url}: ${goal}`,
+    maxRunUsd: null,
+    env,
+    enabled: options.trackRun !== false,
+  })
 
-  let driverRes: ClaudeRunResult
+  const emitTicker = (node: string, evt: LiveAgentEvent): void => {
+    tracker.recordLiveEvent(node, evt)
+    if (!options.json) {
+      const line = formatLiveTickerLine(node, evt)
+      if (line !== null) writeTicker(`${line}\n`)
+    }
+  }
+
+  if (!options.json) {
+    writeTicker(`Live monitor: http://127.0.0.1:4747/runs?id=${runId}\n`)
+  }
+
   try {
-    driverRes = await runner({
-      prompt: buildBrowserDriverPrompt({
-        url: parsedTarget.url,
-        goal,
-        headed,
-        allowOrigins,
-        viewport,
-        theme,
-        maxTurns,
-      }),
-      cwd,
-      authConfig,
-      modelFamily: driverModelFamily,
-      modelOverride: options.modelOverride,
-      isolation: 'bare',
-      tools: [...BROWSER_DRIVER_TOOLS],
-      allowedTools: [...BROWSER_DRIVER_ALLOWED_TOOLS],
-      permissionMode: 'default',
-      maxTurns,
-      effort: 'medium',
-      systemPrompt: BROWSER_DRIVER_SYSTEM_PROMPT,
-      persistSession: false,
-      pricer: spendPricer,
-    })
-  } finally {
+    tracker.startNode('BROWSER_DRIVER', authConfig.modelByFamily[driverModelFamily])
+    let driverRes: ClaudeRunResult
     try {
-      await stopBrowser()
-    } catch {
-      // Ignore cleanup errors so Chromium stop failures never mask primary results/errors.
-    }
-  }
-
-  if (driverRes.isError && driverRes.text.trim() === '') {
-    const detail = (driverRes.errorText || driverRes.subtype || `exit ${driverRes.exitCode ?? 'unknown'}`).trim()
-    throw new Error(`Browser driver failed: ${detail}`)
-  }
-
-  const findings = parseBrowserDriverFindings(driverRes)
-  const driverModelLabel = formatInspectModelLabel(driverRes.responseModel ?? driverRes.requestedModel, driverModelFamily)
-  const stages: InspectStageTelemetry[] = [
-    {
-      name: 'BROWSER_DRIVER',
-      model: driverModelLabel,
-      modelFamily: driverModelFamily,
-      requestedModel: driverRes.requestedModel,
-      responseModel: driverRes.responseModel,
-      tools: [...BROWSER_DRIVER_TOOLS],
-      mcpCount: driverRes.initMcpServers.length,
-      turns: driverRes.turns.length,
-      turnDetails: driverRes.turns,
-      usage: driverRes.usage,
-      totalUsd: driverRes.totalUsd,
-      durationMs: driverRes.durationMs,
-      isTurnCapExhausted: driverRes.isTurnCapExhausted,
-    },
-  ]
-
-  let trace: CodeTraceResult | null = null
-  if (options.trace || options.opusTrace) {
-    const traceModelFamily: ModelFamily = options.opusTrace ? 'opus' : 'haiku'
-    const traceEffort = options.opusTrace ? 'medium' : 'low'
-    const tracePrompt = buildCodeTracePrompt({
-      url: parsedTarget.url,
-      goal,
-      findings,
-    })
-
-    const traceRes = await runner({
-      prompt: tracePrompt,
-      cwd,
-      authConfig,
-      modelFamily: traceModelFamily,
-      isolation: 'bare',
-      tools: [...CODE_TRACE_TOOLS],
-      allowedTools: [...CODE_TRACE_TOOLS],
-      permissionMode: 'default',
-      maxTurns: TRACE_MAX_TURNS,
-      effort: traceEffort,
-      systemPrompt: CODE_TRACE_SYSTEM_PROMPT,
-      persistSession: false,
-      pricer: spendPricer,
-    })
-
-    if (traceRes.isError && traceRes.text.trim() === '') {
-      const detail = (traceRes.errorText || traceRes.subtype || `exit ${traceRes.exitCode ?? 'unknown'}`).trim()
-      throw new Error(`Code trace failed: ${detail}`)
-    }
-
-    const traceModelLabel = formatInspectModelLabel(traceRes.responseModel ?? traceRes.requestedModel, traceModelFamily)
-    trace = {
-      stage: 'CODE_TRACE',
-      model: traceModelLabel,
-      modelFamily: traceModelFamily,
-      requestedModel: traceRes.requestedModel,
-      responseModel: traceRes.responseModel,
-      tools: [...CODE_TRACE_TOOLS],
-      mcpCount: traceRes.initMcpServers.length,
-      turns: traceRes.turns.length,
-      usage: traceRes.usage,
-      totalUsd: traceRes.totalUsd,
-      durationMs: traceRes.durationMs,
-      text: traceRes.text.trim(),
-    }
-
-    stages.push({
-      name: 'CODE_TRACE',
-      model: traceModelLabel,
-      modelFamily: traceModelFamily,
-      requestedModel: traceRes.requestedModel,
-      responseModel: traceRes.responseModel,
-      tools: [...CODE_TRACE_TOOLS],
-      mcpCount: traceRes.initMcpServers.length,
-      turns: traceRes.turns.length,
-      turnDetails: traceRes.turns,
-      usage: traceRes.usage,
-      totalUsd: traceRes.totalUsd,
-      durationMs: traceRes.durationMs,
-      isTurnCapExhausted: traceRes.isTurnCapExhausted,
-    })
-  }
-
-  let savedSpecPath: string | null = null
-  if (options.saveSpec !== undefined && findings.exportCheckSpec !== null) {
-    const resolvedSavePath = expandSavePath(options.saveSpec, cwd)
-    savedSpecPath = writePrivateSpecFile(resolvedSavePath, findings.exportCheckSpec)
-  }
-
-  const totalTurns = stages.reduce((sum, s) => sum + s.turns, 0)
-  const usage = stages.reduce((acc, s) => addUsage(acc, s.usage), emptyUsage())
-  const totalUsd = stages.reduce((sum, s) => sum + s.totalUsd, 0)
-  const durationMs = Date.now() - startedAt
-  const footer = formatInspectCostFooter(stages)
-
-  const output = options.json
-    ? `${JSON.stringify(
-        {
-          status: findings.status,
+      driverRes = await runner({
+        prompt: buildBrowserDriverPrompt({
           url: parsedTarget.url,
           goal,
+          headed,
+          allowOrigins,
+          viewport,
+          theme,
+          maxTurns,
+        }),
+        cwd,
+        authConfig,
+        modelFamily: driverModelFamily,
+        modelOverride: options.modelOverride,
+        isolation: 'bare',
+        tools: [...BROWSER_DRIVER_TOOLS],
+        allowedTools: [...BROWSER_DRIVER_ALLOWED_TOOLS],
+        permissionMode: 'default',
+        maxTurns,
+        effort: 'medium',
+        systemPrompt: BROWSER_DRIVER_SYSTEM_PROMPT,
+        persistSession: false,
+        pricer: spendPricer,
+        onEvent: evt => emitTicker('BROWSER_DRIVER', evt),
+      })
+    } finally {
+      try {
+        await stopBrowser()
+      } catch {
+        // Ignore cleanup errors so Chromium stop failures never mask primary results/errors.
+      }
+    }
+
+    if (driverRes.isError && driverRes.text.trim() === '') {
+      const detail = (driverRes.errorText || driverRes.subtype || `exit ${driverRes.exitCode ?? 'unknown'}`).trim()
+      throw new Error(`Browser driver failed: ${detail}`)
+    }
+
+    const findings = parseBrowserDriverFindings(driverRes)
+    const driverModelLabel = formatInspectModelLabel(driverRes.responseModel ?? driverRes.requestedModel, driverModelFamily)
+    const stages: InspectStageTelemetry[] = [
+      {
+        name: 'BROWSER_DRIVER',
+        model: driverModelLabel,
+        modelFamily: driverModelFamily,
+        requestedModel: driverRes.requestedModel,
+        responseModel: driverRes.responseModel,
+        tools: [...BROWSER_DRIVER_TOOLS],
+        mcpCount: driverRes.initMcpServers.length,
+        turns: driverRes.turns.length,
+        turnDetails: driverRes.turns,
+        usage: driverRes.usage,
+        totalUsd: driverRes.totalUsd,
+        durationMs: driverRes.durationMs,
+        isTurnCapExhausted: driverRes.isTurnCapExhausted,
+      },
+    ]
+
+    let trace: CodeTraceResult | null = null
+    if (options.trace || options.opusTrace) {
+      const traceModelFamily: ModelFamily = options.opusTrace ? 'opus' : 'haiku'
+      const traceEffort = options.opusTrace ? 'medium' : 'low'
+      const tracePrompt = buildCodeTracePrompt({
+        url: parsedTarget.url,
+        goal,
+        findings,
+      })
+
+      tracker.startNode('CODE_TRACE', authConfig.modelByFamily[traceModelFamily])
+      const traceRes = await runner({
+        prompt: tracePrompt,
+        cwd,
+        authConfig,
+        modelFamily: traceModelFamily,
+        isolation: 'bare',
+        tools: [...CODE_TRACE_TOOLS],
+        allowedTools: [...CODE_TRACE_TOOLS],
+        permissionMode: 'default',
+        maxTurns: TRACE_MAX_TURNS,
+        effort: traceEffort,
+        systemPrompt: CODE_TRACE_SYSTEM_PROMPT,
+        persistSession: false,
+        pricer: spendPricer,
+        onEvent: evt => emitTicker('CODE_TRACE', evt),
+      })
+
+      if (traceRes.isError && traceRes.text.trim() === '') {
+        const detail = (traceRes.errorText || traceRes.subtype || `exit ${traceRes.exitCode ?? 'unknown'}`).trim()
+        throw new Error(`Code trace failed: ${detail}`)
+      }
+
+      const traceModelLabel = formatInspectModelLabel(traceRes.responseModel ?? traceRes.requestedModel, traceModelFamily)
+      trace = {
+        stage: 'CODE_TRACE',
+        model: traceModelLabel,
+        modelFamily: traceModelFamily,
+        requestedModel: traceRes.requestedModel,
+        responseModel: traceRes.responseModel,
+        tools: [...CODE_TRACE_TOOLS],
+        mcpCount: traceRes.initMcpServers.length,
+        turns: traceRes.turns.length,
+        usage: traceRes.usage,
+        totalUsd: traceRes.totalUsd,
+        durationMs: traceRes.durationMs,
+        text: traceRes.text.trim(),
+      }
+
+      stages.push({
+        name: 'CODE_TRACE',
+        model: traceModelLabel,
+        modelFamily: traceModelFamily,
+        requestedModel: traceRes.requestedModel,
+        responseModel: traceRes.responseModel,
+        tools: [...CODE_TRACE_TOOLS],
+        mcpCount: traceRes.initMcpServers.length,
+        turns: traceRes.turns.length,
+        turnDetails: traceRes.turns,
+        usage: traceRes.usage,
+        totalUsd: traceRes.totalUsd,
+        durationMs: traceRes.durationMs,
+        isTurnCapExhausted: traceRes.isTurnCapExhausted,
+      })
+    }
+
+    let savedSpecPath: string | null = null
+    if (options.saveSpec !== undefined && findings.exportCheckSpec !== null) {
+      const resolvedSavePath = expandSavePath(options.saveSpec, cwd)
+      savedSpecPath = writePrivateSpecFile(resolvedSavePath, findings.exportCheckSpec)
+    }
+
+    const totalTurns = stages.reduce((sum, s) => sum + s.turns, 0)
+    const usage = stages.reduce((acc, s) => addUsage(acc, s.usage), emptyUsage())
+    const totalUsd = stages.reduce((sum, s) => sum + s.totalUsd, 0)
+    const durationMs = Date.now() - startedAt
+    const footer = formatInspectCostFooter(stages)
+
+    tracker.finish(
+      findings.status === 'blocked' ? 'failed' : 'completed',
+      findings.status === 'blocked' ? findings.summary : null,
+    )
+
+    const output = options.json
+      ? `${JSON.stringify(
+          {
+            runId,
+            status: findings.status,
+            url: parsedTarget.url,
+            goal,
+            findings,
+            trace,
+            savedSpecPath,
+            stages,
+            turns: totalTurns,
+            usage,
+            totalUsd,
+            durationMs,
+            footer,
+          },
+          null,
+          2,
+        )}\n`
+      : formatHumanOutput({
+          url: parsedTarget.url,
           findings,
           trace,
           savedSpecPath,
-          stages,
-          turns: totalTurns,
-          usage,
-          totalUsd,
-          durationMs,
+          requestedSaveSpec: options.saveSpec,
           footer,
-        },
-        null,
-        2,
-      )}\n`
-    : formatHumanOutput({
-        url: parsedTarget.url,
-        findings,
-        trace,
-        savedSpecPath,
-        requestedSaveSpec: options.saveSpec,
-        footer,
-      })
+        })
 
-  write(output)
+    write(output)
 
-  return {
-    exitCode: findings.status === 'blocked' ? 1 : 0,
-    status: findings.status,
-    url: parsedTarget.url,
-    goal,
-    findings,
-    trace,
-    savedSpecPath,
-    stages,
-    turns: totalTurns,
-    usage,
-    totalUsd,
-    durationMs,
-    footer,
-    output,
+    return {
+      exitCode: findings.status === 'blocked' ? 1 : 0,
+      runId,
+      status: findings.status,
+      url: parsedTarget.url,
+      goal,
+      findings,
+      trace,
+      savedSpecPath,
+      stages,
+      turns: totalTurns,
+      usage,
+      totalUsd,
+      durationMs,
+      footer,
+      output,
+    }
+  } catch (error) {
+    tracker.finish('failed', error instanceof Error ? error.message : String(error))
+    throw error
   }
 }
 
 export const inspectCommand = async (...args: string[]): Promise<void> => {
   let values: {
     headed?: boolean
+    headless?: boolean
     'allow-origin'?: string[]
     viewport?: string
     theme?: string
@@ -892,6 +964,12 @@ export const inspectCommand = async (...args: string[]): Promise<void> => {
 
   if (values.help) {
     process.stdout.write(INSPECT_USAGE)
+    return
+  }
+
+  if (values.headed && values.headless) {
+    process.stderr.write(`Cannot combine --headed and --headless.\n\n${INSPECT_USAGE}`)
+    process.exitCode = 2
     return
   }
 
@@ -924,7 +1002,8 @@ export const inspectCommand = async (...args: string[]): Promise<void> => {
     const result = await runInspect({
       url,
       goal,
-      headed: values.headed === true,
+      headed: values.headed === true ? true : undefined,
+      headless: values.headless === true ? true : undefined,
       allowOrigins: values['allow-origin'] ?? [],
       viewport: values.viewport,
       theme: values.theme,

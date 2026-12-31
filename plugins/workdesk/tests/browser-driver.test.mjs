@@ -13,7 +13,10 @@ import {
   inspectCommand,
   runInspect,
 } from '../scripts/browser-driver.mjs'
+import { browserCommand } from '../scripts/browser.mjs'
 import { loadClaudeAuthConfig } from '../scripts/claude-driver.mjs'
+import { readRunSummary } from '../scripts/run-ledger.mjs'
+import { buildCompletionsByShell } from '../scripts/shell-completions.mjs'
 import { priceUsage } from '../scripts/spend.mjs'
 
 const makeTempDir = (t, prefix = 'workdesk-browser-driver-') => {
@@ -144,13 +147,14 @@ test('fail-fast URL guard rejects non-loopback URLs and disallowed --allow-origi
         url: 'https://app.example.com/dashboard',
         goal: 'Check dashboard rendering',
         cwd: dir,
-        env: {},
+        env: { WORKDESK_DISABLE_RUN_LEDGER: '1' },
         authConfig: makeDummyAuth(dir),
         claudeRunner: runner,
         stopBrowser: async () => {
           stopCalls += 1
         },
         write: () => {},
+        writeTicker: () => {},
       }),
     err => {
       assert.match(err.message, /workdesk browser allow add https:\/\/app\.example\.com/)
@@ -168,13 +172,14 @@ test('fail-fast URL guard rejects non-loopback URLs and disallowed --allow-origi
         goal: 'Check API origin',
         allowOrigins: ['https://api.example.com'],
         cwd: dir,
-        env: {},
+        env: { WORKDESK_DISABLE_RUN_LEDGER: '1' },
         authConfig: makeDummyAuth(dir),
         claudeRunner: runner,
         stopBrowser: async () => {
           stopCalls += 1
         },
         write: () => {},
+        writeTicker: () => {},
       }),
     err => {
       assert.match(err.message, /workdesk browser allow add https:\/\/api\.example\.com/)
@@ -201,11 +206,12 @@ test('fail-fast guard permits allowlisted non-loopback URL and validates viewpor
         goal: 'Bad viewport check',
         viewport: 'invalid',
         cwd: dir,
-        env: {},
+        env: { WORKDESK_DISABLE_RUN_LEDGER: '1' },
         authConfig: makeDummyAuth(dir),
         claudeRunner: runner,
         stopBrowser: async () => {},
         write: () => {},
+        writeTicker: () => {},
       }),
     /Invalid viewport/,
   )
@@ -220,11 +226,12 @@ test('fail-fast guard permits allowlisted non-loopback URL and validates viewpor
     url: 'https://staging.example.com/login',
     goal: 'Check login form',
     cwd: dir,
-    env: { WORKDESK_BROWSER_ALLOWED_URLS_FILE: allowFile },
+    env: { WORKDESK_BROWSER_ALLOWED_URLS_FILE: allowFile, WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
     claudeRunner: runner,
     stopBrowser: async () => {},
     write: () => {},
+    writeTicker: () => {},
   })
 
   assert.equal(calls.length, 1)
@@ -273,7 +280,7 @@ test('Stage 1 configures bare 2-tool Haiku driver with general-purpose prompt an
     theme: 'dark',
     maxTurns: 99,
     cwd: dir,
-    env: {},
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
     claudeRunner: runner,
     stopBrowser: async () => {
@@ -282,6 +289,7 @@ test('Stage 1 configures bare 2-tool Haiku driver with general-purpose prompt an
     write: chunk => {
       outputText += chunk
     },
+    writeTicker: () => {},
   })
 
   assert.equal(calls.length, 1)
@@ -341,11 +349,12 @@ test('supports --sonnet and --model override inference and prose fallback when J
     sonnet: true,
     maxTurns: 0,
     cwd: dir,
-    env: {},
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
     claudeRunner: runner,
     stopBrowser: async () => {},
     write: () => {},
+    writeTicker: () => {},
   })
 
   assert.equal(calls[0].modelFamily, 'sonnet')
@@ -359,11 +368,12 @@ test('supports --sonnet and --model override inference and prose fallback when J
     goal: 'Verify page with explicit model',
     modelOverride: 'claude-opus-5-5',
     cwd: dir,
-    env: {},
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
     claudeRunner: runner,
     stopBrowser: async () => {},
     write: () => {},
+    writeTicker: () => {},
   })
 
   assert.equal(calls[1].modelFamily, 'opus')
@@ -382,13 +392,14 @@ test('guaranteed cleanup runs stopBrowser on driver crash, error result, and tur
         url: 'http://127.0.0.1:3000',
         goal: 'Check app',
         cwd: dir,
-        env: {},
+        env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
         authConfig: makeDummyAuth(dir),
         claudeRunner: throwingRunner.runner,
         stopBrowser: async () => {
           stops1 += 1
         },
         write: () => {},
+        writeTicker: () => {},
       }),
     /spawn failed/,
   )
@@ -403,13 +414,14 @@ test('guaranteed cleanup runs stopBrowser on driver crash, error result, and tur
         url: 'http://127.0.0.1:3000',
         goal: 'Check app',
         cwd: dir,
-        env: {},
+        env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
         authConfig: makeDummyAuth(dir),
         claudeRunner: errRunner.runner,
         stopBrowser: async () => {
           stops2 += 1
         },
         write: () => {},
+        writeTicker: () => {},
       }),
     /Browser driver failed: auth error/,
   )
@@ -422,7 +434,7 @@ test('guaranteed cleanup runs stopBrowser on driver crash, error result, and tur
     url: 'http://127.0.0.1:3000',
     goal: 'Check app',
     cwd: dir,
-    env: {},
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
     claudeRunner: capRunner.runner,
     stopBrowser: async () => {
@@ -430,6 +442,7 @@ test('guaranteed cleanup runs stopBrowser on driver crash, error result, and tur
       throw new Error('stop failed harmlessly')
     },
     write: () => {},
+    writeTicker: () => {},
   })
   assert.equal(stops3, 1)
   assert.equal(capRes.status, 'blocked')
@@ -497,13 +510,14 @@ test('Stage 2 CODE_TRACE runs 3-tool Haiku or Opus with bounded <= 8 KB prompt, 
     saveSpec: specPath,
     json: true,
     cwd: dir,
-    env: {},
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
     claudeRunner: traceRunner,
     stopBrowser: async () => {},
     write: chunk => {
       jsonOut += chunk
     },
+    writeTicker: () => {},
   })
 
   assert.equal(traceCalls.length, 2)
@@ -547,13 +561,14 @@ test('Stage 2 CODE_TRACE runs 3-tool Haiku or Opus with bounded <= 8 KB prompt, 
     opusTrace: true,
     saveSpec: specPath,
     cwd: dir,
-    env: {},
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
     claudeRunner: opusRunner,
     stopBrowser: async () => {},
     write: chunk => {
       humanOut += chunk
     },
+    writeTicker: () => {},
   })
 
   assert.equal(opusCalls[1].modelFamily, 'opus')
@@ -584,11 +599,12 @@ test('saveSpec refuses overwriting symlinks', async t => {
         goal: 'Test symlink guard',
         saveSpec: link,
         cwd: dir,
-        env: {},
+        env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
         authConfig: makeDummyAuth(dir),
         claudeRunner: runner,
         stopBrowser: async () => {},
         write: () => {},
+        writeTicker: () => {},
       }),
     /Refusing to overwrite non-regular file/,
   )
@@ -626,4 +642,167 @@ test('inspectCommand validates CLI flags, help, missing arguments, and --max-tur
   )
   assert.equal(unknownFlag.exitCode, 2)
   assert.match(unknownFlag.stderr, /Unknown option/)
+
+  const headedHeadlessConflict = await captureConsoleStreams(() =>
+    inspectCommand('http://127.0.0.1:3000', 'Check page', '--headed', '--headless'),
+  )
+  assert.equal(headedHeadlessConflict.exitCode, 2)
+  assert.match(headedHeadlessConflict.stderr, /Cannot combine --headed and --headless/)
+})
+
+test('workdesk inspect defaults to headed, honors --headless and WORKDESK_BROWSER_HEADLESS=1, and streams live run ledger + ticker', async t => {
+  const dir = makeTempDir(t)
+  const runsDir = join(dir, 'runs')
+  const prompts = []
+  const tickerLines = []
+
+  const runner = async options => {
+    prompts.push(options.prompt)
+    options.onEvent?.({
+      type: 'init',
+      model: 'claude-haiku-5-5',
+      tools: ['Read', 'Bash'],
+      mcpCount: 0,
+    })
+    options.onEvent?.({
+      type: 'tool_use',
+      turnIndex: 2,
+      toolName: 'Bash',
+      summary: 'Bash: workdesk browser frames',
+    })
+    options.onEvent?.({
+      type: 'turn_usage',
+      turnIndex: 2,
+      model: 'claude-haiku-5-5',
+      promptTokens: 1200,
+      turnUsd: 0.0004,
+      runUsd: 0.0004,
+      cacheHitRate: 0.75,
+    })
+    return {
+      exitCode: 0,
+      timedOut: false,
+      aborted: false,
+      sessionId: 'sess-live',
+      requestedModel: 'claude-haiku-5-5',
+      responseModel: 'claude-haiku-5-5',
+      isolation: 'bare',
+      text: '```workdesk-result\n{"summary":"ok","status":"pass","frames":["main"],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":null,"suggestedNextStep":""}\n```',
+      subtype: 'success',
+      isError: false,
+      isTurnCapExhausted: false,
+      errorText: '',
+      initTools: ['Read', 'Bash'],
+      initMcpServers: [],
+      turns: [
+        {
+          turnIndex: 1,
+          requestKey: 'r1',
+          model: 'claude-haiku-5-5',
+          tools: ['Bash'],
+          usage: { input: 300, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 900, output: 80, webSearchRequests: 0 },
+          promptTokens: 1200,
+          turnUsd: 0.0004,
+          runUsd: 0.0004,
+          isWarm: true,
+          pricedBy: 'exact',
+        },
+      ],
+      usage: { input: 300, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 900, output: 80, webSearchRequests: 0 },
+      totalUsd: 0.0004,
+      reportedCostUsd: null,
+      durationMs: 12,
+    }
+  }
+
+  // 1. Default is headed
+  const res1 = await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Check live run',
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: runsDir },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    write: () => {},
+    writeTicker: line => tickerLines.push(line),
+  })
+  assert.match(prompts[0], /Start command: workdesk browser start --headed/)
+  assert.ok(tickerLines.some(l => l.includes(`Live monitor: http://127.0.0.1:4747/runs?id=${res1.runId}`)))
+  assert.ok(tickerLines.some(l => l.includes('▸ [BROWSER_DRIVER · t2] Bash: workdesk browser frames')))
+
+  const liveRun = readRunSummary(res1.runId, { WORKDESK_RUNS_DIR: runsDir })
+  assert.ok(liveRun)
+  assert.equal(liveRun.graphName, 'inspect')
+  assert.equal(liveRun.status, 'completed')
+  assert.ok(liveRun.startedAt)
+  assert.match(liveRun.title ?? '', /Inspect http:\/\/127\.0\.0\.1:4173\//)
+  assert.ok(liveRun.events.some(e => e.kind === 'tool' && e.summary === 'Bash: workdesk browser frames'))
+
+  // 2. --headless omits --headed
+  await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Check headless flag',
+    headless: true,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: runsDir },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    write: () => {},
+    writeTicker: () => {},
+  })
+  assert.match(prompts[1], /Start command: workdesk browser start --viewport/)
+  assert.doesNotMatch(prompts[1], /--headed/)
+
+  // 3. WORKDESK_BROWSER_HEADLESS=1 omits --headed
+  await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Check env headless',
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: runsDir, WORKDESK_BROWSER_HEADLESS: '1' },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    write: () => {},
+    writeTicker: () => {},
+  })
+  assert.doesNotMatch(prompts[2], /--headed/)
+
+  // 4. browser start --headed --headless exits 2; shell completions include --headless
+  const origExit = process.exit
+  const origErr = process.stderr.write.bind(process.stderr)
+  let browserErr = ''
+  let exitThrown = null
+  process.stderr.write = chunk => {
+    browserErr += String(chunk)
+    return true
+  }
+  process.exit = code => {
+    exitThrown = code
+    throw new Error(`EXIT_${code}`)
+  }
+  try {
+    await assert.rejects(() => browserCommand('start', '--headed', '--headless'), /EXIT_2/)
+    assert.equal(exitThrown, 2)
+    assert.match(browserErr, /Cannot combine --headed and --headless/)
+  } finally {
+    process.exit = origExit
+    process.stderr.write = origErr
+  }
+
+  const completions = buildCompletionsByShell({
+    appName: 'workdesk',
+    commandGuide: [{ name: 'inspect', purpose: 'inspect' }],
+    commandsTakingKind: ['list'],
+    commandsTakingFiles: ['save'],
+    shells: ['fish', 'zsh', 'bash'],
+    listOptions: [],
+    searchOptions: [],
+    archiveOptions: [],
+    tickOptions: [],
+  })
+  assert.match(completions.bash, /--headless/)
+  assert.match(completions.fish, /-l headless/)
+  assert.match(completions.zsh, /--headless/)
 })
