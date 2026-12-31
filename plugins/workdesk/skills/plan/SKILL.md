@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Plan work with goals, scope, approach, numbered steps, estimates, risks, and checks. Use to plan, break down, scope, or simplify a plan.
+description: Plan work with goals, scope, approach, numbered steps, estimates, risks, and checks. Use to plan, update, break down, scope, or simplify a plan.
 argument-hint: "[the work to plan | #handoff:<id> | simplify [plan id]]"
 allowed-tools: Bash(workdesk *)
 ---
@@ -276,6 +276,15 @@ Report file path, goal, first step, and total estimate in 3–4 lines (plus any 
 Find the file with `workdesk list` and edit it in place, keeping the layout:
 
 - Run `workdesk build-lessons "<the plan's file>"` first and apply relevant findings as section 1 describes.
+- **When updating the plan because a build (such as Haiku) got stuck, hit a wrong plan assumption, or failed a check/review:** record the build lesson **BEFORE editing the plan** so the original step number and broken-step hash are captured for future plans (skip only if `workdesk build-lessons "<the plan's file>"` already shows that same finding):
+
+  ```bash
+  workdesk build-lessons record "<the plan's file>" <stuck step number or review> haiku opus <<'LESSON'
+  {"why":"...","lesson":"...","category":"edge-case"}
+  LESSON
+  ```
+
+  Use `<stuck model> <your model>` (e.g. `haiku opus`) and an optional `category` (`missing-symbol`, `wrong-command`, `missing-caller`, `mock-order`, `edge-case`, `scope-gap`, `env-blocker`, or `other`). Keep `why` and `lesson` <= 220 characters, single-line, paraphrased, and free of logs, code fences, URLs (`://`), angle-bracket tags, emails, or secrets.
 - Prove the new fact first (and re-verify facts from the same source if the old plan was wrong), then update every affected step in one pass.
 - **Change nothing else.** Other steps keep their wording and position, while keeping `## Risks`, `## Checks`, `## Scope`, `## Approach`, and the estimate total synced with the amended steps. If most steps change, rebuild via section 8 instead.
 - Mitigate any newly introduced risk directly in the plan (updated step, check, and `## Risks` row) — or ask per section 2 if it requires a user decision. Never append a chat-only `New risk:` line after editing the plan.
@@ -289,7 +298,7 @@ workdesk check "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json" "<file>"
 
 Fix any listed problems and re-run `workdesk check`. If any steps were added or rewritten, run "Test the plan before you show it" and apply any valid fixes before finishing.
 
-Report which step numbers changed, why, and any material lesson applied, then end with the standard "Tell the user" closing (plan changes vs `/clear` then `/workdesk:build`) and stop.
+Report which step numbers changed, why, and any build lesson recorded or applied, then end with the standard "Tell the user" closing (plan changes vs `/clear` then `/workdesk:build`) and stop.
 
 ## 8. Simplify a saved plan
 
@@ -297,7 +306,15 @@ Rebuild a saved plan with the same goal using steps proven today; the old plan p
 
 1. **Load it:** `workdesk show plan <part of the id>` (full id if picked; omitted = newest unfinished). State which plan.
 2. **Keep what the user decided:** goal, scope, choices, and answers. (If too big for one plan, slice per section 4.)
-3. **Prove every fact again,** per section 1, against today's code. Run `workdesk build-lessons "<the plan's file>"` and apply relevant lessons. Ask only per section 2.
+3. **Prove every fact again,** per section 1, against today's code. Run `workdesk build-lessons "<the plan's file>"` and apply relevant lessons. If rebuilding because a build (such as Haiku) got stuck or failed a check/review, record the build lesson against the existing active plan **BEFORE** saving its replacement with `--replaces <id>` (unless already recorded — recorded lessons follow the `--replaces` chain onto the new plan):
+
+   ```bash
+   workdesk build-lessons record "<the old plan's file>" <stuck step number or review> haiku opus <<'LESSON'
+   {"why":"...","lesson":"...","category":"edge-case"}
+   LESSON
+   ```
+
+   Keep `why` and `lesson` <= 220 characters, single-line, paraphrased, and free of logs, code fences, URLs (`://`), angle-bracket tags, emails, or secrets. Ask only per section 2.
 4. **Check each ticked step.** Run its check or verify its result: if it holds, summarize it as a `## Background` bullet and omit the step; if not, restore it as a step and tell the user.
 5. **Write the steps new,** per sections 3–5—do not reword old steps one by one.
 6. **Save it in place of the old one.** Allocate and write the private draft (section 6), preserving the old plan as an earlier version:
@@ -306,4 +323,4 @@ Rebuild a saved plan with the same goal using steps proven today; the old plan p
 workdesk save --in "<absolute checkout>" --from-draft "<draft path>" --replaces <id> "${CLAUDE_PLUGIN_ROOT}/layouts/plan.json"
 ```
 
-Run "Test the plan before you show it". Report old vs new step counts, wrong old facts, anything dropped and why, and note `/workdesk:tidy` links handoffs naming the old plan. Finish with "Tell the user".
+Run "Test the plan before you show it". Report old vs new step counts, wrong old facts, anything dropped and why, any build lesson recorded, and note `/workdesk:tidy` links handoffs naming the old plan. Finish with "Tell the user".

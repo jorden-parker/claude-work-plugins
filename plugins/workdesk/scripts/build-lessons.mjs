@@ -170,6 +170,22 @@ const publishEntry = (historyDir, entry) => {
         rmSync(temp, { force: true });
     }
 };
+const validateLessonField = (field, value) => {
+    if (typeof value !== 'string' || value.trim() === '') {
+        throw new Error(`JSON field "${field}" must be a non-empty single-line string.`);
+    }
+    const trimmed = value.trim();
+    if (trimmed.length > MAX_TEXT) {
+        throw new Error(`JSON field "${field}" is ${trimmed.length} characters (max ${MAX_TEXT}). Shorten it to one concise sentence.`);
+    }
+    if (/[\p{Cc}\p{Cf}]/u.test(trimmed)) {
+        throw new Error(`JSON field "${field}" must be a single line without newlines or control characters.`);
+    }
+    if (UNSAFE_TEXT.test(trimmed) || UNSAFE_HTML_TAG.test(trimmed) || PAIRED_TAG.test(trimmed)) {
+        throw new Error(`JSON field "${field}" must not contain code fences, URLs (://), angle-bracket tags, emails, or secrets.`);
+    }
+    return trimmed;
+};
 export const recordBuildLesson = ({ file, context, from, to, input }) => {
     if (Buffer.byteLength(input) > MAX_RECORD_SIZE)
         throw new Error('Give only a short reason and planning lesson.');
@@ -179,22 +195,30 @@ export const recordBuildLesson = ({ file, context, from, to, input }) => {
     }
     catch { /* Malformed input is reported without echoing it. */ }
     const allowedKeys = new Set(['why', 'lesson', 'category']);
-    if (!isPlainObject(details) ||
-        Object.keys(details).some(key => !allowedKeys.has(key)) ||
-        !cleanText(details.why) ||
-        !cleanText(details.lesson) ||
-        (details.category !== undefined && (typeof details.category !== 'string' || !VALID_CATEGORIES.has(details.category)))) {
-        throw new Error('Give JSON with a short, single-line why and lesson (and optional valid category), free of logs, code, links, personal details or secrets.');
+    if (!isPlainObject(details)) {
+        throw new Error('Give a JSON object on standard input with single-line "why" and "lesson" fields (and optional "category").');
     }
-    if (!validRoute(from, to))
+    if (Object.keys(details).some(key => !allowedKeys.has(key))) {
+        throw new Error('Give only "why", "lesson", and optional "category" in the JSON object.');
+    }
+    const why = validateLessonField('why', details.why);
+    const lesson = validateLessonField('lesson', details.lesson);
+    if (details.category !== undefined && (typeof details.category !== 'string' || !VALID_CATEGORIES.has(details.category))) {
+        throw new Error(`Invalid category. Use one of: ${[...VALID_CATEGORIES].join(', ')}.`);
+    }
+    const normalizedContext = context.trim().toLowerCase() === 'review' ? 'review' : context.trim();
+    const normalizedFrom = from.trim().toLowerCase();
+    const normalizedTo = to.trim().toLowerCase();
+    if (!validRoute(normalizedFrom, normalizedTo))
         throw new Error('Use haiku, sonnet, opus or local as the source and sonnet or opus as the destination.');
     const repository = currentRepository();
     const { plan } = planInRepository(file, repository, true);
     if (!isActive(plan))
         throw new Error('That document is archived or replaced. Record new findings against the active document.');
     const entry = {
-        project: plan.project, plan: plan.id, context, revision: planContext(plan, context), from, to,
-        why: details.why.trim(), lesson: details.lesson.trim(),
+        project: plan.project, plan: plan.id, context: normalizedContext, revision: planContext(plan, normalizedContext),
+        from: normalizedFrom, to: normalizedTo,
+        why, lesson,
         ...(typeof details.category === 'string' ? { category: details.category } : {}),
         recorded_at: new Date().toISOString(),
     };

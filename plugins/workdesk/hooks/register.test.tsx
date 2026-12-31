@@ -17,10 +17,13 @@ import {
   isBashVerificationInvalidating,
   isBrowserAllowlistTamperBash,
   isBrowserAllowlistTamperTool,
+  isBuildLessonsRecordBash,
+  isBuildLessonsRecordSavedOutput,
   isBuildVerifierPassText,
   isCheckCommandExecutionSuccessful,
   isFocusedVerifierPassText,
   isPlanUpdaterWrapupAllowedBash,
+  isStuckPlanUpdatePrompt,
   normalizePlanContract,
   continueAfterReplanClear,
   extractLinkedPlanId,
@@ -7593,6 +7596,12 @@ test('compactPlanSkillPrompt preserves edit instructions and compactToolOutput k
   expect(compactPlanSkillPrompt(samplePlan.replace('ARGS', 'change step 3 of the login plan'))).toContain(
     '## 7. Change a saved plan',
   )
+  expect(compactPlanSkillPrompt(samplePlan.replace('ARGS', 'Haiku is stuck on auth'))).toContain(
+    '## 7. Change a saved plan',
+  )
+  expect(compactPlanSkillPrompt(samplePlan.replace('ARGS', 'replan auth'))).toContain(
+    '## 7. Change a saved plan',
+  )
   expect(compactPlanSkillPrompt(samplePlan.replace('ARGS', 'add dark mode toggle'))).not.toContain(
     '## 7. Change a saved plan',
   )
@@ -8148,4 +8157,150 @@ test('plan-contract guard allows bulleted screenshot edits and screenshot gate b
     fork: false,
   })
   expect(allowedSpawn.deny).toBeUndefined()
+})
+
+test('plan-updater wrap-up allows build-lessons record heredocs/pipes, SubagentStop blocks until recorded, and agent.report flags missing lessons', async ($, on) => {
+  let recordOk = true
+  on('command.run', () => ({ text: 'ok' }))
+  on('process.run', () => exitedWith(0, ''))
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-opus-5-5', agentId: 'pu-lesson' }))
+  on('agent.list', () => ({
+    value: [
+      {
+        id: 'pu-lesson',
+        type: 'workdesk:plan-updater',
+        description: 'update plan',
+        status: 'running',
+        model: 'global.anthropic.claude-opus-5-5',
+      },
+    ],
+  }) as never)
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash' && e.command.includes('build-lessons record')) {
+      return recordOk
+        ? ({ result: 'ok', text: 'Recorded build lesson: /store/.build-lessons/acme/abc.md\n' } as never)
+        : ({ isError: true as const, result: 'fail', text: 'JSON field "why" is 250 characters (max 220).' } as never)
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+  on('classic.SubagentStop', () => ({}))
+  on('agent.report', (_, e) => ({ text: e.text }))
+
+  const heredocRecord = [
+    `workdesk build-lessons record "${PLAN_PATH}" 2 haiku opus <<'WORKDESK'`,
+    '{"why":"Missing mock ordering rule","lesson":"Document mock setup order in Background","category":"mock-order"}',
+    'WORKDESK',
+  ].join('\n')
+  const pipedRecord = `printf '{"why":"a","lesson":"b"}' | workdesk build-lessons record "${PLAN_PATH}" 2 haiku opus`
+  const catHeredocRecord = [
+    `cat <<'WORKDESK' | workdesk build-lessons record "${PLAN_PATH}" 2 haiku opus`,
+    '{"why":"a","lesson":"b"}',
+    'WORKDESK',
+  ].join('\n')
+
+  // Wrap-up helper allows build-lessons record via heredoc, printf/echo pipe, and cat heredoc pipe
+  expect(isPlanUpdaterWrapupAllowedBash(heredocRecord)).toBe(true)
+  expect(isPlanUpdaterWrapupAllowedBash(pipedRecord)).toBe(true)
+  expect(isPlanUpdaterWrapupAllowedBash(catHeredocRecord)).toBe(true)
+  expect(isPlanUpdaterWrapupAllowedBash(`cat /etc/passwd | workdesk build-lessons record "${PLAN_PATH}" 2 haiku opus`)).toBe(false)
+  expect(isPlanUpdaterWrapupAllowedBash(`${heredocRecord}\ngit commit -m bad`)).toBe(false)
+  expect(isPlanUpdaterWrapupAllowedBash(`workdesk check "${PLAN_PATH}" <<'EOF'\nhi\nEOF`)).toBe(false)
+  expect(isBuildLessonsRecordBash(heredocRecord)).toBe(true)
+  expect(isBuildLessonsRecordBash(`workdesk build-lessons "${PLAN_PATH}"`)).toBe(false)
+  expect(isBuildLessonsRecordSavedOutput('Recorded build lesson: /store/.build-lessons/x.md\n')).toBe(true)
+  expect(isBuildLessonsRecordSavedOutput('Already recorded build lesson: /store/.build-lessons/x.md\n')).toBe(true)
+  expect(isBuildLessonsRecordSavedOutput('Error: invalid json')).toBe(false)
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.agent.spawn({
+    tool_use_id: 'tu-pu-lesson',
+    prompt: 'update plan',
+    description: 'update plan',
+    subagentType: 'workdesk:plan-updater',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+
+  // Editing the plan before recording a build lesson injects an advisory reminder (not a deny)
+  const earlyEdit = await $.tool.call({
+    agentId: 'pu-lesson',
+    tool: 'Edit',
+    file_path: PLAN_PATH,
+    old_string: 'old',
+    new_string: 'new',
+  })
+  expect(earlyEdit.deny).toBeUndefined()
+  expect((earlyEdit.context ?? []).join('\n')).toContain('Workdesk build-lessons reminder')
+
+  // Failed build-lessons record does NOT satisfy the stop guard
+  recordOk = false
+  await $.tool.call({ agentId: 'pu-lesson', tool: 'Bash', command: heredocRecord })
+  const blockedStop = await $.classic.SubagentStop({
+    agent_id: 'pu-lesson',
+    agent_type: 'workdesk:plan-updater',
+    agent_transcript_path: '/tmp/pu-lesson.jsonl',
+    stop_hook_active: false,
+  })
+  expect(blockedStop.block).toContain('Workdesk build-lessons guard')
+
+  // If stop_hook_active is true (second stop without saving), stop proceeds and agent.report warns parent
+  const reportMissing = await $.agent.report({
+    agentId: 'pu-lesson',
+    subagentType: 'workdesk:plan-updater',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    status: 'completed',
+    text: '- **Result:** `updated`',
+  })
+  expect(reportMissing.text).toContain('plan-updater did not record a build lesson')
+
+  // Once build-lessons record succeeds, SubagentStop allows stopping and agent.report has no warning
+  recordOk = true
+  await $.tool.call({ agentId: 'pu-lesson', tool: 'Bash', command: heredocRecord })
+  const allowedStop = await $.classic.SubagentStop({
+    agent_id: 'pu-lesson',
+    agent_type: 'workdesk:plan-updater',
+    agent_transcript_path: '/tmp/pu-lesson.jsonl',
+    stop_hook_active: false,
+  })
+  expect(allowedStop.block).toBeUndefined()
+
+  const reportSaved = await $.agent.report({
+    agentId: 'pu-lesson',
+    subagentType: 'workdesk:plan-updater',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    status: 'completed',
+    text: '- **Result:** `updated`',
+  })
+  expect(reportSaved.text).not.toContain('did not record a build lesson')
+})
+
+test('prompt.submit injects build-lesson reminder when asked to update a plan because Haiku is stuck', async ($, on) => {
+  const seenContexts: Array<readonly string[]> = []
+  on('prompt.submit', (_, e) => {
+    seenContexts.push(e.context ?? [])
+    return { text: e.text }
+  })
+  on('process.run', () => exitedWith(0, 'File: /store/Plans/acme-api/2026-03-09-100000-auth.md\n\n# Auth\n'))
+
+  // Unit assertions for isStuckPlanUpdatePrompt
+  expect(isStuckPlanUpdatePrompt('Update the plan because Haiku is stuck on step 3')).toBe(true)
+  expect(isStuckPlanUpdatePrompt(`Update #plan:${PLAN_ID} — Haiku failed step 2`)).toBe(true)
+  expect(isStuckPlanUpdatePrompt('/workdesk:plan Haiku got stuck on the auth plan')).toBe(true)
+  expect(isStuckPlanUpdatePrompt('Simplify the plan, the build failed on step 4')).toBe(true)
+  expect(isStuckPlanUpdatePrompt('Fix the plan — stuck on step 3')).toBe(true)
+  expect(isStuckPlanUpdatePrompt('Add dark mode toggle')).toBe(false)
+  expect(isStuckPlanUpdatePrompt('/workdesk:plan add haiku model routing')).toBe(false)
+  expect(isStuckPlanUpdatePrompt('Update the plan to also rename foo to bar')).toBe(false)
+  expect(isStuckPlanUpdatePrompt('Explain why the build failed')).toBe(false)
+
+  // Plain chat prompt without /workdesk:plan gets the build-lessons reminder
+  await $.prompt.submit(typedPrompt('Update the plan because Haiku is stuck on step 3'))
+  expect(seenContexts.at(-1)?.join('\n')).toContain('workdesk build-lessons record')
+  expect(seenContexts.at(-1)?.join('\n')).toContain('BEFORE editing or replacing the plan')
+
+  // Unrelated prompt does not get the reminder
+  await $.prompt.submit(typedPrompt('Add dark mode toggle to settings'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('workdesk build-lessons record')
 })

@@ -107,6 +107,8 @@ import {
   PLAN_SCOUT_WRAPUP_DENY,
   PLAN_SCOUT_WRAPUP_TURN,
   PLAN_UPDATER_AGENT,
+  PLAN_UPDATER_EDIT_BEFORE_LESSON_NOTE,
+  PLAN_UPDATER_MISSING_LESSON_STOP_BLOCK,
   PLAN_UPDATER_NON_PLAN_DOC_DENY,
   PLAN_UPDATER_REPO_EDIT_DENY,
   PLAN_UPDATER_WRAPUP_DENY,
@@ -136,6 +138,7 @@ import {
   STEP_WORKER_URGENT_REMAINING_MS,
   STEP_WORKER_WRAPUP_NOTE,
   STEP_WORKER_WRAPUP_TURN,
+  STUCK_PLAN_UPDATE_LESSON_NOTE,
   TRIM_COMMAND,
   UI_CRITIC_AGENT,
   WORKTREE_TOOL_DENY,
@@ -182,6 +185,8 @@ import {
   isBashRepoMutating,
   isBashVerificationInvalidating,
   isBrowserAllowlistTamperTool,
+  isBuildLessonsRecordBash,
+  isBuildLessonsRecordSavedOutput,
   isBuildResetGraceExpired,
   isBuildResetSafeTool,
   isBuildVerifierPassText,
@@ -198,6 +203,7 @@ import {
   isPlanUpdaterNeedsUser,
   isPlanUpdaterWrapupAllowedBash,
   isStepWorkerDisallowedBash,
+  isStuckPlanUpdatePrompt,
   isThrashNoiseBash,
   isTrimmedTool,
   isWorkdeskStructuredOutput,
@@ -647,6 +653,7 @@ export const register: Register = on => {
   const turnPinnedModel = new Map<string, { pinned: string; rawAtStart: string } | null>()
   const stepWorkerAgentIds = new Set<string>()
   const planUpdaterAgentIds = new Set<string>()
+  const planUpdaterRecordedLesson = new Set<string>()
   const planReaderAgentIds = new Set<string>()
   const planScoutAgentIds = new Set<string>()
   const verifierAgentIds = new Set<string>()
@@ -1086,6 +1093,27 @@ export const register: Register = on => {
       }
 
       let verifierGuardNotes: string[] = []
+
+      if (isPlanUpdaterCall && e.agentId !== undefined) {
+        if (
+          call.tool === 'Bash' &&
+          isBuildLessonsRecordBash(call.command) &&
+          answer.isError !== true &&
+          isBuildLessonsRecordSavedOutput(answer.text ?? '')
+        ) {
+          if (planUpdaterRecordedLesson.size >= 50) {
+            const oldest = planUpdaterRecordedLesson.values().next().value
+            if (oldest !== undefined) planUpdaterRecordedLesson.delete(oldest)
+          }
+          planUpdaterRecordedLesson.add(e.agentId)
+        } else if (
+          FILE_CHANGING_TOOLS.includes(call.tool) &&
+          answer.isError !== true &&
+          !planUpdaterRecordedLesson.has(e.agentId)
+        ) {
+          verifierGuardNotes.push(PLAN_UPDATER_EDIT_BEFORE_LESSON_NOTE)
+        }
+      }
 
       if (e.agentId === undefined && e.tool === 'Bash') {
         if (isCheckCommandExecutionSuccessful(e.command, answer)) {
@@ -2287,6 +2315,10 @@ export const register: Register = on => {
       )
     }
 
+    if ((!activity.isBuildActive || isPlanSubmission) && isStuckPlanUpdatePrompt(trimmedText)) {
+      notes.push(STUCK_PLAN_UPDATE_LESSON_NOTE)
+    }
+
     if (
       activity.isBuildActive &&
       activity.buildPinnedModel === undefined &&
@@ -3483,6 +3515,7 @@ export const register: Register = on => {
     turnPinnedModel.clear()
     stepWorkerAgentIds.clear()
     planUpdaterAgentIds.clear()
+    planUpdaterRecordedLesson.clear()
     planReaderAgentIds.clear()
     planScoutAgentIds.clear()
     verifierAgentIds.clear()
@@ -3679,6 +3712,12 @@ export const register: Register = on => {
         }
       }
     }
+    if (e.agent_type === PLAN_UPDATER_AGENT && !planUpdaterRecordedLesson.has(e.agent_id)) {
+      return {
+        ...answer,
+        block: PLAN_UPDATER_MISSING_LESSON_STOP_BLOCK,
+      }
+    }
     return answer
   }).catch(($, e, next) => next(e))
 
@@ -3740,6 +3779,12 @@ export const register: Register = on => {
         reportText = `${capped}\n\n[Workdesk verified working tree]\n${statusOut || '(clean)'}${statOut ? `\n${statOut}` : ''}`
       } else {
         reportText = capped
+      }
+    } else if (e.subagentType === PLAN_UPDATER_AGENT) {
+      const recorded = planUpdaterRecordedLesson.has(e.agentId)
+      planUpdaterRecordedLesson.delete(e.agentId)
+      if (!recorded) {
+        reportText = `${reportText}\n\n[Workdesk build-lessons note: plan-updater did not record a build lesson — run the fallback \`workdesk build-lessons record "<plan file>" <step number or review> haiku opus\` command before resuming.]`
       }
     } else if (e.subagentType === PLAN_SCOUT_AGENT) {
       reportText = trimToWordLimit(reportText, 750)

@@ -268,7 +268,12 @@ test('the plan skill proves its facts before it writes a step, and has a small m
   assert.ok(planSkill.includes('`workdesk:plan-reader`'), 'the plan is tested, not only judged by who wrote it')
   assert.match(planSkill, /^workdesk build-lessons$/m, 'new plans consult recent repository lessons')
   for (const section of ['## 7. Change a saved plan', '## 8. Simplify a saved plan']) {
-    assert.ok(planSkill.split(section)[1].split(/\n## /)[0].includes('workdesk build-lessons'), 'existing plans consult their own lessons')
+    const body = planSkill.split(section)[1].split(/\n## /)[0]
+    assert.ok(body.includes('workdesk build-lessons'), 'existing plans consult their own lessons')
+    assert.ok(
+      body.includes('workdesk build-lessons record'),
+      `${section} records a build lesson when updating or simplifying a plan because a build got stuck`,
+    )
   }
   assert.ok(planSkill.includes('**Change nothing else.**'), 'a change leaves the other steps as the user knows them')
   assert.ok(planSkill.includes('Never append a chat-only `New risk:` line'), 'plan amendments keep risks inside the plan')

@@ -132,6 +132,7 @@ const RUN_CHECK_OPTIONS = {
 };
 const RUN_CHECK_USAGE = 'run-check takes <plan or handoff file>, optional --step <N>, --red, --command "<cmd>", and -- <command...>.\n';
 const PLAN_REF_OR_ID_PATTERN = /^(?:#?plan:)?(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)$/;
+const PLAN_OR_HANDOFF_REF_OR_ID_PATTERN = /^(?:#?(plan|handoff):)?(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)$/i;
 const BUILD_PACKET_USAGE = 'build-packet takes <plan file> --revision <revision> --baseline <full commit> and either --from-ledger or check-result JSON on standard input, or --fingerprint without check evidence.\n';
 const BUILD_PACKET_OPTIONS = {
     revision: { type: 'string' },
@@ -150,7 +151,7 @@ const STUCK_PACKET_OPTIONS = {
     log: { type: 'string' },
     finding: { type: 'string' },
 };
-const BUILD_LESSONS_USAGE = 'build-lessons takes an optional plan or handoff file and --files <csv>, or record <plan or handoff file> <step number or review> <from> <to> with why/lesson JSON on standard input.\n';
+const BUILD_LESSONS_USAGE = 'build-lessons takes an optional plan or handoff file (or #plan:<id> / id) and --files <csv>, or record <plan or handoff file or #plan:<id>> <step number or review> <from> <to> with why/lesson JSON on standard input.\n';
 const BUILD_LESSONS_OPTIONS = {
     files: { type: 'string' },
 };
@@ -1616,19 +1617,41 @@ const markVerified = async (...markArguments) => {
         exitWith(2, `${errorMessageOf(error)}\n`);
     }
 };
+const resolveBuildLessonTarget = async (rawTarget) => {
+    const refMatch = PLAN_OR_HANDOFF_REF_OR_ID_PATTERN.exec(rawTarget.trim());
+    if (refMatch === null) {
+        return rawTarget;
+    }
+    const refKind = refMatch[1]?.toLowerCase();
+    const docId = refMatch[2];
+    const { listDocuments } = await import('./documents.mjs');
+    const project = resolveProjectName();
+    const matches = listDocuments().filter(doc => (refKind !== undefined ? doc.kind === refKind : doc.kind === 'plan' || doc.kind === 'handoff') && doc.id === docId);
+    const inProject = matches.filter(doc => doc.project === project || doc.repositories.includes(project));
+    const candidates = inProject.length > 0 ? inProject : matches;
+    if (candidates.length === 0) {
+        throw new Error(`No ${refKind ?? 'plan or handoff'} has id ${docId}.`);
+    }
+    if (candidates.length > 1) {
+        throw new Error(`${docId} matches ${candidates.length} documents. Pass the exact saved file path.`);
+    }
+    return candidates[0].path;
+};
 const buildLessonsCommand = async (...args) => {
     try {
         const { listBuildLessons, recordBuildLesson } = await import('./build-lessons.mjs');
         if (args[0] === 'record' && args.length === 5) {
-            const [, file, context, from, to] = args;
+            const [, rawFile, context, from, to] = args;
+            const file = await resolveBuildLessonTarget(rawFile);
             const lesson = recordBuildLesson({ file, context, from, to, input: readFileSync(0, 'utf8') });
             process.stdout.write(`${lesson.created ? 'Recorded' : 'Already recorded'} build lesson: ${lesson.path}\n`);
         }
         else if (args[0] !== 'record') {
-            const { values: { files: filesCsv }, positionals: [file, ...extra], } = readOptions(args, BUILD_LESSONS_OPTIONS, BUILD_LESSONS_USAGE);
+            const { values: { files: filesCsv }, positionals: [rawFile, ...extra], } = readOptions(args, BUILD_LESSONS_OPTIONS, BUILD_LESSONS_USAGE);
             if (extra.length > 0) {
                 exitWith(2, BUILD_LESSONS_USAGE);
             }
+            const file = rawFile === undefined ? undefined : await resolveBuildLessonTarget(rawFile);
             const files = filesCsv?.split(',').map(item => item.trim()).filter(Boolean);
             process.stdout.write(listBuildLessons(file, files));
         }

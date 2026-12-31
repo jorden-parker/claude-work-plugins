@@ -158,7 +158,13 @@ export const STEP_WORKER_CACHE_HARD_DENY =
 export const DO_THE_HARD_STEP_HERE =
   'This session already runs on a model as strong as the hard-step subagent, which would only read everything again. Do this step here yourself, and every later hard step of this run too. Start no other subagent for them.'
 export const DO_THE_PLAN_UPDATE_HERE =
-  'This session already runs on a model as strong as the plan-updater subagent. Record the build lesson, update the saved plan directly here, run `workdesk check`, and continue.'
+  'This session already runs on a model as strong as the plan-updater subagent. Record the build lesson BEFORE editing via `workdesk build-lessons record "<plan file>" <step number or review> haiku opus`, update the saved plan directly here, run `workdesk check`, and continue.'
+export const PLAN_UPDATER_MISSING_LESSON_STOP_BLOCK =
+  'Workdesk build-lessons guard: you have not recorded a build lesson yet. Run `workdesk build-lessons record "<plan file>" <stuck step number or review> haiku opus` with single-line JSON `{"why":"...","lesson":"...","category":"..."}` on stdin (<= 220 chars each, no code fences, URLs, angle-bracket tags, emails, or secrets) before returning your report (or report `Lesson: failed` with the exact error if recording is impossible).'
+export const PLAN_UPDATER_EDIT_BEFORE_LESSON_NOTE =
+  'Workdesk build-lessons reminder: you edited the plan before recording a build lesson. Run `workdesk build-lessons record "<plan file>" <stuck step number or review> haiku opus` now before finishing so the stuck-step finding is saved to Build lessons.'
+export const STUCK_PLAN_UPDATE_LESSON_NOTE =
+  'Note: This request updates a saved plan because Haiku or a build got stuck. Record the build lesson BEFORE editing or replacing the plan via `workdesk build-lessons record "<plan file or #plan:id>" <step number or review> haiku opus` with single-line JSON `{"why":"...","lesson":"...","category":"..."}` on stdin (unless `workdesk build-lessons "<plan file>"` already has that finding).'
 export const PLAN_UPDATER_REPO_EDIT_DENY =
   'workdesk:plan-updater may only edit the active saved plan document (read-only on repository code). Do not modify repository files or run mutating git/repo commands.'
 export const PLAN_UPDATER_NON_PLAN_DOC_DENY =

@@ -368,3 +368,42 @@ test('buildLessonsForDocument resolves --replaces version chain and ignores non-
   const nonPlanLessons = withStoreEnv(store, () => buildLessonsForDocument({ ...laterDoc, kind: 'handoff' }, allPlans))
   assert.deepEqual(nonPlanLessons, [])
 })
+
+test('build-lessons resolves #plan:<id> and exact plan IDs, normalizes routes/review case, and gives specific validation errors', t => {
+  const { root, init, run, ok, save } = fixture(t)
+  init(root)
+  const path = save(root)
+  const id = basename(path, '.md')
+
+  // Record via #plan:<id> with mixed-case route and review
+  assert.match(ok(root, ['build-lessons', 'record', `#plan:${id}`, '1', 'Haiku', 'Opus'], DETAILS), /Recorded build lesson/)
+  assert.match(ok(root, ['build-lessons', `#plan:${id}`]), /State the null-value contract/)
+
+  // Record review lesson via bare plan ID
+  const reviewDetails = JSON.stringify({ why: 'Review found missing edge test.', lesson: 'Require edge-case assertions in Checks.', category: 'edge-case' })
+  assert.match(ok(root, ['build-lessons', 'record', id, 'Review', 'HAIKU', 'OPUS'], reviewDetails), /Recorded build lesson/)
+  assert.match(ok(root, ['build-lessons', id]), /whole-plan review \(haiku → opus/)
+
+  // Foreign repo still rejected even when passing #plan:<id>
+  const other = join(root, 'other-repo')
+  init(other)
+  assert.notEqual(run(other, ['build-lessons', 'record', `#plan:${id}`, '1', 'haiku', 'opus'], DETAILS).status, 0)
+  assert.notEqual(run(other, ['build-lessons', `#plan:${id}`]).status, 0)
+
+  // Specific actionable validation messages (without echoing raw secrets)
+  const tooLong = run(root, ['build-lessons', 'record', path, '1', 'haiku', 'opus'], JSON.stringify({ why: 'x'.repeat(230), lesson: LESSON }))
+  assert.notEqual(tooLong.status, 0)
+  assert.match(tooLong.stderr, /"why" is 230 characters \(max 220\)/)
+
+  const multiLine = run(root, ['build-lessons', 'record', path, '1', 'haiku', 'opus'], JSON.stringify({ why: 'line 1\nline 2', lesson: LESSON }))
+  assert.notEqual(multiLine.status, 0)
+  assert.match(multiLine.stderr, /single line without newlines/)
+
+  const badCategory = run(root, ['build-lessons', 'record', path, '1', 'haiku', 'opus'], JSON.stringify({ why: WHY, lesson: LESSON, category: 'bogus' }))
+  assert.notEqual(badCategory.status, 0)
+  assert.match(badCategory.stderr, /Invalid category/)
+
+  const secretAttempt = run(root, ['build-lessons', 'record', path, '1', 'haiku', 'opus'], JSON.stringify({ why: 'sk-abcdef1234567890', lesson: LESSON }))
+  assert.notEqual(secretAttempt.status, 0)
+  assert.doesNotMatch(secretAttempt.stderr, /sk-abcdef1234567890/)
+})

@@ -70,11 +70,11 @@ workdesk stuck-packet "<the plan's file>" --step <step-number> --from-ledger
 
 Pass the `Packet:` path, plan id, step number, existing edits, and attempts to `workdesk:plan-updater` (foreground, no model override, no extra worktree; never delegate code edits to Sonnet).
 - Caps (enforced by hook across resets): **1 replan per step**, **2 per cold build run**, and unplanned `workdesk:hard-step` capped at **1 per cold build run** (planned `Needs judgement:` steps do not count).
-- `plan-updater` records the build lesson before editing (fallback to `workdesk build-lessons record "<the plan's file>" <step-number> haiku opus` only if it failed to save).
+- `plan-updater` records the build lesson before editing (enforced by hook; fallback to `workdesk build-lessons record "<the plan's file>" <step-number> haiku opus` only if it failed to save or reported missing).
 - On `Result: updated`: follow `Partial edits:`, reload with `workdesk show plan <id> --step <N>`, and continue from `Next step:`. If Haiku still fails twice, fall back once to `workdesk:hard-step` (if cap allows) or stop cleanly.
 - On `Result: needs-user`: keep finished edits, leave `- [ ]` with `  - [ ] ` subtasks, report Opus's diagnosis/options/recommendation, and stop (Baton Pass opens `replan`).
 
-For `workdesk:hard-step` (on `Needs judgement:`, fallback after replan, or Section 3 review repair), record `workdesk build-lessons record "<the plan's file>" <step-number> haiku opus` with concise JSON (`why`, `lesson`, optional `category`), then pass the `Packet:` path, plan id, step number, existing edits, attempts, and remaining choices in the foreground (no model override, no extra worktree). On Opus or a stronger model, you do it here. Run the check yourself after `hard-step` returns; if it returns `Plan fix:`, stop and report it for `/workdesk:plan` (Baton Pass opens `replan`).
+For `workdesk:hard-step` (on `Needs judgement:`, fallback after replan, or Section 3 review repair), record `workdesk build-lessons record "<the plan's file>" <step-number or review> haiku opus` with concise JSON (`why`, `lesson`, optional `category`), then pass the `Packet:` path, plan id, step number, existing edits, attempts, and remaining choices in the foreground (no model override, no extra worktree). On Opus or a stronger model, you do it here. Run the check yourself after `hard-step` returns; if it returns `Plan fix:`, stop and report it for `/workdesk:plan` (Baton Pass opens `replan`).
 
 Keep successful edits on every escalation. Never spawn a separate subagent for each routine step. Never send the whole build to Opus. Stop and ask before deploying, sending, posting, deleting data, or involving others unless pre-approved.
 

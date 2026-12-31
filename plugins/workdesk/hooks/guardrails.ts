@@ -1401,28 +1401,87 @@ const hasDisallowedPlanUpdaterWorkdeskCli = (command: string, depth = 0): boolea
 }
 
 export const isPlanUpdaterWrapupAllowedBash = (command: string): boolean => {
-  if (splitHandoffHeredoc(command) !== undefined || isBashRepoMutating(command)) {
+  if (isBashRepoMutating(command)) {
     return false
   }
-  const scanned = scanShellCommand(command)
+  const heredoc = splitHandoffHeredoc(command)
+  let head = command
+  if (heredoc !== undefined) {
+    if (!heredoc.valid || heredoc.hasExtraAfterClosing) {
+      return false
+    }
+    const strippedPrefix = heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ')
+    if (strippedPrefix.includes('<<')) {
+      return false
+    }
+    head = strippedPrefix
+  }
+  const scanned = scanShellCommand(head)
   if (
     scanned.hasCommandSubstitution ||
     scanned.hasBackgroundOp ||
     scanned.unsafeRedirects.length > 0 ||
-    scanned.segments.length !== 1
+    scanned.segments.length === 0 ||
+    scanned.segments.length > 2
   ) {
     return false
   }
-  const seg = scanned.segments[0]
-  if (seg === undefined) return false
-  const unwrapped = seg.text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
-  const { cmd, args } = stripShellWrappers(tokenizeSegmentArgs(unwrapped))
-  if (cmd !== 'workdesk' && cmd !== 'workdesk.mjs') {
+  if (scanned.segments.length === 1) {
+    const seg = scanned.segments[0]
+    if (seg === undefined) return false
+    const unwrapped = seg.text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+    const { cmd, args } = stripShellWrappers(tokenizeSegmentArgs(unwrapped))
+    if (cmd !== 'workdesk' && cmd !== 'workdesk.mjs') {
+      return false
+    }
+    const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
+    if (subcmd === 'build-lessons') {
+      return true
+    }
+    return heredoc === undefined && subcmd === 'check'
+  }
+  const [first, second] = scanned.segments
+  if (first === undefined || second === undefined || first.nextOp !== '|') {
     return false
   }
-  const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
-  return subcmd === 'check' || subcmd === 'build-lessons'
+  const firstUnwrapped = first.text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+  const firstParsed = stripShellWrappers(tokenizeSegmentArgs(firstUnwrapped))
+  const isSafeFeeder =
+    firstParsed.cmd === 'echo' ||
+    firstParsed.cmd === 'printf' ||
+    (firstParsed.cmd === 'cat' && heredoc !== undefined && firstParsed.args.length === 0)
+  if (!isSafeFeeder) {
+    return false
+  }
+  const secondUnwrapped = second.text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+  const secondParsed = stripShellWrappers(tokenizeSegmentArgs(secondUnwrapped))
+  if (secondParsed.cmd !== 'workdesk' && secondParsed.cmd !== 'workdesk.mjs') {
+    return false
+  }
+  const subcmd = secondParsed.args.find(arg => !arg.startsWith('-')) ?? ''
+  return subcmd === 'build-lessons'
 }
+
+export const isBuildLessonsRecordBash = (command: string): boolean => {
+  const heredoc = splitHandoffHeredoc(command)
+  const head =
+    heredoc !== undefined && heredoc.valid
+      ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ')
+      : (command.split('<<')[0] ?? '')
+  const scanned = scanShellCommand(head)
+  return scanned.segments.some(({ text }) => {
+    const unwrapped = text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+    const { cmd, args } = stripShellWrappers(tokenizeSegmentArgs(unwrapped))
+    if (cmd !== 'workdesk' && cmd !== 'workdesk.mjs') {
+      return false
+    }
+    const positionals = args.filter(arg => !arg.startsWith('-'))
+    return positionals[0] === 'build-lessons' && positionals[1] === 'record'
+  })
+}
+
+export const isBuildLessonsRecordSavedOutput = (output: string): boolean =>
+  /^(?:Recorded|Already recorded) build lesson:/m.test(output)
 
 export const isPlanUpdaterDisallowedTool = (
   call: ToolCallInput,
@@ -2438,7 +2497,7 @@ export const compactPlanSkillPrompt = (text: string): string => {
     !isSimplify &&
     (/#plan:/i.test(trimmedArgs) ||
       /\b\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+\b/i.test(trimmedArgs) ||
-      /\b(?:change|edit|update|amend|revise|modify|rework|fix|tweak|step\s+\d+|existing\s+plan|saved\s+plan|this\s+plan|the\s+\S+\s+plan)\b/i.test(
+      /\b(?:change|edit|update|amend|revise|modify|rework|fix|tweak|replan|stuck|blocked|failed\s+build|build\s+failed|step\s+\d+|existing\s+plan|saved\s+plan|this\s+plan|the\s+\S+\s+plan)\b/i.test(
         trimmedArgs,
       ))
   if (isEditExisting) {
@@ -2454,6 +2513,17 @@ export const compactPlanSkillPrompt = (text: string): string => {
   }
   return compacted.replace(/(?:\r?\n){3,}/g, '\n\n').trim()
 }
+
+const STUCK_PLAN_MENTION_PATTERN = /#plan:[a-z0-9-]+|\bplan\b/i
+const STUCK_PLAN_ACTION_PATTERN =
+  /^\/(?:workdesk:)?plan\b|\b(?:update|updating|change|changing|edit|editing|fix|fixing|revise|revising|amend|amending|rework|reworking|replan|replanning|simplify|simplifying|adjust|adjusting|tighten|tightening)\b/i
+const STUCK_PLAN_BUILD_ISSUE_PATTERN =
+  /\b(?:haiku|build(?:\s+(?:session|step|run))?)\b[\s\S]{0,80}\b(?:stuck|blocked|fail(?:ed|ing|s)?|thrash(?:ed|ing)?|struggl(?:ed|ing|es)?|can'?t|cannot|unable|loop(?:ed|ing)?|couldn'?t|got\s+lost)\b|\b(?:stuck|blocked|thrash(?:ed|ing)?|fail(?:ed|ing)?)\b[\s\S]{0,80}\b(?:haiku|\/workdesk:build|build\s+step|during\s+(?:the\s+)?build)\b|\b(?:stuck\s+on\s+step\s+\d+|step\s+\d+\s+(?:is\s+|got\s+)?stuck)\b/i
+
+export const isStuckPlanUpdatePrompt = (text: string): boolean =>
+  STUCK_PLAN_MENTION_PATTERN.test(text) &&
+  STUCK_PLAN_ACTION_PATTERN.test(text) &&
+  STUCK_PLAN_BUILD_ISSUE_PATTERN.test(text)
 
 const UTF8_ENCODER = new TextEncoder()
 const UTF8_DECODER = new TextDecoder()
