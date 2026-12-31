@@ -7,10 +7,15 @@ import {
   type CdpBrowser,
   type CdpConnection,
   type CdpEventHandler,
-  type ExtraOriginEntry,
+  type ExtraOriginInput,
+  assertCleanUrlString,
+  blockedHostReason,
+  isLoopbackHostname,
   launchCdpBrowser,
-  parseExtraOriginsEnv,
-  parseLoopbackUrl,
+  loadConfiguredAllowedUrlRules,
+  normalizeExtraOriginsInput,
+  parseAllowedExtraOrigin,
+  parseBrowserTargetUrl,
   sanitizePageText,
   sanitizeUrlForLog,
   shortTmpRoot,
@@ -275,7 +280,7 @@ export interface VerifySpec {
 
 export interface RunVerifyOptions {
   chromeBin?: string
-  extraOrigins?: Array<string | ExtraOriginEntry>
+  extraOrigins?: ExtraOriginInput[]
   shotsDir?: string
 }
 
@@ -931,11 +936,36 @@ export class BrowserController {
   }
 
   async open(rawUrl: string, { waitMs = 100 }: { waitMs?: number } = {}): Promise<BrowserSnapshot> {
-    const parsed = parseLoopbackUrl(rawUrl)
-    if (this.browser.originPolicy.allowedOrigins.size === 0) {
-      this.browser.originPolicy.addLoopbackOrigin(parsed.origin)
-    } else if (!this.browser.originPolicy.isAllowedNavigation(parsed.url)) {
-      throw new Error(`Blocked navigation to "${parsed.origin}" (allowed: ${this.browser.originPolicy.listOrigins().join(', ')}). Pass --allow-origin for another loopback origin.`)
+    const trimmed = assertCleanUrlString(rawUrl)
+    let parsed: URL
+    try {
+      parsed = new URL(trimmed)
+    } catch {
+      throw new Error(`Invalid URL: ${rawUrl}`)
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Blocked URL scheme "${parsed.protocol}". Only http:// and https:// URLs are allowed.`)
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      throw new Error('URLs with embedded credentials are not allowed.')
+    }
+    const hostname = parsed.hostname.toLowerCase()
+    const blocked = blockedHostReason(hostname)
+    if (blocked !== undefined) {
+      throw new Error(`Blocked host "${hostname}" (${blocked}).`)
+    }
+    if (isLoopbackHostname(hostname)) {
+      if (!this.browser.originPolicy.hasLoopbackOrigins() && !this.browser.originPolicy.isAllowedNavigation(parsed.href)) {
+        this.browser.originPolicy.addLoopbackOrigin(parsed.origin)
+      } else if (!this.browser.originPolicy.isAllowedNavigation(parsed.href)) {
+        throw new Error(
+          `Blocked navigation to "${parsed.origin}" (allowed: ${this.browser.originPolicy.listOrigins().join(', ')}). Pass --allow-origin for another loopback origin.`,
+        )
+      }
+    } else if (!this.browser.originPolicy.isAllowedNavigation(parsed.href)) {
+      throw new Error(
+        `Blocked navigation to "${sanitizeUrlForLog(parsed.href)}" (allowed: ${this.browser.originPolicy.listOrigins().join(', ') || 'loopback only'}). Run "workdesk browser allow add ${parsed.origin}" (or set WORKDESK_BROWSER_ALLOWED_URLS) to allow it.`,
+      )
     }
     this.browser.resetEvents()
     let resolveLoad: () => void = () => {}
@@ -947,10 +977,10 @@ export class BrowserController {
     }
     this.cdp.on('Page.loadEventFired', onLoad)
     try {
-      const nav = await this.cdp.send<{ errorText?: string }>('Page.navigate', { url: parsed.url }, this.sid)
+      const nav = await this.cdp.send<{ errorText?: string }>('Page.navigate', { url: parsed.href }, this.sid)
       if (nav.errorText) {
         if (nav.errorText === 'net::ERR_BLOCKED_BY_CLIENT') {
-          throw new Error(`Blocked external navigation or redirect while loading ${sanitizeUrlForLog(parsed.url)}.`)
+          throw new Error(`Blocked external navigation or redirect while loading ${sanitizeUrlForLog(parsed.href)}.`)
         }
         throw new Error(`Navigation failed: ${nav.errorText}`)
       }
@@ -959,7 +989,7 @@ export class BrowserController {
       this.cdp.off('Page.loadEventFired', onLoad)
     }
     await this.stabilize(waitMs)
-    if (this.startUrl === null) this.startUrl = parsed.url
+    if (this.startUrl === null) this.startUrl = parsed.href
     return this.snapshot()
   }
 
@@ -1542,12 +1572,19 @@ export class BrowserController {
 
 export const runVerify = async (
   spec: VerifySpec,
-  { chromeBin, extraOrigins = parseExtraOriginsEnv(), shotsDir }: RunVerifyOptions = {},
+  { chromeBin, extraOrigins, shotsDir }: RunVerifyOptions = {},
 ): Promise<VerifyResult> => {
-  const parsedUrl = parseLoopbackUrl(spec.url)
-  const allowOrigins = [parsedUrl.origin]
+  const extraRules =
+    extraOrigins !== undefined
+      ? normalizeExtraOriginsInput(extraOrigins)
+      : loadConfiguredAllowedUrlRules().all
+  const parsedUrl = parseBrowserTargetUrl(spec.url, extraRules)
+  const allowOrigins = parsedUrl.isLoopback ? [parsedUrl.origin] : []
   for (const extra of spec.allowOrigins ?? []) {
-    allowOrigins.push(parseLoopbackUrl(extra, { originOnly: true }).origin)
+    const resolved = parseAllowedExtraOrigin(extra, extraRules)
+    if (resolved.isLoopback) {
+      allowOrigins.push(resolved.origin)
+    }
   }
   const viewport = spec.viewport ? parseViewport(spec.viewport) : { width: 1280, height: 800 }
   const theme = spec.theme ? parseTheme(spec.theme) : 'light'
@@ -1559,7 +1596,7 @@ export const runVerify = async (
   const browser = await launchCdpBrowser({
     headed: false,
     allowOrigins,
-    extraOrigins,
+    extraOrigins: extraRules,
     timeoutMs,
     chromeBin,
   })

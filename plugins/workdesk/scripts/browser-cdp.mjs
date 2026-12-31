@@ -2,10 +2,8 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
-const LOOPBACK_SUBDOMAIN_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost$/i;
-const isLoopbackHostname = (hostname) => LOOPBACK_HOSTS.has(hostname) || LOOPBACK_SUBDOMAIN_PATTERN.test(hostname);
-const EXTRA_HOST_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])$/i;
+import { EXTRA_HOST_PATTERN, assertCleanUrlString, blockedHostReason, browserAllowedUrlsFileOf, formatAllowedUrlBlockError, isLoopbackHostname, matchesAllowedUrlRule, normalizeHttpOrigin, parseAllowedUrlRule, parseAllowedUrlsEnv, readAllowedUrlsConfig, } from './browser-allow.mjs';
+export { assertCleanUrlString, blockedHostReason, browserAllowedUrlsFileOf, formatAllowedUrlBlockError, isLoopbackHostname, matchesAllowedUrlRule, parseAllowedUrlRule, parseAllowedUrlsEnv, };
 // oxlint-disable-next-line no-control-regex
 const CONTROL_AND_BIDI_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu;
 const SECRET_TEXT = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/gi;
@@ -72,24 +70,6 @@ export const findBrowserBinary = () => {
     }
     return undefined;
 };
-const stripIpv6Brackets = (host) => host.replace(/^\[|\]$/g, '');
-const normalizeHttpOrigin = (url) => {
-    if (url.protocol === 'ws:')
-        return `http://${url.host}`;
-    if (url.protocol === 'wss:')
-        return `https://${url.host}`;
-    return url.origin;
-};
-const assertCleanUrlString = (rawUrl) => {
-    if (typeof rawUrl !== 'string' || rawUrl.trim() === '') {
-        throw new Error('URL must be a non-empty string.');
-    }
-    // oxlint-disable-next-line no-control-regex
-    if (/[\u0000-\u001f\u007f\\]/.test(rawUrl) || /\s/.test(rawUrl.trim())) {
-        throw new Error('URL contains invalid characters.');
-    }
-    return rawUrl.trim();
-};
 export const parseLoopbackUrl = (rawUrl, { allowWs = false, originOnly = false } = {}) => {
     const trimmed = assertCleanUrlString(rawUrl);
     let parsed;
@@ -150,36 +130,147 @@ export const parseExtraOriginsEnv = (rawEnv = process.env.WORKDESK_BROWSER_EXTRA
             throw new Error(`WORKDESK_BROWSER_EXTRA_ORIGINS entries must be bare origins: ${trimmed}`);
         }
         const hostname = parsed.hostname.toLowerCase();
-        if (hostname === '0.0.0.0' || hostname === '[::]' || !EXTRA_HOST_PATTERN.test(hostname)) {
+        const blockedReason = blockedHostReason(hostname);
+        if (blockedReason !== undefined || !EXTRA_HOST_PATTERN.test(hostname)) {
             throw new Error(`Invalid host in WORKDESK_BROWSER_EXTRA_ORIGINS: ${hostname}`);
         }
         origins.push({ origin: parsed.origin, hostname });
     }
     return origins;
 };
+const isAllowedUrlRule = (value) => isRecord(value) && typeof value.canonical === 'string' && typeof value.resolverHost === 'string';
+export const normalizeExtraOriginsInput = (items = []) => {
+    const byCanonical = new Map();
+    for (const item of items) {
+        if (typeof item === 'string') {
+            for (const entry of parseExtraOriginsEnv(item)) {
+                const rule = parseAllowedUrlRule(entry.origin, 'WORKDESK_BROWSER_EXTRA_ORIGINS');
+                byCanonical.set(rule.canonical, rule);
+            }
+        }
+        else if (isAllowedUrlRule(item)) {
+            byCanonical.set(item.canonical, item);
+        }
+        else if (item && typeof item.origin === 'string') {
+            const rule = parseAllowedUrlRule(item.origin);
+            byCanonical.set(rule.canonical, rule);
+        }
+    }
+    return [...byCanonical.values()];
+};
+export const loadConfiguredAllowedUrlRules = ({ file = browserAllowedUrlsFileOf(), allowedUrlsEnv = process.env.WORKDESK_BROWSER_ALLOWED_URLS, extraOriginsEnv = process.env.WORKDESK_BROWSER_EXTRA_ORIGINS, } = {}) => {
+    const saved = readAllowedUrlsConfig(file).allowedUrls.map(entry => parseAllowedUrlRule(entry));
+    const envAllowedUrls = parseAllowedUrlsEnv(allowedUrlsEnv);
+    const envExtraOrigins = parseExtraOriginsEnv(extraOriginsEnv).map(entry => parseAllowedUrlRule(entry.origin, 'WORKDESK_BROWSER_EXTRA_ORIGINS'));
+    const merged = new Map();
+    for (const rule of [...saved, ...envAllowedUrls, ...envExtraOrigins]) {
+        merged.set(rule.canonical, rule);
+    }
+    return {
+        file,
+        saved,
+        envAllowedUrls,
+        envExtraOrigins,
+        all: [...merged.values()],
+    };
+};
+export const parseBrowserTargetUrl = (rawUrl, allowedRules = []) => {
+    const trimmed = assertCleanUrlString(rawUrl);
+    let parsed;
+    try {
+        parsed = new URL(trimmed);
+    }
+    catch {
+        throw new Error(`Invalid URL: ${rawUrl}`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`Blocked URL scheme "${parsed.protocol}". Only http:// and https:// URLs are allowed.`);
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+        throw new Error('URLs with embedded credentials are not allowed.');
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    const blocked = blockedHostReason(hostname);
+    if (blocked !== undefined) {
+        throw new Error(`Blocked host "${hostname}" (${blocked}).`);
+    }
+    if (isLoopbackHostname(hostname)) {
+        return {
+            url: parsed.href,
+            origin: normalizeHttpOrigin(parsed),
+            protocol: parsed.protocol,
+            hostname,
+            port: parsed.port,
+            isLoopback: true,
+        };
+    }
+    if (allowedRules.some(rule => matchesAllowedUrlRule(rule, parsed, { allowWs: false, enforcePath: true }))) {
+        return {
+            url: parsed.href,
+            origin: normalizeHttpOrigin(parsed),
+            protocol: parsed.protocol,
+            hostname,
+            port: parsed.port,
+            isLoopback: false,
+        };
+    }
+    throw new Error(formatAllowedUrlBlockError(parsed, allowedRules));
+};
+export const parseAllowedExtraOrigin = (rawOrigin, allowedRules = []) => {
+    const trimmed = assertCleanUrlString(rawOrigin);
+    let parsed;
+    try {
+        parsed = new URL(trimmed);
+    }
+    catch {
+        throw new Error(`Invalid URL: ${rawOrigin}`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`Blocked URL scheme "${parsed.protocol}". Only http:// and https:// origins are allowed.`);
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+        throw new Error('URLs with embedded credentials are not allowed.');
+    }
+    if ((parsed.pathname !== '/' && parsed.pathname !== '') || parsed.search !== '' || parsed.hash !== '') {
+        throw new Error(`Origin must not include a path, query, or fragment: ${rawOrigin}`);
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    const blocked = blockedHostReason(hostname);
+    if (blocked !== undefined) {
+        throw new Error(`Blocked host "${hostname}" (${blocked}).`);
+    }
+    if (isLoopbackHostname(hostname)) {
+        return { origin: normalizeHttpOrigin(parsed), isLoopback: true };
+    }
+    if (allowedRules.some(rule => matchesAllowedUrlRule(rule, parsed, { allowWs: false, enforcePath: false }))) {
+        return { origin: normalizeHttpOrigin(parsed), isLoopback: false };
+    }
+    throw new Error(formatAllowedUrlBlockError(parsed, allowedRules));
+};
 export const createOriginPolicy = (initialOrigins = [], extraOrigins = []) => {
+    const loopbackOrigins = new Set();
     const allowedOrigins = new Set();
+    const allowedRules = [];
     const extraHosts = new Set();
     const addLoopbackOrigin = (rawUrl) => {
         const parsed = parseLoopbackUrl(rawUrl, { originOnly: false });
+        loopbackOrigins.add(parsed.origin);
         allowedOrigins.add(parsed.origin);
         return parsed;
     };
     for (const item of initialOrigins) {
         addLoopbackOrigin(item);
     }
-    for (const item of extraOrigins) {
-        const entries = typeof item === 'string' ? parseExtraOriginsEnv(item) : [item];
-        for (const entry of entries) {
-            if (entry && typeof entry.origin === 'string' && typeof entry.hostname === 'string') {
-                allowedOrigins.add(entry.origin);
-                if (!isLoopbackHostname(entry.hostname)) {
-                    extraHosts.add(stripIpv6Brackets(entry.hostname));
-                }
-            }
+    for (const rule of normalizeExtraOriginsInput(extraOrigins)) {
+        allowedRules.push(rule);
+        if (!rule.isWildcard && rule.pathPrefix === null) {
+            allowedOrigins.add(rule.canonical);
+        }
+        if (!isLoopbackHostname(rule.hostname)) {
+            extraHosts.add(rule.resolverHost);
         }
     }
-    const isAllowedHttpOrWs = (rawUrl, allowWs) => {
+    const isAllowedHttpOrWs = (rawUrl, allowWs, enforcePath) => {
         let parsed;
         try {
             parsed = new URL(rawUrl);
@@ -192,12 +283,16 @@ export const createOriginPolicy = (initialOrigins = [], extraOrigins = []) => {
             return false;
         if (parsed.username !== '' || parsed.password !== '')
             return false;
-        return allowedOrigins.has(normalizeHttpOrigin(parsed));
+        if (blockedHostReason(parsed.hostname.toLowerCase()) !== undefined)
+            return false;
+        if (loopbackOrigins.has(normalizeHttpOrigin(parsed)))
+            return true;
+        return allowedRules.some(rule => matchesAllowedUrlRule(rule, parsed, { allowWs, enforcePath }));
     };
     const isAllowedNavigation = (rawUrl) => {
         if (rawUrl === 'about:blank')
             return true;
-        return isAllowedHttpOrWs(rawUrl, false);
+        return isAllowedHttpOrWs(rawUrl, false, true);
     };
     const isAllowedRequest = (rawUrl) => {
         if (rawUrl === 'about:blank')
@@ -205,14 +300,14 @@ export const createOriginPolicy = (initialOrigins = [], extraOrigins = []) => {
         if (ALLOWED_DATA_URL_PATTERN.test(rawUrl))
             return true;
         if (rawUrl.startsWith('blob:')) {
-            return isAllowedHttpOrWs(rawUrl.slice(5), false);
+            return isAllowedHttpOrWs(rawUrl.slice(5), false, false);
         }
-        return isAllowedHttpOrWs(rawUrl, true);
+        return isAllowedHttpOrWs(rawUrl, true, false);
     };
     const hostResolverRules = () => {
         const excludes = ['localhost', '*.localhost', '127.0.0.1', '::1'];
         for (const host of extraHosts) {
-            if (/^[A-Za-z0-9.:-]+$/.test(host) && !excludes.includes(host)) {
+            if (/^(?:\*\.)?[A-Za-z0-9.:-]+$/.test(host) && !excludes.includes(host)) {
                 excludes.push(host);
             }
         }
@@ -220,11 +315,12 @@ export const createOriginPolicy = (initialOrigins = [], extraOrigins = []) => {
     };
     return {
         allowedOrigins,
+        hasLoopbackOrigins: () => loopbackOrigins.size > 0,
         addLoopbackOrigin,
         isAllowedNavigation,
         isAllowedRequest,
         hostResolverRules,
-        listOrigins: () => Array.from(allowedOrigins),
+        listOrigins: () => Array.from(new Set([...loopbackOrigins, ...allowedRules.map(rule => rule.canonical)])),
     };
 };
 export const redactSecrets = (text) => {
@@ -469,7 +565,11 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
             return;
         const reqObj = isRecord(params.request) ? params.request : undefined;
         const rawUrl = asString(reqObj?.url) ?? '';
-        if (originPolicy.isAllowedRequest(rawUrl)) {
+        const resourceType = asString(params.resourceType) ?? '';
+        const allowed = resourceType === 'Document'
+            ? originPolicy.isAllowedNavigation(rawUrl)
+            : originPolicy.isAllowedRequest(rawUrl);
+        if (allowed) {
             await cdp.send('Fetch.continueRequest', { requestId }, sid).catch(() => { });
             return;
         }
@@ -478,7 +578,7 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
             blockedRequestIds.add(networkId);
         pushBounded(events.blockedRequests, {
             url: sanitizeUrlForLog(rawUrl),
-            type: sanitizePageText(asString(params.resourceType) ?? '', 30),
+            type: sanitizePageText(resourceType, 30),
         });
         await cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sid).catch(() => { });
     };
@@ -632,7 +732,7 @@ export const shortTmpRoot = () => {
     }
     return defaultTmp;
 };
-export const launchCdpBrowser = async ({ headed = false, allowOrigins = [], extraOrigins = parseExtraOriginsEnv(), timeoutMs = 15000, chromeBin, } = {}) => {
+export const launchCdpBrowser = async ({ headed = false, allowOrigins = [], extraOrigins = loadConfiguredAllowedUrlRules().all, timeoutMs = 15000, chromeBin, } = {}) => {
     const executable = chromeBin ?? findBrowserBinary();
     if (executable === undefined) {
         throw new Error('No Chromium-family browser found (Chrome, Chromium, Brave, or Edge). Set WORKDESK_CHROME_BIN to a browser executable.');

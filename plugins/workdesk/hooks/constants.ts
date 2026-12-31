@@ -146,6 +146,8 @@ export const PLAN_READER_MUTATING_BASH_DENY =
   'workdesk:plan-reader is strictly read-only. Do not modify repository files or run mutating git/repo commands.'
 export const WORKTREE_TOOL_DENY =
   'Workdesk blocks creating or switching worktrees during active plan builds and build/verification subagents. Stay in the active checkout.'
+export const BROWSER_ALLOW_MUTATION_DENY =
+  'Workdesk blocks agents from modifying the browser URL allowlist or overriding WORKDESK_BROWSER_ALLOWED_URLS / WORKDESK_BROWSER_EXTRA_ORIGINS. Ask the user to run `workdesk browser allow add <url>` in their terminal instead.'
 export const MARK_VERIFIED_GATE_DENY =
   'Workdesk verification gate: run independent Sonnet verification (focused-verifier or build-verifier) and obtain an explicit PASS on the unchanged state before running `workdesk mark-verified`.'
 export const PLAN_CONTRACT_TAMPER_DENY =

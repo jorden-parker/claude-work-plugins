@@ -5,7 +5,7 @@ import { createConnection, createServer } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserController, formatActionDelta, formatSnapshot, parseTheme, parseViewport, shortTmpRoot, } from './browser-actions.mjs';
-import { launchCdpBrowser, parseExtraOriginsEnv, parseLoopbackUrl, sanitizePageText, sanitizeUrlForLog, } from './browser-cdp.mjs';
+import { launchCdpBrowser, loadConfiguredAllowedUrlRules, parseAllowedExtraOrigin, parseLoopbackUrl, sanitizePageText, sanitizeUrlForLog, } from './browser-cdp.mjs';
 const SESSION_PREFIX = 'wd-b-';
 const SESSION_DIR_PATTERN = /^wd-b-[A-Za-z0-9]{6}$/;
 const SOCKET_NAME = 's';
@@ -349,7 +349,7 @@ export const runBroker = async (sessionDir) => {
         browser = await launchCdpBrowser({
             headed: Boolean(meta.headed),
             allowOrigins,
-            extraOrigins: parseExtraOriginsEnv(),
+            extraOrigins: loadConfiguredAllowedUrlRules().all,
         });
         const activeBrowser = browser;
         const viewport = meta.viewport ? parseViewport(meta.viewport) : { width: 1280, height: 800 };
@@ -431,7 +431,11 @@ export const runBroker = async (sessionDir) => {
     }
 };
 export const startSession = async ({ headed = false, allowOrigins = [], idleSeconds = 180, viewport = '1280x800', theme = 'light', } = {}) => {
-    const normalizedOrigins = allowOrigins.map(origin => parseLoopbackUrl(origin, { originOnly: true }).origin);
+    const allowedRules = loadConfiguredAllowedUrlRules().all;
+    const normalizedOrigins = allowOrigins
+        .map(origin => parseAllowedExtraOrigin(origin, allowedRules))
+        .filter(item => item.isLoopback)
+        .map(item => item.origin);
     parseViewport(viewport);
     parseTheme(theme);
     const idleMs = Math.min(Math.max(Math.round(idleSeconds * 1000), MIN_IDLE_MS), MAX_IDLE_MS);
