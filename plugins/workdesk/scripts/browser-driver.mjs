@@ -14,6 +14,7 @@ import { loadConfiguredAllowedUrlRules, parseAllowedExtraOrigin, parseBrowserTar
 import { extractFencedWorkdeskResult, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs';
 import { normalizeModelId, priceUsage } from './spend.mjs';
+import { ansi, renderTerminalMarkdown, shouldUseTerminalColor } from './terminal-markdown.mjs';
 export const BROWSER_DRIVER_TOOLS = ['Read', 'Bash'];
 export const BROWSER_DRIVER_ALLOWED_TOOLS = ['Read', 'Bash(workdesk browser *)'];
 export const CODE_TRACE_TOOLS = ['Read', 'Glob', 'Grep'];
@@ -415,56 +416,70 @@ export const formatInspectCostFooter = (stages) => {
     return `Cost: ${parts.join(' + ')} | Total: $${totalUsd.toFixed(4)} (${totalTurns} turns)`;
 };
 const formatHumanOutput = (input) => {
+    const color = input.useColor === true;
     const statusLabel = input.findings.status === 'pass'
         ? 'PASS'
         : input.findings.status === 'issues_found'
             ? 'ISSUES FOUND'
             : 'BLOCKED';
+    const styledStatus = !color
+        ? statusLabel
+        : input.findings.status === 'pass'
+            ? ansi.green(statusLabel)
+            : input.findings.status === 'issues_found'
+                ? ansi.yellow(statusLabel)
+                : ansi.red(statusLabel);
+    const heading = (label) => (color ? ansi.bold(label) : label);
     const lines = [
-        `Inspect: ${statusLabel} (${input.url})`,
-        `Summary: ${input.findings.summary}`,
+        `${heading('Inspect:')} ${styledStatus} ${color ? ansi.dim(`(${input.url})`) : `(${input.url})`}`,
+        `${heading('Summary:')} ${renderTerminalMarkdown(input.findings.summary, { color })}`,
     ];
     if (input.findings.frames.length > 0) {
-        lines.push(`Frames: ${input.findings.frames.join(', ')}`);
+        lines.push(`${heading('Frames:')} ${input.findings.frames.join(', ')}`);
     }
     if (input.findings.checks.length > 0) {
-        lines.push('', 'Checks:');
+        lines.push('', heading('Checks:'));
         for (const check of input.findings.checks) {
             const tag = check.status === 'ok' ? 'PASS' : 'FAIL';
+            const styledTag = !color ? `[${tag}]` : check.status === 'ok' ? ansi.green(`[${tag}]`) : ansi.red(`[${tag}]`);
             const extras = [
                 check.expected ? `expected: ${check.expected}` : '',
                 check.error ? `error: ${check.error}` : '',
             ]
                 .filter(Boolean)
                 .join('; ');
-            lines.push(`  [${tag}] ${check.action} — ${check.actual}${extras ? ` (${extras})` : ''}`);
+            lines.push(`  ${styledTag} ${check.action} — ${check.actual}${extras ? ` (${extras})` : ''}`);
         }
     }
     if (input.findings.consoleErrors.length > 0) {
-        lines.push('', `Console errors (${input.findings.consoleErrors.length}):`);
+        lines.push('', heading(`Console errors (${input.findings.consoleErrors.length}):`));
         for (const err of input.findings.consoleErrors) {
             lines.push(`  - ${err}`);
         }
     }
     if (input.findings.networkErrors.length > 0) {
-        lines.push('', `Network errors (${input.findings.networkErrors.length}):`);
+        lines.push('', heading(`Network errors (${input.findings.networkErrors.length}):`));
         for (const err of input.findings.networkErrors) {
             lines.push(`  - ${err}`);
         }
     }
     if (input.trace !== null) {
-        lines.push('', `Root Causes (${input.trace.model}):`, input.trace.text || '(no root-cause findings returned)');
+        const traceBody = input.trace.text
+            ? renderTerminalMarkdown(input.trace.text, { color })
+            : '(no root-cause findings returned)';
+        lines.push('', heading(`Root Causes (${input.trace.model}):`), traceBody);
     }
     if (input.savedSpecPath !== null) {
-        lines.push('', `Saved spec: ${input.savedSpecPath}`, `Replay: workdesk browser verify ${shellQuoteArg(input.url)} --spec ${shellQuoteArg(input.savedSpecPath)}`);
+        const replayCmd = `workdesk browser verify ${shellQuoteArg(input.url)} --spec ${shellQuoteArg(input.savedSpecPath)}`;
+        lines.push('', `${heading('Saved spec:')} ${input.savedSpecPath}`, `${heading('Replay:')} ${color ? ansi.cyan(replayCmd) : replayCmd}`);
     }
     else if (input.requestedSaveSpec !== undefined) {
-        lines.push('', 'Saved spec: (skipped — browser driver did not produce exportCheckSpec)');
+        lines.push('', `${heading('Saved spec:')} (skipped — browser driver did not produce exportCheckSpec)`);
     }
     if (input.findings.suggestedNextStep !== '') {
-        lines.push('', `Next: ${input.findings.suggestedNextStep}`);
+        lines.push('', `${heading('Next:')} ${renderTerminalMarkdown(input.findings.suggestedNextStep, { color })}`);
     }
-    lines.push('', input.footer);
+    lines.push('', color ? ansi.dim(input.footer) : input.footer);
     return `${lines.join('\n')}\n`;
 };
 const buildInspectRunId = () => {
@@ -762,6 +777,7 @@ export const runInspect = async (options) => {
                 savedSpecPath,
                 requestedSaveSpec: options.saveSpec,
                 footer,
+                useColor: shouldUseTerminalColor({ isTTY: options.write ? false : undefined, env }),
             });
         write(output);
         return {

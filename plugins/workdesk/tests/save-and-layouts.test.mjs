@@ -771,7 +771,7 @@ test('a hidden folder, or one named like a built-in kind, is not a kind, and an 
 test('bash completes namespaces, subcommands, flat aliases, kinds, and shells', () => {
   save('plan', VALID_PLAN)
   assert.deepEqual(completeInBash('workdesk', '').sort(), [...TOP_LEVEL_NAMESPACE_NAMES].sort())
-  assert.deepEqual(completeInBash('workdesk', 'ai', '').sort(), ['ask', 'inspect', 'plan', 'probe', 'prompt', 'run', 'spend', 'start', 'trim'])
+  assert.deepEqual(completeInBash('workdesk', 'ai', '').sort(), ['ask', 'inspect', 'plan', 'probe', 'prompt', 'run', 'shortcut', 'spend', 'start', 'trim'])
   assert.deepEqual(completeInBash('workdesk', 'doc', '').sort(), ['archive', 'assign', 'list', 'names', 'organise', 'park', 'raw', 'search', 'show', 'tidy'])
   assert.deepEqual(completeInBash('workdesk', 'app', '').sort(), ['completions', 'install', 'open', 'serve', 'stop', 'uninstall', 'update', 'version'])
   assert.ok(completeInBash('workdesk', 'dev', '').includes('build-packet'))
@@ -815,7 +815,7 @@ test('fish completes namespaces, subcommands, flat aliases, kinds, and shells', 
 
   assert.deepEqual(completeInFish('workdesk ').sort(), [...TOP_LEVEL_NAMESPACE_NAMES].sort())
   assert.deepEqual(completeInFish('workdesk a').sort(), ['ai', 'app'])
-  assert.deepEqual(completeInFish('workdesk ai ').sort(), ['ask', 'inspect', 'plan', 'probe', 'prompt', 'run', 'spend', 'start', 'trim'])
+  assert.deepEqual(completeInFish('workdesk ai ').sort(), ['ask', 'inspect', 'plan', 'probe', 'prompt', 'run', 'shortcut', 'spend', 'start', 'trim'])
   assert.deepEqual(completeInFish('workdesk doc ').sort(), ['archive', 'assign', 'list', 'names', 'organise', 'park', 'raw', 'search', 'show', 'tidy'])
   assert.deepEqual(completeInFish('workdesk doc list '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk ai inspect --theme ').sort(), ['dark', 'light'])

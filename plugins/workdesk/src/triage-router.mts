@@ -27,6 +27,12 @@ import {
 } from './documents.mjs'
 import { pickDocumentInteractively } from './doc-picker.mjs'
 import { resolveProjectName } from './projects.mjs'
+import {
+  type ShortExecFn,
+  hydrateShortcutContext,
+  normalizeTicketCliArgs,
+  pickShortcutStoryInteractively,
+} from './shortcut.mjs'
 import { priceUsage } from './spend.mjs'
 
 export type ClassifierRoute = 'direct_haiku' | 'plan_and_build' | 'investigate' | 'direct_opus'
@@ -52,8 +58,8 @@ export const ROUTE_TABLE: Record<TriageRoute, RouteMeta> = {
     route: 'direct_haiku',
     key: '1',
     label: 'Direct Haiku',
-    estimatedUsd: '~$0.02',
-    summary: 'Clear 1–2 file fix, copy tweak, config, or isolated test.',
+    estimatedUsd: '~$0.05–$0.08',
+    summary: 'Clear 1–2 file fix, copy tweak, config, or isolated test (Haiku fast-plan -> Build Graph).',
   },
   plan_and_build: {
     route: 'plan_and_build',
@@ -329,11 +335,11 @@ const commandForRoute = (route: TriageRoute, input: string, targetRef?: string):
     case 'direct_haiku':
       return targetRef?.startsWith('#handoff:')
         ? `workdesk pickup-haiku ${targetRef.slice('#handoff:'.length)}`
-        : 'workdesk pickup-haiku'
+        : `workdesk plan --fast ${JSON.stringify(input)}`
     case 'plan_and_build':
       return `workdesk plan ${JSON.stringify(input)}`
     case 'investigate':
-      return `workdesk investigate ${JSON.stringify(input)}`
+      return `workdesk ask --opus ${JSON.stringify(input)}`
     case 'direct_opus':
       return `claude (opus) ${JSON.stringify(input)}`
   }
@@ -343,6 +349,8 @@ export interface TriageTaskOptions {
   cwd?: string
   authConfig?: ClaudeAuthConfig
   claudeRunner?: (options: ClaudeRunOptions) => Promise<ClaudeRunResult>
+  execShort?: ShortExecFn
+  ticketRef?: string
   env?: NodeJS.ProcessEnv
   pricer?: UsagePricer
   modelOverride?: string
@@ -357,6 +365,8 @@ export interface TriageDecision {
   preRule?: 'plan_reference' | 'handoff_haiku_ready'
   command: string
   targetRef?: string
+  shortcutRefs?: string[]
+  shortcutTitle?: string
   responseModel: string | null
   usage: TokenUsage
 }
@@ -396,12 +406,20 @@ const parseClassifierOutput = (
   return { route, rationale }
 }
 
-const buildClassifierPrompt = (trimmedInput: string, handoffContext?: StoredDocument): string => {
-  if (handoffContext === undefined) {
-    return `Task request:\n${trimmedInput}`
+const buildClassifierPrompt = (
+  trimmedInput: string,
+  handoffContext?: StoredDocument,
+  shortcutContext = '',
+): string => {
+  const parts: string[] = [`Task request:\n${trimmedInput}`]
+  if (shortcutContext !== '') {
+    parts.push(`Referenced Shortcut ticket (read-only):\n${shortcutContext}`)
   }
-  const excerpt = handoffContext.body.slice(0, 1800)
-  return `Task request: ${trimmedInput}\n\nReferenced handoff (${handoffContext.id}):\n${excerpt}`
+  if (handoffContext !== undefined) {
+    const excerpt = handoffContext.body.slice(0, 1800)
+    parts.push(`Referenced handoff (${handoffContext.id}):\n${excerpt}`)
+  }
+  return parts.join('\n\n')
 }
 
 export const triageTask = async (
@@ -479,13 +497,23 @@ export const triageTask = async (
     }
   }
 
+  // 0-token Shortcut hydration ONLY when an explicit sc-<id>, Shortcut URL, or ticketRef is present.
+  const shortcutHydrated = hydrateShortcutContext(trimmed, {
+    cwd,
+    env: options.env ?? process.env,
+    execShort: options.execShort,
+    ...(options.ticketRef ? { explicitTickets: [options.ticketRef] } : {}),
+  })
+  const shortcutTitle =
+    shortcutHydrated.stories[0]?.title ?? shortcutHydrated.epics[0]?.name ?? undefined
+
   // Bare 0-tool Haiku classifier (TRIAGE_ROUTER)
   const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, options.env ?? process.env)
   const runner = options.claudeRunner ?? runClaudeHeadless
   const pricer = options.pricer ?? spendPricer
 
   const res = await runner({
-    prompt: buildClassifierPrompt(trimmed, resolvedHandoff),
+    prompt: buildClassifierPrompt(trimmed, resolvedHandoff, shortcutHydrated.promptBlock),
     cwd,
     authConfig,
     modelFamily: 'haiku',
@@ -521,27 +549,39 @@ export const triageTask = async (
     usedPreRule: false,
     command: commandForRoute(route, trimmed),
     ...(resolvedHandoff !== undefined ? { targetRef: `#handoff:${resolvedHandoff.id}` } : {}),
+    ...(shortcutHydrated.hasTickets ? { shortcutRefs: shortcutHydrated.refs } : {}),
+    ...(shortcutTitle !== undefined ? { shortcutTitle } : {}),
     responseModel: res.responseModel,
     usage: res.usage,
   }
 }
 
 const START_OPTIONS = {
+  ticket: { type: 'string', short: 't' },
+  'pick-ticket': { type: 'boolean' },
+  'no-exec': { type: 'boolean' },
   json: { type: 'boolean' },
   'dry-run': { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
-export const START_USAGE = `Usage: workdesk start [--json] [--dry-run] <task | #plan:id | #handoff:id | plan-path>
+export const START_USAGE = `Usage: workdesk start [options] <task | sc-<id> | #plan:id | #handoff:id | plan-path>
 
-Classify a task at the front door using 0-token pre-rules or bare 0-tool Haiku,
+Classify a task or Shortcut ticket at the front door using 0-token pre-rules or bare 0-tool Haiku,
 then show the recommended route, rationale, estimated cost, and triage cost
 with 1-key confirmation ([Enter] confirm, [1-4] override, [q] cancel).
 
+Options:
+  -t, --ticket [id]   Hydrate a Shortcut story/epic at $0 (omit id to pick from your queue)
+  --no-exec           Print the confirmed command without launching it
+  --dry-run           Classify without prompting for confirmation
+  --json              Print machine-readable JSON output
+  -h, --help          Show this help message
+
 Routes:
-  [1] direct_haiku    (~$0.02)       Clear 1-2 file fix, copy tweak, config, or isolated test
+  [1] direct_haiku    (~$0.05-$0.08) Clear 1-2 file fix -> Haiku fast-plan -> Build Graph
   [2] plan_and_build  (~$0.25-$0.40) Multi-file feature/ticket -> Plan Graph -> Build Graph
-  [3] investigate     (~$0.15)       Debugging, Q&A, or RCA -> CODE_SCOUT + Opus synthesis
+  [3] investigate     (~$0.15)       Debugging, Q&A, or RCA -> workdesk ask --opus
   [4] direct_opus     (~$0.60+)      High-risk auth, data migration, or deep refactor
 `
 
@@ -560,13 +600,21 @@ export interface StartCommandDeps {
   cwd?: string
   env?: NodeJS.ProcessEnv
   claudeRunner?: (options: ClaudeRunOptions) => Promise<ClaudeRunResult>
+  execShort?: ShortExecFn
   authConfig?: ClaudeAuthConfig
   stdout?: (chunk: string) => void
   stderr?: (chunk: string) => void
   isTTY?: boolean
   readLine?: (prompt: string) => Promise<string>
   readKey?: () => Promise<string>
-  onConfirm?: (selected: { decision: TriageDecision; selectedRoute: TriageRoute; command: string }) => Promise<void> | void
+  onConfirm?: (selected: {
+    decision: TriageDecision
+    selectedRoute: TriageRoute
+    command: string
+    input: string
+    ticketRef?: string
+    noExec: boolean
+  }) => Promise<void> | void
 }
 
 const readOneKeyFromStdin = async (): Promise<string> => {
@@ -623,6 +671,11 @@ const formatDecisionSummary = (decision: TriageDecision): string => {
   const meta = ROUTE_TABLE[decision.route]
   const triageMode = decision.usedPreRule ? '0-token pre-rule' : 'TRIAGE_ROUTER (haiku)'
   return [
+    ...(decision.shortcutRefs && decision.shortcutRefs.length > 0
+      ? [
+          `Shortcut:  ${decision.shortcutRefs.join(', ')}${decision.shortcutTitle ? ` — ${decision.shortcutTitle}` : ''}`,
+        ]
+      : []),
     `Route:     ${decision.route} (${meta.label})`,
     `Rationale: ${decision.rationale}`,
     `Est. run:  ${decision.estimatedUsd}`,
@@ -638,11 +691,18 @@ export const runStartCommand = async (
   const writeOut = deps.stdout ?? ((chunk: string) => process.stdout.write(chunk))
   const writeErr = deps.stderr ?? ((chunk: string) => process.stderr.write(chunk))
 
-  let values: { json?: boolean; 'dry-run'?: boolean; help?: boolean }
+  let values: {
+    ticket?: string
+    'pick-ticket'?: boolean
+    'no-exec'?: boolean
+    json?: boolean
+    'dry-run'?: boolean
+    help?: boolean
+  }
   let positionals: string[]
   try {
     ;({ values, positionals } = parseArgs({
-      args,
+      args: normalizeTicketCliArgs(args),
       options: START_OPTIONS,
       allowPositionals: true,
     }))
@@ -657,7 +717,40 @@ export const runStartCommand = async (
   }
 
   let input = positionals.join(' ').trim()
+  let explicitTicket = values.ticket?.trim() || undefined
   const isInteractive = deps.isTTY ?? (typeof deps.readLine === 'function' ? true : Boolean(process.stdin.isTTY))
+
+  if (values['pick-ticket'] && !explicitTicket) {
+    const pickedTicket = await pickShortcutStoryInteractively({
+      title: 'Pick a Shortcut story to start:',
+      cwd: deps.cwd,
+      env: deps.env,
+      execShort: deps.execShort,
+      allowNone: false,
+      isTTY: isInteractive,
+      readLine: deps.readLine,
+      write: writeOut,
+    })
+    if (pickedTicket.status === 'cancelled') {
+      return { exitCode: 0, confirmed: false, cancelled: true, dryRun: values['dry-run'] === true }
+    }
+    if (pickedTicket.status === 'non_tty') {
+      writeErr(`${pickedTicket.message}\n`)
+      return { exitCode: 2, confirmed: false, cancelled: false, dryRun: values['dry-run'] === true }
+    }
+    if (pickedTicket.status === 'unavailable') {
+      writeErr(`${pickedTicket.error}\n`)
+      return { exitCode: 1, confirmed: false, cancelled: false, dryRun: values['dry-run'] === true }
+    }
+    if (pickedTicket.status === 'picked') {
+      explicitTicket = pickedTicket.story.url || pickedTicket.story.ref
+    }
+  }
+
+  if (input === '' && explicitTicket) {
+    input = explicitTicket
+  }
+
   if (input === '' && isInteractive && values.json !== true) {
     const picked = await pickDocumentInteractively({
       title: 'Pick a document to start from:',
@@ -715,6 +808,8 @@ export const runStartCommand = async (
       cwd: deps.cwd,
       env: deps.env,
       claudeRunner: deps.claudeRunner,
+      execShort: deps.execShort,
+      ticketRef: explicitTicket,
       authConfig: deps.authConfig,
     })
   } catch (error) {
@@ -801,7 +896,14 @@ export const runStartCommand = async (
   writeOut(`\nConfirmed: ${selectedRoute} (${ROUTE_TABLE[selectedRoute].label}) -> ${command}\n`)
 
   if (deps.onConfirm) {
-    await deps.onConfirm({ decision, selectedRoute, command })
+    await deps.onConfirm({
+      decision,
+      selectedRoute,
+      command,
+      input,
+      ...(explicitTicket ? { ticketRef: explicitTicket } : {}),
+      noExec: values['no-exec'] === true,
+    })
   }
 
   return {
@@ -815,8 +917,38 @@ export const runStartCommand = async (
 }
 
 export const startCommand = async (...args: string[]): Promise<void> => {
-  const res = await runStartCommand(args)
-  if (res.exitCode !== 0) {
+  const res = await runStartCommand(args, {
+    onConfirm: async ({ decision, selectedRoute, input, ticketRef, noExec }) => {
+      if (noExec) return
+      if (selectedRoute === 'build_graph') {
+        const target = decision.targetRef ?? input
+        const { runCommand } = await import('./build-graph.mjs')
+        await runCommand(target)
+        return
+      }
+      if (selectedRoute === 'direct_haiku') {
+        if (decision.targetRef?.startsWith('#handoff:')) {
+          return
+        }
+        const { planGraphCommand } = await import('./plan-graph.mjs')
+        const planArgs = ['--fast', '--run', ...(ticketRef ? ['--ticket', ticketRef] : []), input]
+        await planGraphCommand(...planArgs)
+        return
+      }
+      if (selectedRoute === 'plan_and_build') {
+        const { planGraphCommand } = await import('./plan-graph.mjs')
+        const planArgs = [...(ticketRef ? ['--ticket', ticketRef] : []), input]
+        await planGraphCommand(...planArgs)
+        return
+      }
+      if (selectedRoute === 'investigate') {
+        const { askCommand } = await import('./ask-graph.mjs')
+        const askArgs = ['--opus', '--no-doc', ...(ticketRef ? ['--ticket', ticketRef] : []), input]
+        await askCommand(...askArgs)
+      }
+    },
+  })
+  if (res.exitCode !== 0 && process.exitCode === undefined) {
     process.exitCode = res.exitCode
   }
 }

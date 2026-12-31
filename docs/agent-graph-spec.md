@@ -87,7 +87,8 @@ Verified against Claude Code `2.1.358`:
 | Agent Node | Single Responsibility | Model | Effort | Built-In `--tools` | Count | Figma MCP | Max Turns | Session Mode |
 | --- | --- | --- | --- | --- | :---: | :---: | :---: | --- |
 | **`CODE_SCOUT`** | Partitioned repo recon (`impl+callers` vs `tests+config`); receives `git ls-files` + scripts at `$0` | Haiku 5.5 | low | `Read, Glob, Grep` | **3** | **No** | **8** | Stateless (`1–2 ||`) |
-| **`PLAN_DRAFTER`** | Draft plan from Scout brief + Residue; optional 1-batch Clarify Gate; warm JSON-patch revision | Opus 5.5 | medium | `Read, Glob, Grep` | **3** | **No** | **5** | Warm `--resume` (`≤4m15s`) |
+| **`SHORTCUT_SCOUT`** *(conditional: `--ticket-search` only)* | Read-only Shortcut search/epic triage via `workdesk shortcut *` wrapper (explicit `sc-<id>` / URL / `--ticket` picker hydrate at `$0` with zero LLM call) | Haiku 5.5 | low | `Bash(workdesk shortcut *)` | **1** | **No** | **4** | Stateless (`||` with `CODE_SCOUT`) |
+| **`PLAN_DRAFTER`** | Draft plan from Scout brief + Residue; optional 1-batch Clarify Gate; warm JSON-patch revision (`--fast` uses Haiku 5.5 for tiny 1–2 file tasks) | Opus 5.5 *(Haiku `--fast`)* | medium | `Read, Glob, Grep` | **3** | **No** | **5** | Warm `--resume` (`≤4m15s`) |
 | **`PLAN_SKEPTIC`** | Adversarially try to break draft plan (callers, edge cases, fake checks, step size); Haiku fallback on tiny `<=2`-step routine plans | Sonnet 5.5 *(Haiku on tiny)* | medium | `Read, Glob, Grep` | **3** | **No** | **6** | Stateless (`1` cycle default) |
 
 ### Stage 2 — Build Graph (4 Micro-Agents · Figma Scoped Strictly to UI Build/Verify)

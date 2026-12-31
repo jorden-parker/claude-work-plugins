@@ -32,8 +32,9 @@ const CONCISE_COMMAND_PURPOSES = {
     probe: 'run a read-only probe for auth, cache, Figma, and hooks',
     run: 'execute a saved plan through Stage 2 Build Graph',
     plan: 'draft and verify a plan through Stage 1 Plan Graph',
-    start: 'classify work and pick the cheapest right path',
-    ask: 'ask a read-only question about a saved doc or codebase',
+    start: 'classify work or a Shortcut ticket and pick the cheapest right path',
+    shortcut: 'strictly read-only Shortcut CLI (`short`) lookup (show, mine, search, epic, status)',
+    ask: 'ask a read-only question about a saved doc, Shortcut ticket, or codebase',
     prompt: 'translate a rough goal into a sharp prompt and Workdesk command',
     inspect: 'test or diagnose a web app with a 2-tool Haiku browser driver',
     'collect-day': 'collect goals, docs, parked items and git activity for a day',
@@ -51,7 +52,7 @@ const CONCISE_COMMAND_PURPOSES = {
     help: 'print all Workdesk commands and usage',
 };
 export const TOP_LEVEL_NAMESPACES = [
-    { name: 'ai', purpose: 'AI workflows (prompt, ask, inspect, start, plan, run, spend, trim, probe)' },
+    { name: 'ai', purpose: 'AI workflows (prompt, ask, inspect, start, plan, run, shortcut, spend, trim, probe)' },
     { name: 'doc', purpose: 'saved documents (list, show, search, park, archive, assign, organise, tidy)' },
     { name: 'browser', purpose: 'verify/drive a web app in Chromium, or manage allowed URLs' },
     { name: 'app', purpose: 'web app & CLI lifecycle (open, stop, update, install, uninstall, version)' },
@@ -59,7 +60,7 @@ export const TOP_LEVEL_NAMESPACES = [
     { name: 'help', purpose: 'print grouped Workdesk commands and usage' },
 ];
 export const NAMESPACE_SUBCOMMANDS = {
-    ai: ['prompt', 'ask', 'inspect', 'start', 'plan', 'run', 'spend', 'trim', 'probe'],
+    ai: ['prompt', 'ask', 'inspect', 'start', 'plan', 'run', 'shortcut', 'spend', 'trim', 'probe'],
     doc: ['list', 'show', 'search', 'park', 'archive', 'assign', 'organise', 'tidy', 'raw', 'names'],
     app: ['open', 'serve', 'stop', 'install', 'update', 'uninstall', 'completions', 'version'],
     dev: [
@@ -282,8 +283,24 @@ const RUN_OPTIONS_GUIDE = [
     { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
     { name: 'help', type: 'boolean', purpose: 'print run usage' },
 ];
+const SHORTCUT_SUBCOMMANDS = [
+    { name: 'show', purpose: 'fetch a bounded, PII-redacted Shortcut story brief' },
+    { name: 'mine', purpose: 'list your active Shortcut stories (owner:%self%)' },
+    { name: 'search', purpose: 'search Shortcut stories using read-only query terms' },
+    { name: 'epic', purpose: 'fetch a bounded Shortcut epic and its active stories' },
+    { name: 'status', purpose: 'check whether `short` is installed and configured (secret-free)' },
+];
+const SHORTCUT_OPTIONS_GUIDE = [
+    { name: 'limit', type: 'string', purpose: 'max results for mine/search (1..25)' },
+    { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
+    { name: 'help', type: 'boolean', purpose: 'print shortcut usage' },
+];
 const PLAN_OPTIONS_GUIDE = [
     { name: 'in', type: 'string', purpose: 'repository checkout path', takesFile: true },
+    { name: 'ticket', type: 'string', purpose: 'hydrate a Shortcut story/epic at $0 (omit id to pick)' },
+    { name: 'ticket-search', type: 'string', purpose: 'run conditional Haiku SHORTCUT_SCOUT to search Shortcut' },
+    { name: 'fast', type: 'boolean', purpose: 'use Haiku 5.5 PLAN_DRAFTER (~$0.015) for tiny clear tasks' },
+    { name: 'run', type: 'boolean', purpose: 'launch Stage 2 Build Graph immediately after approval' },
     { name: 'replaces', type: 'string', purpose: 'earlier plan id this plan replaces' },
     { name: 'for', type: 'string', purpose: 'epic or tool owner (#epic:<id> or #tool:<id>)' },
     { name: 'strict-plan', type: 'boolean', purpose: 'force Sonnet skeptic and allow 2 cycles' },
@@ -294,6 +311,8 @@ const PLAN_OPTIONS_GUIDE = [
     { name: 'help', type: 'boolean', purpose: 'print plan usage' },
 ];
 const START_OPTIONS_GUIDE = [
+    { name: 'ticket', type: 'string', purpose: 'hydrate a Shortcut story/epic at $0 (omit id to pick)' },
+    { name: 'no-exec', type: 'boolean', purpose: 'print the confirmed command without launching it' },
     { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
     { name: 'dry-run', type: 'boolean', purpose: 'classify without prompting for confirmation' },
     { name: 'help', type: 'boolean', purpose: 'print start usage' },
@@ -302,6 +321,7 @@ const ASK_OPTIONS_GUIDE = [
     { name: 'opus', type: 'boolean', purpose: 'use Opus 5.5 instead of Haiku 5.5' },
     { name: 'sonnet', type: 'boolean', purpose: 'use Sonnet 5.5 instead of Haiku 5.5' },
     { name: 'model', type: 'string', purpose: 'override the exact model ID' },
+    { name: 'ticket', type: 'string', purpose: 'hydrate a Shortcut story/epic at $0 (omit id to pick)' },
     { name: 'no-doc', type: 'boolean', purpose: 'skip interactive document picker' },
     { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
     { name: 'help', type: 'boolean', purpose: 'print ask usage' },
@@ -310,6 +330,7 @@ const PROMPT_OPTIONS_GUIDE = [
     { name: 'opus', type: 'boolean', purpose: 'use Opus 5.5 instead of Haiku 5.5' },
     { name: 'sonnet', type: 'boolean', purpose: 'use Sonnet 5.5 instead of Haiku 5.5' },
     { name: 'model', type: 'string', purpose: 'override the exact model ID' },
+    { name: 'ticket', type: 'string', purpose: 'hydrate a Shortcut story/epic at $0 (omit id to pick)' },
     { name: 'no-doc', type: 'boolean', purpose: 'skip interactive document picker' },
     { name: 'no-scan', type: 'boolean', purpose: 'skip read-only repo discovery (0 tools, ~$0.0005)' },
     { name: 'copy', type: 'boolean', purpose: 'copy the enhanced prompt to clipboard' },
@@ -401,6 +422,7 @@ export const buildCompletionsByShell = ({ appName, commandGuide, commandsTakingK
         run: RUN_OPTIONS_GUIDE,
         plan: PLAN_OPTIONS_GUIDE,
         start: START_OPTIONS_GUIDE,
+        shortcut: SHORTCUT_OPTIONS_GUIDE,
         ask: ASK_OPTIONS_GUIDE,
         prompt: PROMPT_OPTIONS_GUIDE,
         inspect: INSPECT_OPTIONS_GUIDE,
@@ -448,6 +470,7 @@ export const buildCompletionsByShell = ({ appName, commandGuide, commandsTakingK
         ...ORGANISE_SUBCOMMANDS.map(({ name, purpose }) => `complete -c ${appName} -n ${fishConditionAt(2, ['organise'])} -F -a ${name} -d ${quoteForShell(purpose)}`),
         `complete -c ${appName} -n ${fishConditionAt(2, ['organise'])} -F -a '(${appName} kinds 2>/dev/null)'`,
         ...TRIM_SUBCOMMANDS.map(({ name, purpose }) => `complete -c ${appName} -n ${fishConditionAt(2, ['trim'])} -a ${name} -d ${quoteForShell(purpose)}`),
+        ...SHORTCUT_SUBCOMMANDS.map(({ name, purpose }) => `complete -c ${appName} -n ${fishConditionAt(2, ['shortcut'])} -a ${name} -d ${quoteForShell(purpose)}`),
         ...BUILD_LESSONS_SUBCOMMANDS.map(({ name, purpose }) => `complete -c ${appName} -n ${fishConditionAt(2, ['build-lessons'])} -F -a ${name} -d ${quoteForShell(purpose)}`),
         ...BROWSER_SUBCOMMANDS.map(({ name, purpose }) => `complete -c ${appName} -n ${fishConditionAt(2, ['browser'])} -a ${name} -d ${quoteForShell(purpose)}`),
         ...BROWSER_ALLOW_SUBCOMMANDS.map(({ name, purpose }) => `complete -c ${appName} -n ${fishSubcommandCondition('browser', 'allow', 3)} -a ${name} -d ${quoteForShell(purpose)}`),
@@ -483,6 +506,7 @@ ${zshEntryArray('workdesk_dev_commands', namespaceEntries('dev'))}
 ${zshEntryArray('browser_commands', BROWSER_SUBCOMMANDS)}
 ${zshEntryArray('browser_allow_commands', BROWSER_ALLOW_SUBCOMMANDS)}
 ${zshEntryArray('trim_commands', TRIM_SUBCOMMANDS)}
+${zshEntryArray('shortcut_commands', SHORTCUT_SUBCOMMANDS)}
 ${zshEntryArray('organise_commands', ORGANISE_SUBCOMMANDS)}
 ${zshEntryArray('build_lessons_commands', BUILD_LESSONS_SUBCOMMANDS)}
 if (( CURRENT == 2 )); then
@@ -547,6 +571,7 @@ elif (( CURRENT == 3 )); then
       (( \${#doc_refs} )) && _describe 'document' doc_refs
       ;;
     trim) _describe 'trim command' trim_commands ;;
+    shortcut) _describe 'shortcut command' shortcut_commands ;;
     build-lessons) _describe 'build-lessons command' build_lessons_commands; _files ;;
     completions) compadd ${shells.join(' ')} ;;
     ${commandsTakingFiles.join('|')}|tick|open|run-check|mark-verified|build-packet|stuck-packet) _files ;;
@@ -647,6 +672,11 @@ ${bashBrowserFlagCases}
       case "$current" in
         -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(TRIM_OPTIONS))} -- "$current")) ;;
         *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W ${quoteForShell(TRIM_SUBCOMMANDS.map(item => item.name).join(' '))} -- "$current")) ;;
+      esac ;;
+    shortcut)
+      case "$current" in
+        -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(SHORTCUT_OPTIONS_GUIDE))} -- "$current")) ;;
+        *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W ${quoteForShell(SHORTCUT_SUBCOMMANDS.map(item => item.name).join(' '))} -- "$current")) ;;
       esac ;;
     save)
       case "$current" in

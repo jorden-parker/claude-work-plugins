@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { loadClaudeAuthConfig, runClaudeHeadless, runPreToolUseBashHooks, runSessionStartHooks, } from './claude-driver.mjs';
 import { discoverFigmaMcp, filterFigmaReadOnlyTools, withFigmaMcpConfigFile, } from './figma-mcp.mjs';
+import { probeShortcutCli } from './shortcut.mjs';
 import { priceUsage } from './spend.mjs';
 const GRAPH_PROBE_OPTIONS = {
     'skip-figma': { type: 'boolean' },
@@ -123,6 +124,7 @@ export const runGraphProbe = async (options) => {
     const authConfig = loadClaudeAuthConfig(options.cwd);
     const figma = discoverFigmaMcp(options.cwd, { claudeConfigDir: authConfig.claudeConfigDir });
     const cliListHint = figma === null && !options.skipFigma ? detectFigmaViaCliList(options.cwd) : null;
+    const shortcutCli = probeShortcutCli({ cwd: options.cwd, env: { ...process.env, ...authConfig.mergedEnv } });
     let totalUsd = 0;
     log('Workdesk Agent Graph — Rep 0 Live Probe (read-only, secret-free)');
     log('─'.repeat(66));
@@ -132,6 +134,9 @@ export const runGraphProbe = async (options) => {
     log(figma
         ? `Figma:  ${figma.serverName} (${figma.scope}, ${figma.transport}, ${figma.url ?? 'stdio'}, oauth=${figma.isRemoteOAuth ? 'yes' : 'no'})`
         : `Figma:  not found in local MCP configs${cliListHint ? ` (cli list hint: ${cliListHint})` : ''}`);
+    log(shortcutCli.installed
+        ? `Short:  ${shortcutCli.version ?? shortcutCli.binary} · auth=${shortcutCli.configured ? 'detected' : 'not detected'}`
+        : 'Short:  not installed (optional; needed only for Shortcut ticket workflows)');
     log('');
     // Probe 1: Bare Haiku + apiKeyHelper / Bedrock / proxy
     log('▸ [1/4] Bare Haiku (--bare --strict-mcp-config --tools "" --system-prompt-snapshot on)...');
@@ -351,6 +356,7 @@ export const runGraphProbe = async (options) => {
                     isRemoteOAuth: figma.isRemoteOAuth,
                 }
                 : { found: false, cliListHint },
+            shortcutCli,
         },
         probe1BareHaiku: {
             ok: p1Ok,

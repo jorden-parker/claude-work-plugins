@@ -22,6 +22,7 @@ import {
   filterFigmaReadOnlyTools,
   withFigmaMcpConfigFile,
 } from './figma-mcp.mjs'
+import { type ShortcutProbeResult, probeShortcutCli } from './shortcut.mjs'
 import { priceUsage } from './spend.mjs'
 
 const GRAPH_PROBE_OPTIONS = {
@@ -189,6 +190,7 @@ export interface GraphProbeReport {
           isRemoteOAuth: boolean
         }
       | { found: false; cliListHint: string | null }
+    shortcutCli: ShortcutProbeResult
   }
   probe1BareHaiku: {
     ok: boolean
@@ -244,6 +246,7 @@ export const runGraphProbe = async (options: {
   const authConfig = loadClaudeAuthConfig(options.cwd)
   const figma = discoverFigmaMcp(options.cwd, { claudeConfigDir: authConfig.claudeConfigDir })
   const cliListHint = figma === null && !options.skipFigma ? detectFigmaViaCliList(options.cwd) : null
+  const shortcutCli = probeShortcutCli({ cwd: options.cwd, env: { ...process.env, ...authConfig.mergedEnv } })
 
   let totalUsd = 0
 
@@ -262,6 +265,11 @@ export const runGraphProbe = async (options: {
     figma
       ? `Figma:  ${figma.serverName} (${figma.scope}, ${figma.transport}, ${figma.url ?? 'stdio'}, oauth=${figma.isRemoteOAuth ? 'yes' : 'no'})`
       : `Figma:  not found in local MCP configs${cliListHint ? ` (cli list hint: ${cliListHint})` : ''}`,
+  )
+  log(
+    shortcutCli.installed
+      ? `Short:  ${shortcutCli.version ?? shortcutCli.binary} · auth=${shortcutCli.configured ? 'detected' : 'not detected'}`
+      : 'Short:  not installed (optional; needed only for Shortcut ticket workflows)',
   )
   log('')
 
@@ -532,6 +540,7 @@ export const runGraphProbe = async (options: {
             isRemoteOAuth: figma.isRemoteOAuth,
           }
         : { found: false, cliListHint },
+      shortcutCli,
     },
     probe1BareHaiku: {
       ok: p1Ok,

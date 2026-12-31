@@ -11,7 +11,9 @@ import { pickDocumentInteractively } from './doc-picker.mjs';
 import { findReferencedDocument, isKind, listDocuments, parseDocument, splitFrontMatter, } from './documents.mjs';
 import { resolveProjectName } from './projects.mjs';
 import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs';
+import { hydrateShortcutContext, normalizeTicketCliArgs, pickShortcutStoryInteractively, } from './shortcut.mjs';
 import { normalizeModelId, priceUsage } from './spend.mjs';
+import { ansi, renderTerminalMarkdown, shouldUseTerminalColor } from './terminal-markdown.mjs';
 export const ASK_TOOLS = ['Read', 'Glob', 'Grep'];
 const ASK_DEFAULT_KINDS = ['plan', 'handoff', 'doc'];
 const DOC_REF_TOKEN_PATTERN = /^#?([a-z][a-z0-9-]*):([A-Za-z0-9._-]+)$/;
@@ -20,19 +22,22 @@ const ASK_OPTIONS = {
     opus: { type: 'boolean' },
     sonnet: { type: 'boolean' },
     model: { type: 'string' },
+    ticket: { type: 'string', short: 't' },
+    'pick-ticket': { type: 'boolean' },
     'no-doc': { type: 'boolean' },
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
 };
-export const ASK_USAGE = `Usage: workdesk ask [#plan:<id> | #handoff:<id> | #doc:<id> ...] [question...]
+export const ASK_USAGE = `Usage: workdesk ask [#plan:<id> | #handoff:<id> | #doc:<id> | sc-<id> ...] [question...]
 
-Ask a read-only question about any saved Workdesk document or the current codebase.
+Ask a read-only question about any saved Workdesk document, Shortcut ticket, or the current codebase.
 Defaults to Haiku 5.5 in --bare mode with Read, Glob, and Grep (0 MCPs, ~$0.002).
 
 Options:
   --opus          Use Opus 5.5 instead of Haiku 5.5 (effort: medium)
   --sonnet        Use Sonnet 5.5 instead of Haiku 5.5
   --model <id>    Override the exact model ID
+  -t, --ticket [id] Hydrate a Shortcut story/epic at $0 (omit id to pick from your queue)
   --no-doc        Skip the interactive document picker (plain codebase Q&A)
   --json          Print machine-readable JSON output
   -h, --help      Show this help message
@@ -197,16 +202,20 @@ const buildAskSystemPrompt = (hasDocs) => [
         : 'No Workdesk document was provided; answer directly from the codebase.',
     'Never modify files or claim to have run commands or tests.',
 ].join('\n');
-const buildAskUserPrompt = (question, docs) => {
-    if (docs.length === 0) {
-        return `Question:\n${question}`;
-    }
-    const sections = docs.map(doc => {
+const buildAskUserPrompt = (question, docs, shortcutContext = '') => {
+    const sections = [];
+    for (const doc of docs) {
         const trimmed = doc.content.length > MAX_DOC_PROMPT_CHARS
             ? `${doc.content.slice(0, MAX_DOC_PROMPT_CHARS)}\n\n[Truncated at ${MAX_DOC_PROMPT_CHARS} chars; full file at ${doc.path}]`
             : doc.content;
-        return `### Referenced Workdesk Document: ${doc.ref} — ${doc.title}\nPath: ${doc.path}\n\n${trimmed}`;
-    });
+        sections.push(`### Referenced Workdesk Document: ${doc.ref} — ${doc.title}\nPath: ${doc.path}\n\n${trimmed}`);
+    }
+    if (shortcutContext !== '') {
+        sections.push(`### Referenced Shortcut Context (read-only)\n\n${shortcutContext}`);
+    }
+    if (sections.length === 0) {
+        return `Question:\n${question}`;
+    }
     return `${sections.join('\n\n---\n\n')}\n\n---\n\nQuestion:\n${question}`;
 };
 const readLineFromStdin = async (prompt, write) => {
@@ -250,7 +259,47 @@ export const runAsk = async (options = {}) => {
     for (const token of options.docs ?? []) {
         addLoadedDoc(resolveAskDocument(token, cwd));
     }
-    if (resolvedDocs.length === 0 && !options.noDoc && isInteractive) {
+    const env = options.env ?? process.env;
+    let explicitTicket = options.ticketRef?.trim() || undefined;
+    if (options.pickTicket && !explicitTicket) {
+        const pickedTicket = await pickShortcutStoryInteractively({
+            title: 'Pick a Shortcut story to ask about:',
+            cwd,
+            env,
+            execShort: options.execShort,
+            allowNone: true,
+            isTTY: options.isTTY,
+            readLine: options.readLine,
+            write,
+        });
+        if (pickedTicket.status === 'cancelled') {
+            return {
+                status: 'cancelled',
+                exitCode: 0,
+                answer: '',
+                footer: '',
+                modelLabel: formatModelLabel(options.modelOverride, modelFamily),
+                modelFamily,
+                requestedModel: null,
+                responseModel: null,
+                docs: [],
+                turns: 0,
+                usage: emptyUsage(),
+                totalUsd: 0,
+                durationMs: 0,
+            };
+        }
+        if (pickedTicket.status === 'non_tty') {
+            throw new Error(pickedTicket.message);
+        }
+        if (pickedTicket.status === 'unavailable') {
+            throw new Error(pickedTicket.error);
+        }
+        if (pickedTicket.status === 'picked') {
+            explicitTicket = pickedTicket.story.url || pickedTicket.story.ref;
+        }
+    }
+    if (resolvedDocs.length === 0 && !explicitTicket && !options.noDoc && isInteractive) {
         const picked = await pickDocumentInteractively({
             title: 'Pick a Workdesk document to ask about:',
             kinds: [...ASK_DEFAULT_KINDS],
@@ -306,7 +355,12 @@ export const runAsk = async (options = {}) => {
             };
         }
     }
-    const env = options.env ?? process.env;
+    const shortcutHydrated = hydrateShortcutContext(question, {
+        cwd,
+        env,
+        execShort: options.execShort,
+        ...(explicitTicket ? { explicitTickets: [explicitTicket] } : {}),
+    });
     const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, env);
     const runner = options.claudeRunner ?? runClaudeHeadless;
     const writeTicker = options.writeTicker ?? ((text) => process.stderr.write(text));
@@ -333,9 +387,9 @@ export const runAsk = async (options = {}) => {
     let totalUsage = emptyUsage();
     let totalDurationMs = 0;
     try {
-        const askSystemPrompt = buildAskSystemPrompt(resolvedDocs.length > 0);
+        const askSystemPrompt = buildAskSystemPrompt(resolvedDocs.length > 0 || shortcutHydrated.hasTickets);
         res = await runner({
-            prompt: buildAskUserPrompt(question, resolvedDocs),
+            prompt: buildAskUserPrompt(question, resolvedDocs, shortcutHydrated.promptBlock),
             cwd,
             authConfig,
             modelFamily,
@@ -430,6 +484,7 @@ export const runAsk = async (options = {}) => {
             requestedModel: res.requestedModel,
             responseModel: res.responseModel,
             docs: docSummaries,
+            ...(shortcutHydrated.hasTickets ? { shortcutRefs: shortcutHydrated.refs } : {}),
             turns,
             usage: totalUsage,
             totalUsd,
@@ -437,7 +492,10 @@ export const runAsk = async (options = {}) => {
         }, null, 2)}\n`);
     }
     else {
-        write(`${answer}\n\n${footer}\n`);
+        const useColor = shouldUseTerminalColor({ isTTY: options.write ? false : undefined, env });
+        const renderedAnswer = renderTerminalMarkdown(answer, { color: useColor });
+        const renderedFooter = useColor ? ansi.dim(footer) : footer;
+        write(`${renderedAnswer}\n\n${renderedFooter}\n`);
     }
     return {
         status: 'completed',
@@ -449,6 +507,7 @@ export const runAsk = async (options = {}) => {
         requestedModel: res.requestedModel,
         responseModel: res.responseModel,
         docs: docSummaries,
+        ...(shortcutHydrated.hasTickets ? { shortcutRefs: shortcutHydrated.refs } : {}),
         turns,
         usage: totalUsage,
         totalUsd,
@@ -461,7 +520,7 @@ export const askCommand = async (...args) => {
     try {
         ;
         ({ values, positionals } = parseArgs({
-            args,
+            args: normalizeTicketCliArgs(args),
             options: ASK_OPTIONS,
             allowPositionals: true,
         }));
@@ -487,15 +546,20 @@ export const askCommand = async (...args) => {
             : undefined;
     const cwd = process.cwd();
     const { docs, question } = parseAskPositionals(positionals, cwd);
-    if (question === '' && !process.stdin.isTTY) {
+    if (question === '' && !values.ticket && !values['pick-ticket'] && !process.stdin.isTTY) {
         process.stderr.write(`Missing question.\n${ASK_USAGE}`);
         process.exitCode = 2;
         return;
     }
     try {
+        const effectiveQuestion = question === '' && (values.ticket || values['pick-ticket']) && !process.stdin.isTTY
+            ? 'Summarize how this codebase relates to this Shortcut ticket and which files are involved.'
+            : question;
         const result = await runAsk({
-            question,
+            question: effectiveQuestion,
             docs,
+            ticketRef: values.ticket,
+            pickTicket: values['pick-ticket'] === true,
             noDoc: values['no-doc'] === true,
             modelFamily,
             modelOverride: values.model,

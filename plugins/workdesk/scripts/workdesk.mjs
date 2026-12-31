@@ -49,10 +49,11 @@ const COMMAND_GUIDE = [
     { name: 'trim', takes: '[status|apply|allow|off|on|reset]', purpose: 'disable unused Claude Code tools and MCP server prefixes to shrink prompt-schema context (--web, --json)' },
     { name: 'graph-probe', takes: '[--skip-figma] [--json]', purpose: 'run a read-only Rep 0 probe for bare Bedrock/proxy auth, warm cache, Figma MCP isolation, and PreToolUse env hooks' },
     { name: 'run', takes: '<plan|#plan:id>', purpose: 'execute a saved plan through the deterministic Stage 2 Agent Graph (--resume, --answer, --strict-tdd, --full-verify, --step-gate, --auto, --max-budget, --with-lsp, --figma)' },
-    { name: 'plan', takes: '<goal|#handoff:id>', purpose: 'draft and adversarially verify a plan through the Stage 1 Agent Graph (--resume, --answer, --strict-plan, --max-budget, --yes, --json)' },
-    { name: 'start', takes: '<task|ticket|#ref>', purpose: 'classify work with the 0-tool front-door router and pick the cheapest right path (--dry-run, --json)' },
-    { name: 'ask', takes: '[#kind:id...] [question]', purpose: 'ask a cheap read-only question about a saved document or the codebase (--opus, --sonnet, --no-doc, --json)' },
-    { name: 'prompt', takes: '[doc...] "<goal>"', purpose: 'translate a rough goal into a sharp prompt and Workdesk command using read-only repo discovery (--no-scan, --opus, --copy, --dry-run, --json)' },
+    { name: 'plan', takes: '<goal|sc-id|#handoff:id>', purpose: 'draft and adversarially verify a plan through the Stage 1 Agent Graph (--ticket [id], --ticket-search <q>, --fast, --run, --resume, --strict-plan, --max-budget, --yes, --json)' },
+    { name: 'start', takes: '<task|sc-id|#ref>', purpose: 'classify work or a Shortcut ticket with the 0-tool front-door router and launch the cheapest right path (--ticket [id], --no-exec, --dry-run, --json)' },
+    { name: 'shortcut', takes: '<show|mine|search|epic|status>', purpose: 'strictly read-only Shortcut CLI (`short`) wrapper for bounded, PII-redacted ticket lookups (--limit, --json)' },
+    { name: 'ask', takes: '[#kind:id|sc-id...] [question]', purpose: 'ask a cheap read-only question about a saved document, Shortcut ticket, or the codebase (--ticket [id], --opus, --sonnet, --no-doc, --json)' },
+    { name: 'prompt', takes: '[doc|sc-id...] "<goal>"', purpose: 'translate a rough goal or Shortcut ticket into a sharp prompt and Workdesk command using read-only repo discovery (--ticket [id], --no-scan, --opus, --copy, --dry-run, --json)' },
     { name: 'inspect', takes: '<url> "<goal>"', purpose: 'run a 2-tool Haiku browser driver over workdesk browser to test or diagnose a web app (--headed, --allow-origin, --trace, --opus-trace, --save-spec, --json)' },
     { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
     { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
@@ -199,8 +200,8 @@ const SHELLS = ['fish', 'zsh', 'bash'];
 const USAGE_COMMAND_WIDTH = 24;
 const NAMESPACE_GROUPS = {
     ai: {
-        summary: 'AI workflows, prompt translation, browser inspection, and spend tools',
-        visibleOrder: ['prompt', 'ask', 'inspect', 'start', 'plan', 'run', 'spend', 'trim', 'probe'],
+        summary: 'AI workflows, prompt translation, Shortcut lookups, browser inspection, and spend tools',
+        visibleOrder: ['prompt', 'ask', 'inspect', 'start', 'plan', 'run', 'shortcut', 'spend', 'trim', 'probe'],
         commands: {
             prompt: 'prompt',
             ask: 'ask',
@@ -208,6 +209,7 @@ const NAMESPACE_GROUPS = {
             start: 'start',
             plan: 'plan',
             run: 'run',
+            shortcut: 'shortcut',
             spend: 'spend',
             trim: 'trim',
             probe: 'graph-probe',
@@ -2179,6 +2181,7 @@ const COMMANDS = {
     run: async (...args) => (await import('./build-graph.mjs')).runCommand(...args),
     plan: async (...args) => (await import('./plan-graph.mjs')).planGraphCommand(...args),
     start: async (...args) => (await import('./triage-router.mjs')).startCommand(...args),
+    shortcut: async (...args) => (await import('./shortcut.mjs')).shortcutCommand(...args),
     ask: async (...args) => (await import('./ask-graph.mjs')).askCommand(...args),
     prompt: async (...args) => (await import('./prompt-enhancer.mjs')).promptCommand(...args),
     inspect: async (...args) => (await import('./browser-driver.mjs')).inspectCommand(...args),

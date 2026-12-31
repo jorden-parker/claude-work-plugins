@@ -989,6 +989,7 @@ export const COMMAND_NAMES = [
   'run',
   'plan',
   'start',
+  'shortcut',
   'ask',
   'prompt',
   'inspect',

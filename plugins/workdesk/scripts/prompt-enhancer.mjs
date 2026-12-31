@@ -16,7 +16,9 @@ import { listCompletionCandidates, pickDocumentInteractively } from './doc-picke
 import { isActive, listDocuments, splitFrontMatter } from './documents.mjs';
 import { resolveProjectName } from './projects.mjs';
 import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs';
+import { hydrateShortcutContext, normalizeTicketCliArgs, pickShortcutStoryInteractively, } from './shortcut.mjs';
 import { priceUsage } from './spend.mjs';
+import { ansi, renderTerminalMarkdown, shouldUseTerminalColor } from './terminal-markdown.mjs';
 export const PROMPT_SCAN_TOOLS = ['Read', 'Glob', 'Grep'];
 export const ALLOWED_RUN_SUBCOMMANDS = new Set([
     'inspect',
@@ -24,6 +26,7 @@ export const ALLOWED_RUN_SUBCOMMANDS = new Set([
     'plan',
     'run',
     'start',
+    'shortcut',
     'show',
     'list',
     'search',
@@ -48,6 +51,8 @@ const PROMPT_OPTIONS = {
     opus: { type: 'boolean' },
     sonnet: { type: 'boolean' },
     model: { type: 'string' },
+    ticket: { type: 'string', short: 't' },
+    'pick-ticket': { type: 'boolean' },
     'no-doc': { type: 'boolean' },
     'no-scan': { type: 'boolean' },
     copy: { type: 'boolean' },
@@ -56,7 +61,7 @@ const PROMPT_OPTIONS = {
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
 };
-export const PROMPT_USAGE = `Usage: workdesk prompt [plan:<id> | handoff:<id> | doc:<id> ...] "<what you want to do>" [options]
+export const PROMPT_USAGE = `Usage: workdesk prompt [plan:<id> | handoff:<id> | doc:<id> | sc-<id> ...] "<what you want to do>" [options]
 
 Translate a rough goal into a sharp, constraint-rich prompt and recommend the best Workdesk command.
 Defaults to Haiku 5.5 in --bare mode with Read, Glob, and Grep (0 MCPs, ~$0.002).
@@ -65,6 +70,7 @@ Options:
   --opus          Use Opus 5.5 (effort: medium) instead of Haiku 5.5
   --sonnet        Use Sonnet 5.5 instead of Haiku 5.5
   --model <id>    Override the exact model ID
+  -t, --ticket [id] Hydrate a Shortcut story/epic at $0 (omit id to pick from your queue)
   --no-doc        Skip the interactive document picker
   --no-scan       Skip read-only repo discovery (0 tools, maxTurns=1, ~$0.0005)
   --copy          Copy the enhanced prompt to clipboard automatically
@@ -308,10 +314,11 @@ const buildPromptEnhancerSystemPrompt = (scanEnabled) => [
     '',
     'WORKDESK CAPABILITY CATALOG:',
     '- workdesk inspect <url> "<goal>" — General-purpose 2-tool Haiku browser tester/debugger (clicks, fills, scrolls, handles iframes natively via workdesk browser, captures console/network errors, saves replayable export-check specs; flags: --headed, --allow-origin <url>, --trace / --opus-trace, --save-spec <file>).',
-    '- workdesk ask [plan:<id>|handoff:<id>|doc:<id>] "<question>" — 3-tool read-only Q&A (--opus for deep analysis).',
-    '- workdesk plan [handoff:<id>|doc:<id>] "<goal>" — Stage 1 Plan Graph (scouts -> Opus drafter -> Sonnet skeptic -> saved plan).',
+    '- workdesk ask [plan:<id>|handoff:<id>|doc:<id>|sc-<id>] "<question>" — 3-tool read-only Q&A (--opus for deep analysis).',
+    '- workdesk plan [handoff:<id>|doc:<id>|sc-<id>] "<goal>" — Stage 1 Plan Graph (--fast for cheap Haiku-drafted tiny plans, --run to build after approval, --ticket-search "<query>" for Shortcut search).',
     '- workdesk run plan:<id> — Stage 2 Build Graph (--figma, --strict-tdd, --full-verify, --resume).',
-    '- workdesk start "<task>" — Front-door triage router.',
+    '- workdesk start "<task|sc-id>" — Front-door triage router.',
+    '- workdesk shortcut <show|mine|search|epic> — Strictly read-only Shortcut CLI lookup.',
     '- workdesk browser verify <url> --spec <file> — $0 scripted browser verification.',
     '- Plain Claude Code TUI prompt (intent: "claude_prompt") — Best when interactive coding, multi-turn exploration, or direct editing in the terminal is needed.',
     '',
@@ -341,6 +348,9 @@ const buildPromptEnhancerUserPrompt = (params) => {
             return `### Referenced Workdesk Document: ${doc.ref} — ${doc.title}\nPath: ${doc.path}\n\n${trimmed}`;
         });
         parts.push(docSections.join('\n\n---\n\n'));
+    }
+    if (params.shortcutContext) {
+        parts.push(`### Referenced Shortcut Context (read-only)\n\n${params.shortcutContext}`);
     }
     parts.push(`User request:\n${params.goal}`);
     if (params.previousResult && params.refinement) {
@@ -501,23 +511,26 @@ export const formatPromptCostFooter = (options) => {
     const mcpCount = options.mcpCount ?? 0;
     return `${options.modelLabel} · ${toolCount} tools · ${mcpCount} MCP · turns=${options.turns} · $${options.totalUsd.toFixed(4)}`;
 };
-const formatEnhancementDisplay = (parsed, footer) => {
+const formatEnhancementDisplay = (parsed, footer, useColor = false) => {
+    const heading = (label) => (useColor ? ansi.bold(label) : label);
     const lines = [];
-    lines.push(`Intent: ${parsed.intent}`);
+    lines.push(`${heading('Intent:')} ${useColor ? ansi.cyan(parsed.intent) : parsed.intent}`);
     if (parsed.recommendedCommand !== '') {
-        lines.push(`Command: ${parsed.recommendedCommand}`);
+        lines.push(`${heading('Command:')} ${useColor ? ansi.cyan(parsed.recommendedCommand) : parsed.recommendedCommand}`);
     }
     if (parsed.why !== '') {
-        lines.push(`Why: ${parsed.why}`);
+        lines.push(`${heading('Why:')} ${renderTerminalMarkdown(parsed.why, { color: useColor })}`);
     }
-    lines.push('', 'Prompt:', parsed.enhancedPrompt);
+    lines.push('', heading('Prompt:'), renderTerminalMarkdown(parsed.enhancedPrompt, { color: useColor }));
     if (parsed.notes.length > 0) {
-        lines.push('', 'Notes:');
+        lines.push('', heading('Notes:'));
         for (const note of parsed.notes) {
-            lines.push(`- ${note}`);
+            lines.push(useColor
+                ? `${ansi.dim('•')} ${renderTerminalMarkdown(note, { color: true })}`
+                : `- ${note}`);
         }
     }
-    lines.push('', footer);
+    lines.push('', useColor ? ansi.dim(footer) : footer);
     return `${lines.join('\n')}\n`;
 };
 const defaultCopyToClipboard = (text) => {
@@ -670,8 +683,34 @@ export const runPromptEnhancer = async (options = {}) => {
     for (const token of options.docs ?? []) {
         addLoadedDoc(resolveAskDocument(token, cwd));
     }
+    const env = options.env ?? process.env;
+    let explicitTicket = options.ticketRef?.trim() || undefined;
+    if (options.pickTicket && !explicitTicket) {
+        const pickedTicket = await pickShortcutStoryInteractively({
+            title: 'Pick a Shortcut story to build a prompt for:',
+            cwd,
+            env,
+            execShort: options.execShort,
+            allowNone: true,
+            isTTY: options.isTTY,
+            readLine: options.readLine,
+            write,
+        });
+        if (pickedTicket.status === 'cancelled') {
+            return cancelledResult(modelFamily, options.modelOverride, []);
+        }
+        if (pickedTicket.status === 'non_tty') {
+            throw new Error(pickedTicket.message);
+        }
+        if (pickedTicket.status === 'unavailable') {
+            throw new Error(pickedTicket.error);
+        }
+        if (pickedTicket.status === 'picked') {
+            explicitTicket = pickedTicket.story.url || pickedTicket.story.ref;
+        }
+    }
     let goal = (options.goal ?? '').trim();
-    if (resolvedDocs.length === 0 && !options.noDoc && goal === '' && isInteractive) {
+    if (resolvedDocs.length === 0 && !explicitTicket && !options.noDoc && goal === '' && isInteractive) {
         const picked = await pickDocumentInteractively({
             title: 'Reference a Workdesk document? (optional):',
             kinds: ['plan', 'handoff', 'doc'],
@@ -698,15 +737,25 @@ export const runPromptEnhancer = async (options = {}) => {
     }));
     const readLineFn = options.readLine ?? ((prompt) => readLineFromStdin(prompt, write));
     if (goal === '') {
-        if (!isInteractive) {
+        if (explicitTicket) {
+            goal = `Plan or execute Shortcut ticket ${explicitTicket}`;
+        }
+        else if (!isInteractive) {
             throw new Error('Missing goal or prompt text. Pass what you want to do on the command line or run in an interactive TTY.');
         }
-        goal = (await readLineFn('What do you want to do? ')).trim();
-        if (goal === '') {
-            return cancelledResult(modelFamily, options.modelOverride, docSummaries);
+        else {
+            goal = (await readLineFn('What do you want to do? ')).trim();
+            if (goal === '') {
+                return cancelledResult(modelFamily, options.modelOverride, docSummaries);
+            }
         }
     }
-    const env = options.env ?? process.env;
+    const shortcutHydrated = hydrateShortcutContext(goal, {
+        cwd,
+        env,
+        execShort: options.execShort,
+        ...(explicitTicket ? { explicitTickets: [explicitTicket] } : {}),
+    });
     const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, env);
     const runner = options.claudeRunner ?? runClaudeHeadless;
     const writeTicker = options.writeTicker ?? ((text) => process.stderr.write(text));
@@ -746,6 +795,7 @@ export const runPromptEnhancer = async (options = {}) => {
                 goal,
                 localContext,
                 docs: resolvedDocs,
+                shortcutContext: shortcutHydrated.promptBlock,
                 previousResult,
                 refinement,
             }),
@@ -863,6 +913,7 @@ export const runPromptEnhancer = async (options = {}) => {
             requestedModel,
             responseModel,
             docs: docSummaries,
+            ...(shortcutHydrated.hasTickets ? { shortcutRefs: shortcutHydrated.refs } : {}),
             turns: totalTurns,
             toolCount: activeTools.length,
             refinements,
@@ -888,6 +939,7 @@ export const runPromptEnhancer = async (options = {}) => {
             requestedModel,
             responseModel,
             docs: docSummaries,
+            ...(shortcutHydrated.hasTickets ? { shortcutRefs: shortcutHydrated.refs } : {}),
             turns: totalTurns,
             toolCount: activeTools.length,
             refinements,
@@ -899,7 +951,8 @@ export const runPromptEnhancer = async (options = {}) => {
             ranCommand: false,
         };
     }
-    write(formatEnhancementDisplay(current, footer));
+    const useColor = shouldUseTerminalColor({ isTTY: options.write ? false : undefined, env });
+    write(formatEnhancementDisplay(current, footer, useColor));
     if (options.copy) {
         write(copiedPrompt ? 'Copied enhanced prompt to clipboard.\n' : 'Could not copy enhanced prompt to clipboard.\n');
     }
@@ -984,7 +1037,7 @@ export const runPromptEnhancer = async (options = {}) => {
                     turns: totalTurns,
                     totalUsd,
                 });
-                write(formatEnhancementDisplay(current, footer));
+                write(formatEnhancementDisplay(current, footer, useColor));
                 continue;
             }
             write('\n');
@@ -1007,6 +1060,7 @@ export const runPromptEnhancer = async (options = {}) => {
         requestedModel,
         responseModel,
         docs: docSummaries,
+        ...(shortcutHydrated.hasTickets ? { shortcutRefs: shortcutHydrated.refs } : {}),
         turns: totalTurns,
         toolCount: activeTools.length,
         refinements,
@@ -1024,7 +1078,7 @@ export const promptCommand = async (...args) => {
     try {
         ;
         ({ values, positionals } = parseArgs({
-            args,
+            args: normalizeTicketCliArgs(args),
             options: PROMPT_OPTIONS,
             allowPositionals: true,
         }));
@@ -1050,7 +1104,7 @@ export const promptCommand = async (...args) => {
             : undefined;
     const cwd = process.cwd();
     const { docs, question: goal } = parseAskPositionals(positionals, cwd);
-    if (goal === '' && !process.stdin.isTTY) {
+    if (goal === '' && !values.ticket && !values['pick-ticket'] && !process.stdin.isTTY) {
         process.stderr.write(`Missing goal or prompt text.\n${PROMPT_USAGE}`);
         process.exitCode = 2;
         return;
@@ -1059,6 +1113,8 @@ export const promptCommand = async (...args) => {
         const result = await runPromptEnhancer({
             goal,
             docs,
+            ticketRef: values.ticket,
+            pickTicket: values['pick-ticket'] === true,
             noDoc: values['no-doc'] === true,
             noScan: values['no-scan'] === true,
             modelFamily,
