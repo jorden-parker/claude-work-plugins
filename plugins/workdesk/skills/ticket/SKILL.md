@@ -209,15 +209,7 @@ WORKDESK
 workdesk open "/?kind=ticket&project=<project>"
 ```
 
-Then show the draft in your reply:
-
-1. The name.
-2. A two-column table of every other field except the description, with its value. Show a field that holds `None.` as a dash.
-3. The description in a fenced `markdown` block.
-
-For several tickets, show a table of their names, types and page addresses instead.
-
-End with the page address, and say in one line that every field there has a Copy button and that nothing was sent to Shortcut.
+Then reply in two or three lines: the name, story type, any non-`None.` key fields (team, epic, estimate, due date), and the page address, noting that every field there has a Copy button and that nothing was sent to Shortcut. For several tickets, show a compact table of their names, types, and page addresses instead. Only echo the full field table and fenced `markdown` description in chat when the page could not be opened (`Not opened in the app:`) or the user asks to see it here.
 
 ## 5. Change a saved ticket
 

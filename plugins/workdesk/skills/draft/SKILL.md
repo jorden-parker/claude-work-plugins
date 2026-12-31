@@ -137,7 +137,7 @@ When it is saved, the command prints the file and opens its page in the Workdesk
 
 **When the draft belongs to a saved epic,** add it there: run `/workdesk:epic` to add `#draft:<id>` to that epic's documents, with what the draft is for. **When it belongs to a saved tool,** run `/workdesk:tool` to add it to that tool's documents in the same way. The id is the name of the draft's file without `.md`.
 
-Then show the user the text itself, whole, and nothing around it that could be copied by mistake. Below it, in two or three lines: the project it was saved with, the epic or tool that names it, and what to check before sending it.
+Then reply in two or three lines: the saved file (or page address, noting `## Text` is ready to copy in the Workdesk app), the project and any epic or tool that names it, and every item under `## Check before you send it`. Only echo `## Text` in chat when the page could not be opened (`Not opened in the app:`) or the user asks to see it here—and when you do, show the text whole with nothing around it that could be copied by mistake.
 
 ## 6. Change a saved draft
 

@@ -545,9 +545,78 @@ test('update pulls a copy that is a checkout with git', () => {
 
 test('the zsh completions are a completion function for the command that zsh can read', { skip: !hasShell('zsh') }, () => {
   const completionsFile = printCompletions('zsh')
+  const script = readFileSync(completionsFile, 'utf8')
 
-  assert.match(readFileSync(completionsFile, 'utf8'), /^#compdef workdesk\n/)
+  assert.match(script, /^#compdef workdesk\n/)
   assert.equal(spawnSync('zsh', ['-n', completionsFile]).status, 0)
+  for (const commandName of [...COMMAND_NAMES, 'help', 'version']) {
+    assert.ok(script.includes(`'${commandName}:`), `zsh completions describe ${commandName}`)
+  }
+  assert.ok(script.includes('browser_commands=('))
+  assert.ok(script.includes("'allow:"))
+  assert.ok(script.includes('browser_allow_commands=('))
+})
+
+test('install and update enable shell completions in zshrc/bashrc and uninstall removes only the workdesk block', () => {
+  // zsh: adds marked block, preserves user content, idempotent on re-install/update, cleanly stripped on uninstall
+  const zshEnv = { ...homeEnv(), SHELL: '/bin/zsh' }
+  const zshRc = join(zshEnv.HOME, '.zshrc')
+  writeFileSync(zshRc, 'export EDITOR=vim\n')
+
+  const installedZsh = runWorkdesk(['install'], { env: zshEnv })
+  assert.equal(installedZsh.status, 0, installedZsh.stderr)
+  assert.match(installedZsh.stdout, /Enabled zsh completions in/)
+  const afterFirst = readFileSync(zshRc, 'utf8')
+  assert.match(afterFirst, /^export EDITOR=vim\n/)
+  assert.match(afterFirst, /# >>> workdesk completions >>>/)
+  assert.match(afterFirst, /unfunction _workdesk/)
+  assert.match(afterFirst, /autoload -Uz _workdesk && compdef _workdesk workdesk/)
+  assert.match(afterFirst, /# <<< workdesk completions <<</)
+
+  const installedZshAgain = runWorkdesk(['install'], { env: zshEnv })
+  assert.equal(installedZshAgain.status, 0, installedZshAgain.stderr)
+  assert.doesNotMatch(installedZshAgain.stdout, /Enabled zsh completions/)
+  assert.equal(readFileSync(zshRc, 'utf8'), afterFirst)
+
+  const uninstalledZsh = runWorkdesk(['uninstall'], { env: zshEnv })
+  assert.equal(uninstalledZsh.status, 0, uninstalledZsh.stderr)
+  assert.match(uninstalledZsh.stdout, /Removed shell completion lines/)
+  assert.equal(readFileSync(zshRc, 'utf8'), 'export EDITOR=vim\n')
+
+  // bash: adds marked block and strips cleanly
+  const bashEnv = { ...homeEnv(), SHELL: '/bin/bash' }
+  const bashRc = join(bashEnv.HOME, '.bashrc')
+  writeFileSync(bashRc, 'export PAGER=less\n')
+
+  const installedBash = runWorkdesk(['install'], { env: bashEnv })
+  assert.equal(installedBash.status, 0, installedBash.stderr)
+  assert.match(installedBash.stdout, /Enabled bash completions in/)
+  const bashAfter = readFileSync(bashRc, 'utf8')
+  assert.match(bashAfter, /bash-completion\/completions\/workdesk/)
+
+  const uninstalledBash = runWorkdesk(['uninstall'], { env: bashEnv })
+  assert.equal(uninstalledBash.status, 0, uninstalledBash.stderr)
+  assert.equal(readFileSync(bashRc, 'utf8'), 'export PAGER=less\n')
+
+  // update refreshes completions and wires zshrc when upgrading from an older install
+  const claude = fakeCommand('claude')
+  const upgradeHome = homeEnv()
+  const upgradeEnv = {
+    ...upgradeHome,
+    SHELL: '/bin/zsh',
+    PATH: `${claude.binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
+  }
+  const upgradeRc = join(upgradeEnv.HOME, '.zshrc')
+  const installedScript = copyIntoPluginCache(PLUGIN_VERSION)
+  runWorkdesk(['install'], { script: installedScript, env: upgradeEnv })
+  rmSync(upgradeRc, { force: true })
+  rmSync(installedFilesIn(upgradeEnv.HOME).zsh, { force: true })
+
+  const upgraded = runWorkdesk(['update'], { script: installedScript, env: upgradeEnv })
+  assert.equal(upgraded.status, 0, upgraded.stderr)
+  assert.ok(existsSync(installedFilesIn(upgradeEnv.HOME).zsh), 'zsh completion file refreshed on update')
+  assert.ok(existsSync(upgradeRc), 'zshrc enabled on update')
+  assert.match(readFileSync(upgradeRc, 'utf8'), /# >>> workdesk completions >>>/)
 })
 
 test('workdesk list prints [done/total] for documents with checklists and omits it when there are none', () => {

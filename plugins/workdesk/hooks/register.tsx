@@ -23,6 +23,7 @@ import {
   BATON_PANE,
   BATON_PLAN_DEFAULT_MIN_OPEN_ITEMS,
   BEDROCK_ARN_PATTERN,
+  BROWSER_ALLOW_MUTATION_DENY,
   BUILD_AGENTS,
   BUILD_AGENT_ISOLATION_DENY,
   BUILD_COMMAND,
@@ -178,6 +179,7 @@ import {
   hasVerifierCodeInspectionStats,
   isBashRepoMutating,
   isBashVerificationInvalidating,
+  isBrowserAllowlistTamperTool,
   isBuildResetGraceExpired,
   isBuildResetSafeTool,
   isBuildVerifierPassText,
@@ -711,6 +713,12 @@ export const register: Register = on => {
     const knownScout = e.agentId !== undefined && e.agentId === activity?.planScoutAgentId
     let call = e
     if (knownScout && !activity?.planScoutActive) return { deny: 'This planning scout is no longer authorized.' }
+    if (call.tool === 'Bash' || FILE_CHANGING_TOOLS.includes(call.tool)) {
+      const customAllowFile = await $.env.get('WORKDESK_BROWSER_ALLOWED_URLS_FILE').catch(() => undefined)
+      if (isBrowserAllowlistTamperTool(call, customAllowFile)) {
+        return { deny: BROWSER_ALLOW_MUTATION_DENY }
+      }
+    }
     if (activity?.planScoutActive) {
       const agent = knownScout
         ? { type: PLAN_SCOUT_AGENT }

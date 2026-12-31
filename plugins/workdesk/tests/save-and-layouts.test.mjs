@@ -784,6 +784,13 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'archive', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'archive', '--'), ['--restore'])
   assert.deepEqual(completeInBash('workdesk', 'tick', '--').sort(), ['--force', '--manual', '--require-receipt', '--undo'])
+  assert.ok(completeInBash('workdesk', 'browser', '').includes('verify'))
+  assert.ok(completeInBash('workdesk', 'browser', '').includes('allow'))
+  assert.deepEqual(completeInBash('workdesk', 'browser', 'allow', '').sort(), ['add', 'clear', 'list', 'remove'])
+  assert.ok(completeInBash('workdesk', 'browser', 'verify', '--').includes('--check-contrast'))
+  assert.deepEqual(completeInBash('workdesk', 'browser', 'verify', '--theme', '').sort(), ['dark', 'light'])
+  assert.deepEqual(completeInBash('workdesk', 'trim', '').sort(), ['allow', 'apply', 'off', 'on', 'reset', 'status'])
+  assert.ok(completeInBash('workdesk', 'spend', '--').includes('--top'))
 })
 
 test('fish completes the commands, the kinds and the shells', { skip: !hasShell('fish') }, () => {
@@ -810,6 +817,11 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk archive '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk archive --'), ['--restore'])
   assert.deepEqual(completeInFish('workdesk tick --').sort(), ['--force', '--manual', '--require-receipt', '--undo'])
+  assert.ok(completeInFish('workdesk browser ').includes('allow'))
+  assert.ok(completeInFish('workdesk browser ').includes('verify'))
+  assert.deepEqual(completeInFish('workdesk browser allow ').sort(), ['add', 'clear', 'list', 'remove'])
+  assert.deepEqual(completeInFish('workdesk browser verify --theme ').sort(), ['dark', 'light'])
+  assert.deepEqual(completeInFish('workdesk trim ').sort(), ['allow', 'apply', 'off', 'on', 'reset', 'status'])
   assert.ok(
     completeInFish(`workdesk template ${LAYOUT_FILES.plan.slice(0, -3)}`).some(completion =>
       completion.endsWith('plan.json'),

@@ -59,14 +59,14 @@ Where the repository and document disagree, the repository is right.
 
 ## 3. Read it back
 
-Before editing anything, summarize in a few lines:
-- title and goal/purpose
-- for `handoff`, `plan`, or `log`: confirmed current state, first unticked startable item, and any repo mismatch
-- for `plan`: `/workdesk:build <id>` carries it out
-- for `epic`/`tool`: audience/install (tool), repos, and named docs (load only when needed)
-- for `doc`: epic/tool, repos, verified commits, and coverage
-- open questions listed
-- for a non-plan handoff with 10+ remaining coding steps or multi-session work (and no `Continued by:` line), add one line: `Tip: /workdesk:plan #handoff:<id> turns these steps into a verified plan so /workdesk:build can run them on Haiku.`
+Keep the read-back tight so pickup does not burn tokens recapping a saved document:
+- **When immediately continuing a `handoff` or `log`** (no blocking mismatch or open question): state title/state, any repo mismatch, and the item being started in 1–2 lines, then go straight into step 4 (skip a bullet-by-bullet summary).
+- **When stopping without editing** (`plan`, `epic`, `tool`, `doc`, other reference kinds, or a blocking question/mismatch): summarize in 2–4 tight lines covering only what matters:
+  - `plan`: title, confirmed state, open questions/mismatches, and `/workdesk:build <id>`
+  - `epic`/`tool`: title, audience/install (tool), repos, named docs (load only when needed), and open questions
+  - `doc`: title, epic/tool, repos, verified commits, coverage, and open questions
+  - blocking `handoff`/`log`: title, confirmed state, first unticked item, and the mismatch or open question
+- For a non-plan handoff with 10+ remaining coding steps or multi-session work (and no `Continued by:` line), add one line: `Tip: /workdesk:plan #handoff:<id> turns these steps into a verified plan so /workdesk:build can run them on Haiku.`
 
 ## 4. Continue
 

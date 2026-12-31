@@ -8,7 +8,16 @@ import {
   type VerifySpec,
   type VerifyStep,
 } from './browser-actions.mjs'
-import { parseLoopbackUrl } from './browser-cdp.mjs'
+import {
+  addAllowedUrls,
+  clearAllowedUrls,
+  removeAllowedUrls,
+} from './browser-allow.mjs'
+import {
+  loadConfiguredAllowedUrlRules,
+  parseAllowedExtraOrigin,
+  parseBrowserTargetUrl,
+} from './browser-cdp.mjs'
 import { callSession, runBroker, startSession, stopSessions } from './browser-session.mjs'
 
 const MAX_SPEC_BYTES = 64 * 1024
@@ -37,7 +46,13 @@ One-shot verification:
     --expect-change         Fail if pixel diff is 0.0%
     --timeout <ms>          Per-command CDP timeout (1000..60000)
 
-Interactive session (loopback-only, no TCP debug port):
+Manage allowed URLs (persistent user allowlist; loopback is always allowed):
+  allow [list] [--json|--plain]   Show saved and env-configured allowed URLs
+  allow add <url...> [--json]     Allow an origin, path prefix, or *.subdomain URL
+  allow remove <url...> [--json]  Remove saved allowed URL(s) (aliases: rm, delete)
+  allow clear [--json]            Remove all saved allowed URLs (alias: reset)
+
+Interactive session (loopback + allowed URLs, no TCP debug port):
   start [--headed] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
   open <url>
   snapshot [--root <target>]
@@ -131,10 +146,11 @@ const loadVerifySpec = (urlPositional: string | undefined, values: VerifyCliValu
     spec = { ...(parsed as Record<string, unknown>) }
   }
   const urlCandidate = urlPositional ?? spec.url
-  if (!urlCandidate) throw new Error('verify needs a loopback URL (positional or in --spec).')
+  if (!urlCandidate) throw new Error('verify needs a loopback or allowed URL (positional or in --spec).')
   if (typeof urlCandidate !== 'string') throw new Error('URL must be a non-empty string.')
   const url = urlCandidate
-  parseLoopbackUrl(url)
+  const allowedRules = loadConfiguredAllowedUrlRules().all
+  parseBrowserTargetUrl(url, allowedRules)
 
   const steps: VerifyStep[] = Array.isArray(spec.steps) ? spec.steps.map(toVerifyStep) : []
   if (values['wait-text'] !== undefined) steps.push({ action: 'wait', text: values['wait-text'] })
@@ -145,6 +161,9 @@ const loadVerifySpec = (urlPositional: string | undefined, values: VerifyCliValu
 
   const specOrigins = Array.isArray(spec.allowOrigins) ? spec.allowOrigins.map(String) : []
   const allowOrigins = [...specOrigins, ...(values['allow-origin'] ?? [])]
+  for (const extra of allowOrigins) {
+    parseAllowedExtraOrigin(extra, allowedRules)
+  }
   const viewport = values.viewport ?? (typeof spec.viewport === 'string' ? spec.viewport : undefined)
   const theme = values.theme ?? (typeof spec.theme === 'string' ? spec.theme : undefined)
   if (viewport !== undefined) parseViewport(viewport)
@@ -249,6 +268,134 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
     return
   }
 
+  if (sub === 'allow') {
+    const { values, positionals } = parseOrExit(rest, {
+      json: { type: 'boolean' },
+      plain: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+    })
+    if (values.help) {
+      process.stdout.write(
+        `Usage: workdesk browser allow [list|add <url...>|remove <url...>|clear] [--json] [--plain]\n\n` +
+          `Allowed URLs accept bare origins (https://app.dev), path prefixes (https://host/app), and subdomain wildcards (https://*.preview.example.com).\n` +
+          `Credentials, non-http(s) schemes, and link-local/cloud metadata addresses are always blocked.\n`,
+      )
+      return
+    }
+    const action = (positionals[0] ?? 'list').toLowerCase()
+    const targets = positionals.slice(1)
+    const asJson = Boolean(values.json)
+    const asPlain = Boolean(values.plain)
+
+    if (action === 'list' || action === 'status') {
+      if (targets.length > 0) exitWith(2, 'browser allow list takes no extra arguments.')
+      try {
+        const loaded = loadConfiguredAllowedUrlRules()
+        if (asPlain) {
+          if (loaded.saved.length > 0) {
+            process.stdout.write(`${loaded.saved.map(r => r.canonical).join('\n')}\n`)
+          }
+          return
+        }
+        if (asJson) {
+          process.stdout.write(
+            `${JSON.stringify({
+              file: loaded.file,
+              saved: loaded.saved.map(r => r.canonical),
+              envAllowedUrls: loaded.envAllowedUrls.map(r => r.canonical),
+              envExtraOrigins: loaded.envExtraOrigins.map(r => r.canonical),
+              effective: loaded.all.map(r => r.canonical),
+            })}\n`,
+          )
+          return
+        }
+        const lines = ['Always allowed (loopback): 127.0.0.1, localhost, *.localhost, [::1]']
+        lines.push(`Saved allowed URLs (${loaded.saved.length}) in ${loaded.file}:`)
+        if (loaded.saved.length === 0) {
+          lines.push('  (none)')
+        } else {
+          for (const rule of loaded.saved) lines.push(`  - ${rule.canonical}`)
+        }
+        if (loaded.envAllowedUrls.length > 0) {
+          lines.push(`From WORKDESK_BROWSER_ALLOWED_URLS (${loaded.envAllowedUrls.length}):`)
+          for (const rule of loaded.envAllowedUrls) lines.push(`  - ${rule.canonical}`)
+        }
+        if (loaded.envExtraOrigins.length > 0) {
+          lines.push(`From WORKDESK_BROWSER_EXTRA_ORIGINS (${loaded.envExtraOrigins.length}):`)
+          for (const rule of loaded.envExtraOrigins) lines.push(`  - ${rule.canonical}`)
+        }
+        lines.push('Manage: workdesk browser allow add <url...> | remove <url...> | clear')
+        process.stdout.write(`${lines.join('\n')}\n`)
+      } catch (error) {
+        exitWith(1, errorMessage(error))
+      }
+      return
+    }
+
+    if (action === 'add') {
+      if (targets.length === 0) exitWith(2, 'browser allow add requires one or more URLs (e.g. https://staging.example.com).')
+      try {
+        const res = addAllowedUrls(targets)
+        if (asJson) {
+          process.stdout.write(`${JSON.stringify(res)}\n`)
+          return
+        }
+        const lines: string[] = []
+        if (res.added.length > 0) lines.push(`Added: ${res.added.join(', ')}`)
+        if (res.alreadyPresent.length > 0) lines.push(`Already allowed: ${res.alreadyPresent.join(', ')}`)
+        lines.push(`Saved (${res.saved.length}) in ${res.file}`)
+        process.stdout.write(`${lines.join('\n')}\n`)
+      } catch (error) {
+        exitWith(2, errorMessage(error))
+      }
+      return
+    }
+
+    if (action === 'remove' || action === 'rm' || action === 'del' || action === 'delete') {
+      if (targets.length === 0) exitWith(2, 'browser allow remove requires one or more URLs.')
+      try {
+        const res = removeAllowedUrls(targets)
+        if (asJson) {
+          process.stdout.write(`${JSON.stringify(res)}\n`)
+          return
+        }
+        const lines: string[] = []
+        if (res.removed.length > 0) lines.push(`Removed: ${res.removed.join(', ')}`)
+        if (res.notFound.length > 0) lines.push(`Not found: ${res.notFound.join(', ')}`)
+        lines.push(`Saved (${res.saved.length}) in ${res.file}`)
+        process.stdout.write(`${lines.join('\n')}\n`)
+      } catch (error) {
+        exitWith(1, errorMessage(error))
+      }
+      return
+    }
+
+    if (action === 'clear' || action === 'reset') {
+      if (targets.length > 0) exitWith(2, 'browser allow clear takes no extra arguments.')
+      try {
+        const res = clearAllowedUrls()
+        if (asJson) {
+          process.stdout.write(`${JSON.stringify(res)}\n`)
+          return
+        }
+        const note =
+          process.env.WORKDESK_BROWSER_ALLOWED_URLS || process.env.WORKDESK_BROWSER_EXTRA_ORIGINS
+            ? ' (environment variables WORKDESK_BROWSER_ALLOWED_URLS / WORKDESK_BROWSER_EXTRA_ORIGINS still apply)'
+            : ''
+        process.stdout.write(
+          res.removed.length === 0
+            ? `No saved allowed URLs to clear.${note}\n`
+            : `Cleared ${res.removed.length} saved allowed URL${res.removed.length === 1 ? '' : 's'} from ${res.file}.${note}\n`,
+        )
+      } catch (error) {
+        exitWith(1, errorMessage(error))
+      }
+      return
+    }
+
+    exitWith(2, `Unknown browser allow subcommand "${action}". Use list, add <url...>, remove <url...>, or clear.`)
+  }
+
   if (sub === 'start') {
     const { values, positionals } = parseOrExit(rest, {
       headed: { type: 'boolean' },
@@ -301,8 +448,12 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
 
   if (sub === 'open') {
     const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
-    if (positionals.length !== 1) exitWith(2, 'open requires a loopback URL.')
-    try { parseLoopbackUrl(positionals[0]) } catch (error) { exitWith(2, errorMessage(error)) }
+    if (positionals.length !== 1) exitWith(2, 'open requires a loopback or allowed URL.')
+    try {
+      parseBrowserTargetUrl(positionals[0], loadConfiguredAllowedUrlRules().all)
+    } catch (error) {
+      exitWith(2, errorMessage(error))
+    }
     await runInteractive('open', { url: positionals[0] }, values.session)
     return
   }

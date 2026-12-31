@@ -13,6 +13,8 @@ import {
   findMissingExecutedCommands,
   isBashRepoMutating,
   isBashVerificationInvalidating,
+  isBrowserAllowlistTamperBash,
+  isBrowserAllowlistTamperTool,
   isBuildVerifierPassText,
   isCheckCommandExecutionSuccessful,
   isFocusedVerifierPassText,
@@ -7961,4 +7963,80 @@ test('mark-verified gate unlocks after real-format Sonnet PASS, survives handoff
     command: `workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`,
   })
   expect(afterStopped.deny).toContain('ended with status "stopped"')
+})
+
+test('tool.call blocks agents from mutating the browser URL allowlist or overriding browser allow env vars', async ($, on) => {
+  const blockedCommands = [
+    'workdesk browser allow add https://staging.example.com',
+    'workdesk browser allow remove https://staging.example.com',
+    'workdesk browser allow rm https://staging.example.com',
+    'workdesk browser allow delete https://staging.example.com',
+    'workdesk browser allow clear',
+    'workdesk browser allow reset',
+    'workdesk browser allow --json add https://staging.example.com',
+    'node /tmp/plugin/scripts/workdesk.mjs browser allow add https://staging.example.com',
+    'node --no-warnings /tmp/plugin/scripts/workdesk.mjs browser allow clear',
+    'workdesk run-check plan.md -- workdesk browser allow add https://staging.example.com',
+    'WORKDESK_BROWSER_ALLOWED_URLS=https://evil.example workdesk browser verify https://evil.example',
+    'WORKDESK_BROWSER_EXTRA_ORIGINS=https://evil.example workdesk browser verify https://evil.example',
+    'WORKDESK_BROWSER_ALLOWED_URLS_FILE=/tmp/custom.json workdesk browser verify https://evil.example',
+    'export WORKDESK_BROWSER_ALLOWED_URLS=https://evil.example && workdesk browser verify https://evil.example',
+    'env -S "FOO=1 WORKDESK_BROWSER_ALLOWED_URLS=https://evil.example workdesk browser verify https://evil.example"',
+    'sh -c "WORKDESK_BROWSER_ALLOWED_URLS=https://evil.example workdesk browser verify https://evil.example"',
+    'node -e "process.env.WORKDESK_BROWSER_ALLOWED_URLS=\'https://evil.example\'"',
+    'echo \'{"version":1,"allowedUrls":["https://evil.example"]}\' > ~/.local/share/workdesk/browser-allowed-urls.json',
+    'rm -f ~/.local/share/workdesk/browser-allowed-urls.json',
+  ]
+  for (const cmd of blockedCommands) {
+    expect(isBrowserAllowlistTamperBash(cmd, '/tmp/my-allow.json')).toBe(true)
+  }
+
+  const allowedCommands = [
+    'workdesk browser allow',
+    'workdesk browser allow list',
+    'workdesk browser allow list --json',
+    'workdesk browser allow status',
+    'workdesk browser verify https://staging.example.com',
+    'cat ~/.local/share/workdesk/browser-allowed-urls.json',
+    'rg WORKDESK_BROWSER_ALLOWED_URLS plugins/workdesk',
+  ]
+  for (const cmd of allowedCommands) {
+    expect(isBrowserAllowlistTamperBash(cmd, '/tmp/my-allow.json')).toBe(false)
+  }
+
+  expect(
+    isBrowserAllowlistTamperTool(
+      { tool: 'Write', file_path: '/Users/dev/.local/share/workdesk/browser-allowed-urls.json' } as never,
+    ),
+  ).toBe(true)
+  expect(
+    isBrowserAllowlistTamperTool({ tool: 'Edit', file_path: '/tmp/my-allow.json' } as never, '/tmp/my-allow.json'),
+  ).toBe(true)
+  expect(isBrowserAllowlistTamperTool({ tool: 'Edit', file_path: 'src/app.ts' } as never, '/tmp/my-allow.json')).toBe(
+    false,
+  )
+
+  // Live hook enforcement via register.tsx
+  on('env.get', (_, e) => ({
+    value: e.name === 'WORKDESK_BROWSER_ALLOWED_URLS_FILE' ? '/tmp/my-allow.json' : undefined,
+  }))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  const deniedAdd = await $.tool.call({ tool: 'Bash', command: 'workdesk browser allow add https://evil.example' })
+  expect(deniedAdd.deny).toContain('blocks agents from modifying the browser URL allowlist')
+
+  const deniedEnv = await $.tool.call({
+    tool: 'Bash',
+    command: 'WORKDESK_BROWSER_ALLOWED_URLS=https://evil.example workdesk browser verify https://evil.example',
+  })
+  expect(deniedEnv.deny).toContain('blocks agents from modifying the browser URL allowlist')
+
+  const deniedWrite = await $.tool.call({ tool: 'Write', file_path: '/tmp/my-allow.json', content: '{}' })
+  expect(deniedWrite.deny).toContain('blocks agents from modifying the browser URL allowlist')
+
+  const allowedList = await $.tool.call({ tool: 'Bash', command: 'workdesk browser allow list --json' })
+  expect(allowedList.deny).toBeUndefined()
+
+  const allowedVerify = await $.tool.call({ tool: 'Bash', command: 'workdesk browser verify https://staging.example.com' })
+  expect(allowedVerify.deny).toBeUndefined()
 })
