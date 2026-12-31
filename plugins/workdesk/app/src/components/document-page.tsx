@@ -25,6 +25,7 @@ import { KindBadge } from '@/components/kind-badge'
 import { NextStepPeek } from '@/components/next-step-peek'
 import { PaperConfetti } from '@/components/paper-confetti'
 import { PaperPal } from '@/components/paper-pal'
+import { RunStatusCard } from '@/components/run-status-card'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -38,6 +39,7 @@ import {
   type DocumentData,
   type LinkDetail,
   type Progress as ProgressCount,
+  type RunSummary,
   type Section,
 } from '@/lib/api'
 import { describeSavedAt } from '@/lib/dates'
@@ -88,7 +90,13 @@ const totalProgressOf = (sections: Section[]): ProgressCount =>
 
 const shortenHomeDir = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
 
-export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentData }) => {
+export const DocumentPage = ({
+  initialDocument,
+  liveRun,
+}: {
+  initialDocument: DocumentData
+  liveRun?: RunSummary
+}) => {
   const [document, setDocument] = useState(initialDocument)
   const [failure, setFailure] = useState<{ title: string; reason: string }>()
   const [timesFinished, setTimesFinished] = useState(0)
@@ -139,7 +147,9 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
     backlinks = [],
     belongsTo,
     spend,
+    latestRun,
   } = document
+  const activeRun = document.kind === 'plan' ? (liveRun ?? latestRun) : undefined
   const savedAt = describeSavedAt(document.id)
   const pal = { seed: documentAddress(document), tone: kindInfo.tone }
   const progress = totalProgressOf(sections)
@@ -527,6 +537,7 @@ export const DocumentPage = ({ initialDocument }: { initialDocument: DocumentDat
                   )}
                 </Card>
               )}
+              {activeRun === undefined ? null : <RunStatusCard run={activeRun} />}
               {outgoingLinks.length === 0 && backlinks.length === 0 && belongsTo === undefined ? null : (
                 <Card size="sm" className="gap-3">
                   <CardHeader>

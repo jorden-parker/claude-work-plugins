@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join } from 'node:path';
-import { describeBuildLessons, describeDocument, describeIndex, pageAddressOf, searchDocuments } from './api.mjs';
+import { describeBuildLessons, describeDocument, describeIndex, describeRun, describeRuns, isValidRunId, pageAddressOf, searchDocuments, } from './api.mjs';
 import { recordChanges } from './changes.mjs';
 import { IMAGE_CONTENT_TYPES, allKinds, findSavedImage, readDocument, revisionOf, setArchived, setTaskDone, } from './documents.mjs';
 import { parkThought } from './park.mjs';
@@ -118,6 +118,21 @@ const routeRead = ({ webDir, version }, { pathname, searchParams, segments }, me
             return asJson(400, { error: 'Invalid project name.' });
         }
         return asJson(200, describeBuildLessons(project || undefined));
+    }
+    if (area === 'api' && pathname === '/api/runs') {
+        const docId = searchParams.get('docId') ?? undefined;
+        if (docId !== undefined && docId !== '' && !isValidRunId(docId)) {
+            return asJson(400, { error: 'Invalid document id.' });
+        }
+        return asJson(200, describeRuns(docId || undefined));
+    }
+    if (area === 'api' && rest[0] === 'runs' && rest.length === 2) {
+        const runId = rest[1];
+        if (!isValidRunId(runId)) {
+            return asJson(400, { error: 'Invalid run id.' });
+        }
+        const run = describeRun(runId);
+        return run === undefined ? undefined : asJson(200, run);
     }
     if (area === 'api' && pathname === '/api/spend') {
         const rawDays = searchParams.get('days');

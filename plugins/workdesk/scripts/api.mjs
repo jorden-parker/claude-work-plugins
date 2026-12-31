@@ -5,6 +5,7 @@ import { recordChanges } from './changes.mjs';
 import { NOTHING_TO_RECORD, allKinds, createFenceTracker, documentProgress, findReferencedDocument, isActive, listDocuments, listSavedImages, progressOf, readStore, revisionOf, stepDependenciesOf, verifiedCommitOf, withoutTaskNumber, workdeskRootDir, } from './documents.mjs';
 import { createMisplacedCheck, listUnsorted } from './organise.mjs';
 import { createOwnerLookup } from './owners.mjs';
+import { findLatestRunForDoc, isValidRunId, listRunSummaries, readRunSummary } from './run-ledger.mjs';
 import { summarizeSpend } from './spend.mjs';
 const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
 const TASK_PATTERN = /^\[([ xX])\]\s+(.*)$/;
@@ -422,6 +423,22 @@ export const describeBuildLessons = (project) => {
     const lessons = buildLessonsForProject(project).map(entry => summarizeBuildLesson(entry, planTitles));
     return { lessons };
 };
+export { isValidRunId };
+export const describeRuns = (docId, env = process.env) => {
+    const trimmed = typeof docId === 'string' ? docId.trim() : '';
+    const allRuns = listRunSummaries(env);
+    if (trimmed === '') {
+        return { runs: allRuns };
+    }
+    if (!isValidRunId(trimmed)) {
+        return { runs: [] };
+    }
+    return {
+        runs: allRuns.filter(run => run.docId === trimmed ||
+            (run.docId === null && run.planPath !== null && basename(run.planPath, '.md') === trimmed)),
+    };
+};
+export const describeRun = (runId, env = process.env) => readRunSummary(runId, env);
 export const describeDocument = (document) => {
     const { kind, project, id, path, title, fields, isArchived, sections } = document;
     const kinds = allKinds();
@@ -440,6 +457,7 @@ export const describeDocument = (document) => {
             const planTitles = planTitleMapOf(allPlans);
             return rawBuildLessons.map(entry => summarizeBuildLesson(entry, planTitles));
         })();
+    const latestRun = kind === 'plan' ? findLatestRunForDoc(id) : undefined;
     return {
         kind,
         project,
@@ -470,6 +488,7 @@ export const describeDocument = (document) => {
         ...describeVersions(document),
         ...(spend.sessions > 0 && spend.totalUsd > 0 ? { spend } : {}),
         ...(buildLessons.length > 0 ? { buildLessons } : {}),
+        ...(latestRun === undefined ? {} : { latestRun }),
         kindInfo: describeKind(details),
         copyAll: [`# ${title}`, ...sections.map(section => `## ${section.name}\n\n${section.body}`)].join('\n\n'),
         backlinks: findBacklinks(document, kinds),

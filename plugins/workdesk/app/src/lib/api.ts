@@ -157,6 +157,54 @@ export type BuildLessonsResponse = {
   lessons: BuildLessonSummary[]
 }
 
+export type PauseChoiceSummary = {
+  key: string
+  label: string
+}
+
+export type RunPauseReason =
+  | string
+  | {
+      code?: string
+      message: string
+      choices?: PauseChoiceSummary[]
+    }
+
+export type AgentCostSummary = {
+  usd: number
+  turns: number
+  cacheHitRate?: number
+  model?: string
+}
+
+export type RunTelemetrySummary = {
+  cacheHitRate: number | null
+  totalTurns: number
+  byAgent: Record<string, AgentCostSummary>
+  errorSignatures?: Record<string, number>
+  loopCapHits?: Record<string, number>
+}
+
+export type RunSummary = {
+  runId: string
+  graphName: string
+  docId: string | null
+  planPath: string | null
+  status: string
+  currentNode: string | null
+  supersteps: number
+  totalUsd: number
+  maxRunUsd: number | null
+  updatedAt: string
+  pauseReason: RunPauseReason | null
+  telemetry: RunTelemetrySummary
+  loopCounts: Record<string, number>
+}
+
+export type RunsResponse = {
+  runs: RunSummary[]
+}
+
 export type DocumentData = {
   kind: string
   project: string
@@ -171,6 +219,7 @@ export type DocumentData = {
   isMisplaced?: boolean
   changeLog?: ChangeLogEntry[]
   buildLessons?: BuildLessonSummary[]
+  latestRun?: RunSummary
   earlierVersions?: VersionSummary[]
   replacedBy?: VersionSummary
   backlinks?: BacklinkSummary[]
@@ -336,3 +385,27 @@ export const useBuildLessons = (project?: string) => {
     },
   )
 }
+
+const fetchDocLatestRun = async (address: string): Promise<RunSummary | undefined> => {
+  try {
+    const data = await fetchJson<Partial<RunsResponse>>(address)
+    if (!Array.isArray(data?.runs) || data.runs.length === 0) {
+      return undefined
+    }
+    return data.runs[0]
+  } catch {
+    return undefined
+  }
+}
+
+export const useDocRun = (docId?: string) =>
+  useSWR<RunSummary | undefined>(
+    docId === undefined || docId === '' ? null : `/api/runs?${new URLSearchParams({ docId })}`,
+    fetchDocLatestRun,
+    {
+      shouldRetryOnError: false,
+      revalidateOnFocus: true,
+      refreshInterval: latest => (latest?.status === 'running' ? 5_000 : 0),
+      keepPreviousData: false,
+    },
+  )

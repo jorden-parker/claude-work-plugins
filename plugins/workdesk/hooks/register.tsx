@@ -1057,7 +1057,8 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('session.start', async ($, e, next) => {
-    const nonInteractive = e.isInteractive === false
+    const graphRunner = (await $.env.get('WORKDESK_GRAPH_RUNNER').catch(() => undefined)) === '1'
+    const nonInteractive = e.isInteractive === false || graphRunner
     await update($, sessionActivity, current => ({ ...current, isNonInteractive: nonInteractive }), {
       lasts: 'transcript',
     })

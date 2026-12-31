@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { useDocument, type DocumentData } from '@/lib/api'
+import { useDocRun, useDocument, type DocumentData, type RunSummary } from '@/lib/api'
 import type { DocumentIdentity } from '@/lib/addresses'
 import { DocumentPage } from '@/components/document-page'
 
@@ -1138,4 +1138,130 @@ test('build lessons card renders on a plan page with step anchor link, review la
 
   await userEvent.click(within(card).getByRole('button', { name: 'Show fewer' }))
   expect(within(list).getAllByRole('listitem')).toHaveLength(3)
+})
+
+test('agent graph run status & cost ledger card renders on plan pages with a run and stays hidden without one or on non-plans', () => {
+  const withoutRun = plan('- [ ] 1. Add middleware\n- [ ] 2. Remove old check', 0)
+  const { rerender } = render(<DocumentPage initialDocument={withoutRun} />)
+
+  expect(screen.queryByRole('heading', { name: 'Agent Graph Run' })).toBeNull()
+
+  const run: RunSummary = {
+    runId: 'run-2026-12-31-auth',
+    graphName: 'build-graph',
+    docId: withoutRun.id,
+    planPath: withoutRun.path,
+    status: 'paused',
+    currentNode: 'OPUS_RESCUE',
+    supersteps: 7,
+    totalUsd: 0.1842,
+    maxRunUsd: 2.5,
+    updatedAt: '2026-12-31T14:45:00Z',
+    pauseReason: {
+      code: 'approve_opus',
+      message: 'Step 2 hit circuit breaker; approve OPUS_RESCUE?',
+      choices: [
+        { key: 'Enter', label: 'Run OPUS_RESCUE' },
+        { key: 's', label: 'Steer hint' },
+        { key: 'q', label: 'Pause' },
+      ],
+    },
+    telemetry: {
+      cacheHitRate: 0.82,
+      totalTurns: 9,
+      byAgent: {
+        STEP_EDITOR: { usd: 0.0242, turns: 6, cacheHitRate: 0.86 },
+        VERIFIER: { usd: 0.16, turns: 3, cacheHitRate: 0.45 },
+      },
+    },
+    loopCounts: { stepAttempts: 2 },
+  }
+
+  rerender(<DocumentPage initialDocument={{ ...withoutRun, latestRun: run }} />)
+
+  const heading = screen.getByRole('heading', { name: 'Agent Graph Run' })
+  const card = heading.closest('[data-slot="card"]') as HTMLElement
+  expect(within(card).getByText('Paused')).toBeInTheDocument()
+  expect(within(card).getByText('OPUS_RESCUE')).toBeInTheDocument()
+  expect(within(card).getByText('7')).toBeInTheDocument()
+  expect(within(card).getByText('$0.1842')).toBeInTheDocument()
+  expect(within(card).getByText('/ $2.50')).toBeInTheDocument()
+  expect(within(card).getByText('82%')).toBeInTheDocument()
+  expect(within(card).getByText('Step 2 hit circuit breaker; approve OPUS_RESCUE?')).toBeInTheDocument()
+  expect(within(card).getByText('Run OPUS_RESCUE')).toBeInTheDocument()
+  expect(within(card).getByText('Steer hint')).toBeInTheDocument()
+
+  const agentList = within(card).getByRole('list', { name: 'Agent cost breakdown' })
+  const agentItems = within(agentList).getAllByRole('listitem')
+  expect(agentItems).toHaveLength(2)
+  expect(agentItems[0]).toHaveTextContent('VERIFIER')
+  expect(agentItems[0]).toHaveTextContent('3t')
+  expect(agentItems[0]).toHaveTextContent('$0.1600')
+  expect(agentItems[1]).toHaveTextContent('STEP_EDITOR')
+  expect(agentItems[1]).toHaveTextContent('6t')
+  expect(agentItems[1]).toHaveTextContent('$0.0242')
+
+  // Non-plan documents do not render the Agent Graph Run card even if latestRun is set
+  rerender(
+    <DocumentPage
+      initialDocument={{
+        ...withoutRun,
+        kind: 'handoff',
+        kindInfo: { label: 'Handoff', pluralLabel: 'Handoffs', tone: 'amber', titleLabel: 'title', attributesLabel: 'Fields' },
+        latestRun: run,
+      }}
+    />,
+  )
+  expect(screen.queryByRole('heading', { name: 'Agent Graph Run' })).toBeNull()
+})
+
+test('useDocRun fetches GET /api/runs?docId=<id> and updates the live run panel on plan pages', async () => {
+  const doc: DocumentData = {
+    ...plan('- [ ] 1. Add middleware', 0),
+    id: '2026-12-31-150000-live-run-panel',
+  }
+  const liveRun: RunSummary = {
+    runId: 'run-live-1',
+    graphName: 'build-graph',
+    docId: doc.id,
+    planPath: doc.path,
+    status: 'completed',
+    currentNode: 'VERIFIER',
+    supersteps: 5,
+    totalUsd: 0.095,
+    maxRunUsd: 2.5,
+    updatedAt: '2026-12-31T15:00:00Z',
+    pauseReason: null,
+    telemetry: {
+      cacheHitRate: 0.9,
+      totalTurns: 6,
+      byAgent: { STEP_EDITOR: { usd: 0.015, turns: 4 }, VERIFIER: { usd: 0.08, turns: 2 } },
+    },
+    loopCounts: {},
+  }
+
+  const fetchMock = vi.fn(async (address: string) => {
+    if (address === `/api/runs?docId=${encodeURIComponent(doc.id)}`) {
+      return new Response(JSON.stringify({ runs: [liveRun] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ error: 'not found' }), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const LivePlan = () => {
+    const { data: polledRun } = useDocRun(doc.id)
+    return <DocumentPage initialDocument={doc} liveRun={polledRun} />
+  }
+
+  render(<LivePlan />)
+
+  const heading = await screen.findByRole('heading', { name: 'Agent Graph Run' })
+  const card = heading.closest('[data-slot="card"]') as HTMLElement
+  expect(within(card).getByText('Completed')).toBeInTheDocument()
+  expect(within(card).getAllByText('VERIFIER')).toHaveLength(2)
+  expect(within(card).getByText('$0.0950')).toBeInTheDocument()
+  expect(fetchMock).toHaveBeenCalledWith(`/api/runs?docId=${encodeURIComponent(doc.id)}`)
 })

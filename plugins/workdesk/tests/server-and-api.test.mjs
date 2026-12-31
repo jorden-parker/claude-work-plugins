@@ -828,3 +828,90 @@ test('GET /api/doc/plan/:project/:id includes buildLessons across --replaces cha
   assert.equal(doc2.body.buildLessons[1].planTitle, 'Move sign-in to the gateway')
   assert.equal(doc2.body.buildLessons[1].context, '1')
 })
+
+test('GET /api/runs and GET /api/runs/:runId serve sanitized run summaries, enforce strict runId regex, and reject writes', async t => {
+  const runsDir = join(sandbox.dir, 'runs')
+  mkdirSync(runsDir, { recursive: true })
+
+  const planSaved = save('plan', VALID_PLAN)
+  assert.equal(planSaved.status, 0, planSaved.stderr)
+  const planId = idOf(planSaved)
+
+  writeFileSync(
+    join(runsDir, 'run-2026-12-31-alpha.json'),
+    JSON.stringify({
+      runId: 'run-2026-12-31-alpha',
+      graphName: 'build-graph',
+      docId: planId,
+      planPath: savedFileOf(planSaved),
+      status: 'running',
+      currentNode: 'STEP_EDITOR',
+      supersteps: 3,
+      totalUsd: 0.0421,
+      maxRunUsd: 2.5,
+      updatedAt: '2026-12-31T14:00:00Z',
+      pauseReason: null,
+      telemetry: {
+        cacheHitRate: 0.84,
+        totalTurns: 5,
+        byAgent: { STEP_EDITOR: { usd: 0.0421, turns: 5 } },
+      },
+      loopCounts: { stepAttempts: 1 },
+      env: { SECRET_KEY: 'must-not-leak' },
+      state: { rawCode: 'must-not-leak' },
+    }),
+  )
+
+  const server = spawn(process.execPath, [WORKDESK_SCRIPT, 'serve'], {
+    cwd: sandbox.repositoryDir,
+    env: { ...sandbox.env, WORKDESK_PORT: '0', WORKDESK_RUNS_DIR: runsDir },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  t.after(() => server.kill())
+  const baseUrl = await new Promise((resolve, reject) => {
+    server.stdout.once('data', printed => resolve(String(printed).match(/http:\/\/[^\s/]+/)[0]))
+    server.once('exit', exitCode => reject(new Error(`the server exited with ${exitCode}`)))
+  })
+
+  const listAll = await fetchJson(`${baseUrl}/api/runs`)
+  assert.equal(listAll.status, 200)
+  assert.equal(listAll.body.runs.length, 1)
+  assert.equal(listAll.body.runs[0].runId, 'run-2026-12-31-alpha')
+  assert.equal('env' in listAll.body.runs[0], false)
+  assert.equal('state' in listAll.body.runs[0], false)
+
+  const filtered = await fetchJson(`${baseUrl}/api/runs?docId=${encodeURIComponent(planId)}`)
+  assert.equal(filtered.status, 200)
+  assert.equal(filtered.body.runs.length, 1)
+
+  const otherDoc = await fetchJson(`${baseUrl}/api/runs?docId=2026-12-31-000000-other`)
+  assert.equal(otherDoc.status, 200)
+  assert.deepEqual(otherDoc.body, { runs: [] })
+
+  const single = await fetchJson(`${baseUrl}/api/runs/run-2026-12-31-alpha`)
+  assert.equal(single.status, 200)
+  assert.equal(single.body.currentNode, 'STEP_EDITOR')
+  assert.equal(single.body.totalUsd, 0.0421)
+
+  const missing = await fetchJson(`${baseUrl}/api/runs/nonexistent-run-123`)
+  assert.equal(missing.status, 404)
+
+  for (const traversal of ['..%2F..%2Fsecret', 'bad$id', 'x'.repeat(121)]) {
+    const res = await fetchJson(`${baseUrl}/api/runs/${traversal}`)
+    assert.equal(res.status, 400, traversal)
+    const docQuery = await fetchJson(`${baseUrl}/api/runs?docId=${traversal}`)
+    assert.equal(docQuery.status, 400, `docId=${traversal}`)
+  }
+  assert.equal((await fetchJson(`${baseUrl}/api/runs/..`)).status, 404)
+  assert.equal((await fetchJson(`${baseUrl}/api/runs/%2E%2E`)).status, 404)
+  assert.equal((await fetchJson(`${baseUrl}/api/runs?docId=..`)).status, 400)
+  assert.equal((await fetchJson(`${baseUrl}/api/runs?docId=%2E%2E`)).status, 400)
+
+  assert.equal((await fetch(`${baseUrl}/api/runs`, { method: 'PUT' })).status, 405)
+  assert.equal((await fetch(`${baseUrl}/api/runs/run-2026-12-31-alpha`, { method: 'POST' })).status, 405)
+
+  const docWithRun = await fetchJson(`${baseUrl}/api/doc/plan/acme-api/${planId}`)
+  assert.equal(docWithRun.status, 200)
+  assert.equal(docWithRun.body.latestRun.runId, 'run-2026-12-31-alpha')
+  assert.equal(docWithRun.body.latestRun.status, 'running')
+})
