@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSyn
 import { createConnection, createServer } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BrowserController, formatActionDelta, formatSnapshot, parseTheme, parseViewport, shortTmpRoot, } from './browser-actions.mjs';
+import { BrowserController, formatActionDelta, formatFrames, formatSnapshot, parseTheme, parseViewport, shortTmpRoot, } from './browser-actions.mjs';
 import { launchCdpBrowser, parseExtraOriginsEnv, parseLoopbackUrl, sanitizePageText, sanitizeUrlForLog, } from './browser-cdp.mjs';
 const SESSION_PREFIX = 'wd-b-';
 const SESSION_DIR_PATTERN = /^wd-b-[A-Za-z0-9]{6}$/;
@@ -162,9 +162,16 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
         return { ok: true, output: 'pong' };
     if (cmd === 'status') {
         const { url } = await controller.getUrlAndTitle();
+        let frameNote = '';
+        if (controller.activeFrameId !== null) {
+            const active = await controller.getActiveFrame().catch(() => null);
+            frameNote = active
+                ? ` | frame: ${active.alias}${active.ownerLocator ? ` (${sanitizePageText(active.ownerLocator, 60)})` : ''}`
+                : ' | frame: (detached)';
+        }
         return {
             ok: true,
-            output: `Session active | URL: ${sanitizeUrlForLog(url)} | ${controller.currentViewport.width}x${controller.currentViewport.height} ${controller.currentTheme} | origins: ${browser.originPolicy.listOrigins().join(', ') || '(unlocked)'}`,
+            output: `Session active | URL: ${sanitizeUrlForLog(url)}${frameNote} | ${controller.currentViewport.width}x${controller.currentViewport.height} ${controller.currentTheme} | origins: ${browser.originPolicy.listOrigins().join(', ') || '(unlocked)'}`,
         };
     }
     if (cmd === 'stop') {
@@ -176,8 +183,24 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
         const health = await controller.health();
         return { ok: true, output: formatSnapshot(snap, health, browser.events) };
     }
+    if (cmd === 'frames') {
+        const frames = await controller.frames();
+        return { ok: true, output: formatFrames(frames, controller.activeFrameId) };
+    }
+    if (cmd === 'frame') {
+        const target = asString(params.target);
+        if (target === undefined || target.trim() === '') {
+            const frames = await controller.frames();
+            return { ok: true, output: formatFrames(frames, controller.activeFrameId) };
+        }
+        const switched = await controller.setFrame(target);
+        const snap = await controller.snapshot();
+        const health = await controller.health();
+        const label = switched.ownerLocator ? `${switched.alias} (${sanitizePageText(switched.ownerLocator, 80)})` : switched.alias;
+        return { ok: true, output: `Switched to frame: ${label}\n${formatSnapshot(snap, health, browser.events)}` };
+    }
     if (cmd === 'snapshot') {
-        const snap = await controller.snapshot({ rootSelector: asString(params.root) });
+        const snap = await controller.snapshot({ rootSelector: asString(params.root), frame: asString(params.frame) });
         const health = await controller.health();
         return { ok: true, output: formatSnapshot(snap, health, browser.events) };
     }
@@ -203,7 +226,9 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
         return { ok: true, output: lines.join('\n') };
     }
     if (cmd === 'style') {
-        const values = await controller.style(asString(params.target) ?? '', asStringArray(params.props));
+        const values = await controller.style(asString(params.target) ?? '', asStringArray(params.props), {
+            frame: asString(params.frame),
+        });
         const lines = Object.entries(values).map(([k, v]) => `${k}: ${sanitizePageText(v, 160)}`);
         return { ok: true, output: lines.join('\n') };
     }
@@ -211,6 +236,7 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
         const res = await controller.screenshot({
             fullPage: Boolean(params.fullPage),
             target: asString(params.ref),
+            frame: asString(params.frame),
             name: asString(params.name),
             before: asString(params.before),
             expectChange: Boolean(params.expectChange),
@@ -232,37 +258,39 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
     // Interactive mutating actions return compact deltas.
     const prevSnap = controller.lastSnapshot;
     const cursor = browser.markLogCursor();
+    const frame = asString(params.frame);
+    const frameSuffix = frame ? ` [frame ${frame}]` : '';
     let label = cmd;
     if (cmd === 'click') {
         const target = asString(params.target) ?? '';
-        await controller.click(target, { double: Boolean(params.double) });
-        label = `${params.double ? 'dblclick' : 'click'} ${target}`;
+        await controller.click(target, { double: Boolean(params.double), frame });
+        label = `${params.double ? 'dblclick' : 'click'} ${target}${frameSuffix}`;
     }
     else if (cmd === 'hover') {
         const target = asString(params.target) ?? '';
-        await controller.hover(target);
-        label = `hover ${target}`;
+        await controller.hover(target, { frame });
+        label = `hover ${target}${frameSuffix}`;
     }
     else if (cmd === 'fill') {
         const target = asString(params.target) ?? '';
-        await controller.fill(target, asString(params.value) ?? '', { clear: params.clear !== false });
-        label = `fill ${target}`;
+        await controller.fill(target, asString(params.value) ?? '', { clear: params.clear !== false, frame });
+        label = `fill ${target}${frameSuffix}`;
     }
     else if (cmd === 'select') {
         const target = asString(params.target) ?? '';
-        await controller.select(target, asString(params.value) ?? '');
-        label = `select ${target}`;
+        await controller.select(target, asString(params.value) ?? '', { frame });
+        label = `select ${target}${frameSuffix}`;
     }
     else if (cmd === 'press') {
         const key = asString(params.key) ?? '';
-        await controller.press(key, { modifiers: asStringArray(params.modifiers) });
-        label = `press ${key}`;
+        await controller.press(key, { modifiers: asStringArray(params.modifiers), frame });
+        label = `press ${key}${frameSuffix}`;
     }
     else if (cmd === 'scroll') {
         const direction = asString(params.direction);
         const amount = asNumber(params.amount);
-        await controller.scroll({ direction, amount, target: asString(params.target) });
-        label = `scroll ${String(direction)} ${amount ?? 400}`;
+        await controller.scroll({ direction, amount, target: asString(params.target), frame });
+        label = `scroll ${String(direction)} ${amount ?? 400}${frameSuffix}`;
     }
     else if (cmd === 'viewport') {
         const vp = parseViewport(params.value);
@@ -281,8 +309,9 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
             hidden: asString(params.hidden),
             networkIdle: Boolean(params.networkIdle),
             ms: asNumber(params.ms),
+            frame,
         });
-        label = 'wait';
+        label = `wait${frameSuffix}`;
     }
     else {
         throw new Error(`Unknown browser session command: ${cmd}`);

@@ -9,7 +9,14 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
 
-import { createPrivateShotsDir, parseTheme, parseViewport, writePrivateScreenshot } from '../scripts/browser-actions.mjs'
+import {
+  createPrivateShotsDir,
+  parseTheme,
+  parseViewport,
+  splitFrameChain,
+  splitPiercedTarget,
+  writePrivateScreenshot,
+} from '../scripts/browser-actions.mjs'
 import {
   attachSecurityAndLogging,
   buildChromeArgs,
@@ -600,4 +607,467 @@ test('broker rejects session directories outside shortTmpRoot and --spec rejects
   const hugeStdin = await runCli(['browser', 'verify', '--spec', '-'], { input: 'x'.repeat(70 * 1024) })
   assert.equal(hugeStdin.status, 2)
   assert.match(hugeStdin.stderr, /exceeds/)
+})
+
+test('frame-piercing parser handles nested selectors, quotes, element prefixes and about:srcdoc policy', () => {
+  assert.deepEqual(splitPiercedTarget('#save'), { frameParts: [], target: '#save' })
+  assert.deepEqual(splitPiercedTarget('e12'), { frameParts: [], target: 'e12' })
+  assert.deepEqual(splitPiercedTarget('#left >> #send'), { frameParts: ['#left'], target: '#send' })
+  assert.deepEqual(splitPiercedTarget('#outer >> #inner >> role=button name="Go >> Now"'), {
+    frameParts: ['#outer', '#inner'],
+    target: 'role=button name="Go >> Now"',
+  })
+  assert.deepEqual(splitPiercedTarget('text=Next >>'), { frameParts: [], target: 'text=Next >>' })
+  assert.deepEqual(splitPiercedTarget('text=Step 1 >> Step 2'), { frameParts: [], target: 'text=Step 1 >> Step 2' })
+  assert.deepEqual(splitPiercedTarget('#left >> text=Step 1 >> Step 2'), {
+    frameParts: ['#left'],
+    target: 'text=Step 1 >> Step 2',
+  })
+  assert.deepEqual(splitPiercedTarget('iframe[title="A >> B"] >> testid=go'), {
+    frameParts: ['iframe[title="A >> B"]'],
+    target: 'testid=go',
+  })
+  assert.deepEqual(splitFrameChain('#outer >> #inner'), ['#outer', '#inner'])
+  assert.deepEqual(splitFrameChain('title="A >> B" >> #inner'), ['title="A >> B"', '#inner'])
+
+  const policy = createOriginPolicy(['http://127.0.0.1:4747'])
+  assert.equal(policy.isAllowedNavigation('about:srcdoc'), true)
+  assert.equal(policy.isAllowedRequest('about:srcdoc'), true)
+})
+
+test('fake CDP pipe tracks OOPIF iframe sessions, aggregates iframe logs and cleans up on detach', async () => {
+  const fromBrowser = new PassThrough()
+  const toBrowser = new PassThrough()
+  const sent = []
+  let readBuf = Buffer.alloc(0)
+  toBrowser.on('data', chunk => {
+    readBuf = Buffer.concat([readBuf, chunk])
+    let idx = readBuf.indexOf(0)
+    while (idx !== -1) {
+      const msg = JSON.parse(readBuf.subarray(0, idx).toString('utf8'))
+      readBuf = readBuf.subarray(idx + 1)
+      sent.push(msg)
+      fromBrowser.write(`${JSON.stringify({ id: msg.id, result: {} })}\0`)
+      idx = readBuf.indexOf(0)
+    }
+  })
+
+  const cdp = createCdpConnection(fromBrowser, toBrowser)
+  const originPolicy = createOriginPolicy(['http://127.0.0.1:4747', 'http://localhost:4748'])
+  const events = {
+    consoleErrors: [],
+    consoleWarnings: [],
+    pageErrors: [],
+    failedRequests: [],
+    blockedRequests: [],
+    dialogs: [],
+    inflightCount: 0,
+  }
+  const iframeSessions = new Map()
+  const pendingSessionInits = new Set()
+  attachSecurityAndLogging({
+    cdp,
+    originPolicy,
+    events,
+    allowedTargetIds: new Set(['t-main']),
+    mainSessionId: 's-main',
+    iframeSessions,
+    pendingSessionInits,
+  })
+
+  const emit = (method, params, sessionId = 's-main') =>
+    fromBrowser.write(`${JSON.stringify({ method, params, sessionId })}\0`)
+
+  emit(
+    'Target.attachedToTarget',
+    {
+      sessionId: 's-oopif',
+      targetInfo: { type: 'iframe', targetId: 'f-oopif', url: 'http://localhost:4748/pane' },
+      waitingForDebugger: true,
+    },
+    's-main',
+  )
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  assert.equal(iframeSessions.has('s-oopif'), true)
+  assert.equal(iframeSessions.get('s-oopif').parentSessionId, 's-main')
+  assert.equal(iframeSessions.get('s-oopif').targetId, 'f-oopif')
+  for (const method of [
+    'Target.setAutoAttach',
+    'Fetch.enable',
+    'Page.enable',
+    'DOM.enable',
+    'Accessibility.enable',
+    'Runtime.enable',
+    'Log.enable',
+    'Network.enable',
+    'Runtime.runIfWaitingForDebugger',
+  ]) {
+    assert.ok(
+      sent.some(m => m.sessionId === 's-oopif' && m.method === method),
+      `expected ${method} on OOPIF session`,
+    )
+  }
+
+  emit('Runtime.consoleAPICalled', { type: 'error', args: [{ value: 'oopif-err' }] }, 's-oopif')
+  emit('Runtime.exceptionThrown', { exceptionDetails: { text: 'oopif-boom' } }, 's-oopif')
+  emit(
+    'Network.requestWillBeSent',
+    { requestId: 'r1', request: { url: 'http://localhost:4748/api/fail', method: 'POST' } },
+    's-oopif',
+  )
+  emit(
+    'Network.responseReceived',
+    { requestId: 'r1', response: { url: 'http://localhost:4748/api/fail', status: 500 } },
+    's-oopif',
+  )
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  assert.equal(events.consoleErrors.length, 1)
+  assert.match(events.consoleErrors[0], /oopif-err/)
+  assert.equal(events.pageErrors.length, 1)
+  assert.match(events.pageErrors[0], /oopif-boom/)
+  assert.equal(events.failedRequests.length, 1)
+  assert.equal(events.failedRequests[0].status, 500)
+  assert.equal(events.failedRequests[0].method, 'POST')
+  assert.equal(events.inflightCount, 1)
+
+  emit('Target.detachedFromTarget', { sessionId: 's-oopif' }, 's-main')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(iframeSessions.has('s-oopif'), false)
+  assert.equal(events.inflightCount, 0)
+  cdp.destroy()
+})
+
+const startDualIframeServers = async () => {
+  const paneHtml = (tag, title) => `<!doctype html><html><head><title>${title}</title><style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 12px; color: #111111; background: #ffffff; }
+    #out { color: rgb(20, 80, 160); }
+  </style></head><body>
+    <h2>${title}</h2>
+    <label for="msg">Message</label>
+    <input id="msg" data-testid="msg" type="text" value="" />
+    <label for="mode">Mode</label>
+    <select id="mode" data-testid="mode">
+      <option value="normal">Normal</option>
+      <option value="urgent">Urgent</option>
+    </select>
+    <button id="send" data-testid="send-btn" type="button">Send ${tag}</button>
+    <button id="ack" data-testid="ack-btn" type="button">Ack ${tag}</button>
+    <p id="out" data-testid="status" role="status">Idle ${tag}</p>
+    <script>
+      const sendMsg = () => {
+        const text = document.getElementById('msg').value;
+        const mode = document.getElementById('mode').value;
+        window.parent.postMessage({ from: '${tag}', text, mode }, '*');
+      };
+      document.getElementById('send').addEventListener('click', sendMsg);
+      document.getElementById('msg').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') sendMsg();
+      });
+      document.getElementById('ack').addEventListener('click', () => {
+        document.getElementById('out').textContent = 'Acked ${tag}';
+      });
+      window.addEventListener('message', (e) => {
+        if (e.data && e.data.syncFrom) {
+          document.getElementById('out').textContent = 'Received: ' + e.data.text + ' (' + e.data.mode + ')';
+        }
+      });
+    </script>
+  </body></html>`
+
+  let s1Port = 0
+  let s2Port = 0
+
+  const s2 = createServer((req, res) => {
+    const url = req.url ?? '/'
+    if (url === '/favicon.ico') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if (url === '/api/fail') {
+      res.writeHead(500, { 'Content-Type': 'text/plain' })
+      res.end('oopif-500')
+      return
+    }
+    if (url === '/pane-right') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(paneHtml('Right', 'Preview Pane'))
+      return
+    }
+    if (url === '/oopif-error') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body><p>Err frame</p><script>console.error('oopif-console-fail'); fetch('/api/fail');</script></body></html>`)
+      return
+    }
+    if (url === '/nested-host') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body style="margin:0;padding:8px">
+        <h2>OOPIF Host</h2>
+        <div style="height:180px">mid spacer</div>
+        <iframe id="inner-inproc" title="Inner InProc" src="/leaf-inner" style="margin-left:20px;width:250px;height:110px;border:5px solid #008000;padding:4px"></iframe>
+        <iframe id="inner-oopif" title="Inner OOPIF" src="http://127.0.0.1:${s1Port}/leaf-back" style="margin-left:20px;width:250px;height:110px;border:5px solid #800080;padding:4px"></iframe>
+      </body></html>`)
+      return
+    }
+    if (url === '/leaf-inner') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body style="margin:0;padding:10px;background:#00ff00">
+        <div style="height:260px">spacer</div>
+        <button id="btn" type="button" onclick="document.getElementById('out').textContent='clicked-inner-inproc'">Inner InProc Btn</button>
+        <div id="box" style="width:60px;height:40px;background:#ff0000"></div>
+        <p id="out" role="status">idle-inproc</p>
+      </body></html>`)
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+
+  const s1 = createServer((req, res) => {
+    const url = req.url ?? '/'
+    if (url === '/favicon.ico') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if (url === '/pane-left') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(paneHtml('Left', 'Editor Pane'))
+      return
+    }
+    if (url === '/sync-app') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>Sync Shell</title><style>
+        body { margin: 0; display: flex; gap: 12px; padding: 12px; background: #ffffff; }
+        iframe { width: 520px; height: 340px; border: 2px solid #333333; }
+      </style></head><body>
+        <iframe id="left" name="editor" title="Editor" src="/pane-left"></iframe>
+        <iframe id="right" name="preview" title="Preview" src="http://localhost:${s2Port}/pane-right"></iframe>
+        <script>
+          window.addEventListener('message', (e) => {
+            if (!e.data || !e.data.from) return;
+            const targetId = e.data.from === 'Left' ? 'right' : 'left';
+            const frame = document.getElementById(targetId);
+            if (frame && frame.contentWindow) {
+              frame.contentWindow.postMessage({ syncFrom: e.data.from, text: e.data.text, mode: e.data.mode }, '*');
+            }
+          });
+        </script>
+      </body></html>`)
+      return
+    }
+    if (url === '/leaf-back') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body style="margin:0;padding:10px">
+        <div style="height:260px">spacer</div>
+        <button id="btn" type="button" onclick="document.getElementById('out').textContent='clicked-inner-oopif'">Inner OOPIF Btn</button>
+        <p id="out" role="status">idle-oopif</p>
+      </body></html>`)
+      return
+    }
+    if (url === '/nested-app') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body style="margin:0;background:#0000ff;color:#ffffff">
+        <h1>Nested Host</h1>
+        <div style="height:900px">outer spacer</div>
+        <iframe id="outer" title="Outer OOPIF" src="http://localhost:${s2Port}/nested-host" style="margin-left:40px;width:620px;height:220px;border:4px solid #ffffff;padding:4px"></iframe>
+        <iframe id="sd" title="Srcdoc Pane" srcdoc="<!doctype html><html><body><button id='sdb' type='button' onclick=&quot;document.getElementById('sdout').textContent='srcdoc-clicked'&quot;>Srcdoc Action</button><p id='sdout'>srcdoc-idle</p></body></html>" style="width:220px;height:90px;border:2px solid #cccccc"></iframe>
+        <iframe id="evil" title="Blocked Frame" src="https://example.com/" style="width:180px;height:80px"></iframe>
+      </body></html>`)
+      return
+    }
+    if (url === '/oopif-errors-host') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body><h1>Host</h1><iframe id="bad" src="http://localhost:${s2Port}/oopif-error"></iframe></body></html>`)
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+
+  await new Promise(resolve => s2.listen(0, '127.0.0.1', resolve))
+  s2Port = s2.address().port
+  await new Promise(resolve => s1.listen(0, '127.0.0.1', resolve))
+  s1Port = s1.address().port
+
+  return {
+    s1,
+    s2,
+    origin1: `http://127.0.0.1:${s1Port}`,
+    origin2Localhost: `http://localhost:${s2Port}`,
+    close: () => {
+      s1.close()
+      s2.close()
+    },
+  }
+}
+
+test('interactive browser session syncs two iframes (same-origin + cross-site OOPIF) and replays via export-check', { skip: !CHROME_BIN }, async t => {
+  const fixture = await startDualIframeServers()
+  t.after(() => fixture.close())
+
+  const started = await runCli(['browser', 'start', '--allow-origin', fixture.origin2Localhost])
+  assert.equal(started.status, 0, started.stdout + started.stderr)
+  const sessionId = /^Browser session started: (wd-b-[A-Za-z0-9]{6})/m.exec(started.stdout)?.[1]
+  assert.ok(sessionId, started.stdout)
+  t.after(async () => { await runCli(['browser', 'stop', '--session', sessionId]) })
+
+  const opened = await runCli(['browser', 'open', `${fixture.origin1}/sync-app`, '--session', sessionId])
+  assert.equal(opened.status, 0, opened.stdout + opened.stderr)
+  assert.match(opened.stdout, /--- frame f1: #left "Editor"/)
+  assert.match(opened.stdout, /--- frame f2: #right "Preview".*\[cross-origin\]/)
+
+  const framesOut = await runCli(['browser', 'frames', '--session', sessionId])
+  assert.equal(framesOut.status, 0, framesOut.stdout + framesOut.stderr)
+  assert.match(framesOut.stdout, /\[main\] \(active\)/)
+  assert.match(framesOut.stdout, /\[f1\] selector=#left/)
+  assert.match(framesOut.stdout, /\[f2\] selector=#right.*\[cross-origin\]/)
+
+  // Extract refs from f1 (left iframe) in the initial snapshot.
+  const f1Section = opened.stdout.split('--- frame f2:')[0]
+  const leftMsgRef = /^\[(e\d+)\] textbox "Message"/m.exec(f1Section)?.[1]
+  const leftModeRef = /^\[(e\d+)\] combobox "Mode"/m.exec(f1Section)?.[1]
+  const leftSendRef = /^\[(e\d+)\] button "Send Left"/m.exec(f1Section)?.[1]
+  assert.ok(leftMsgRef && leftModeRef && leftSendRef, opened.stdout)
+
+  // Drive left iframe via AXTree refs; verify click delta immediately shows synced update in f2!
+  const filledLeft = await runCli(['browser', 'fill', leftMsgRef, 'Hello OOPIF', '--session', sessionId])
+  assert.equal(filledLeft.status, 0, filledLeft.stdout + filledLeft.stderr)
+
+  const selectedLeft = await runCli(['browser', 'select', leftModeRef, 'urgent', '--session', sessionId])
+  assert.equal(selectedLeft.status, 0, selectedLeft.stdout + selectedLeft.stderr)
+
+  const clickedLeft = await runCli(['browser', 'click', leftSendRef, '--session', sessionId])
+  assert.equal(clickedLeft.status, 0, clickedLeft.stdout + clickedLeft.stderr)
+  assert.match(clickedLeft.stdout, /\[f2\].*Received: Hello OOPIF \(urgent\)/)
+
+  // Ambiguous selector without frame should fail cleanly naming both frames.
+  const ambiguous = await runCli(['browser', 'click', '#send', '--session', sessionId])
+  assert.equal(ambiguous.status, 1)
+  assert.match(ambiguous.stdout, /Ambiguous target "#send" matched in multiple frames \(f1 \(#left\), f2 \(#right\)\)/)
+
+  // Drive cross-site OOPIF (f2) WITHOUT prior click using >> pierce + --frame press Enter -> syncs back to f1!
+  const filledRight = await runCli(['browser', 'fill', '#right >> testid=msg', 'Reply back', '--session', sessionId])
+  assert.equal(filledRight.status, 0, filledRight.stdout + filledRight.stderr)
+
+  const pressedEnter = await runCli(['browser', 'press', 'Enter', '--frame', '#right', '--session', sessionId])
+  assert.equal(pressedEnter.status, 0, pressedEnter.stdout + pressedEnter.stderr)
+  assert.match(pressedEnter.stdout, /\[f1\].*Received: Reply back \(normal\)/)
+
+  // Test explicit frame switching, scoped style/click, status display, and switching back to main.
+  const switched = await runCli(['browser', 'frame', '#right', '--session', sessionId])
+  assert.equal(switched.status, 0, switched.stdout + switched.stderr)
+  assert.match(switched.stdout, /^Switched to frame: f2 \(#right\)/m)
+  assert.match(switched.stdout, /Frame: f2 \|/)
+
+  const statusInFrame = await runCli(['browser', 'status', '--session', sessionId])
+  assert.equal(statusInFrame.status, 0, statusInFrame.stdout + statusInFrame.stderr)
+  assert.match(statusInFrame.stdout, /frame: f2 \(#right\)/)
+
+  const styleInFrame = await runCli(['browser', 'style', '#out', 'color', '--session', sessionId])
+  assert.equal(styleInFrame.status, 0, styleInFrame.stdout + styleInFrame.stderr)
+  assert.match(styleInFrame.stdout, /color: rgb\(20, 80, 160\)/)
+
+  const clickInFrame = await runCli(['browser', 'click', '#ack', '--session', sessionId])
+  assert.equal(clickInFrame.status, 0, clickInFrame.stdout + clickInFrame.stderr)
+  assert.match(clickInFrame.stdout, /Acked Right/)
+
+  const backMain = await runCli(['browser', 'frame', 'main', '--session', sessionId])
+  assert.equal(backMain.status, 0, backMain.stdout + backMain.stderr)
+  assert.match(backMain.stdout, /^Switched to frame: main/m)
+
+  // Cropped iframe screenshot.
+  const frameShot = await runCli(['browser', 'screenshot', '--frame', '#right', '--name', 'right-pane', '--session', sessionId])
+  assert.equal(frameShot.status, 0, frameShot.stdout + frameShot.stderr)
+  const frameShotPath = /^Screenshot: (.+)$/m.exec(frameShot.stdout)?.[1]
+  assert.ok(frameShotPath && existsSync(frameShotPath))
+  t.after(() => rmSync(dirname(frameShotPath), { recursive: true, force: true }))
+
+  // Export replayable recipe and verify it preserves allowOrigins + per-step frame locators!
+  const exported = await runCli(['browser', 'export-check', '--session', sessionId])
+  assert.equal(exported.status, 0, exported.stdout + exported.stderr)
+  const recipe = JSON.parse(exported.stdout)
+  assert.deepEqual(recipe.allowOrigins, [fixture.origin2Localhost])
+  assert.ok(recipe.steps.some(s => s.action === 'click' && s.frame === '#left'))
+  assert.ok(recipe.steps.some(s => s.action === 'fill' && s.frame === '#right'))
+
+  recipe.strictA11y = true
+  recipe.steps.push(
+    { action: 'assert', kind: 'text', frame: '#left', value: 'Received: Reply back (normal)' },
+    { action: 'assert', kind: 'text', frame: '#right', value: 'Acked Right' },
+    { action: 'assert', kind: 'value', target: '#right >> #msg', expected: 'Reply back' },
+  )
+
+  const stopped = await runCli(['browser', 'stop', '--session', sessionId])
+  assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr)
+
+  const replayed = await runCli(['browser', 'verify', '--spec', '-'], { input: JSON.stringify(recipe) })
+  assert.equal(replayed.status, 0, replayed.stdout + replayed.stderr)
+  assert.match(replayed.stdout, /^Browser verification: PASS$/m)
+  assert.match(replayed.stdout, /nonBlank=yes.*a11yIssues=0/)
+})
+
+test('verify handles nested scrolled OOPIFs, srcdoc, blocked iframes, scrolled element screenshots and OOPIF errors', { skip: !CHROME_BIN }, async t => {
+  const fixture = await startDualIframeServers()
+  t.after(() => fixture.close())
+
+  // Nested OOPIF -> in-process AND OOPIF -> OOPIF (scrolled), plus srcdoc, plus blocked external iframe, plus scrolled element screenshot!
+  const nestedSpec = JSON.stringify({
+    url: `${fixture.origin1}/nested-app`,
+    allowOrigins: [fixture.origin2Localhost],
+    screenshot: true,
+    screenshotTarget: '#outer >> #inner-inproc >> #box',
+    steps: [
+      { action: 'click', target: '#outer >> #inner-inproc >> #btn' },
+      { action: 'assert', kind: 'text', frame: '#outer >> #inner-inproc', value: 'clicked-inner-inproc' },
+      { action: 'click', target: '#outer >> #inner-oopif >> #btn' },
+      { action: 'assert', kind: 'text', frame: '#outer >> #inner-oopif', value: 'clicked-inner-oopif' },
+      { action: 'click', target: '#sd >> #sdb' },
+      { action: 'assert', kind: 'text', frame: '#sd', value: 'srcdoc-clicked' },
+      { action: 'frame', target: '#sd' },
+      { action: 'assert', kind: 'visible', target: '#sdout' },
+      { action: 'frame', target: 'main' },
+    ],
+  })
+
+  const nestedRes = await runCli(['browser', 'verify', '--spec', '-'], { input: nestedSpec })
+  assert.equal(nestedRes.status, 0, nestedRes.stdout + nestedRes.stderr)
+  assert.match(nestedRes.stdout, /^Browser verification: PASS$/m)
+  assert.match(nestedRes.stdout, /blockedExternal=1/)
+  assert.match(nestedRes.stdout, /networkErrors=0/)
+  const shotPath = /^Screenshot: (.+)$/m.exec(nestedRes.stdout)?.[1]
+  assert.ok(shotPath && existsSync(shotPath))
+  t.after(() => rmSync(dirname(shotPath), { recursive: true, force: true }))
+  const decoded = decodePng(readFileSync(shotPath))
+  const midIdx = (Math.floor(decoded.height / 2) * decoded.width + Math.floor(decoded.width / 2)) * 4
+  assert.deepEqual(
+    [decoded.rgba[midIdx], decoded.rgba[midIdx + 1], decoded.rgba[midIdx + 2]],
+    [255, 0, 0],
+    'scrolled nested-iframe clipped screenshot should capture the red #box',
+  )
+
+  // Attempting to interact with the blocked external iframe must fail cleanly.
+  const blockedSpec = JSON.stringify({
+    url: `${fixture.origin1}/nested-app`,
+    allowOrigins: [fixture.origin2Localhost],
+    steps: [{ action: 'click', target: '#evil >> button' }],
+  })
+  const blockedRes = await runCli(['browser', 'verify', '--spec', '-'], { input: blockedSpec })
+  assert.equal(blockedRes.status, 1)
+  assert.match(blockedRes.stderr, /blocked by origin policy/i)
+
+  // Console errors and HTTP 500s inside an OOPIF must be captured and fail verification.
+  const errRes = await runCli([
+    'browser',
+    'verify',
+    `${fixture.origin1}/oopif-errors-host`,
+    '--allow-origin',
+    fixture.origin2Localhost,
+  ])
+  assert.equal(errRes.status, 1)
+  assert.match(errRes.stdout, /Console errors: [1-9]\d*/)
+  assert.match(errRes.stdout, /consoleError: oopif-console-fail/)
+  assert.match(errRes.stdout, /Failed network requests: 1/)
 })

@@ -195,12 +195,12 @@ export const createOriginPolicy = (initialOrigins = [], extraOrigins = []) => {
         return allowedOrigins.has(normalizeHttpOrigin(parsed));
     };
     const isAllowedNavigation = (rawUrl) => {
-        if (rawUrl === 'about:blank')
+        if (rawUrl === 'about:blank' || rawUrl === 'about:srcdoc')
             return true;
         return isAllowedHttpOrWs(rawUrl, false);
     };
     const isAllowedRequest = (rawUrl) => {
-        if (rawUrl === 'about:blank')
+        if (rawUrl === 'about:blank' || rawUrl === 'about:srcdoc')
             return true;
         if (ALLOWED_DATA_URL_PATTERN.test(rawUrl))
             return true;
@@ -458,11 +458,14 @@ export const buildChromeArgs = ({ profileDir, headed = false, originPolicy }) =>
     `--user-data-dir=${profileDir}`,
     'about:blank',
 ];
-export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTargetIds, mainSessionId, }) => {
+export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTargetIds, mainSessionId, iframeSessions = new Map(), pendingSessionInits = new Set(), }) => {
     const blockedRequestIds = new Set();
     const inflightRequestIds = new Set();
     const requestMeta = new Map();
     const knownSessions = new Set([mainSessionId]);
+    const trackedFrameSessions = new Set([mainSessionId]);
+    const reqKey = (sid, requestId) => `${sid ?? mainSessionId}:${requestId}`;
+    const isTrackedSession = (sid) => sid === undefined || trackedFrameSessions.has(sid);
     const handleFetchPaused = async (params, sid) => {
         const requestId = asString(params.requestId);
         if (requestId === undefined)
@@ -475,7 +478,7 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
         }
         const networkId = asString(params.networkId);
         if (networkId)
-            blockedRequestIds.add(networkId);
+            blockedRequestIds.add(reqKey(sid, networkId));
         pushBounded(events.blockedRequests, {
             url: sanitizeUrlForLog(rawUrl),
             type: sanitizePageText(asString(params.resourceType) ?? '', 30),
@@ -483,26 +486,80 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
         await cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sid).catch(() => { });
     };
     cdp.on('Fetch.requestPaused', handleFetchPaused);
-    cdp.on('Target.attachedToTarget', async (params) => {
+    cdp.on('Target.attachedToTarget', (params, parentSid) => {
         const sid = asString(params.sessionId);
         const info = isRecord(params.targetInfo) ? params.targetInfo : {};
         if (sid === undefined || knownSessions.has(sid))
             return;
         knownSessions.add(sid);
-        try {
-            const targetId = asString(info.targetId);
-            if (info.type === 'page' && targetId && !allowedTargetIds.has(targetId)) {
-                await cdp.send('Target.closeTarget', { targetId }).catch(() => { });
-                return;
-            }
-            await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sid).catch(() => { });
-            await cdp.send('Network.enable', {}, sid).catch(() => { });
+        const targetType = asString(info.type);
+        const targetId = asString(info.targetId);
+        const isIframe = targetType === 'iframe' && targetId !== undefined;
+        if (isIframe) {
+            trackedFrameSessions.add(sid);
+            iframeSessions.set(sid, {
+                sessionId: sid,
+                parentSessionId: parentSid ?? mainSessionId,
+                targetId,
+                url: asString(info.url) ?? '',
+            });
         }
-        finally {
-            if (params.waitingForDebugger) {
-                await cdp.send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => { });
+        const setup = (async () => {
+            try {
+                if (targetType === 'page' && targetId && !allowedTargetIds.has(targetId)) {
+                    await cdp.send('Target.closeTarget', { targetId }).catch(() => { });
+                    return;
+                }
+                if (isIframe) {
+                    await Promise.all([
+                        cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid).catch(() => { }),
+                        cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sid).catch(() => { }),
+                        cdp.send('Network.enable', {}, sid).catch(() => { }),
+                        cdp.send('Page.enable', {}, sid).catch(() => { }),
+                        cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }, sid).catch(() => { }),
+                        cdp.send('DOM.enable', {}, sid).catch(() => { }),
+                        cdp.send('Accessibility.enable', {}, sid).catch(() => { }),
+                        cdp.send('Runtime.enable', {}, sid).catch(() => { }),
+                        cdp.send('Log.enable', {}, sid).catch(() => { }),
+                    ]);
+                }
+                else {
+                    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sid).catch(() => { });
+                    await cdp.send('Network.enable', {}, sid).catch(() => { });
+                }
             }
+            finally {
+                if (params.waitingForDebugger) {
+                    await cdp.send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => { });
+                }
+            }
+        })();
+        pendingSessionInits.add(setup);
+        void setup.finally(() => {
+            pendingSessionInits.delete(setup);
+        });
+    });
+    cdp.on('Target.detachedFromTarget', params => {
+        const sid = asString(params.sessionId);
+        if (sid === undefined || sid === mainSessionId)
+            return;
+        knownSessions.delete(sid);
+        trackedFrameSessions.delete(sid);
+        iframeSessions.delete(sid);
+        const prefix = `${sid}:`;
+        for (const key of Array.from(inflightRequestIds)) {
+            if (key.startsWith(prefix))
+                inflightRequestIds.delete(key);
         }
+        for (const key of Array.from(requestMeta.keys())) {
+            if (key.startsWith(prefix))
+                requestMeta.delete(key);
+        }
+        for (const key of Array.from(blockedRequestIds)) {
+            if (key.startsWith(prefix))
+                blockedRequestIds.delete(key);
+        }
+        events.inflightCount = inflightRequestIds.size;
     });
     cdp.on('Target.targetCreated', params => {
         const info = isRecord(params.targetInfo) ? params.targetInfo : {};
@@ -522,7 +579,7 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
         pushBounded(events.dialogs, { type: 'fileChooser', message: 'File chooser blocked.' });
     });
     cdp.on('Runtime.consoleAPICalled', (params, sid) => {
-        if (sid !== undefined && sid !== mainSessionId)
+        if (!isTrackedSession(sid))
             return;
         if (params.type === 'error' || params.type === 'assert') {
             pushBounded(events.consoleErrors, formatConsoleArgs(params.args));
@@ -532,7 +589,7 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
         }
     });
     cdp.on('Runtime.exceptionThrown', (params, sid) => {
-        if (sid !== undefined && sid !== mainSessionId)
+        if (!isTrackedSession(sid))
             return;
         const details = isRecord(params.exceptionDetails) ? params.exceptionDetails : {};
         const exception = isRecord(details.exception) ? details.exception : undefined;
@@ -540,7 +597,7 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
         pushBounded(events.pageErrors, sanitizePageText(String(msg), 240));
     });
     cdp.on('Log.entryAdded', (params, sid) => {
-        if (sid !== undefined && sid !== mainSessionId)
+        if (!isTrackedSession(sid))
             return;
         const entry = isRecord(params.entry) ? params.entry : {};
         if (entry.level === 'error') {
@@ -554,21 +611,22 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
         }
     });
     cdp.on('Network.requestWillBeSent', (params, sid) => {
-        if (sid !== undefined && sid !== mainSessionId)
+        if (!isTrackedSession(sid))
             return;
         const requestId = asString(params.requestId);
         if (!requestId)
             return;
         const reqObj = isRecord(params.request) ? params.request : undefined;
         const url = asString(reqObj?.url) ?? '';
-        if (url === 'about:blank' || ALLOWED_DATA_URL_PATTERN.test(url))
+        if (url === 'about:blank' || url === 'about:srcdoc' || ALLOWED_DATA_URL_PATTERN.test(url))
             return;
-        inflightRequestIds.add(requestId);
+        const key = reqKey(sid, requestId);
+        inflightRequestIds.add(key);
         events.inflightCount = inflightRequestIds.size;
-        requestMeta.set(requestId, { url, method: asString(reqObj?.method) ?? 'GET' });
+        requestMeta.set(key, { url, method: asString(reqObj?.method) ?? 'GET' });
     });
     cdp.on('Network.responseReceived', (params, sid) => {
-        if (sid !== undefined && sid !== mainSessionId)
+        if (!isTrackedSession(sid))
             return;
         const respObj = isRecord(params.response) ? params.response : undefined;
         const status = asNumber(respObj?.status) ?? 0;
@@ -578,32 +636,34 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
             pushBounded(events.failedRequests, {
                 status,
                 url: sanitizeUrlForLog(url),
-                method: (requestId !== undefined ? requestMeta.get(requestId)?.method : undefined) ?? 'GET',
+                method: (requestId !== undefined ? requestMeta.get(reqKey(sid, requestId))?.method : undefined) ?? 'GET',
             });
         }
     });
     cdp.on('Network.loadingFinished', (params, sid) => {
-        if (sid !== undefined && sid !== mainSessionId)
+        if (!isTrackedSession(sid))
             return;
         const requestId = asString(params.requestId);
         if (requestId === undefined)
             return;
-        inflightRequestIds.delete(requestId);
+        const key = reqKey(sid, requestId);
+        inflightRequestIds.delete(key);
         events.inflightCount = inflightRequestIds.size;
-        requestMeta.delete(requestId);
-        blockedRequestIds.delete(requestId);
+        requestMeta.delete(key);
+        blockedRequestIds.delete(key);
     });
     cdp.on('Network.loadingFailed', (params, sid) => {
-        if (sid !== undefined && sid !== mainSessionId)
+        if (!isTrackedSession(sid))
             return;
         const requestId = asString(params.requestId);
         if (requestId === undefined)
             return;
-        inflightRequestIds.delete(requestId);
+        const key = reqKey(sid, requestId);
+        inflightRequestIds.delete(key);
         events.inflightCount = inflightRequestIds.size;
-        const meta = requestMeta.get(requestId);
-        requestMeta.delete(requestId);
-        if (blockedRequestIds.delete(requestId))
+        const meta = requestMeta.get(key);
+        requestMeta.delete(key);
+        if (blockedRequestIds.delete(key))
             return;
         if (params.errorText === 'net::ERR_BLOCKED_BY_CLIENT')
             return;
@@ -720,11 +780,22 @@ export const launchCdpBrowser = async ({ headed = false, allowOrigins = [], extr
             }
         }
         const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        attachSecurityAndLogging({ cdp, originPolicy, events, allowedTargetIds, mainSessionId: sessionId });
+        const iframeSessions = new Map();
+        const pendingSessionInits = new Set();
+        attachSecurityAndLogging({
+            cdp,
+            originPolicy,
+            events,
+            allowedTargetIds,
+            mainSessionId: sessionId,
+            iframeSessions,
+            pendingSessionInits,
+        });
         await cdp.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => { });
         await cdp.send('Browser.resetPermissions', {}).catch(() => { });
         await cdp.send('Target.setDiscoverTargets', { discover: true }).catch(() => { });
         await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => { });
+        await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId).catch(() => { });
         await cdp.send('Page.enable', {}, sessionId);
         await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId).catch(() => { });
         await cdp.send('DOM.enable', {}, sessionId);
@@ -733,6 +804,11 @@ export const launchCdpBrowser = async ({ headed = false, allowOrigins = [], extr
         await cdp.send('Runtime.enable', {}, sessionId);
         await cdp.send('Log.enable', {}, sessionId);
         await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
+        const waitForSessionsReady = async () => {
+            for (let i = 0; i < 5 && pendingSessionInits.size > 0; i += 1) {
+                await Promise.allSettled(Array.from(pendingSessionInits));
+            }
+        };
         const markLogCursor = () => ({
             consoleErrors: events.consoleErrors.length,
             consoleWarnings: events.consoleWarnings.length,
@@ -764,6 +840,8 @@ export const launchCdpBrowser = async ({ headed = false, allowOrigins = [], extr
             chromePid: child.pid,
             originPolicy,
             events,
+            iframeSessions,
+            waitForSessionsReady,
             resetEvents,
             markLogCursor,
             logsSince,

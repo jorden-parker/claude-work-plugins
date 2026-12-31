@@ -38,6 +38,7 @@ Built-in checks run on every `verify`:
 Options:
 - `--viewport <WxH>` (default `1280x800`)
 - `--theme <light|dark>` (default `light`)
+- `--frame <selector>` (scope CLI waits/assertions to an iframe: `f1`, `#left`, `name=...`, `title=...`, `url=...`, `testid=...`, or `#outer >> #inner`)
 - `--screenshot` (save a private `0600` PNG screenshot)
 - `--full-page` (capture beyond the viewport)
 - `--name <slug>` (optional screenshot filename stem)
@@ -57,37 +58,45 @@ Options:
 - `--spec <file|->` (load declarative JSON verify spec; use `-` for stdin)
 
 Target syntax for assertions and interactive commands:
-- AXTree refs from `snapshot`: `e1`, `e2`, ...
+- AXTree refs from `snapshot`: `e1`, `e2`, ... (refs inside iframes automatically target their frame)
 - `testid=<value>`
 - `label=<value>`
 - `text=<value>`
 - `role=<role> name="<value>"` (or `role=<role>`)
 - CSS selector
+- Frame-piercing target: `<frame> >> <target>` (or nested `<outer> >> <inner> >> <target>`), where `<frame>` is `f1`, CSS (`#left`), `testid=`, `name=`, `title=`, or `url=`
 
 ## 3. Interactive multi-step flows
 
-Use an interactive session when you need to navigate, click, fill forms, or inspect live styles and logs:
+Use an interactive session when you need to navigate, click, fill forms, drive iframes, or inspect live styles and logs:
 
 ```bash
 workdesk browser start [--headed] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
 workdesk browser open <url>
-workdesk browser snapshot [--root <target>]
-workdesk browser click <target> [--double]
-workdesk browser fill <target> <text> [--no-clear]
-workdesk browser select <target> <value>
-workdesk browser press <key> [--modifier <alt|ctrl|meta|shift>]
-workdesk browser hover <target>
-workdesk browser scroll <up|down|left|right> [amount] [--target <target>]
+workdesk browser frames
+workdesk browser frame [main|top|parent|fN|<selector>]
+workdesk browser snapshot [--root <target>] [--frame <frame>]
+workdesk browser click <target> [--double] [--frame <frame>]
+workdesk browser fill <target> <text> [--no-clear] [--frame <frame>]
+workdesk browser select <target> <value> [--frame <frame>]
+workdesk browser press <key> [--modifier <alt|ctrl|meta|shift>] [--frame <frame>]
+workdesk browser hover <target> [--frame <frame>]
+workdesk browser scroll <up|down|left|right> [amount] [--target <target>] [--frame <frame>]
 workdesk browser viewport <WxH>
 workdesk browser theme <light|dark>
-workdesk browser wait [--text <s> | --selector <s> | --hidden <s> | --network-idle | --ms <n>]
-workdesk browser style <target> <css-prop...>
+workdesk browser wait [--text <s> | --selector <s> | --hidden <s> | --network-idle | --ms <n>] [--frame <frame>]
+workdesk browser style <target> <css-prop...> [--frame <frame>]
 workdesk browser logs [--all]
-workdesk browser screenshot [--full-page] [--ref <target>] [--name <slug>] [--before <file.png>] [--expect-change]
+workdesk browser screenshot [--full-page] [--ref <target>] [--frame <frame>] [--name <slug>] [--before <file.png>] [--expect-change]
 workdesk browser export-check
 workdesk browser status
 workdesk browser stop [--all]
 ```
+
+For pages with iframes (same-origin, cross-port/cross-site loopback via `--allow-origin`, `srcdoc`, or nested):
+- `open` and `snapshot` automatically include child frame elements under `--- frame f1: ... ---` headers with directly clickable refs (`e1`, `e2`, ...), and action deltas show updates across all frames.
+- Target a specific iframe without switching context via `--frame <selector>` or `"<frame> >> <target>"`, or switch context with `workdesk browser frame <selector>` (and back with `workdesk browser frame main`).
+- `export-check` preserves per-step `frame` locators and extra loopback `allowOrigins` for replay in `workdesk browser verify --spec -`.
 
 Use `export-check` to export a replayable JSON spec that can be re-run later with `workdesk browser verify --spec -`.
 
