@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { listBuildLessons } from './build-lessons.mjs';
 import { pickDocumentInteractively } from './doc-picker.mjs';
-import { extractFencedWorkdeskResult, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
+import { extractFencedWorkdeskResult, killAllActiveClaudeProcesses, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { NOTHING_TO_RECORD, findProblemsInFile, findReferencedDocument, normalizeMarkdown, parseDocument, readLayout, saveDocument, slugify, stepsOf, } from './documents.mjs';
 import { numberSteps } from './layout.mjs';
 import { CHECKLIST_ITEM_PATTERN, SECTION_LINE_PATTERN, createFenceTracker } from './markdown-parser.mjs';
@@ -2315,10 +2315,18 @@ export const planGraphCommand = async (...args) => {
         return;
     }
     const controller = new AbortController();
-    const onSigint = () => {
+    let signalCount = 0;
+    const onStopSignal = (sig) => {
+        signalCount += 1;
+        if (signalCount >= 2) {
+            killAllActiveClaudeProcesses('SIGKILL');
+            process.exit(sig === 'SIGINT' ? 130 : 143);
+        }
         controller.abort();
+        killAllActiveClaudeProcesses('SIGTERM');
     };
-    process.on('SIGINT', onSigint);
+    process.on('SIGINT', onStopSignal);
+    process.on('SIGTERM', onStopSignal);
     try {
         const result = await runPlanGraph({
             goal: goal || 'Resumed plan',
@@ -2352,6 +2360,7 @@ export const planGraphCommand = async (...args) => {
         process.exitCode = 1;
     }
     finally {
-        process.removeListener('SIGINT', onSigint);
+        process.removeListener('SIGINT', onStopSignal);
+        process.removeListener('SIGTERM', onStopSignal);
     }
 };

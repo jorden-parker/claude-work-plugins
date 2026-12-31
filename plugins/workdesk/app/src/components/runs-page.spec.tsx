@@ -385,3 +385,44 @@ test('ActivityMarkdown blocks images, relative/protocol-relative links, and java
   const okLink = screen.getByRole('link', { name: 'ok' })
   expect(okLink).toHaveAttribute('href', 'https://example.com/docs')
 })
+
+test('live RunsPage renders Stop run button for active runs and POSTs /api/runs/:runId/stop', async () => {
+  const fetchMock = vi.fn(async (address: string, init?: RequestInit) => {
+    if (address === '/api/runs') {
+      return new Response(JSON.stringify({ runs: [ACTIVE_RUN] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (address === `/api/runs/${ACTIVE_RUN.runId}`) {
+      return new Response(JSON.stringify(ACTIVE_RUN), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (address === `/api/runs/${ACTIVE_RUN.runId}/stop` && init?.method === 'POST') {
+      return new Response(
+        JSON.stringify({ stopped: true, signaled: true, run: { ...ACTIVE_RUN, status: 'aborted' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    if (address === '/api/index') {
+      return new Response(JSON.stringify(SAMPLE_INDEX), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ error: 'not found' }), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(
+    <SWRConfig value={{ provider: () => new Map() }}>
+      <RunsPage />
+    </SWRConfig>,
+  )
+
+  const stopBtn = await screen.findByRole('button', { name: 'Stop run' })
+  await userEvent.click(stopBtn)
+  expect(fetchMock).toHaveBeenCalledWith(`/api/runs/${ACTIVE_RUN.runId}/stop`, { method: 'POST' })
+})

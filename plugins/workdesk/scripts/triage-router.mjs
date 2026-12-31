@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
-import { extractFencedWorkdeskResult, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
+import { extractFencedWorkdeskResult, installAgentInterruptGuard, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { findReferencedDocument, isActive, isPlanCommand, listDocuments, } from './documents.mjs';
 import { pickDocumentInteractively } from './doc-picker.mjs';
 import { resolveProjectName } from './projects.mjs';
@@ -408,23 +408,34 @@ export const triageTask = async (input, options = {}) => {
     const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, options.env ?? process.env);
     const runner = options.claudeRunner ?? runClaudeHeadless;
     const pricer = options.pricer ?? spendPricer;
-    const res = await runner({
-        prompt: buildClassifierPrompt(trimmed, resolvedHandoff, shortcutHydrated.promptBlock),
-        cwd,
-        authConfig,
-        modelFamily: 'haiku',
-        modelOverride: options.modelOverride,
-        isolation: 'bare',
-        tools: [],
-        allowedTools: [],
-        permissionMode: 'default',
-        maxTurns: 1,
-        effort: 'low',
-        systemPrompt: TRIAGE_SYSTEM_PROMPT,
-        persistSession: false,
-        pricer,
-        timeoutMs: 30_000,
-    });
+    const guard = installAgentInterruptGuard({ enabled: options.claudeRunner === undefined });
+    let res;
+    try {
+        res = await runner({
+            prompt: buildClassifierPrompt(trimmed, resolvedHandoff, shortcutHydrated.promptBlock),
+            cwd,
+            authConfig,
+            modelFamily: 'haiku',
+            modelOverride: options.modelOverride,
+            isolation: 'bare',
+            tools: [],
+            allowedTools: [],
+            permissionMode: 'default',
+            maxTurns: 1,
+            effort: 'low',
+            systemPrompt: TRIAGE_SYSTEM_PROMPT,
+            persistSession: false,
+            pricer,
+            signal: guard.signal,
+            timeoutMs: 30_000,
+        });
+        if (guard.isInterrupted() || res.aborted) {
+            throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`);
+        }
+    }
+    finally {
+        guard.dispose();
+    }
     if (res.isError && res.text.trim() === '') {
         const detail = sanitizeOneLine(res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`);
         throw new Error(`Triage classifier failed: ${detail}`);

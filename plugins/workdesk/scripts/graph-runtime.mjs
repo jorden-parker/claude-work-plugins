@@ -54,7 +54,8 @@ export const saveCheckpoint = (cp, env = process.env) => {
     const dir = runsDirOf(env);
     ensurePrivateDir(dir);
     const tempPath = join(dir, `.${cp.runId}.${process.pid}.${randomUUID()}.tmp`);
-    const payload = `${JSON.stringify(cp, null, 2)}\n`;
+    const toWrite = cp.status === 'running' ? { ...cp, pid: cp.pid ?? process.pid } : cp;
+    const payload = `${JSON.stringify(toWrite, null, 2)}\n`;
     try {
         writeFileSync(tempPath, payload, { mode: 0o600, flag: 'wx' });
         renameSync(tempPath, target);

@@ -15,6 +15,7 @@ import {
   type TokenUsage,
   type UsagePricer,
   extractFencedWorkdeskResult,
+  installAgentInterruptGuard,
   loadClaudeAuthConfig,
   runClaudeHeadless,
 } from './claude-driver.mjs'
@@ -512,23 +513,33 @@ export const triageTask = async (
   const runner = options.claudeRunner ?? runClaudeHeadless
   const pricer = options.pricer ?? spendPricer
 
-  const res = await runner({
-    prompt: buildClassifierPrompt(trimmed, resolvedHandoff, shortcutHydrated.promptBlock),
-    cwd,
-    authConfig,
-    modelFamily: 'haiku',
-    modelOverride: options.modelOverride,
-    isolation: 'bare',
-    tools: [],
-    allowedTools: [],
-    permissionMode: 'default',
-    maxTurns: 1,
-    effort: 'low',
-    systemPrompt: TRIAGE_SYSTEM_PROMPT,
-    persistSession: false,
-    pricer,
-    timeoutMs: 30_000,
-  })
+  const guard = installAgentInterruptGuard({ enabled: options.claudeRunner === undefined })
+  let res: ClaudeRunResult
+  try {
+    res = await runner({
+      prompt: buildClassifierPrompt(trimmed, resolvedHandoff, shortcutHydrated.promptBlock),
+      cwd,
+      authConfig,
+      modelFamily: 'haiku',
+      modelOverride: options.modelOverride,
+      isolation: 'bare',
+      tools: [],
+      allowedTools: [],
+      permissionMode: 'default',
+      maxTurns: 1,
+      effort: 'low',
+      systemPrompt: TRIAGE_SYSTEM_PROMPT,
+      persistSession: false,
+      pricer,
+      signal: guard.signal,
+      timeoutMs: 30_000,
+    })
+    if (guard.isInterrupted() || res.aborted) {
+      throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`)
+    }
+  } finally {
+    guard.dispose()
+  }
 
   if (res.isError && res.text.trim() === '') {
     const detail = sanitizeOneLine(res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`)

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseTheme, parseViewport } from './browser-actions.mjs';
 import { loadConfiguredAllowedUrlRules, parseAllowedExtraOrigin, parseBrowserTargetUrl, } from './browser-cdp.mjs';
-import { extractFencedWorkdeskResult, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
+import { extractFencedWorkdeskResult, killAllActiveClaudeProcesses, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs';
 import { normalizeModelId, priceUsage } from './spend.mjs';
 import { ansi, renderInlineTerminalMarkdown, renderTerminalMarkdown, shouldUseTerminalColor, stripUnsafeTerminalControls, } from './terminal-markdown.mjs';
@@ -63,8 +63,9 @@ const MIN_SWEEP_MAX_FLOWS = 1;
 const MAX_SWEEP_MAX_FLOWS = 12;
 const SWEEP_SCOUT_MAX_TURNS = 14;
 const DEFAULT_SWEEP_FLOW_MAX_TURNS = 24;
-const CONTEXT_BRIEF_MAX_TURNS = 5;
-const MAX_CONTEXT_BRIEF_BYTES = 2400;
+const CONTEXT_BRIEF_MAX_TURNS = 8;
+const CONTEXT_BRIEF_REVISE_MAX_TURNS = 6;
+const MAX_CONTEXT_BRIEF_BYTES = 3200;
 const MAX_TRACE_SUMMARY_BYTES = 8 * 1024;
 const MAX_EXPORT_SPEC_BYTES = 64 * 1024;
 const STOP_BROWSER_TIMEOUT_MS = 5_000;
@@ -108,7 +109,7 @@ Options:
   --model <id>           Explicit driver model override
   --trace                Run a separate 3-tool read-only Haiku code trace (Read, Glob, Grep)
   --opus-trace           Run the separate 3-tool read-only code trace on Opus 5.5 (effort: medium)
-  --no-context           Skip the fast pre-flight Haiku repo context brief before opening Chromium
+  --no-context           Skip the pre-flight repo context & test-plan brief before opening Chromium
   -y, --yes              Auto-run the pre-flight test plan without waiting for interactive confirmation
   --save-spec <path>     Save exported export-check JSON spec to this file (mode 0600)
   --json                 Print machine-readable JSON output
@@ -429,19 +430,26 @@ const buildBrowserDriverPrompt = (input) => {
         `Turn budget: ${input.maxTurns} turns total (save turns for logs, export-check, stop, and final JSON).`,
     ];
     if (input.contextBrief) {
-        lines.push('', 'Repo Context Brief (ground truth from codebase — follow default states and stay strictly focused on the user goal; do NOT click unrelated controls):', input.contextBrief);
+        lines.push('', 'Approved Test Plan & Repo Context (USER-APPROVED — follow every step strictly in order; do NOT deviate or click unrelated controls):', input.contextBrief);
     }
     return lines.join('\n');
 };
 const CONTEXT_BRIEF_SYSTEM_PROMPT = [
-    'You are CONTEXT_BRIEF, a fast, strictly read-only pre-flight investigator (budget: 5 turns; aim for 2-3 fast lookups).',
-    'Before a browser agent opens the target URL to test the user goal, inspect the 2-4 most relevant source files in this repository using Glob, Grep, and Read.',
+    'You are CONTEXT_BRIEF, a strictly read-only pre-flight investigator (budget: 8 turns; aim for 3-5 fast lookups).',
+    'Before a browser agent opens the target URL to test the user goal, inspect the most relevant source files in this repository using Glob, Grep, and Read.',
     'Always pass relative paths (e.g. `app/compare/page.tsx`) or exact paths returned by Glob/Grep.',
-    'Output ONLY a concise, actionable brief (max 12 lines, plain Markdown bullets) covering:',
-    '- What the feature/route actually does and how it is wired (key file paths).',
-    '- Real default states from code (especially toggles/switches like `useState(true)` so the browser tester does NOT accidentally turn features off).',
-    '- A concrete 3-6 step ordered test plan strictly matching the user goal (forbidding random unrelated clicks).',
-    'If the repo has no matching route/source files, output a 1-line note saying no matching source was found.',
+    'CRITICAL HONESTY RULES:',
+    '- ONLY report facts you directly read in source files. NEVER invent or guess UI button labels, routes, or screens for embedded/external apps whose source code is NOT in this repository.',
+    '- Check real default states from code (especially toggles/switches like `useState(true)`) so the browser tester does NOT accidentally turn features off.',
+    '- Stay 100% focused on the user goal — forbid unrelated clicks or detours.',
+    '',
+    'Output ONLY a concise, plain Markdown brief (max 14 lines) with two short sections:',
+    '**Code context:**',
+    '- Key file paths, real default toggle/state values, how the feature works, and (if applicable) a note when embedded iframe/external app UI lives outside this repo.',
+    '',
+    '**Test plan:**',
+    '1. Concrete ordered steps strictly matching the user goal (test default state first; advance past any initial picker/gate into downstream views; inspect both frames after each interaction when testing iframe sync).',
+    'If no matching source files exist in this repo, say so in 1 line and write a crisp numbered Test plan based strictly on the user goal.',
 ].join('\n');
 const isGitRepoDir = (dir) => {
     let cur = resolve(dir);
@@ -867,31 +875,49 @@ const defaultRunPlanCommand = async (args, cwd) => await new Promise(resolveExit
     child.on('error', () => resolveExit(1));
     child.on('close', code => resolveExit(code ?? 0));
 });
-const readLineFromStdin = async (prompt, write) => {
-    write(prompt);
+const readLineFromStdin = async (prompt, write, signal) => {
+    if (signal?.aborted)
+        return null;
+    const isTTY = Boolean(process.stdin.isTTY);
+    if (!isTTY)
+        write(prompt);
     return await new Promise(resolveLine => {
-        const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+        const rl = createInterface({
+            input: process.stdin,
+            ...(isTTY ? { output: process.stdout, terminal: true } : {}),
+            crlfDelay: Infinity,
+        });
         let settled = false;
-        rl.once('line', line => {
+        const finish = (value) => {
+            if (settled)
+                return;
             settled = true;
+            signal?.removeEventListener('abort', onAbort);
             rl.close();
-            resolveLine(line);
-        });
-        rl.once('close', () => {
-            if (!settled) {
-                settled = true;
-                resolveLine('');
-            }
-        });
+            resolveLine(value);
+        };
+        const onAbort = () => finish(null);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        rl.once('SIGINT', () => finish(null));
+        rl.once('close', () => finish(null));
+        if (isTTY) {
+            rl.question(prompt, answer => finish(answer));
+        }
+        else {
+            rl.once('line', line => finish(line));
+        }
     });
 };
-const readOneKeyFromStdin = async () => {
+const readOneKeyFromStdin = async (signal) => {
+    if (signal?.aborted)
+        return 'q';
     if (process.stdin.isTTY && typeof process.stdin.setRawMode === 'function') {
         return await new Promise(resolveKey => {
             const wasRaw = process.stdin.isRaw;
             process.stdin.setRawMode(true);
             process.stdin.resume();
             const cleanup = () => {
+                signal?.removeEventListener('abort', onAbort);
                 process.stdin.removeListener('data', onData);
                 process.stdin.removeListener('end', onEnd);
                 try {
@@ -902,6 +928,10 @@ const readOneKeyFromStdin = async () => {
                 }
                 process.stdin.pause();
             };
+            const onAbort = () => {
+                cleanup();
+                resolveKey('q');
+            };
             const onData = (buf) => {
                 cleanup();
                 resolveKey(buf.toString('utf8'));
@@ -910,6 +940,7 @@ const readOneKeyFromStdin = async () => {
                 cleanup();
                 resolveKey('q');
             };
+            signal?.addEventListener('abort', onAbort, { once: true });
             process.stdin.once('data', onData);
             process.stdin.once('end', onEnd);
         });
@@ -917,17 +948,19 @@ const readOneKeyFromStdin = async () => {
     return await new Promise(resolveKey => {
         const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
         let settled = false;
-        rl.once('line', line => {
+        const finish = (value) => {
+            if (settled)
+                return;
             settled = true;
+            signal?.removeEventListener('abort', onAbort);
             rl.close();
-            resolveKey(line);
-        });
-        rl.once('close', () => {
-            if (!settled) {
-                settled = true;
-                resolveKey('q');
-            }
-        });
+            resolveKey(value);
+        };
+        const onAbort = () => finish('q');
+        signal?.addEventListener('abort', onAbort, { once: true });
+        rl.once('line', line => finish(line));
+        rl.once('SIGINT', () => finish('q'));
+        rl.once('close', () => finish('q'));
     });
 };
 const buildInspectPlanGoal = (input) => {
@@ -1069,7 +1102,8 @@ export const runInspect = async (options) => {
     let interruptedBySignal = null;
     const handleSignal = (sig) => {
         if (interruptedBySignal !== null) {
-            // Second Ctrl+C: exit immediately (claude-driver's exit hook SIGKILLs the child process group).
+            // Second Ctrl+C: SIGKILL every active claude child process group and exit immediately.
+            killAllActiveClaudeProcesses('SIGKILL');
             process.exit(130);
         }
         interruptedBySignal = sig;
@@ -1126,7 +1160,7 @@ export const runInspect = async (options) => {
         const shouldRunContextBrief = options.contextBrief !== false && (options.contextBrief === true || isGitRepoDir(cwd));
         let contextBriefText;
         if (shouldRunContextBrief) {
-            tracker.startNode('CONTEXT_BRIEF', authConfig.modelByFamily.haiku);
+            tracker.startNode('CONTEXT_BRIEF', authConfig.modelByFamily[driverModelFamily]);
             activeStageName = 'CONTEXT_BRIEF';
             activeTurnNum = 0;
             lastActionSummary = 'reading repo context for feature';
@@ -1134,33 +1168,71 @@ export const runInspect = async (options) => {
             if (!options.json) {
                 writeTicker('  ▸ [CONTEXT_BRIEF] Reading repo context before opening browser...\n');
             }
+            const cancelBeforeBrowser = () => {
+                tracker.finish('aborted', 'Cancelled by user before launching browser');
+                const totalTurns = stages.reduce((sum, s) => sum + s.turns, 0);
+                const usage = stages.reduce((acc, s) => addUsage(acc, s.usage), emptyUsage());
+                const totalUsd = stages.reduce((sum, s) => sum + s.totalUsd, 0);
+                const durationMs = Date.now() - startedAt;
+                const footer = formatInspectCostFooter(stages);
+                write(`Cancelled before opening browser.\n${footer}\n`);
+                return {
+                    exitCode: 0,
+                    runId,
+                    status: 'blocked',
+                    url: parsedTarget.url,
+                    goal,
+                    findings: {
+                        summary: 'Cancelled before opening browser.',
+                        status: 'blocked',
+                        frames: [],
+                        checks: [],
+                        consoleErrors: [],
+                        networkErrors: [],
+                        exportCheckSpec: null,
+                        suggestedNextStep: '',
+                        parsedFromJson: false,
+                    },
+                    trace: null,
+                    savedSpecPath: null,
+                    stages,
+                    turns: totalTurns,
+                    usage,
+                    totalUsd,
+                    durationMs,
+                    footer,
+                    output: `Cancelled before opening browser.\n${footer}\n`,
+                };
+            };
             try {
                 const briefRes = await runWithFinalize('CONTEXT_BRIEF', {
-                    prompt: `Target URL: ${parsedTarget.url}\nUser goal: ${goal}\nFind the relevant route/component/sync files and write the concise pre-flight brief.`,
+                    prompt: `Target URL: ${parsedTarget.url}\nUser goal: ${goal}\nInspect the relevant files in this repo and write the concise Code context + numbered Test plan.`,
                     cwd,
                     authConfig,
-                    modelFamily: 'haiku',
+                    modelFamily: driverModelFamily,
+                    modelOverride: options.modelOverride,
                     isolation: 'bare',
                     tools: [...CODE_TRACE_TOOLS],
                     allowedTools: [...CODE_TRACE_TOOLS],
                     permissionMode: 'default',
                     maxTurns: CONTEXT_BRIEF_MAX_TURNS,
-                    effort: 'low',
+                    effort: 'medium',
                     systemPrompt: CONTEXT_BRIEF_SYSTEM_PROMPT,
                     keepWarm: true,
                     persistSession: true,
                     pricer: spendPricer,
                     onEvent: evt => emitTicker('CONTEXT_BRIEF', evt),
-                }, 'Turn cap reached. Do not call any tools. Output ONLY the concise pre-flight brief (max 12 lines) from what you already read.');
+                }, 'Turn cap reached. Do not call any tools. Output ONLY the concise Code context + numbered Test plan (max 14 lines) from what you already read.');
+                let briefSessionId = briefRes.sessionId;
                 const rawBrief = stripUnsafeTerminalControls(briefRes.text).trim();
                 if (rawBrief !== '') {
                     contextBriefText = truncateUtf8Bytes(rawBrief, MAX_CONTEXT_BRIEF_BYTES);
                 }
-                const briefModelLabel = formatInspectModelLabel(briefRes.responseModel ?? briefRes.requestedModel, 'haiku');
+                const briefModelLabel = formatInspectModelLabel(briefRes.responseModel ?? briefRes.requestedModel, driverModelFamily);
                 stages.push({
                     name: 'CONTEXT_BRIEF',
                     model: briefModelLabel,
-                    modelFamily: 'haiku',
+                    modelFamily: driverModelFamily,
                     requestedModel: briefRes.requestedModel,
                     responseModel: briefRes.responseModel,
                     tools: [...CODE_TRACE_TOOLS],
@@ -1174,65 +1246,123 @@ export const runInspect = async (options) => {
                 });
                 if (contextBriefText && !options.json) {
                     const useColorBrief = shouldUseTerminalColor({ isTTY: options.write ? false : undefined, env });
-                    const headingText = useColorBrief ? ansi.bold('Test Plan (from repo + your goal):') : 'Test Plan (from repo + your goal):';
-                    write(`\n${headingText}\n${renderTerminalMarkdown(contextBriefText, { color: useColorBrief })}\n`);
+                    const printBrief = (label, body) => {
+                        const headingText = useColorBrief ? ansi.bold(label) : label;
+                        write(`\n${headingText}\n${renderTerminalMarkdown(body, { color: useColorBrief })}\n`);
+                    };
+                    printBrief('Test Plan (from repo + your goal):', contextBriefText);
                     const shouldConfirmPlan = options.yes !== true &&
                         !options.noPlanPrompt &&
                         (options.isTTY ?? (typeof options.readKey === 'function' ? true : Boolean(process.stdin.isTTY)));
                     if (shouldConfirmPlan) {
-                        write('\n[Enter] Run this plan · [e] Steer / edit · [q] Quit: ');
-                        const readKeyFn = options.readKey ?? readOneKeyFromStdin;
-                        let rawKey = '';
-                        try {
-                            rawKey = await readKeyFn();
-                        }
-                        catch {
-                            rawKey = '';
-                        }
-                        const key = rawKey.replace(/[\r\n]+$/, '').toLowerCase();
-                        write('\n');
-                        if (key === 'q' || key === '\u0003') {
-                            tracker.finish('aborted', 'Cancelled by user before launching browser');
-                            const totalTurns = stages.reduce((sum, s) => sum + s.turns, 0);
-                            const usage = stages.reduce((acc, s) => addUsage(acc, s.usage), emptyUsage());
-                            const totalUsd = stages.reduce((sum, s) => sum + s.totalUsd, 0);
-                            const durationMs = Date.now() - startedAt;
-                            const footer = formatInspectCostFooter(stages);
-                            write(`Cancelled before opening browser.\n${footer}\n`);
-                            return {
-                                exitCode: 0,
-                                runId,
-                                status: 'blocked',
-                                url: parsedTarget.url,
-                                goal,
-                                findings: {
-                                    summary: 'Cancelled before opening browser.',
-                                    status: 'blocked',
-                                    frames: [],
-                                    checks: [],
-                                    consoleErrors: [],
-                                    networkErrors: [],
-                                    exportCheckSpec: null,
-                                    suggestedNextStep: '',
-                                    parsedFromJson: false,
-                                },
-                                trace: null,
-                                savedSpecPath: null,
-                                stages,
-                                turns: totalTurns,
-                                usage,
-                                totalUsd,
-                                durationMs,
-                                footer,
-                                output: `Cancelled before opening browser.\n${footer}\n`,
-                            };
-                        }
-                        if (key === 'e') {
-                            const readLineFn = options.readLine ?? ((prompt) => readLineFromStdin(prompt, write));
-                            const steering = (await readLineFn('Steer plan: ')).trim();
-                            if (steering !== '') {
-                                contextBriefText = truncateUtf8Bytes(`${contextBriefText}\n\nUSER STEERING (HIGHEST PRIORITY — FOLLOW EXACTLY):\n- ${stripUnsafeTerminalControls(steering)}`, MAX_CONTEXT_BRIEF_BYTES + 600);
+                        const readKeyFn = options.readKey ?? (() => readOneKeyFromStdin(abortController.signal));
+                        const readLineFn = options.readLine ?? ((prompt) => readLineFromStdin(prompt, write, abortController.signal));
+                        while (true) {
+                            if (abortController.signal.aborted) {
+                                return cancelBeforeBrowser();
                             }
+                            write('\n[Enter] Run this plan · [e] Revise with AI · [w] Write my own · [q] Quit: ');
+                            let rawKey = '';
+                            try {
+                                rawKey = await readKeyFn();
+                            }
+                            catch {
+                                rawKey = 'q';
+                            }
+                            const key = rawKey.replace(/[\r\n]+$/, '').toLowerCase();
+                            write('\n');
+                            if (key === '' || key === 'r') {
+                                break;
+                            }
+                            if (key === 'q' || key === '\u0003' || abortController.signal.aborted) {
+                                return cancelBeforeBrowser();
+                            }
+                            if (key === 'e') {
+                                const rawFeedback = await readLineFn('What should change? (empty to go back): ');
+                                if (rawFeedback === null || abortController.signal.aborted) {
+                                    return cancelBeforeBrowser();
+                                }
+                                const feedback = stripUnsafeTerminalControls(rawFeedback).trim();
+                                if (feedback === '') {
+                                    continue;
+                                }
+                                activeStageName = 'CONTEXT_BRIEF';
+                                activeTurnNum = 0;
+                                lastActionSummary = 'revising test plan with user feedback';
+                                lastActivityAt = Date.now();
+                                writeTicker('  ▸ [CONTEXT_BRIEF] Revising test plan with your feedback...\n');
+                                const revisePrompt = [
+                                    'The user reviewed the previous test plan BEFORE opening the browser and asked for changes.',
+                                    `User feedback (GROUND TRUTH — overrides anything wrong in the previous draft): ${feedback}`,
+                                    '',
+                                    'Rewrite the ENTIRE Code context + numbered Test plan from scratch incorporating the user feedback.',
+                                    'Remove anything the user said is wrong or out of scope. If the user named a file, route, or behavior you missed, read it first with Read/Glob/Grep.',
+                                    'Output ONLY the revised brief (max 14 lines, plain Markdown).',
+                                ].join('\n');
+                                try {
+                                    const revisedRes = await runWithFinalize('CONTEXT_BRIEF', {
+                                        prompt: revisePrompt,
+                                        cwd,
+                                        authConfig,
+                                        modelFamily: driverModelFamily,
+                                        modelOverride: options.modelOverride,
+                                        isolation: 'bare',
+                                        tools: [...CODE_TRACE_TOOLS],
+                                        allowedTools: [...CODE_TRACE_TOOLS],
+                                        permissionMode: 'default',
+                                        maxTurns: CONTEXT_BRIEF_REVISE_MAX_TURNS,
+                                        effort: 'medium',
+                                        systemPrompt: CONTEXT_BRIEF_SYSTEM_PROMPT,
+                                        resumeSessionId: briefSessionId ?? undefined,
+                                        keepWarm: true,
+                                        persistSession: true,
+                                        pricer: spendPricer,
+                                        onEvent: evt => emitTicker('CONTEXT_BRIEF', evt),
+                                    }, 'Turn cap reached. Do not call any tools. Output ONLY the revised Code context + numbered Test plan incorporating the user feedback.');
+                                    briefSessionId = revisedRes.sessionId ?? briefSessionId;
+                                    const revisedModelLabel = formatInspectModelLabel(revisedRes.responseModel ?? revisedRes.requestedModel, driverModelFamily);
+                                    stages.push({
+                                        name: 'CONTEXT_BRIEF',
+                                        model: revisedModelLabel,
+                                        modelFamily: driverModelFamily,
+                                        requestedModel: revisedRes.requestedModel,
+                                        responseModel: revisedRes.responseModel,
+                                        tools: [...CODE_TRACE_TOOLS],
+                                        mcpCount: revisedRes.initMcpServers.length,
+                                        turns: revisedRes.turns.length,
+                                        turnDetails: revisedRes.turns,
+                                        usage: revisedRes.usage,
+                                        totalUsd: revisedRes.totalUsd,
+                                        durationMs: revisedRes.durationMs,
+                                        isTurnCapExhausted: revisedRes.isTurnCapExhausted,
+                                    });
+                                    const revisedText = stripUnsafeTerminalControls(revisedRes.text).trim();
+                                    if (revisedText !== '') {
+                                        contextBriefText = truncateUtf8Bytes(revisedText, MAX_CONTEXT_BRIEF_BYTES);
+                                    }
+                                    printBrief('Revised Test Plan:', contextBriefText);
+                                }
+                                catch (revErr) {
+                                    if (abortController.signal.aborted)
+                                        throw revErr;
+                                    write(`Could not revise plan (${revErr instanceof Error ? revErr.message : String(revErr)}). Try [e] again, [w] write your own, or [q] quit.\n`);
+                                }
+                                continue;
+                            }
+                            if (key === 'w') {
+                                const rawCustom = await readLineFn('Your test plan (replaces AI brief; empty to go back): ');
+                                if (rawCustom === null || abortController.signal.aborted) {
+                                    return cancelBeforeBrowser();
+                                }
+                                const custom = stripUnsafeTerminalControls(rawCustom).trim();
+                                if (custom === '') {
+                                    continue;
+                                }
+                                contextBriefText = truncateUtf8Bytes(`User-authored test plan (ground truth — follow strictly step by step):\n- ${custom}`, MAX_CONTEXT_BRIEF_BYTES);
+                                printBrief('Your Test Plan (replaces AI brief):', contextBriefText);
+                                continue;
+                            }
+                            write('Press Enter to run, e to revise with AI, w to write your own, or q to quit.\n');
                         }
                     }
                 }
@@ -1509,6 +1639,9 @@ export const runInspect = async (options) => {
                 onEvent: evt => emitTicker('CODE_TRACE', evt),
                 signal: abortController.signal,
             });
+            if (abortController.signal.aborted) {
+                throw new Error(`Interrupted by user (${interruptedBySignal ?? 'SIGINT'})`);
+            }
             if (traceRes.isTurnCapExhausted && traceRes.text.trim() === '' && traceRes.sessionId) {
                 const finalizeTrace = await runner({
                     prompt: 'Turn cap reached. Do not call any tools. Summarize the root causes with exact file:line references from what you already read.',
@@ -1526,6 +1659,7 @@ export const runInspect = async (options) => {
                     persistSession: false,
                     pricer: spendPricer,
                     priorRunUsd: traceRes.totalUsd,
+                    signal: abortController.signal,
                 });
                 traceRes = {
                     ...traceRes,

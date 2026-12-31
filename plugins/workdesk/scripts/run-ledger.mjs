@@ -2,6 +2,7 @@
 // Reads atomic JSON checkpoints from ~/.local/share/workdesk/runs/*.json
 // (or WORKDESK_RUNS_DIR / XDG_DATA_HOME) and whitelist-sanitizes ONLY
 // display-safe fields so env, secrets, prompts, and raw state never leak.
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, } from 'node:fs';
 import { homedir } from 'node:os';
@@ -463,6 +464,103 @@ export const readRunSummary = (runId, env = process.env) => {
         return undefined;
     }
     return readCheckpointFile(runsDir, runsDirReal, `${runId}.json`);
+};
+const isWorkdeskRunnerProcess = (pid) => {
+    if (!isProcessAlive(pid))
+        return false;
+    try {
+        const res = spawnSync('ps', ['-p', String(pid), '-o', 'command='], {
+            encoding: 'utf8',
+            timeout: 2000,
+        });
+        const cmd = (res.stdout ?? '').trim();
+        if (/\bserve\b/.test(cmd))
+            return false;
+        return cmd.includes('workdesk.mjs') || /\bworkdesk\b/.test(cmd);
+    }
+    catch {
+        return false;
+    }
+};
+export const abortRunById = (runId, env = process.env, reason = 'Stopped from Workdesk web app.') => {
+    if (!isValidRunId(runId))
+        return { found: false, signaled: false };
+    const runsDir = runsDirOf(env);
+    let runsDirReal;
+    try {
+        const dirStat = lstatSync(runsDir);
+        if (!dirStat.isDirectory())
+            return { found: false, signaled: false };
+        runsDirReal = realpathSync(runsDir);
+    }
+    catch {
+        return { found: false, signaled: false };
+    }
+    const filePath = join(runsDir, `${runId}.json`);
+    let stat;
+    try {
+        stat = lstatSync(filePath);
+    }
+    catch {
+        return { found: false, signaled: false };
+    }
+    if (!stat.isFile() || stat.isSymbolicLink())
+        return { found: false, signaled: false };
+    let realFile;
+    try {
+        realFile = realpathSync(filePath);
+    }
+    catch {
+        return { found: false, signaled: false };
+    }
+    if (!realFile.startsWith(`${runsDirReal}${sep}`))
+        return { found: false, signaled: false };
+    let parsed;
+    try {
+        parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    }
+    catch {
+        return { found: false, signaled: false };
+    }
+    if (!isRecord(parsed))
+        return { found: false, signaled: false };
+    if (parsed.status !== 'running') {
+        const existing = readCheckpointFile(runsDir, runsDirReal, `${runId}.json`);
+        return { found: true, signaled: false, run: existing };
+    }
+    let signaled = false;
+    const rawPid = typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null;
+    if (rawPid !== null && rawPid !== process.pid && isWorkdeskRunnerProcess(rawPid)) {
+        try {
+            process.kill(rawPid, 'SIGTERM');
+            signaled = true;
+        }
+        catch {
+            signaled = false;
+        }
+    }
+    const updated = {
+        ...parsed,
+        status: 'aborted',
+        updatedAt: new Date().toISOString(),
+        pauseReason: { message: reason, choices: [] },
+    };
+    const temp = join(runsDir, `.${runId}.${process.pid}.${randomUUID()}.tmp`);
+    try {
+        writeFileSync(temp, `${JSON.stringify(updated, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+        renameSync(temp, filePath);
+        chmodSync(filePath, 0o600);
+    }
+    finally {
+        try {
+            rmSync(temp, { force: true });
+        }
+        catch {
+            // Ignore temp cleanup failure.
+        }
+    }
+    const refreshed = readCheckpointFile(runsDir, runsDirReal, `${runId}.json`);
+    return { found: true, signaled, run: refreshed };
 };
 const matchesDocId = (run, docId) => {
     if (run.docId !== null) {

@@ -16,6 +16,7 @@ import {
   type ModelFamily,
   type TokenUsage,
   type UsagePricer,
+  installAgentInterruptGuard,
   loadClaudeAuthConfig,
   runClaudeHeadless,
 } from './claude-driver.mjs'
@@ -506,6 +507,14 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
     enabled: options.trackRun !== false,
   })
 
+  const guard = installAgentInterruptGuard({
+    enabled: options.claudeRunner === undefined,
+    onInterrupt: sig => {
+      tracker.finish('aborted', `Interrupted by user (${sig})`)
+      if (!options.json) writeTicker(`\nInterrupted (${sig}) — stopping agent...\n`)
+    },
+  })
+
   tracker.startNode('ASK', authConfig.modelByFamily[modelFamily])
   let res: ClaudeRunResult
   let answerText = ''
@@ -531,6 +540,7 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
       keepWarm: true,
       persistSession: true,
       pricer: spendPricer,
+      signal: guard.signal,
       onEvent: (evt: LiveAgentEvent) => {
         tracker.recordLiveEvent('ASK', evt)
         if (!options.json) {
@@ -539,6 +549,10 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
         }
       },
     })
+
+    if (guard.isInterrupted() || res.aborted) {
+      throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`)
+    }
 
     totalTurns = res.turns.length
     totalUsd = res.totalUsd
@@ -564,7 +578,11 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
         persistSession: false,
         pricer: spendPricer,
         priorRunUsd: totalUsd,
+        signal: guard.signal,
       })
+      if (guard.isInterrupted() || finalizeRes.aborted) {
+        throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`)
+      }
       totalTurns += finalizeRes.turns.length
       totalUsd += finalizeRes.totalUsd
       totalUsage = addUsage(totalUsage, finalizeRes.usage)
@@ -579,8 +597,14 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
       throw new Error(`Ask failed: ${detail}`)
     }
   } catch (error) {
-    tracker.finish('failed', error instanceof Error ? error.message : String(error))
+    if (guard.isInterrupted()) {
+      tracker.finish('aborted', `Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`)
+    } else {
+      tracker.finish('failed', error instanceof Error ? error.message : String(error))
+    }
     throw error
+  } finally {
+    guard.dispose()
   }
   tracker.finish('completed')
 

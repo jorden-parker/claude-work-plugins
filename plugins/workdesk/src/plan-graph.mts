@@ -34,6 +34,7 @@ import {
   type TurnTelemetry,
   type UsagePricer,
   extractFencedWorkdeskResult,
+  killAllActiveClaudeProcesses,
   loadClaudeAuthConfig,
   runClaudeHeadless,
 } from './claude-driver.mjs'
@@ -2900,10 +2901,18 @@ export const planGraphCommand = async (...args: string[]): Promise<void> => {
   }
 
   const controller = new AbortController()
-  const onSigint = (): void => {
+  let signalCount = 0
+  const onStopSignal = (sig: NodeJS.Signals): void => {
+    signalCount += 1
+    if (signalCount >= 2) {
+      killAllActiveClaudeProcesses('SIGKILL')
+      process.exit(sig === 'SIGINT' ? 130 : 143)
+    }
     controller.abort()
+    killAllActiveClaudeProcesses('SIGTERM')
   }
-  process.on('SIGINT', onSigint)
+  process.on('SIGINT', onStopSignal)
+  process.on('SIGTERM', onStopSignal)
 
   try {
     const result = await runPlanGraph({
@@ -2938,6 +2947,7 @@ export const planGraphCommand = async (...args: string[]): Promise<void> => {
     process.stderr.write(`Plan Graph failed: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exitCode = 1
   } finally {
-    process.removeListener('SIGINT', onSigint)
+    process.removeListener('SIGINT', onStopSignal)
+    process.removeListener('SIGTERM', onStopSignal)
   }
 }

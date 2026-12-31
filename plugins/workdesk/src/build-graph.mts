@@ -46,6 +46,7 @@ import {
   type TurnTelemetry,
   type UsagePricer,
   extractFencedWorkdeskResult,
+  killAllActiveClaudeProcesses,
   loadClaudeAuthConfig,
   runClaudeHeadless,
   runPreToolUseBashHooks,
@@ -1134,6 +1135,7 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
   const onSigint = (): void => {
     sigintCount += 1
     if (sigintCount >= 2 && options.exitOnDoubleSigint !== false) {
+      killAllActiveClaudeProcesses('SIGKILL')
       process.exit(130)
     }
     if (activeNodeAbort && !activeNodeAbort.signal.aborted) {
@@ -1141,7 +1143,15 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
     }
   }
 
+  const onSigterm = (): void => {
+    if (activeNodeAbort && !activeNodeAbort.signal.aborted) {
+      activeNodeAbort.abort(new Error('Interrupted by signal (SIGTERM)'))
+    }
+    killAllActiveClaudeProcesses('SIGTERM')
+  }
+
   process.on('SIGINT', onSigint)
+  process.on('SIGTERM', onSigterm)
 
   try {
     const plan = resolvePlanFile(options.plan)
@@ -2678,6 +2688,7 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
     }
   } finally {
     process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
     if (repoLockPath) {
       releaseRepoLock(repoLockPath)
     }

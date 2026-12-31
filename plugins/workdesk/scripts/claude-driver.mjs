@@ -784,6 +784,52 @@ export const buildClaudeArgs = (options, tempFiles) => {
     }
     return { args, requestedModel, isolation };
 };
+const activeClaudeKillers = new Set();
+export const killAllActiveClaudeProcesses = (sig = 'SIGTERM') => {
+    for (const killer of activeClaudeKillers) {
+        try {
+            killer(sig);
+        }
+        catch {
+            // Ignore kill failures on already-exited processes.
+        }
+    }
+};
+export const installAgentInterruptGuard = (options = {}) => {
+    const controller = new AbortController();
+    let receivedSignal = null;
+    const enabled = options.enabled !== false;
+    const handleSignal = (sig) => {
+        if (receivedSignal !== null) {
+            killAllActiveClaudeProcesses('SIGKILL');
+            process.exit(sig === 'SIGINT' ? 130 : 143);
+        }
+        receivedSignal = sig;
+        controller.abort(new Error(`Interrupted by user (${sig})`));
+        killAllActiveClaudeProcesses('SIGTERM');
+        try {
+            options.onInterrupt?.(sig);
+        }
+        catch {
+            // Never let interrupt callback errors block teardown.
+        }
+    };
+    if (enabled) {
+        process.on('SIGINT', handleSignal);
+        process.on('SIGTERM', handleSignal);
+    }
+    return {
+        signal: controller.signal,
+        isInterrupted: () => receivedSignal !== null || controller.signal.aborted,
+        interruptedSignal: () => receivedSignal,
+        dispose: () => {
+            if (enabled) {
+                process.off('SIGINT', handleSignal);
+                process.off('SIGTERM', handleSignal);
+            }
+        },
+    };
+};
 export const runClaudeHeadless = async (options) => {
     const startedAt = Date.now();
     const tempDir = mkdtempSync(join(tmpdir(), 'workdesk-claude-node-'));
@@ -843,6 +889,7 @@ export const runClaudeHeadless = async (options) => {
                     // Child already exited.
                 }
             };
+            activeClaudeKillers.add(killTree);
             let killTimer;
             const terminate = () => {
                 if (child.killed || child.exitCode !== null)
@@ -862,8 +909,13 @@ export const runClaudeHeadless = async (options) => {
                 aborted = true;
                 terminate();
             };
-            const onProcessSignal = () => {
+            const onProcessSignal = (sig) => {
                 aborted = true;
+                const hasOtherListeners = process.listenerCount(sig) > 1;
+                if (!hasOtherListeners) {
+                    killTree('SIGKILL');
+                    process.exit(sig === 'SIGINT' ? 130 : 143);
+                }
                 terminate();
             };
             const onProcessExit = () => {
@@ -901,6 +953,7 @@ export const runClaudeHeadless = async (options) => {
                 clearTimeout(timer);
                 if (killTimer)
                     clearTimeout(killTimer);
+                activeClaudeKillers.delete(killTree);
                 options.signal?.removeEventListener('abort', onAbort);
                 process.off('SIGINT', onProcessSignal);
                 process.off('SIGTERM', onProcessSignal);

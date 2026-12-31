@@ -56,6 +56,7 @@ export interface RunCheckpoint<S = Record<string, unknown>> {
   planPath: string | null
   repoRoot: string
   status: 'running' | 'paused' | 'completed' | 'failed'
+  pid?: number
   currentNode: string
   supersteps: number
   createdAt: string
@@ -238,7 +239,8 @@ export const saveCheckpoint = <S,>(
   ensurePrivateDir(dir)
 
   const tempPath = join(dir, `.${cp.runId}.${process.pid}.${randomUUID()}.tmp`)
-  const payload = `${JSON.stringify(cp, null, 2)}\n`
+  const toWrite = cp.status === 'running' ? { ...cp, pid: cp.pid ?? process.pid } : cp
+  const payload = `${JSON.stringify(toWrite, null, 2)}\n`
 
   try {
     writeFileSync(tempPath, payload, { mode: 0o600, flag: 'wx' })

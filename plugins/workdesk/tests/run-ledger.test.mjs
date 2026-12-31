@@ -6,6 +6,7 @@ import { test } from 'node:test'
 
 import { describeRun, describeRuns } from '../scripts/api.mjs'
 import {
+  abortRunById,
   createLiveRunTracker,
   findLatestRunForDoc,
   formatLiveTickerLine,
@@ -369,4 +370,28 @@ test('run-ledger records pid and auto-heals dead-pid running checkpoints to abor
   const healed = readRunSummary('dead-pid-run', env)
   assert.equal(healed?.status, 'aborted')
   assert.match(healed?.pauseReason?.message ?? '', /Process exited/)
+
+  const stopped = abortRunById('alive-pid-run', env, 'Stopped in test')
+  assert.equal(stopped.found, true)
+  assert.equal(stopped.run?.status, 'aborted')
+  assert.equal(stopped.run?.pauseReason?.message, 'Stopped in test')
+  assert.equal(abortRunById('../escape', env).found, false)
+
+  // Already-completed runs are not clobbered or signaled
+  writeFileSync(
+    join(runsDir, 'done-run.json'),
+    JSON.stringify({
+      runId: 'done-run',
+      graphName: 'inspect',
+      title: 'Finished run',
+      status: 'completed',
+      pid: process.pid,
+      updatedAt: new Date().toISOString(),
+      events: [],
+    }),
+  )
+  const doneStop = abortRunById('done-run', env, 'Should not overwrite')
+  assert.equal(doneStop.found, true)
+  assert.equal(doneStop.signaled, false)
+  assert.equal(doneStop.run?.status, 'completed')
 })

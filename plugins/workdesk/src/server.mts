@@ -25,6 +25,7 @@ import {
   type StoredDocument,
 } from './documents.mjs'
 import { parkThought } from './park.mjs'
+import { abortRunById } from './run-ledger.mjs'
 import { summarizeSpend } from './spend.mjs'
 
 export const APP_NAME = 'workdesk'
@@ -440,6 +441,24 @@ const routePark = async (request: IncomingMessage): Promise<HttpReply> => {
   })
 }
 
+const routeStopRun = (request: IncomingMessage, runId: string): HttpReply => {
+  if (request.headers.origin !== `http://${request.headers.host}`) {
+    return asJson(403, { error: 'A run can be stopped only from the Workdesk page.' })
+  }
+  if (!isValidRunId(runId)) {
+    return asJson(400, { error: 'Invalid run id.' })
+  }
+  const outcome = abortRunById(runId)
+  if (!outcome.found || outcome.run === undefined) {
+    return asJson(404, { error: 'Run not found.' })
+  }
+  return asJson(200, {
+    stopped: true,
+    signaled: outcome.signaled,
+    run: outcome.run,
+  })
+}
+
 export const startServer = (config: ServerConfig): void => {
   const answerRequest = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const port = request.socket.localPort ?? config.port
@@ -460,6 +479,18 @@ export const startServer = (config: ServerConfig): void => {
       }
       if (request.method === 'POST' && address?.pathname === '/api/park') {
         const answer = await routePark(request)
+
+        return send(request, response, answer.status, answer.contentType, answer.body, answer.headers)
+      }
+      if (
+        request.method === 'POST' &&
+        address !== undefined &&
+        address.segments.length === 4 &&
+        address.segments[0] === 'api' &&
+        address.segments[1] === 'runs' &&
+        address.segments[3] === 'stop'
+      ) {
+        const answer = routeStopRun(request, address.segments[2])
 
         return send(request, response, answer.status, answer.contentType, answer.body, answer.headers)
       }

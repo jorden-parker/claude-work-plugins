@@ -15,7 +15,7 @@ import { findSavedPlan, isFromRemovedCheckoutOf, listBuildLessons, recordBuildLe
 import { pickDocumentInteractively } from './doc-picker.mjs';
 import { buildPacket } from './build-packet.mjs';
 import { computeWorkingTreeHash, findPassingReceipt, inspectPlanScreenshotStatus, latestFailingReceipt, readCheckLedger, runCheck, validateReceiptLog, } from './check-runner.mjs';
-import { extractFencedWorkdeskResult, loadClaudeAuthConfig, runClaudeHeadless, runPreToolUseBashHooks, runSessionStartHooks, } from './claude-driver.mjs';
+import { extractFencedWorkdeskResult, killAllActiveClaudeProcesses, loadClaudeAuthConfig, runClaudeHeadless, runPreToolUseBashHooks, runSessionStartHooks, } from './claude-driver.mjs';
 import { allKinds, attachScreenshotsToDocument, documentProgress, extractPlanChecks, findProblemsInFile, finishCheckedFile, isActive, isPlanCommand, listDocuments, nonFencedBody, readLayout, resolveProjectName, resolveRepoIdentity, revisionOf, setFrontMatterFields, setStepsDone, splitFrontMatter, stepDependenciesOf, stepsOf, } from './documents.mjs';
 import { discoverFigmaMcp, withFigmaMcpConfigFile } from './figma-mcp.mjs';
 import { acquireRepoLock, defineGraph, listCheckpoints, loadCheckpoint, releaseRepoLock, runGraph, runsDirOf, saveCheckpoint, } from './graph-runtime.mjs';
@@ -798,13 +798,21 @@ export const runBuildGraph = async (options) => {
     const onSigint = () => {
         sigintCount += 1;
         if (sigintCount >= 2 && options.exitOnDoubleSigint !== false) {
+            killAllActiveClaudeProcesses('SIGKILL');
             process.exit(130);
         }
         if (activeNodeAbort && !activeNodeAbort.signal.aborted) {
             activeNodeAbort.abort(new Error('Interrupted by user (SIGINT)'));
         }
     };
+    const onSigterm = () => {
+        if (activeNodeAbort && !activeNodeAbort.signal.aborted) {
+            activeNodeAbort.abort(new Error('Interrupted by signal (SIGTERM)'));
+        }
+        killAllActiveClaudeProcesses('SIGTERM');
+    };
     process.on('SIGINT', onSigint);
+    process.on('SIGTERM', onSigterm);
     try {
         const plan = resolvePlanFile(options.plan);
         const repoRoot = verifyPlanRepoCheckout(plan);
@@ -2169,6 +2177,7 @@ export const runBuildGraph = async (options) => {
     }
     finally {
         process.off('SIGINT', onSigint);
+        process.off('SIGTERM', onSigterm);
         if (repoLockPath) {
             releaseRepoLock(repoLockPath);
         }

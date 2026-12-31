@@ -11,7 +11,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatModelLabel, parseAskPositionals, resolveAskDocument, } from './ask-graph.mjs';
-import { extractFencedWorkdeskResult, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
+import { extractFencedWorkdeskResult, installAgentInterruptGuard, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { listCompletionCandidates, pickDocumentInteractively } from './doc-picker.mjs';
 import { isActive, listDocuments, splitFrontMatter } from './documents.mjs';
 import { resolveProjectName } from './projects.mjs';
@@ -847,86 +847,107 @@ export const runPromptEnhancer = async (options = {}) => {
     let mcpCount = 0;
     const invokeModel = async (previousResult, refinement) => {
         const nodeLabel = refinements > 0 ? `PROMPT_ENHANCER:refine-${refinements}` : 'PROMPT_ENHANCER';
-        tracker.startNode(nodeLabel, authConfig.modelByFamily[modelFamily]);
-        const res = await runner({
-            prompt: buildPromptEnhancerUserPrompt({
-                goal,
-                localContext,
-                docs: resolvedDocs,
-                shortcutContext: shortcutHydrated.promptBlock,
-                previousResult,
-                refinement,
-            }),
-            cwd,
-            authConfig,
-            modelFamily,
-            modelOverride: options.modelOverride,
-            isolation: 'bare',
-            tools: activeTools,
-            allowedTools: activeTools,
-            permissionMode: 'default',
-            maxTurns,
-            effort,
-            systemPrompt,
-            keepWarm: scanEnabled,
-            persistSession: scanEnabled,
-            pricer: spendPricer,
-            onEvent: (evt) => {
-                tracker.recordLiveEvent(nodeLabel, evt);
-                if (!options.json) {
-                    const line = formatLiveTickerLine(nodeLabel, evt);
-                    if (line !== null)
-                        writeTicker(`${line}\n`);
-                }
+        const guard = installAgentInterruptGuard({
+            enabled: options.claudeRunner === undefined,
+            onInterrupt: sig => {
+                tracker.finish('aborted', `Interrupted by user (${sig})`);
+                if (!options.json)
+                    writeTicker(`\nInterrupted (${sig}) — stopping agent...\n`);
             },
         });
-        totalUsage = addUsage(totalUsage, res.usage);
-        totalUsd += res.totalUsd;
-        totalTurns += res.turns.length;
-        totalDurationMs += res.durationMs;
-        requestedModel = res.requestedModel;
-        responseModel = res.responseModel;
-        mcpCount = res.initMcpServers.length;
-        let finalText = res.text;
-        if (res.isTurnCapExhausted && finalText.trim() === '' && res.sessionId) {
-            const finalizeRes = await runner({
-                prompt: 'Turn cap reached. Do not call any tools. Using everything you already read in this session, output ONLY the final fenced ```workdesk-result JSON block now.',
+        tracker.startNode(nodeLabel, authConfig.modelByFamily[modelFamily]);
+        try {
+            const res = await runner({
+                prompt: buildPromptEnhancerUserPrompt({
+                    goal,
+                    localContext,
+                    docs: resolvedDocs,
+                    shortcutContext: shortcutHydrated.promptBlock,
+                    previousResult,
+                    refinement,
+                }),
                 cwd,
                 authConfig,
                 modelFamily,
                 modelOverride: options.modelOverride,
                 isolation: 'bare',
-                tools: [],
-                allowedTools: [],
+                tools: activeTools,
+                allowedTools: activeTools,
                 permissionMode: 'default',
-                maxTurns: 1,
+                maxTurns,
                 effort,
                 systemPrompt,
-                resumeSessionId: res.sessionId,
-                persistSession: false,
+                keepWarm: scanEnabled,
+                persistSession: scanEnabled,
                 pricer: spendPricer,
-                priorRunUsd: totalUsd,
+                signal: guard.signal,
                 onEvent: (evt) => {
                     tracker.recordLiveEvent(nodeLabel, evt);
+                    if (!options.json) {
+                        const line = formatLiveTickerLine(nodeLabel, evt);
+                        if (line !== null)
+                            writeTicker(`${line}\n`);
+                    }
                 },
             });
-            totalUsage = addUsage(totalUsage, finalizeRes.usage);
-            totalUsd += finalizeRes.totalUsd;
-            totalTurns += finalizeRes.turns.length;
-            totalDurationMs += finalizeRes.durationMs;
-            if (finalizeRes.responseModel)
-                responseModel = finalizeRes.responseModel;
-            finalText = finalizeRes.text;
-            if (finalizeRes.isError && finalText.trim() === '') {
-                const detail = sanitizeOneLine(finalizeRes.errorText || finalizeRes.subtype || `exit ${finalizeRes.exitCode ?? 'unknown'}`);
+            if (guard.isInterrupted() || res.aborted) {
+                throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`);
+            }
+            totalUsage = addUsage(totalUsage, res.usage);
+            totalUsd += res.totalUsd;
+            totalTurns += res.turns.length;
+            totalDurationMs += res.durationMs;
+            requestedModel = res.requestedModel;
+            responseModel = res.responseModel;
+            mcpCount = res.initMcpServers.length;
+            let finalText = res.text;
+            if (res.isTurnCapExhausted && finalText.trim() === '' && res.sessionId) {
+                const finalizeRes = await runner({
+                    prompt: 'Turn cap reached. Do not call any tools. Using everything you already read in this session, output ONLY the final fenced ```workdesk-result JSON block now.',
+                    cwd,
+                    authConfig,
+                    modelFamily,
+                    modelOverride: options.modelOverride,
+                    isolation: 'bare',
+                    tools: [],
+                    allowedTools: [],
+                    permissionMode: 'default',
+                    maxTurns: 1,
+                    effort,
+                    systemPrompt,
+                    resumeSessionId: res.sessionId,
+                    persistSession: false,
+                    pricer: spendPricer,
+                    priorRunUsd: totalUsd,
+                    signal: guard.signal,
+                    onEvent: (evt) => {
+                        tracker.recordLiveEvent(nodeLabel, evt);
+                    },
+                });
+                if (guard.isInterrupted() || finalizeRes.aborted) {
+                    throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`);
+                }
+                totalUsage = addUsage(totalUsage, finalizeRes.usage);
+                totalUsd += finalizeRes.totalUsd;
+                totalTurns += finalizeRes.turns.length;
+                totalDurationMs += finalizeRes.durationMs;
+                if (finalizeRes.responseModel)
+                    responseModel = finalizeRes.responseModel;
+                finalText = finalizeRes.text;
+                if (finalizeRes.isError && finalText.trim() === '') {
+                    const detail = sanitizeOneLine(finalizeRes.errorText || finalizeRes.subtype || `exit ${finalizeRes.exitCode ?? 'unknown'}`);
+                    throw new Error(`Prompt enhancer failed: ${detail}`);
+                }
+            }
+            else if (res.isError && finalText.trim() === '') {
+                const detail = sanitizeOneLine(res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`);
                 throw new Error(`Prompt enhancer failed: ${detail}`);
             }
+            return parsePromptEnhancerOutput(finalText);
         }
-        else if (res.isError && finalText.trim() === '') {
-            const detail = sanitizeOneLine(res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`);
-            throw new Error(`Prompt enhancer failed: ${detail}`);
+        finally {
+            guard.dispose();
         }
-        return parsePromptEnhancerOutput(finalText);
     };
     let current;
     try {

@@ -11,6 +11,7 @@ import {
   type ClaudeRunResult,
   type IsolationMode,
   type UsagePricer,
+  installAgentInterruptGuard,
   loadClaudeAuthConfig,
   runClaudeHeadless,
   runPreToolUseBashHooks,
@@ -273,43 +274,12 @@ export const runGraphProbe = async (options: {
   )
   log('')
 
-  // Probe 1: Bare Haiku + apiKeyHelper / Bedrock / proxy
-  log('▸ [1/4] Bare Haiku (--bare --strict-mcp-config --tools "" --system-prompt-snapshot on)...')
-  const p1 = await runClaudeHeadless({
-    prompt: 'Reply with exactly: OK',
-    cwd: options.cwd,
-    authConfig,
-    modelFamily: 'haiku',
-    modelOverride: options.modelOverride,
-    isolation: 'bare',
-    tools: [],
-    permissionMode: 'default',
-    maxTurns: 1,
-    effort: 'low',
-    systemPrompt: PROBE_SYSTEM_PROMPT,
-    keepWarm: true,
-    systemPromptSnapshot: 'on',
-    persistSession: true,
-    pricer: spendPricer,
-    timeoutMs: 45_000,
-  })
-  totalUsd += p1.totalUsd
-  const p1Ok = !p1.isError && p1.exitCode === 0
-  const p1PromptTokens = totalPromptTokensOf(p1)
-  const p1PricedBy = p1.turns[0]?.pricedBy ?? 'unpriced'
-  const p1Error = p1Ok ? null : probeSummaryError(p1)
-  log(
-    p1Ok
-      ? `  ✓ PASS · model=${p1.responseModel ?? p1.requestedModel} · prefix=${fmtTok(p1PromptTokens)} tok · tools=${p1.initTools.length} · mcps=${p1.initMcpServers.length} · ${fmtUsd(p1.totalUsd)} (${p1PricedBy})`
-      : `  ✗ FAIL · ${p1Error}`,
-  )
-
-  // Probe 2: Warm --resume + --system-prompt-snapshot on
-  let p2Report: GraphProbeReport['probe2WarmResume']
-  if (p1Ok && p1.sessionId) {
-    log('▸ [2/4] Warm --resume + --system-prompt-snapshot on...')
-    const p2 = await runClaudeHeadless({
-      prompt: 'Reply with exactly: OK2',
+  const guard = installAgentInterruptGuard()
+  try {
+    // Probe 1: Bare Haiku + apiKeyHelper / Bedrock / proxy
+    log('▸ [1/4] Bare Haiku (--bare --strict-mcp-config --tools "" --system-prompt-snapshot on)...')
+    const p1 = await runClaudeHeadless({
+      prompt: 'Reply with exactly: OK',
       cwd: options.cwd,
       authConfig,
       modelFamily: 'haiku',
@@ -320,13 +290,54 @@ export const runGraphProbe = async (options: {
       maxTurns: 1,
       effort: 'low',
       systemPrompt: PROBE_SYSTEM_PROMPT,
-      resumeSessionId: p1.sessionId,
+      keepWarm: true,
       systemPromptSnapshot: 'on',
       persistSession: true,
       pricer: spendPricer,
-      priorRunUsd: totalUsd,
+      signal: guard.signal,
       timeoutMs: 45_000,
     })
+    if (guard.isInterrupted() || p1.aborted) {
+      throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`)
+    }
+    totalUsd += p1.totalUsd
+    const p1Ok = !p1.isError && p1.exitCode === 0
+    const p1PromptTokens = totalPromptTokensOf(p1)
+    const p1PricedBy = p1.turns[0]?.pricedBy ?? 'unpriced'
+    const p1Error = p1Ok ? null : probeSummaryError(p1)
+    log(
+      p1Ok
+        ? `  ✓ PASS · model=${p1.responseModel ?? p1.requestedModel} · prefix=${fmtTok(p1PromptTokens)} tok · tools=${p1.initTools.length} · mcps=${p1.initMcpServers.length} · ${fmtUsd(p1.totalUsd)} (${p1PricedBy})`
+        : `  ✗ FAIL · ${p1Error}`,
+    )
+
+    // Probe 2: Warm --resume + --system-prompt-snapshot on
+    let p2Report: GraphProbeReport['probe2WarmResume']
+    if (p1Ok && p1.sessionId) {
+      log('▸ [2/4] Warm --resume + --system-prompt-snapshot on...')
+      const p2 = await runClaudeHeadless({
+        prompt: 'Reply with exactly: OK2',
+        cwd: options.cwd,
+        authConfig,
+        modelFamily: 'haiku',
+        modelOverride: options.modelOverride,
+        isolation: 'bare',
+        tools: [],
+        permissionMode: 'default',
+        maxTurns: 1,
+        effort: 'low',
+        systemPrompt: PROBE_SYSTEM_PROMPT,
+        resumeSessionId: p1.sessionId,
+        systemPromptSnapshot: 'on',
+        persistSession: true,
+        pricer: spendPricer,
+        priorRunUsd: totalUsd,
+        signal: guard.signal,
+        timeoutMs: 45_000,
+      })
+      if (guard.isInterrupted() || p2.aborted) {
+        throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`)
+      }
     totalUsd += p2.totalUsd
     const p2Ok = !p2.isError && p2.exitCode === 0
     const p2Prompt = totalPromptTokensOf(p2)
@@ -558,6 +569,9 @@ export const runGraphProbe = async (options: {
     probe3FigmaIsolation: p3Report,
     probe4HookBridge: p4Report,
     totalUsd,
+  }
+  } finally {
+    guard.dispose()
   }
 }
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { ArrowUpRightIcon, PauseCircleIcon, TerminalIcon } from 'lucide-react'
+import { ArrowUpRightIcon, PauseCircleIcon, SquareIcon, TerminalIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
@@ -111,6 +111,7 @@ type RunsWorkspaceProps = {
   index?: IndexData
   selectedId?: string
   onSelectRun: (runId: string) => void
+  onStopRun?: (runId: string) => Promise<void>
   nowMs: number
 }
 
@@ -120,6 +121,7 @@ const RunsWorkspace = ({
   index,
   selectedId,
   onSelectRun,
+  onStopRun,
   nowMs,
 }: RunsWorkspaceProps) => {
   const [filter, setFilter] = useState<RunFilterCategory>('all')
@@ -322,6 +324,7 @@ const RunsWorkspace = ({
               nowMs={nowMs}
               newestFirst={newestFirst}
               onToggleOrder={setNewestFirst}
+              onStopRun={onStopRun}
             />
           )}
         </div>
@@ -336,13 +339,17 @@ const SelectedRunPanel = ({
   nowMs,
   newestFirst,
   onToggleOrder,
+  onStopRun,
 }: {
   run: RunSummary
   linkedDoc?: IndexData['documents'][number]
   nowMs: number
   newestFirst: boolean
   onToggleOrder: (newest: boolean) => void
+  onStopRun?: (runId: string) => Promise<void>
 }) => {
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
+  const isStopping = stoppingRunId === run.runId
   const statusInfo = statusPresentationOf(run.status)
   const graphInfo = graphPresentationOf(run.graphName)
   const pauseInfo = normalizePauseReason(run.pauseReason)
@@ -380,6 +387,22 @@ const SelectedRunPanel = ({
                 <span className="font-mono text-xs text-muted-foreground tabular-nums">
                   {formatTimestamp(run.updatedAt)}
                 </span>
+                {statusInfo.isRunning && onStopRun !== undefined ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={isStopping}
+                    onClick={() => {
+                      setStoppingRunId(run.runId)
+                      void onStopRun(run.runId).finally(() => setStoppingRunId(null))
+                    }}
+                    className="h-6 gap-1 px-2 font-mono text-[0.6875rem]"
+                  >
+                    <SquareIcon aria-hidden="true" className="size-2.5 fill-current" />
+                    {isStopping ? 'Stopping…' : 'Stop run'}
+                  </Button>
+                ) : null}
               </div>
               <CardTitle>
                 <h2 className="font-display text-xl leading-tight wrap-anywhere">{displayTitle}</h2>
@@ -651,7 +674,7 @@ const SelectedRunPanel = ({
 const LiveRunsPage = ({ initialRunId }: { initialRunId?: string }) => {
   const searchParams = useSearchParams()
   const urlRunId = initialRunId ?? searchParams?.get('id') ?? undefined
-  const { data: fetchedRuns, isLoading } = useRuns(true)
+  const { data: fetchedRuns, isLoading, mutate: mutateRuns } = useRuns(true)
   const { data: index } = useIndex()
   const [selection, setSelection] = useState<{ urlId?: string; runId?: string }>({})
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -665,7 +688,15 @@ const LiveRunsPage = ({ initialRunId }: { initialRunId?: string }) => {
     () => pickDefaultRunId(sortedRuns, manualRunId ?? urlRunId),
     [sortedRuns, manualRunId, urlRunId],
   )
-  const { data: selectedRunDetail } = useRun(effectiveSelectedId)
+  const { data: selectedRunDetail, mutate: mutateSelectedRun } = useRun(effectiveSelectedId)
+
+  const handleStopRun = async (runId: string): Promise<void> => {
+    try {
+      await fetch(`/api/runs/${encodeURIComponent(runId)}/stop`, { method: 'POST' })
+    } finally {
+      await Promise.all([mutateRuns(), mutateSelectedRun()])
+    }
+  }
 
   const hasActiveRun = runs.some(run => statusPresentationOf(run.status).isRunning)
   useEffect(() => {
@@ -694,6 +725,7 @@ const LiveRunsPage = ({ initialRunId }: { initialRunId?: string }) => {
       index={index}
       selectedId={effectiveSelectedId}
       onSelectRun={handleSelectRun}
+      onStopRun={handleStopRun}
       nowMs={nowMs}
     />
   )

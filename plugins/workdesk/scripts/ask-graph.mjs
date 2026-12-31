@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
-import { loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
+import { installAgentInterruptGuard, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { pickDocumentInteractively } from './doc-picker.mjs';
 import { findReferencedDocument, isKind, listDocuments, parseDocument, splitFrontMatter, } from './documents.mjs';
 import { resolveProjectName } from './projects.mjs';
@@ -379,6 +379,14 @@ export const runAsk = async (options = {}) => {
         env,
         enabled: options.trackRun !== false,
     });
+    const guard = installAgentInterruptGuard({
+        enabled: options.claudeRunner === undefined,
+        onInterrupt: sig => {
+            tracker.finish('aborted', `Interrupted by user (${sig})`);
+            if (!options.json)
+                writeTicker(`\nInterrupted (${sig}) — stopping agent...\n`);
+        },
+    });
     tracker.startNode('ASK', authConfig.modelByFamily[modelFamily]);
     let res;
     let answerText = '';
@@ -404,6 +412,7 @@ export const runAsk = async (options = {}) => {
             keepWarm: true,
             persistSession: true,
             pricer: spendPricer,
+            signal: guard.signal,
             onEvent: (evt) => {
                 tracker.recordLiveEvent('ASK', evt);
                 if (!options.json) {
@@ -413,6 +422,9 @@ export const runAsk = async (options = {}) => {
                 }
             },
         });
+        if (guard.isInterrupted() || res.aborted) {
+            throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`);
+        }
         totalTurns = res.turns.length;
         totalUsd = res.totalUsd;
         totalUsage = res.usage;
@@ -436,7 +448,11 @@ export const runAsk = async (options = {}) => {
                 persistSession: false,
                 pricer: spendPricer,
                 priorRunUsd: totalUsd,
+                signal: guard.signal,
             });
+            if (guard.isInterrupted() || finalizeRes.aborted) {
+                throw new Error(`Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`);
+            }
             totalTurns += finalizeRes.turns.length;
             totalUsd += finalizeRes.totalUsd;
             totalUsage = addUsage(totalUsage, finalizeRes.usage);
@@ -453,8 +469,16 @@ export const runAsk = async (options = {}) => {
         }
     }
     catch (error) {
-        tracker.finish('failed', error instanceof Error ? error.message : String(error));
+        if (guard.isInterrupted()) {
+            tracker.finish('aborted', `Interrupted by user (${guard.interruptedSignal() ?? 'SIGINT'})`);
+        }
+        else {
+            tracker.finish('failed', error instanceof Error ? error.message : String(error));
+        }
         throw error;
+    }
+    finally {
+        guard.dispose();
     }
     tracker.finish('completed');
     const answer = answerText.trim();

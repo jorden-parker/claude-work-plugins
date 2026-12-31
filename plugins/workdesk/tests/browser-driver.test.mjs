@@ -1123,7 +1123,7 @@ test('runInspect --full executes BROWSER_SCOUT then fresh per-flow workers over 
   assert.equal(merged.status, 'pass')
 })
 
-test('runInspect runs fast 3-tool Haiku CONTEXT_BRIEF before BROWSER_DRIVER and injects ground truth into driver prompt', async t => {
+test('runInspect runs 3-tool Sonnet CONTEXT_BRIEF by default (matching driver model) and injects approved plan into driver prompt', async t => {
   const dir = makeTempDir(t)
   const briefText = '- Sync toggle starts ON (`useState(true)`) in `compare-views.tsx:384`.\n- Click shop dropdown in `f1`, verify `f2` mirrors.'
   const driverPayload = JSON.stringify({
@@ -1157,20 +1157,22 @@ test('runInspect runs fast 3-tool Haiku CONTEXT_BRIEF before BROWSER_DRIVER and 
   })
 
   assert.equal(calls.length, 2)
-  assert.equal(calls[0].modelFamily, 'haiku')
+  assert.equal(calls[0].modelFamily, 'sonnet')
+  assert.equal(calls[0].effort, 'medium')
   assert.deepEqual(calls[0].tools, ['Read', 'Glob', 'Grep'])
-  assert.equal(calls[0].maxTurns, 5)
+  assert.equal(calls[0].maxTurns, 8)
   assert.equal(calls[1].modelFamily, 'sonnet')
-  assert.match(calls[1].prompt, /Repo Context Brief/)
+  assert.match(calls[1].prompt, /Approved Test Plan & Repo Context/)
   assert.match(calls[1].prompt, /Sync toggle starts ON/)
   assert.deepEqual(res.stages.map(s => s.name), ['CONTEXT_BRIEF', 'BROWSER_DRIVER'])
 })
 
-test('runInspect interactive test-plan checkpoint supports [e] steering and [q] early cancel before launching Chromium', async t => {
+test('runInspect interactive test-plan loop revises via [e] and re-prompts before running, replaces via [w], and cancels via [q]', async t => {
   const dir = makeTempDir(t)
-  const briefText = '- Sync toggle starts ON.\n- Test dropdown in f1 vs f2.'
+  const badBrief = '- Wrong plan: toggle sync switch off first.'
+  const revisedBrief = '- Sync toggle starts ON; do NOT toggle it.\n1. Pick Shop A in f1, click Continue.\n2. Check category dropdown mirrors in f2.'
   const driverPayload = JSON.stringify({
-    summary: 'Followed steering',
+    summary: 'Followed revised plan',
     status: 'pass',
     frames: ['main', 'f1', 'f2'],
     checks: [],
@@ -1180,33 +1182,97 @@ test('runInspect interactive test-plan checkpoint supports [e] steering and [q] 
     suggestedNextStep: '',
   })
 
-  // 1. [e] lets user steer the plan before BROWSER_DRIVER runs
-  const { calls: steerCalls, runner: steerRunner } = makeMockRunner([
-    { text: briefText },
+  // 1. [e] revises the plan with AI, displays the revised plan, and RE-PROMPTS until user explicitly presses Enter (never launches browser right after [e])
+  const { calls: reviseCalls, runner: reviseRunner } = makeMockRunner([
+    { text: badBrief },
+    { text: revisedBrief },
     { text: `\`\`\`workdesk-result\n${driverPayload}\n\`\`\`` },
   ])
-  const steerRes = await runInspect({
+  const keys1 = ['x', 'e', '\r']
+  let out1 = ''
+  const reviseRes = await runInspect({
     url: 'http://127.0.0.1:4173/compare',
     goal: 'Test sync',
     contextBrief: true,
     cwd: dir,
     env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
-    claudeRunner: steerRunner,
+    claudeRunner: reviseRunner,
     stopBrowser: async () => {},
     isTTY: true,
-    readKey: async () => 'e',
-    readLine: async () => 'Pick Shop A, click Continue, then test category dropdown',
+    readKey: async () => keys1.shift() ?? 'q',
+    readLine: async () => 'Do NOT toggle sync off; pick Shop A, click Continue, then test category dropdown',
+    write: chunk => {
+      out1 += chunk
+    },
+    writeTicker: () => {},
+  })
+  assert.equal(reviseRes.status, 'pass')
+  assert.equal(reviseCalls.length, 3)
+  assert.equal(reviseCalls[1].modelFamily, 'sonnet')
+  assert.match(reviseCalls[1].prompt, /Do NOT toggle sync off/)
+  assert.match(out1, /Revised Test Plan:/)
+  // Driver receives the REVISED plan only (broken draft completely replaced!)
+  assert.match(reviseCalls[2].prompt, /Pick Shop A in f1, click Continue/)
+  assert.doesNotMatch(reviseCalls[2].prompt, /Wrong plan: toggle sync switch off first/)
+
+  // 2. [e] then [q] after seeing revised plan cancels WITHOUT ever opening Chromium
+  const { calls: abortAfterEditCalls, runner: abortAfterEditRunner } = makeMockRunner([
+    { text: badBrief },
+    { text: revisedBrief },
+  ])
+  const keys2 = ['e', 'q']
+  let stopCalls2 = 0
+  const abortAfterEditRes = await runInspect({
+    url: 'http://127.0.0.1:4173/compare',
+    goal: 'Test sync',
+    contextBrief: true,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: abortAfterEditRunner,
+    stopBrowser: async () => {
+      stopCalls2 += 1
+    },
+    isTTY: true,
+    readKey: async () => keys2.shift() ?? 'q',
+    readLine: async () => 'Fix it',
     write: () => {},
     writeTicker: () => {},
   })
-  assert.equal(steerRes.status, 'pass')
-  assert.equal(steerCalls.length, 2)
-  assert.match(steerCalls[1].prompt, /USER STEERING/)
-  assert.match(steerCalls[1].prompt, /Pick Shop A, click Continue/)
+  assert.equal(abortAfterEditRes.exitCode, 0)
+  assert.equal(abortAfterEditCalls.length, 2)
+  assert.equal(stopCalls2, 0)
 
-  // 2. [q] cancels immediately without calling BROWSER_DRIVER or opening Chromium
-  const { calls: cancelCalls, runner: cancelRunner } = makeMockRunner([{ text: briefText }])
+  // 3. [w] replaces AI brief completely with user's own plan (0 extra AI calls) and loops back for confirmation
+  const { calls: ownPlanCalls, runner: ownPlanRunner } = makeMockRunner([
+    { text: badBrief },
+    { text: `\`\`\`workdesk-result\n${driverPayload}\n\`\`\`` },
+  ])
+  const keys3 = ['w', '\r']
+  const ownPlanRes = await runInspect({
+    url: 'http://127.0.0.1:4173/compare',
+    goal: 'Test sync',
+    contextBrief: true,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: ownPlanRunner,
+    stopBrowser: async () => {},
+    isTTY: true,
+    readKey: async () => keys3.shift() ?? 'q',
+    readLine: async () => 'Select store 1, click Continue, open the filter dropdown in f1 and check f2',
+    write: () => {},
+    writeTicker: () => {},
+  })
+  assert.equal(ownPlanRes.status, 'pass')
+  assert.equal(ownPlanCalls.length, 2)
+  assert.match(ownPlanCalls[1].prompt, /User-authored test plan/)
+  assert.match(ownPlanCalls[1].prompt, /Select store 1, click Continue/)
+  assert.doesNotMatch(ownPlanCalls[1].prompt, /Wrong plan: toggle sync switch off first/)
+
+  // 4. [q] cancels immediately without calling BROWSER_DRIVER or opening Chromium
+  const { calls: cancelCalls, runner: cancelRunner } = makeMockRunner([{ text: badBrief }])
   let cancelStopCalls = 0
   const cancelRes = await runInspect({
     url: 'http://127.0.0.1:4173/compare',
