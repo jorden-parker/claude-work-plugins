@@ -791,7 +791,16 @@ test('save refuses a document that names a screenshot without showing it, howeve
 })
 
 test('tidy backticks bare or capitalised hyphenated project names in active titles idempotently', () => {
+  const unbacktick = file =>
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8')
+        .replace(/^title: "(.*)"$/m, (_, title) => `title: ${JSON.stringify(title.replace(/`acme-api`/g, 'Acme-api'))}`)
+        .replace(/^# (.*)$/m, (_, title) => `# ${title.replace(/`acme-api`/g, 'Acme-api')}`),
+    )
+
   const planFile = savedFileOf(save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Sign-in migration for Acme-api')))
+  unbacktick(planFile)
   const epicFile = savedFileOf(
     save(
       'epic',
@@ -810,13 +819,16 @@ test('tidy backticks bare or capitalised hyphenated project names in active titl
   )
   const billingFile = writeSavedFile('Plans', '2026-01-02-090000-billing.md', VALID_PLAN.replace('# Move sign-in to the gateway', '# Update billing hooks'))
   const oldPlanFile = savedFileOf(save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Old Acme-api plan')))
+  unbacktick(oldPlanFile)
   const oldPlanId = basename(oldPlanFile, '.md')
   const replacementPlanFile = savedFileOf(
     runWorkdesk(['save', '--no-open', '--replaces', oldPlanId, LAYOUT_FILES.plan], {
       input: VALID_PLAN.replace('# Move sign-in to the gateway', '# New Acme-api plan'),
     }),
   )
+  unbacktick(replacementPlanFile)
   const archivedPlanFile = savedFileOf(save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', '# Archived Acme-api plan')))
+  unbacktick(archivedPlanFile)
   writeFileSync(
     archivedPlanFile,
     readFileSync(archivedPlanFile, 'utf8').replace(/^---\n/, '---\narchived: 2026-12-20T00:00:00Z\n'),
@@ -846,20 +858,21 @@ test('tidy backticks bare or capitalised hyphenated project names in active titl
 })
 
 test('tidy backticks a repository without documents anywhere in a title when it is beside a known one', () => {
+  const rawTitle = 'Acme-api: share sign-in with Checkout-web, a follow-up to mobile-app and acme-api'
+  const file = savedFileOf(
+    save('plan', VALID_PLAN.replace('# Move sign-in to the gateway', `# ${rawTitle}`)),
+  )
+  writeFileSync(
+    file,
+    readFileSync(file, 'utf8')
+      .replace(/^title: .*$/m, `title: ${JSON.stringify(rawTitle)}`)
+      .replace(/^# .*$/m, `# ${rawTitle}`),
+  )
   const checkoutDir = join(sandbox.dir, 'checkout-web')
   createRepository(checkoutDir)
   runGit(checkoutDir, 'worktree', 'add', '-q', '-b', 'sign-in', join(sandbox.dir, 'sign-in'))
   mkdirSync(join(sandbox.dir, 'follow-up'))
   mkdirSync(join(sandbox.dir, 'mobile-app', '.bare'), { recursive: true })
-  const file = savedFileOf(
-    save(
-      'plan',
-      VALID_PLAN.replace(
-        '# Move sign-in to the gateway',
-        '# Acme-api: share sign-in with Checkout-web, a follow-up to mobile-app and acme-api',
-      ),
-    ),
-  )
 
   const tidied = runWorkdesk(['tidy'], { cwd: tmpdir() })
   assert.equal(tidied.status, 0, tidied.stderr)
@@ -870,7 +883,6 @@ test('tidy backticks a repository without documents anywhere in a title when it 
 })
 
 test('tidy backticks project names in the body of a handoff, and leaves code, links, paths and quotes', () => {
-  createRepository(join(sandbox.dir, 'checkout-web'))
   const planId = '2026-01-01-090000-acme-api'
   writeSavedFile('Plans', `${planId}.md`, VALID_PLAN)
   const kept = [
@@ -889,20 +901,22 @@ test('tidy backticks project names in the body of a handoff, and leaves code, li
     'cd acme-api',
     '```',
   ].join('\n')
-  const file = savedFileOf(
-    save(
-      'handoff',
-      VALID_HANDOFF.replace('- The build passes.', `- Acme-api's build passes, and **checkout-web** calls acme-api.\n${kept}`)
-        .replace('Tell the team.', 'Release checkout-web. Then [open acme-api](https://example.com/acme-api).')
-        .replace('- `npm test` runs the checks.', '| Project | State |\n| --- | --- |\n| acme-api | (Checkout-web) |'),
-    ),
+  const rawHandoffBody = VALID_HANDOFF.replace(
+    '- The build passes.',
+    `- Acme-api's build passes, and **checkout-web** calls \`Acme-api\` and acme-api.\n${kept}`,
   )
+    .replace('Tell the team.', 'Release checkout-web. Then [open acme-api](https://example.com/acme-api).')
+    .replace('- `npm test` runs the checks.', '| Project | State |\n| --- | --- |\n| acme-api | (Checkout-web) |')
+  const file = savedFileOf(save('handoff', VALID_HANDOFF))
+  const frontMatter = /^---\n[\s\S]*?\n---\n/.exec(readFileSync(file, 'utf8'))[0]
+  writeFileSync(file, `${frontMatter}\n${rawHandoffBody}`)
+  createRepository(join(sandbox.dir, 'checkout-web'))
 
   const firstRun = runWorkdesk(['tidy'])
   assert.equal(firstRun.status, 0, firstRun.stderr)
 
   const text = readFileSync(file, 'utf8')
-  assert.ok(text.includes("- `acme-api`'s build passes, and **`checkout-web`** calls `acme-api`.\n"), text)
+  assert.ok(text.includes("- `acme-api`'s build passes, and **`checkout-web`** calls `acme-api` and `acme-api`.\n"), text)
   assert.ok(text.includes(kept), text)
   assert.ok(text.includes('2. Release `checkout-web`. Then [open `acme-api`](https://example.com/acme-api).'), text)
   assert.ok(text.includes('| `acme-api` | (`checkout-web`) |'), text)
@@ -913,16 +927,12 @@ test('tidy backticks project names in the body of a handoff, and leaves code, li
 
 test('tidy backticks project names in the body of every kind, but not in values that are copied as they are', () => {
   save('plan', VALID_PLAN)
-  const logFile = savedFileOf(save('log', VALID_LOG.replace('The reset email', 'In acme-api, the reset email')))
+  const logFile = savedFileOf(save('log', VALID_LOG))
+  writeFileSync(logFile, readFileSync(logFile, 'utf8').replace('The reset email', 'In acme-api, the reset email'))
   const ticketFile = savedFileOf(
-    save(
-      'ticket',
-      VALID_TICKET.replace('Asking for a reset', 'In acme-api, asking for a reset').replace(
-        /## Labels\n\n[^#]*/,
-        '## Labels\n\n- acme-api\n\n',
-      ),
-    ),
+    save('ticket', VALID_TICKET.replace(/## Labels\n\n[^#]*/, '## Labels\n\n- acme-api\n\n')),
   )
+  writeFileSync(ticketFile, readFileSync(ticketFile, 'utf8').replace('Asking for a reset', 'In acme-api, asking for a reset'))
 
   const tidied = runWorkdesk(['tidy'])
   assert.equal(tidied.status, 0, tidied.stderr)
@@ -933,9 +943,11 @@ test('tidy backticks project names in the body of every kind, but not in values 
 })
 
 test('tidy keeps a plan verified when it only formats it, and does not verify one that changed since', () => {
-  const planText = VALID_PLAN.replace('Move the check', 'In acme-api, move the check')
-  const verifiedFile = savedFileOf(save('plan', planText))
-  const changedFile = savedFileOf(save('plan', planText))
+  const verifiedFile = savedFileOf(save('plan', VALID_PLAN))
+  const changedFile = savedFileOf(save('plan', VALID_PLAN))
+  for (const file of [verifiedFile, changedFile]) {
+    writeFileSync(file, readFileSync(file, 'utf8').replace('Move the check', 'In acme-api, move the check'))
+  }
   const bodyRevisionIn = file =>
     createHash('sha256')
       .update(readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, ''))

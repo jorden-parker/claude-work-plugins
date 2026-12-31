@@ -18,75 +18,99 @@ const stripBacktickedReferences = (line, project, findReferencedDocument) => isS
     ? line.replace(BACKTICKED_REFERENCE_PATTERN, (match, reference, kind, id) => findReferencedDocument(kind, project, id) === undefined ? match : reference)
     : line;
 const isRepositoryDir = (folderDir) => ['.git', '.bare'].some(name => statSync(join(folderDir, name), { throwIfNoEntry: false })?.isDirectory() === true);
-const repositoriesBesideThoseOf = (documents) => {
-    const savedFromDirs = new Set([process.cwd(), ...documents.flatMap(({ fields }) => fields.cwd ?? [])]);
+const repositoriesBesideThoseOf = (documents, extraCwds = []) => {
+    const savedFromDirs = new Set([process.cwd(), ...extraCwds, ...documents.flatMap(({ fields }) => fields.cwd ?? [])]);
     const repositoryDirs = [...savedFromDirs]
         .filter(folderDir => isAbsolute(folderDir))
         .map(folderDir => resolveProjectDir(folderDir))
         .filter(isRepositoryDir);
     return [...new Set(repositoryDirs.map(repositoryDir => dirname(repositoryDir)))].flatMap(parentDir => listFolderNames(parentDir).filter(name => isRepositoryDir(join(parentDir, name))));
 };
-export const collectMultiSegmentProjectNames = (documents) => [
-    ...new Set([
-        ...documents.flatMap(document => [
-            ...(document.project !== undefined && document.project !== 'Workdesk' ? [document.project] : []),
-            ...document.repositories,
-        ]),
-        ...repositoriesBesideThoseOf(documents),
-    ]),
-]
-    .filter(name => /[-_]/.test(name))
-    .sort((a, b) => b.length - a.length);
+export const collectMultiSegmentProjectNames = (documents, options = {}) => {
+    const { extraNames = [], extraCwds = [] } = options;
+    const canonicalByLower = new Map();
+    const add = (name) => {
+        if (name === undefined || name === '' || name === 'Workdesk' || !/[-_]/.test(name)) {
+            return;
+        }
+        const key = name.toLowerCase();
+        if (!canonicalByLower.has(key)) {
+            canonicalByLower.set(key, name);
+        }
+    };
+    for (const name of repositoriesBesideThoseOf(documents, extraCwds))
+        add(name);
+    for (const document of documents)
+        add(document.project);
+    for (const document of documents) {
+        for (const repository of document.repositories)
+            add(repository);
+    }
+    for (const name of extraNames)
+        add(name);
+    return [...canonicalByLower.values()].sort((a, b) => b.length - a.length);
+};
+const TITLE_INLINE_CODE_PATTERN = /(`+)[^`].*?\1(?!`)/g;
+const KEPT_AS_WRITTEN_IN_TITLE_PATTERN = /(`+)[^`].*?\1(?!`)|#[a-z][a-z0-9-]*:[a-z0-9-]+|[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+const projectNamePattern = (projectNames) => new RegExp(`(?<![\\p{L}\\p{N}_\`/\\\\.@:=$~#+-])(?:${projectNames.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_\`/\\\\@=#+-]|[.:][\\p{L}\\p{N}_])`, 'giu');
+const canonicaliseInlineCodeProjectName = (full, backticks, canonicalByLower) => {
+    if (backticks !== '`') {
+        return full;
+    }
+    const inner = full.slice(1, -1);
+    const canonical = canonicalByLower.get(inner.toLowerCase());
+    return canonical !== undefined && canonical !== inner ? `\`${canonical}\`` : full;
+};
 const backtickProjectNamesInTitle = (title, projectNames) => {
     if (projectNames.length === 0) {
         return title;
     }
     const canonicalByLower = new Map(projectNames.map(name => [name.toLowerCase(), name]));
-    const pattern = new RegExp(`(?<![A-Za-z0-9_\`-])(${projectNames.map(escapeRegExp).join('|')})(?![A-Za-z0-9_\`-])`, 'gi');
-    return title
-        .split(/(`[^`]*`)/)
-        .map((part, position) => position % 2 === 1
-        ? part
-        : part.replace(pattern, match => `\`${canonicalByLower.get(match.toLowerCase()) ?? match}\``))
-        .join('');
+    const namePattern = projectNamePattern(projectNames);
+    const withCanonicalCode = title.replace(TITLE_INLINE_CODE_PATTERN, (full, backticks) => canonicaliseInlineCodeProjectName(full, backticks, canonicalByLower));
+    const kept = [...withCanonicalCode.matchAll(KEPT_AS_WRITTEN_IN_TITLE_PATTERN)].map(({ index, 0: text }) => [
+        index,
+        index + text.length,
+    ]);
+    return withCanonicalCode.replace(namePattern, (match, position) => kept.some(([start, end]) => position >= start && position < end)
+        ? match
+        : `\`${canonicalByLower.get(match.toLowerCase()) ?? match}\``);
 };
-const projectNamePatternInBody = (projectNames) => new RegExp(`(?<![\\p{L}\\p{N}_\`/\\\\.@:=$~#+-])(?:${projectNames.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_\`/\\\\@=#+-]|[.:][\\p{L}\\p{N}_])`, 'giu');
 const createBodyBackticker = (projectNames) => {
     if (projectNames.length === 0) {
         return line => line;
     }
     const canonicalByLower = new Map(projectNames.map(name => [name.toLowerCase(), name]));
-    const namePattern = projectNamePatternInBody(projectNames);
+    const namePattern = projectNamePattern(projectNames);
     return line => {
         const isInLongerCode = line.replace(KEPT_AS_WRITTEN_IN_BODY_PATTERN, '').includes('`');
         if (isInLongerCode ||
             [LINK_DEFINITION_PATTERN, QUOTE_LINE_PATTERN, INDENTED_CODE_PATTERN].some(pattern => pattern.test(line))) {
             return line;
         }
-        const kept = [...line.matchAll(KEPT_AS_WRITTEN_IN_BODY_PATTERN)].map(({ index, 0: text }) => [
+        const withCanonicalCode = line.replace(KEPT_AS_WRITTEN_IN_BODY_PATTERN, (full, backticks) => canonicaliseInlineCodeProjectName(full, backticks, canonicalByLower));
+        const kept = [...withCanonicalCode.matchAll(KEPT_AS_WRITTEN_IN_BODY_PATTERN)].map(({ index, 0: text }) => [
             index,
             index + text.length,
         ]);
-        return line.replace(namePattern, (match, position) => kept.some(([start, end]) => position >= start && position < end)
+        return withCanonicalCode.replace(namePattern, (match, position) => kept.some(([start, end]) => position >= start && position < end)
             ? match
             : `\`${canonicalByLower.get(match.toLowerCase()) ?? match}\``);
     };
 };
 const isKeptAsWritten = (section) => section.isPlainList === true || section.isRawSource === true || section.allowed !== undefined;
-const tidyFile = (layout, filePath, projectNames, project, deps) => {
-    const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '');
-    const { fields, body } = splitFrontMatter(fileText);
-    const prefix = fileText.slice(0, fileText.length - body.length);
-    const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name);
+export const normalizeProjectNamesInMarkdown = (layout, markdown, projectNames) => {
+    if (projectNames.length === 0) {
+        return { markdown };
+    }
     const keptSectionNames = layout.sections.filter(isKeptAsWritten).map(section => section.name);
     const backtickProjectNames = createBodyBackticker(projectNames);
     const fences = createFenceTracker();
-    let isInChecklist = false;
     let isInKeptSection = false;
     let hasSeenSection = false;
     let hasSeenTitle = false;
     let newTitle;
-    const tidiedLines = body.split('\n').map(line => {
+    const normalizedLines = markdown.split('\n').map(line => {
         const { isFenceLine, isInFence } = fences.step(line);
         if (isFenceLine || isInFence) {
             return line;
@@ -94,11 +118,10 @@ const tidyFile = (layout, filePath, projectNames, project, deps) => {
         const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim();
         if (sectionName !== undefined) {
             hasSeenSection = true;
-            isInChecklist = checklistNames.includes(sectionName);
             isInKeptSection = keptSectionNames.includes(sectionName);
             return line;
         }
-        if (!hasSeenSection && !hasSeenTitle && projectNames.length > 0) {
+        if (!hasSeenSection && !hasSeenTitle) {
             const titleMatch = TITLE_LINE_PATTERN.exec(line);
             if (titleMatch !== null) {
                 hasSeenTitle = true;
@@ -110,11 +133,38 @@ const tidyFile = (layout, filePath, projectNames, project, deps) => {
                 }
             }
         }
-        const withChecklist = isInChecklist ? toChecklistItem(line) : line;
-        const withReferences = stripBacktickedReferences(withChecklist, project, deps.findReferencedDocument);
-        return hasSeenSection && !isInKeptSection ? backtickProjectNames(withReferences) : withReferences;
+        return hasSeenSection && !isInKeptSection ? backtickProjectNames(line) : line;
     });
-    const normalizedBody = numberSteps(layout, normalizeMarkdown(tidiedLines.join('\n')));
+    return {
+        markdown: normalizedLines.join('\n'),
+        ...(newTitle === undefined ? {} : { newTitle }),
+    };
+};
+const tidyFile = (layout, filePath, projectNames, project, deps) => {
+    const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '');
+    const { fields, body } = splitFrontMatter(fileText);
+    const prefix = fileText.slice(0, fileText.length - body.length);
+    const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name);
+    const fences = createFenceTracker();
+    let isInChecklist = false;
+    const structurallyTidied = body
+        .split('\n')
+        .map(line => {
+        const { isFenceLine, isInFence } = fences.step(line);
+        if (isFenceLine || isInFence) {
+            return line;
+        }
+        const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim();
+        if (sectionName !== undefined) {
+            isInChecklist = checklistNames.includes(sectionName);
+            return line;
+        }
+        const withChecklist = isInChecklist ? toChecklistItem(line) : line;
+        return stripBacktickedReferences(withChecklist, project, deps.findReferencedDocument);
+    })
+        .join('\n');
+    const { markdown: withProjectNames, newTitle } = normalizeProjectNamesInMarkdown(layout, structurallyTidied, projectNames);
+    const normalizedBody = numberSteps(layout, normalizeMarkdown(withProjectNames));
     const leadingGap = prefix === '' ? '' : prefix.endsWith('\n') ? '\n' : '\n\n';
     const tidiedBody = `${leadingGap}${normalizedBody}`;
     const titledPrefix = newTitle !== undefined && fields.title !== undefined

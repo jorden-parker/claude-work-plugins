@@ -136,7 +136,7 @@ How to write it, for a reader with ADHD who skims and acts on the first clear th
 
 - Fix spelling, grammar, punctuation, and caps in all text (keeping meaning and exact values). Ask only if a name is unclear.
 - **Write epic names in title case** (Faster Checkout).
-- **Keep project/repo names exact in backticks** (`checkout-web`); write products as styled (GitHub, iOS, npm).
+- **Keep project/repo names exact in backticks in titles and body** (`checkout-web`) — never capitalise or title-case them. Write products as styled (GitHub, iOS, npm).
 - **Leave out the name of every person,** email, and username; use roles instead (except a draft's Text and a ticket's Owners, Requester, Followers).
 - Keep paths, branches, commands, code, and quoted errors exact in backticks (`src/checkout`).
 - Keep sibling headings and list items parallel (form, caps, full stops). Proofread before saving.

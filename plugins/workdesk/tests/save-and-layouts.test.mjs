@@ -886,6 +886,165 @@ test('save and check reject backticked #kind:id for a saved document, while allo
   )
 })
 
+test('save normalises multi-segment project names in titles and body across kinds, including mis-capitalised backticks', () => {
+  createRepository(join(sandbox.dir, 'checkout-web'))
+  const planId = '2026-01-01-090000-acme-api'
+  writeSavedFile('Plans', `${planId}.md`, VALID_PLAN)
+  const kept = [
+    '- ``npm --prefix Acme-api test`` and `cd Acme-api` stay untouched.',
+    '- [the site](https://example.com/Acme-api) and https://example.com/Acme-api',
+    '- src/acme-api/index.ts, acme-api.config.js, feat/acme-api, my-acme-api and acme-api-v2',
+    `- #plan:${planId}`,
+    '> Quote naming Acme-api stays as written.',
+    '',
+    '```',
+    'cd Acme-api',
+    '```',
+  ].join('\n')
+
+  const handoffResult = save(
+    'handoff',
+    VALID_HANDOFF.replace('# Fix login redirect loop', '# [Acme-api] Hand off `Checkout-web` migration')
+      .replace('- The build passes.', `- Acme-api's build passes, and \`Acme-api\` talks to Checkout-web.\n${kept}`)
+      .replace('Tell the team.', 'Ship checkout-web after verifying [open `Acme-api`](https://example.com/Acme-api).'),
+  )
+  assert.equal(handoffResult.status, 0, handoffResult.stderr)
+  const handoffText = readFileSync(savedFileOf(handoffResult), 'utf8')
+  assert.match(handoffText, /^title: "\[`acme-api`\] Hand off `checkout-web` migration"$/m)
+  assert.match(handoffText, /^# \[`acme-api`\] Hand off `checkout-web` migration$/m)
+  assert.ok(handoffText.includes("- `acme-api`'s build passes, and `acme-api` talks to `checkout-web`.\n"), handoffText)
+  assert.ok(handoffText.includes('2. Ship `checkout-web` after verifying [open `acme-api`](https://example.com/Acme-api).'), handoffText)
+  assert.ok(handoffText.includes(kept), handoffText)
+
+  const draft = allocateDraft()
+  writeFileSync(
+    draft,
+    VALID_PLAN.replace('# Move sign-in to the gateway', '# Acme-api: update src/acme-api/index.ts and acme-api.config.js').replace(
+      "Move the check behind the gateway's middleware.",
+      'In Acme-api, share auth with Checkout-web and `Acme-api`.',
+    ),
+  )
+  const draftSaved = saveDraft(draft)
+  assert.equal(draftSaved.status, 0, draftSaved.stderr)
+  const planText = readFileSync(savedFileOf(draftSaved), 'utf8')
+  assert.match(planText, /^title: "`acme-api`: update src\/acme-api\/index\.ts and acme-api\.config\.js"$/m)
+  assert.match(planText, /^# `acme-api`: update src\/acme-api\/index\.ts and acme-api\.config\.js$/m)
+  assert.match(planText, /^In `acme-api`, share auth with `checkout-web` and `acme-api`\.$/m)
+
+  const ticketResult = save(
+    'ticket',
+    VALID_TICKET.replace('Asking for a reset', 'In Acme-api, asking for a reset').replace(
+      /## Labels\n\n[^#]*/,
+      '## Labels\n\n- acme-api\n\n',
+    ),
+  )
+  assert.equal(ticketResult.status, 0, ticketResult.stderr)
+  const ticketText = readFileSync(savedFileOf(ticketResult), 'utf8')
+  assert.match(ticketText, /^In `acme-api`, asking for a reset/m)
+  assert.match(ticketText, /^- acme-api$/m)
+})
+
+test('save normalises multi-segment project names before title-case checks and prefers filesystem casing', () => {
+  const docFromDeclaredRepo = save(
+    'doc',
+    VALID_DOC.replace('# Payment Retry Flow', '# checkout-web Retry Flow').replace(
+      '- `billing`: schedules and executes invoice charge retries.',
+      '- `checkout-web`: renders retry banners.',
+    ),
+    { cwd: homeDir() },
+  )
+  assert.equal(docFromDeclaredRepo.status, 0, docFromDeclaredRepo.stderr)
+  const savedDocText = readFileSync(savedFileOf(docFromDeclaredRepo), 'utf8')
+  assert.match(savedDocText, /^title: "`checkout-web` Retry Flow"$/m)
+  assert.match(savedDocText, /^# `checkout-web` Retry Flow$/m)
+
+  const capitalisedDoc = save(
+    'doc',
+    VALID_DOC.replace('# Payment Retry Flow', '# Checkout-web Retry Flow').replace(
+      '- `billing`: schedules and executes invoice charge retries.',
+      '- `checkout-web`: renders retry banners.',
+    ),
+    { cwd: homeDir() },
+  )
+  assert.equal(capitalisedDoc.status, 0, capitalisedDoc.stderr)
+  assert.match(readFileSync(savedFileOf(capitalisedDoc), 'utf8'), /^# `checkout-web` Retry Flow$/m)
+
+  const rejectedLowerTitle = save(
+    'doc',
+    VALID_DOC.replace('# Payment Retry Flow', '# checkout-web retry flow').replace(
+      '- `billing`: schedules and executes invoice charge retries.',
+      '- `checkout-web`: renders retry banners.',
+    ),
+    { cwd: homeDir() },
+  )
+  assert.equal(rejectedLowerTitle.status, 1)
+  assert.match(rejectedLowerTitle.stderr, /write the title in title case: # `checkout-web` Retry Flow/)
+
+  const epicWithWrongRepoCase = save(
+    'epic',
+    VALID_EPIC.replace('# Faster Checkout', '# `Acme-api` Rollout').replace(
+      '- `acme-api`: serves the checkout.',
+      '- `Acme-api`: serves the checkout.',
+    ),
+  )
+  assert.equal(epicWithWrongRepoCase.status, 0, epicWithWrongRepoCase.stderr)
+  const epicText = readFileSync(savedFileOf(epicWithWrongRepoCase), 'utf8')
+  assert.match(epicText, /^title: "`acme-api` Rollout"$/m)
+  assert.match(epicText, /^# `acme-api` Rollout$/m)
+  assert.match(epicText, /^- `acme-api`: serves the checkout\.$/m)
+})
+
+test('check normalises project names after in-place edits, syncs front matter title, and preserves valid verified_revision', () => {
+  const verifiedFile = savedFileOf(save('plan', VALID_PLAN))
+  const staleFile = savedFileOf(save('plan', VALID_PLAN))
+  const bodyRevisionIn = file =>
+    createHash('sha256')
+      .update(readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, ''))
+      .digest('hex')
+      .slice(0, 16)
+
+  for (const file of [verifiedFile, staleFile]) {
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8')
+        .replace('# Move sign-in to the gateway', '# Move Acme-api sign-in to `Acme-api`')
+        .replace('Move the check', 'In Acme-api, move the check'),
+    )
+  }
+  writeFileSync(
+    verifiedFile,
+    readFileSync(verifiedFile, 'utf8').replace(
+      /^---\n/,
+      `---\nverified_commit: abc1234\nverified_revision: ${bodyRevisionIn(verifiedFile)}\n`,
+    ),
+  )
+  writeFileSync(
+    staleFile,
+    readFileSync(staleFile, 'utf8').replace(
+      /^---\n/,
+      '---\nverified_commit: abc1234\nverified_revision: 0123456789abcdef\n',
+    ),
+  )
+
+  const checkedVerified = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, verifiedFile])
+  assert.equal(checkedVerified.status, 0, checkedVerified.stderr)
+  const verifiedText = readFileSync(verifiedFile, 'utf8')
+  assert.match(verifiedText, /^title: "Move `acme-api` sign-in to `acme-api`"$/m)
+  assert.match(verifiedText, /^# Move `acme-api` sign-in to `acme-api`$/m)
+  assert.match(verifiedText, /^In `acme-api`, move the check/m)
+  assert.ok(verifiedText.includes(`\nverified_revision: ${bodyRevisionIn(verifiedFile)}\n`))
+
+  const checkedAgain = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, verifiedFile])
+  assert.equal(checkedAgain.status, 0, checkedAgain.stderr)
+  assert.equal(readFileSync(verifiedFile, 'utf8'), verifiedText)
+
+  const checkedStale = runWorkdesk(['check', '--no-open', LAYOUT_FILES.plan, staleFile])
+  assert.equal(checkedStale.status, 0, checkedStale.stderr)
+  const staleText = readFileSync(staleFile, 'utf8')
+  assert.match(staleText, /^# Move `acme-api` sign-in to `acme-api`$/m)
+  assert.ok(staleText.includes('\nverified_revision: 0123456789abcdef\n'))
+})
+
 test('readLayout accepts valid section emphasis and rejects invalid emphasis', () => {
   for (const emphasis of ['lead', 'attention', 'reference']) {
     const layoutFile = writeLayoutFile(

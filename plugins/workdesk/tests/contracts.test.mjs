@@ -80,6 +80,10 @@ test('shared SKILL.md sections stay word-for-word identical', () => {
   }
 
   const namesReference = extractSection(readSkill('plan'), '### Names, spelling and grammar')
+  assert.ok(
+    namesReference.includes('in titles and body') && namesReference.includes('never capitalise or title-case them'),
+    'plan/SKILL.md must keep the explicit no-capitalisation project-name rule for titles and body',
+  )
   const screenshotsReference = extractSection(readSkill('plan'), '### Screenshots')
   for (const kind of layouts) {
     const skillText = readSkill(kind)

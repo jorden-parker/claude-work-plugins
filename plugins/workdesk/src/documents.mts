@@ -18,7 +18,9 @@ import { answerFor, isRawAnswer, readAnswers } from './answers.mjs'
 import {
   BACKTICKED_REFERENCE_PATTERN,
   collectMultiSegmentProjectNames,
+  normalizeProjectNamesInMarkdown,
   tidyDocumentsWithDeps,
+  type ProjectNameCollectionOptions,
   type TidyResult,
 } from './document-tidy.mjs'
 import {
@@ -1269,9 +1271,14 @@ export const saveDocument = (
   draft?: PlanDraftLike,
   { isCheckoutKept = false, belongsTo }: SaveOptions = {},
 ): SaveResult => {
-  const body = numberSteps(layout, normalizeMarkdown(markdown))
-  const parsed = parseDocument(body)
+  const rawBody = numberSteps(layout, normalizeMarkdown(markdown))
+  const initialParsed = parseDocument(rawBody)
   const project = layout.filedUnder ?? resolveProjectName()
+  const projectNames = knownMultiSegmentProjectNames(undefined, {
+    extraNames: [project, ...repositoriesNamedIn(initialParsed.sections, layout.sections)],
+  })
+  const body = normalizeProjectNamesInMarkdown(layout, rawBody, projectNames).markdown
+  const parsed = body === rawBody ? initialParsed : parseDocument(body)
   const replacedId = replacedIdOrFile === undefined ? undefined : basename(replacedIdOrFile, '.md')
   const replaced = replacedId === undefined ? undefined : readDocument(layout.kind, project, replacedId)
   const images = collectImages(
@@ -1359,8 +1366,10 @@ export const saveDocument = (
   }
 }
 
-export const knownMultiSegmentProjectNames = (documents: ListedDocument[] = listDocuments()): string[] =>
-  collectMultiSegmentProjectNames(documents)
+export const knownMultiSegmentProjectNames = (
+  documents: ListedDocument[] = listDocuments(),
+  options: ProjectNameCollectionOptions = {},
+): string[] => collectMultiSegmentProjectNames(documents, options)
 
 export const tidyDocuments = (
   layout: Layout,
@@ -1655,29 +1664,45 @@ export const setArchived = (
 const readForChecking = (layout: Layout, filePath: string) => {
   const fileText = readFileSync(filePath, 'utf8').replace(/\r/g, '')
   const { fields, body: writtenBody } = splitFrontMatter(fileText)
-  const body = numberSteps(layout, writtenBody)
+  const numberedBody = numberSteps(layout, writtenBody)
+  const repositories = repositoriesNamedIn(parseDocument(numberedBody).sections, layout.sections)
+  const extraNames = [
+    ...(fields.project !== undefined && isSafeName(fields.project) ? [fields.project] : []),
+    ...repositories,
+  ]
+  const projectNames = knownMultiSegmentProjectNames(undefined, {
+    extraNames,
+    extraCwds: fields.cwd === undefined ? [] : [fields.cwd],
+  })
+  const body = normalizeProjectNamesInMarkdown(layout, numberedBody, projectNames).markdown
 
   return {
     fields,
+    writtenBody,
     body,
-    isRenumbered: body !== writtenBody,
+    isBodyChanged: body !== writtenBody,
     frontMatter: fileText.slice(0, fileText.length - writtenBody.length),
     images: collectImages(body, [dirname(resolve(filePath))], imagesDirOf(resolve(filePath))),
   }
 }
 
 export const finishCheckedFile = (layout: Layout, filePath: string): void => {
-  const { fields, body, frontMatter, images, isRenumbered } = readForChecking(layout, filePath)
+  const { fields, writtenBody, body, frontMatter, images, isBodyChanged } = readForChecking(layout, filePath)
   const { title } = parseDocument(body)
   const isRenamed = fields.title !== undefined && fields.title !== title
 
-  if (images.newImages.length > 0 || isRenumbered || isRenamed) {
-    const namedFrontMatter = isRenamed
+  if (images.newImages.length > 0 || isBodyChanged || isRenamed) {
+    const nextBody = images.linkFrom(basename(filePath, '.md'))
+    const titledFrontMatter = isRenamed
       ? frontMatter.replace(/^title: .*$/m, () => `title: ${JSON.stringify(title)}`)
       : frontMatter
+    const nextFrontMatter =
+      images.newImages.length === 0 && fields.verified_revision === bodyRevisionOf(writtenBody)
+        ? titledFrontMatter.replace(/^verified_revision: .*$/m, `verified_revision: ${bodyRevisionOf(nextBody)}`)
+        : titledFrontMatter
 
     writeImages(imagesDirOf(filePath), images.newImages)
-    writeFileSync(filePath, namedFrontMatter + images.linkFrom(basename(filePath, '.md')))
+    writeFileSync(filePath, nextFrontMatter + nextBody)
     invalidateDocumentCache(filePath)
   }
 }

@@ -44,8 +44,11 @@ const stripBacktickedReferences = (
 const isRepositoryDir = (folderDir: string): boolean =>
   ['.git', '.bare'].some(name => statSync(join(folderDir, name), { throwIfNoEntry: false })?.isDirectory() === true)
 
-const repositoriesBesideThoseOf = (documents: Array<Pick<DocumentRecord, 'fields'>>): string[] => {
-  const savedFromDirs = new Set([process.cwd(), ...documents.flatMap(({ fields }) => fields.cwd ?? [])])
+const repositoriesBesideThoseOf = (
+  documents: Array<Pick<DocumentRecord, 'fields'>>,
+  extraCwds: string[] = [],
+): string[] => {
+  const savedFromDirs = new Set([process.cwd(), ...extraCwds, ...documents.flatMap(({ fields }) => fields.cwd ?? [])])
   const repositoryDirs = [...savedFromDirs]
     .filter(folderDir => isAbsolute(folderDir))
     .map(folderDir => resolveProjectDir(folderDir))
@@ -56,53 +59,87 @@ const repositoriesBesideThoseOf = (documents: Array<Pick<DocumentRecord, 'fields
   )
 }
 
+export interface ProjectNameCollectionOptions {
+  extraNames?: string[]
+  extraCwds?: string[]
+}
+
 export const collectMultiSegmentProjectNames = (
   documents: Array<Pick<DocumentRecord, 'project' | 'fields'> & { repositories: string[] }>,
-): string[] =>
-  [
-    ...new Set([
-      ...documents.flatMap(document => [
-        ...(document.project !== undefined && document.project !== 'Workdesk' ? [document.project] : []),
-        ...document.repositories,
-      ]),
-      ...repositoriesBesideThoseOf(documents),
-    ]),
-  ]
-    .filter(name => /[-_]/.test(name))
-    .sort((a, b) => b.length - a.length)
+  options: ProjectNameCollectionOptions = {},
+): string[] => {
+  const { extraNames = [], extraCwds = [] } = options
+  const canonicalByLower = new Map<string, string>()
+  const add = (name: string | undefined): void => {
+    if (name === undefined || name === '' || name === 'Workdesk' || !/[-_]/.test(name)) {
+      return
+    }
+    const key = name.toLowerCase()
+    if (!canonicalByLower.has(key)) {
+      canonicalByLower.set(key, name)
+    }
+  }
+
+  for (const name of repositoriesBesideThoseOf(documents, extraCwds)) add(name)
+  for (const document of documents) add(document.project)
+  for (const document of documents) {
+    for (const repository of document.repositories) add(repository)
+  }
+  for (const name of extraNames) add(name)
+
+  return [...canonicalByLower.values()].sort((a, b) => b.length - a.length)
+}
+
+const TITLE_INLINE_CODE_PATTERN = /(`+)[^`].*?\1(?!`)/g
+const KEPT_AS_WRITTEN_IN_TITLE_PATTERN = /(`+)[^`].*?\1(?!`)|#[a-z][a-z0-9-]*:[a-z0-9-]+|[a-z][a-z0-9+.-]*:\/\/\S+/gi
+
+const projectNamePattern = (projectNames: string[]): RegExp =>
+  new RegExp(
+    `(?<![\\p{L}\\p{N}_\`/\\\\.@:=$~#+-])(?:${projectNames.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_\`/\\\\@=#+-]|[.:][\\p{L}\\p{N}_])`,
+    'giu',
+  )
+
+const canonicaliseInlineCodeProjectName = (
+  full: string,
+  backticks: string | undefined,
+  canonicalByLower: Map<string, string>,
+): string => {
+  if (backticks !== '`') {
+    return full
+  }
+  const inner = full.slice(1, -1)
+  const canonical = canonicalByLower.get(inner.toLowerCase())
+
+  return canonical !== undefined && canonical !== inner ? `\`${canonical}\`` : full
+}
 
 const backtickProjectNamesInTitle = (title: string, projectNames: string[]): string => {
   if (projectNames.length === 0) {
     return title
   }
   const canonicalByLower = new Map(projectNames.map(name => [name.toLowerCase(), name]))
-  const pattern = new RegExp(
-    `(?<![A-Za-z0-9_\`-])(${projectNames.map(escapeRegExp).join('|')})(?![A-Za-z0-9_\`-])`,
-    'gi',
+  const namePattern = projectNamePattern(projectNames)
+  const withCanonicalCode = title.replace(TITLE_INLINE_CODE_PATTERN, (full, backticks: string) =>
+    canonicaliseInlineCodeProjectName(full, backticks, canonicalByLower),
   )
+  const kept = [...withCanonicalCode.matchAll(KEPT_AS_WRITTEN_IN_TITLE_PATTERN)].map(({ index, 0: text }) => [
+    index,
+    index + text.length,
+  ] as const)
 
-  return title
-    .split(/(`[^`]*`)/)
-    .map((part, position) =>
-      position % 2 === 1
-        ? part
-        : part.replace(pattern, match => `\`${canonicalByLower.get(match.toLowerCase()) ?? match}\``),
-    )
-    .join('')
+  return withCanonicalCode.replace(namePattern, (match, position: number) =>
+    kept.some(([start, end]) => position >= start && position < end)
+      ? match
+      : `\`${canonicalByLower.get(match.toLowerCase()) ?? match}\``,
+  )
 }
-
-const projectNamePatternInBody = (projectNames: string[]): RegExp =>
-  new RegExp(
-    `(?<![\\p{L}\\p{N}_\`/\\\\.@:=$~#+-])(?:${projectNames.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_\`/\\\\@=#+-]|[.:][\\p{L}\\p{N}_])`,
-    'giu',
-  )
 
 const createBodyBackticker = (projectNames: string[]): ((line: string) => string) => {
   if (projectNames.length === 0) {
     return line => line
   }
   const canonicalByLower = new Map(projectNames.map(name => [name.toLowerCase(), name]))
-  const namePattern = projectNamePatternInBody(projectNames)
+  const namePattern = projectNamePattern(projectNames)
 
   return line => {
     const isInLongerCode = line.replace(KEPT_AS_WRITTEN_IN_BODY_PATTERN, '').includes('`')
@@ -113,12 +150,16 @@ const createBodyBackticker = (projectNames: string[]): ((line: string) => string
     ) {
       return line
     }
-    const kept = [...line.matchAll(KEPT_AS_WRITTEN_IN_BODY_PATTERN)].map(({ index, 0: text }) => [
+    const withCanonicalCode = line.replace(
+      KEPT_AS_WRITTEN_IN_BODY_PATTERN,
+      (full, backticks: string | undefined) => canonicaliseInlineCodeProjectName(full, backticks, canonicalByLower),
+    )
+    const kept = [...withCanonicalCode.matchAll(KEPT_AS_WRITTEN_IN_BODY_PATTERN)].map(({ index, 0: text }) => [
       index,
       index + text.length,
     ] as const)
 
-    return line.replace(namePattern, (match, position: number) =>
+    return withCanonicalCode.replace(namePattern, (match, position: number) =>
       kept.some(([start, end]) => position >= start && position < end)
         ? match
         : `\`${canonicalByLower.get(match.toLowerCase()) ?? match}\``,
@@ -128,6 +169,61 @@ const createBodyBackticker = (projectNames: string[]): ((line: string) => string
 
 const isKeptAsWritten = (section: SectionLayout): boolean =>
   section.isPlainList === true || section.isRawSource === true || section.allowed !== undefined
+
+export const normalizeProjectNamesInMarkdown = (
+  layout: Layout,
+  markdown: string,
+  projectNames: string[],
+): { markdown: string; newTitle?: string } => {
+  if (projectNames.length === 0) {
+    return { markdown }
+  }
+  const keptSectionNames = layout.sections.filter(isKeptAsWritten).map(section => section.name)
+  const backtickProjectNames = createBodyBackticker(projectNames)
+  const fences = createFenceTracker()
+  let isInKeptSection = false
+  let hasSeenSection = false
+  let hasSeenTitle = false
+  let newTitle: string | undefined
+
+  const normalizedLines = markdown.split('\n').map(line => {
+    const { isFenceLine, isInFence } = fences.step(line)
+
+    if (isFenceLine || isInFence) {
+      return line
+    }
+
+    const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
+
+    if (sectionName !== undefined) {
+      hasSeenSection = true
+      isInKeptSection = keptSectionNames.includes(sectionName)
+      return line
+    }
+
+    if (!hasSeenSection && !hasSeenTitle) {
+      const titleMatch = TITLE_LINE_PATTERN.exec(line)
+
+      if (titleMatch !== null) {
+        hasSeenTitle = true
+        const rawTitle = titleMatch[1].trim()
+        const rewrittenTitle = backtickProjectNamesInTitle(rawTitle, projectNames)
+
+        if (rewrittenTitle !== rawTitle) {
+          newTitle = rewrittenTitle
+          return `# ${rewrittenTitle}`
+        }
+      }
+    }
+
+    return hasSeenSection && !isInKeptSection ? backtickProjectNames(line) : line
+  })
+
+  return {
+    markdown: normalizedLines.join('\n'),
+    ...(newTitle === undefined ? {} : { newTitle }),
+  }
+}
 
 export interface TidyDeps {
   bodyRevisionOf: (body: string) => string
@@ -154,51 +250,35 @@ const tidyFile = (
   const { fields, body } = splitFrontMatter(fileText)
   const prefix = fileText.slice(0, fileText.length - body.length)
   const checklistNames = layout.sections.filter(section => section.isChecklist).map(section => section.name)
-  const keptSectionNames = layout.sections.filter(isKeptAsWritten).map(section => section.name)
-  const backtickProjectNames = createBodyBackticker(projectNames)
   const fences = createFenceTracker()
   let isInChecklist = false
-  let isInKeptSection = false
-  let hasSeenSection = false
-  let hasSeenTitle = false
-  let newTitle: string | undefined
-  const tidiedLines = body.split('\n').map(line => {
-    const { isFenceLine, isInFence } = fences.step(line)
+  const structurallyTidied = body
+    .split('\n')
+    .map(line => {
+      const { isFenceLine, isInFence } = fences.step(line)
 
-    if (isFenceLine || isInFence) {
-      return line
-    }
-
-    const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
-
-    if (sectionName !== undefined) {
-      hasSeenSection = true
-      isInChecklist = checklistNames.includes(sectionName)
-      isInKeptSection = keptSectionNames.includes(sectionName)
-      return line
-    }
-
-    if (!hasSeenSection && !hasSeenTitle && projectNames.length > 0) {
-      const titleMatch = TITLE_LINE_PATTERN.exec(line)
-
-      if (titleMatch !== null) {
-        hasSeenTitle = true
-        const rawTitle = titleMatch[1].trim()
-        const rewrittenTitle = backtickProjectNamesInTitle(rawTitle, projectNames)
-
-        if (rewrittenTitle !== rawTitle) {
-          newTitle = rewrittenTitle
-          return `# ${rewrittenTitle}`
-        }
+      if (isFenceLine || isInFence) {
+        return line
       }
-    }
 
-    const withChecklist = isInChecklist ? toChecklistItem(line) : line
-    const withReferences = stripBacktickedReferences(withChecklist, project, deps.findReferencedDocument)
+      const sectionName = SECTION_LINE_PATTERN.exec(line)?.[1].trim()
 
-    return hasSeenSection && !isInKeptSection ? backtickProjectNames(withReferences) : withReferences
-  })
-  const normalizedBody = numberSteps(layout, normalizeMarkdown(tidiedLines.join('\n')))
+      if (sectionName !== undefined) {
+        isInChecklist = checklistNames.includes(sectionName)
+        return line
+      }
+
+      const withChecklist = isInChecklist ? toChecklistItem(line) : line
+
+      return stripBacktickedReferences(withChecklist, project, deps.findReferencedDocument)
+    })
+    .join('\n')
+  const { markdown: withProjectNames, newTitle } = normalizeProjectNamesInMarkdown(
+    layout,
+    structurallyTidied,
+    projectNames,
+  )
+  const normalizedBody = numberSteps(layout, normalizeMarkdown(withProjectNames))
   const leadingGap = prefix === '' ? '' : prefix.endsWith('\n') ? '\n' : '\n\n'
   const tidiedBody = `${leadingGap}${normalizedBody}`
   const titledPrefix =
