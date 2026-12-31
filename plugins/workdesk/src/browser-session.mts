@@ -45,7 +45,7 @@ const MIN_IDLE_MS = 30_000
 const MAX_IDLE_MS = 600_000
 const MAX_LIFETIME_MS = 15 * 60 * 1000
 const MAX_RPC_BYTES = 128 * 1024
-const BROKER_START_TIMEOUT_MS = 15_000
+const BROKER_START_TIMEOUT_MS = 30_000
 
 interface SessionMeta {
   id: string

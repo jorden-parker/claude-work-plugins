@@ -144,7 +144,7 @@ install_old_plugins_at() {
 }
 
 run_installer_as_curl_pipes_it() {
-  installer_output="$(cat "$INSTALL_SCRIPT" | env HOME="$sandbox_dir/home" SHELL=/bin/zsh PATH="$sandbox_dir/bin:$PATH" SANDBOX_DIR="$sandbox_dir" CALLS_FILE="$calls_file" "$@" sh 2>&1)"
+  installer_output="$(cat "$INSTALL_SCRIPT" | env -u XDG_CONFIG_HOME -u LOCO_HOME HOME="$sandbox_dir/home" SHELL=/bin/zsh PATH="$sandbox_dir/bin:$PATH" SANDBOX_DIR="$sandbox_dir" CALLS_FILE="$calls_file" "$@" sh 2>&1)"
   installer_exit_code=$?
 }
 

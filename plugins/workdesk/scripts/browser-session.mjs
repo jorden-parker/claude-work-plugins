@@ -15,7 +15,7 @@ const MIN_IDLE_MS = 30_000;
 const MAX_IDLE_MS = 600_000;
 const MAX_LIFETIME_MS = 15 * 60 * 1000;
 const MAX_RPC_BYTES = 128 * 1024;
-const BROKER_START_TIMEOUT_MS = 15_000;
+const BROKER_START_TIMEOUT_MS = 30_000;
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const asString = (value) => typeof value === 'string' ? value : undefined;
 const asNumber = (value) => typeof value === 'number' ? value : undefined;

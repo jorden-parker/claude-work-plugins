@@ -742,6 +742,7 @@ const formatConsoleArgs = (args: unknown): string => {
 
 export const buildChromeArgs = ({ profileDir, headed = false, originPolicy }: BuildChromeArgsOptions): string[] => [
   ...(headed ? [] : ['--headless=new']),
+  ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
   '--remote-debugging-pipe',
   `--host-resolver-rules=${originPolicy.hostResolverRules()}`,
   '--proxy-server=direct://',
@@ -1126,11 +1127,12 @@ export const launchCdpBrowser = async ({
       inflightCount: 0,
     }
 
-    const { targetInfos } = await cdp.send<{ targetInfos?: CdpTargetInfo[] }>('Target.getTargets')
+    const startupTimeoutMs = Math.max(timeoutMs, 30000)
+    const { targetInfos } = await cdp.send<{ targetInfos?: CdpTargetInfo[] }>('Target.getTargets', {}, undefined, startupTimeoutMs)
     const initialPage = (targetInfos ?? []).find(info => info.type === 'page')
     const targetId =
       initialPage?.targetId ??
-      (await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })).targetId
+      (await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' }, undefined, startupTimeoutMs)).targetId
     const allowedTargetIds = new Set<string>([targetId])
     for (const info of targetInfos ?? []) {
       if (info.type === 'page' && info.targetId && info.targetId !== targetId) {
@@ -1138,7 +1140,12 @@ export const launchCdpBrowser = async ({
       }
     }
 
-    const { sessionId } = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true })
+    const { sessionId } = await cdp.send<{ sessionId: string }>(
+      'Target.attachToTarget',
+      { targetId, flatten: true },
+      undefined,
+      startupTimeoutMs,
+    )
     const iframeSessions = new Map<string, IframeSessionInfo>()
     const pendingSessionInits = new Set<Promise<void>>()
     attachSecurityAndLogging({

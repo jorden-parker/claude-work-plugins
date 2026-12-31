@@ -531,6 +531,7 @@ const formatConsoleArgs = (args) => {
 };
 export const buildChromeArgs = ({ profileDir, headed = false, originPolicy }) => [
     ...(headed ? [] : ['--headless=new']),
+    ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
     '--remote-debugging-pipe',
     `--host-resolver-rules=${originPolicy.hostResolverRules()}`,
     '--proxy-server=direct://',
@@ -898,17 +899,18 @@ export const launchCdpBrowser = async ({ headed = false, allowOrigins = [], extr
             dialogs: [],
             inflightCount: 0,
         };
-        const { targetInfos } = await cdp.send('Target.getTargets');
+        const startupTimeoutMs = Math.max(timeoutMs, 30000);
+        const { targetInfos } = await cdp.send('Target.getTargets', {}, undefined, startupTimeoutMs);
         const initialPage = (targetInfos ?? []).find(info => info.type === 'page');
         const targetId = initialPage?.targetId ??
-            (await cdp.send('Target.createTarget', { url: 'about:blank' })).targetId;
+            (await cdp.send('Target.createTarget', { url: 'about:blank' }, undefined, startupTimeoutMs)).targetId;
         const allowedTargetIds = new Set([targetId]);
         for (const info of targetInfos ?? []) {
             if (info.type === 'page' && info.targetId && info.targetId !== targetId) {
                 await cdp.send('Target.closeTarget', { targetId: info.targetId }).catch(() => { });
             }
         }
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true }, undefined, startupTimeoutMs);
         const iframeSessions = new Map();
         const pendingSessionInits = new Set();
         attachSecurityAndLogging({
