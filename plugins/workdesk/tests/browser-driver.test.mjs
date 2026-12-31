@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import {
   BROWSER_DRIVER_ALLOWED_TOOLS,
   BROWSER_DRIVER_TOOLS,
+  BROWSER_SWEEP_ALLOWED_TOOLS,
   CODE_TRACE_TOOLS,
   INSPECT_USAGE,
   buildCodeTracePrompt,
@@ -137,13 +138,17 @@ const captureConsoleStreams = async fn => {
 test('exported tool constants enforce 1-tool browser driver (no Read, allow, or __broker) and 3-tool code trace', () => {
   assert.deepEqual(BROWSER_DRIVER_TOOLS, ['Bash'])
   assert.equal(BROWSER_DRIVER_TOOLS.includes('Read'), false)
-  assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.length, 21)
+  assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.length, 29)
   assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t === 'Read' || /\ballow\b|__broker|\*/.test(t) && t === 'Bash(workdesk browser *)'), false)
   assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t.includes('allow')), false)
   assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t.includes('__broker')), false)
   assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser start *)'))
   assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser start)'))
-  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser stop*)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser snapshot)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser snapshot *)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser stop)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser stop *)'))
+  assert.equal(BROWSER_SWEEP_ALLOWED_TOOLS.some(t => t.includes('stop')), false)
   assert.deepEqual(CODE_TRACE_TOOLS, ['Read', 'Glob', 'Grep'])
 })
 
@@ -307,7 +312,7 @@ test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt an
   assert.equal(stopCalls, 1)
 
   const driverCall = calls[0]
-  assert.equal(driverCall.modelFamily, 'haiku')
+  assert.equal(driverCall.modelFamily, 'sonnet')
   assert.equal(driverCall.isolation, 'bare')
   assert.deepEqual(driverCall.tools, ['Bash'])
   assert.deepEqual(driverCall.allowedTools, [...BROWSER_DRIVER_ALLOWED_TOOLS])
@@ -347,20 +352,20 @@ test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt an
   assert.match(outputText, /\[FAIL\] Click submit in preview/)
   assert.match(outputText, /Console errors \(1\):/)
   assert.match(outputText, /Network errors \(1\):/)
-  assert.match(outputText, /Cost: BROWSER_DRIVER \(Haiku 5\.5 · 1 tools · 0 MCP · turns=1 · \$/)
+  assert.match(outputText, /Cost: BROWSER_DRIVER \(Sonnet 5\.5 · 1 tools · 0 MCP · turns=1 · \$/)
 })
 
-test('supports --sonnet and --model override inference and prose fallback when JSON is omitted', async t => {
+test('supports --haiku, --sonnet, and --model override inference and prose fallback when JSON is omitted', async t => {
   const dir = makeTempDir(t)
   const { calls, runner } = makeMockRunner([
     { text: 'Checked the page and saw a broken layout on mobile.' },
     { text: '```workdesk-result\n{"summary":"All good","status":"pass","frames":[],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":null,"suggestedNextStep":""}\n```' },
   ])
 
-  const sonnetProse = await runInspect({
+  const haikuProse = await runInspect({
     url: 'http://localhost:3000',
     goal: 'Check mobile layout',
-    sonnet: true,
+    haiku: true,
     maxTurns: 0,
     cwd: dir,
     env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
@@ -371,11 +376,11 @@ test('supports --sonnet and --model override inference and prose fallback when J
     writeTicker: () => {},
   })
 
-  assert.equal(calls[0].modelFamily, 'sonnet')
+  assert.equal(calls[0].modelFamily, 'haiku')
   assert.equal(calls[0].maxTurns, 1)
-  assert.equal(sonnetProse.findings.parsedFromJson, false)
-  assert.equal(sonnetProse.findings.status, 'issues_found')
-  assert.equal(sonnetProse.findings.summary, 'Checked the page and saw a broken layout on mobile.')
+  assert.equal(haikuProse.findings.parsedFromJson, false)
+  assert.equal(haikuProse.findings.status, 'issues_found')
+  assert.equal(haikuProse.findings.summary, 'Checked the page and saw a broken layout on mobile.')
 
   await runInspect({
     url: 'http://localhost:3000',
@@ -591,7 +596,7 @@ test('Stage 2 CODE_TRACE runs 3-tool Haiku or Opus with bounded <= 8 KB prompt, 
   assert.match(humanOut, /Root Causes \(Opus 5\.5\):/)
   assert.match(humanOut, /src\/auth\.ts:18/)
   assert.match(humanOut, /Replay: workdesk browser verify http:\/\/127\.0\.0\.1:4173\/ --spec /)
-  assert.match(humanOut, /BROWSER_DRIVER \(Haiku 5\.5.*\) \+ CODE_TRACE \(Opus 5\.5.*\) \| Total: \$/)
+  assert.match(humanOut, /BROWSER_DRIVER \(Sonnet 5\.5.*\) \+ CODE_TRACE \(Opus 5\.5.*\) \| Total: \$/)
 })
 
 test('saveSpec refuses overwriting symlinks', async t => {

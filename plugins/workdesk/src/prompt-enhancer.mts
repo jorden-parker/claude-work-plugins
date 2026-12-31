@@ -432,7 +432,7 @@ const buildPromptEnhancerSystemPrompt = (scanEnabled: boolean): string =>
       : 'NO-SCAN MODE (0 TOOLS): Rely strictly on the Local Context Snapshot, attached documents, and the user request. Do not invent file paths or document IDs.',
     '',
     'WORKDESK CAPABILITY CATALOG:',
-    '- workdesk inspect <url> "<goal>" — General-purpose 1-tool Haiku browser tester/debugger (clicks, fills, scrolls, handles iframes natively via workdesk browser, captures console/network errors, saves replayable export-check specs; flags: --headed, --full for multi-pass whole-app sweeps across many screens, --max-flows <n>, --max-turns <n>, --allow-origin <url>, --trace / --opus-trace, --save-spec <file>).',
+    '- workdesk inspect <url> "<goal>" — General-purpose 1-tool Sonnet browser tester/debugger (clicks, fills, scrolls, handles iframes natively via workdesk browser, captures console/network errors, saves replayable export-check specs; flags: --headed, --full for multi-pass whole-app sweeps across many screens, --max-flows <n>, --max-turns <n>, --haiku for cheaper simple checks, --allow-origin <url>, --trace / --opus-trace, --save-spec <file>).',
     '- workdesk ask [plan:<id>|handoff:<id>|doc:<id>|sc-<id>] "<question>" — 3-tool read-only Q&A (--opus for deep analysis).',
     '- workdesk plan [handoff:<id>|doc:<id>|sc-<id>] "<goal>" — Stage 1 Plan Graph (--fast for cheap Haiku-drafted tiny plans, --run to build after approval, --ticket-search "<query>" for Shortcut search).',
     '- workdesk run plan:<id> — Stage 2 Build Graph (--figma, --strict-tdd, --full-verify, --resume).',

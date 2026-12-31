@@ -206,6 +206,7 @@ const runShellHook = async (hook, stdinPayload, cwd, env) => {
                 const envUpdates = existsSync(envFile) ? parseEnvFileExports(readFileSync(envFile, 'utf8')) : {};
                 resolve({ exitCode, timedOut, stdout, envUpdates });
             });
+            child.stdin.on('error', () => { });
             child.stdin.end(`${JSON.stringify(stdinPayload)}\n`);
         });
     }
@@ -842,6 +843,7 @@ export const runClaudeHeadless = async (options) => {
                 exitCode = code;
                 resolve();
             });
+            child.stdin.on('error', () => { });
             child.stdin.end(options.prompt);
         });
         const parsed = parser.finalize();

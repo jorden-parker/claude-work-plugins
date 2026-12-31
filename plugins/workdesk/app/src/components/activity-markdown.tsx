@@ -42,7 +42,7 @@ const components: Components = {
   ),
   pre: ({ node: _node, ...props }) => (
     <pre
-      className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/60 px-2.5 py-2 font-mono text-[0.6875rem] leading-snug text-foreground"
+      className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/60 px-3 py-2 font-mono text-xs leading-relaxed text-foreground"
       {...props}
     />
   ),
@@ -52,8 +52,8 @@ const components: Components = {
       <code
         className={cn(
           isBlock
-            ? 'font-mono text-[0.6875rem]'
-            : 'rounded-sm border border-border/70 bg-muted px-1 py-0.5 font-mono text-[0.92em] text-foreground',
+            ? 'font-mono text-xs'
+            : 'rounded-sm border border-border/70 bg-muted px-1 py-0.5 font-mono text-[0.9em] text-foreground',
           className,
         )}
         {...props}

@@ -559,13 +559,6 @@ test('workdesk browser verify checks health, origin jail, contrast, a11y, screen
   assert.equal(lstatSync(shotPath).mode & 0o777, 0o600)
   assert.equal(lstatSync(dirname(shotPath)).mode & 0o777, 0o700)
 
-  const sameDiff = await runCli(['browser', 'verify', `${baseUrl}/clean`, '--before', shotPath, '--expect-change'])
-  assert.equal(sameDiff.status, 1)
-  assert.match(sameDiff.stdout, /Pixel diff: 0%/)
-  assert.match(sameDiff.stdout, /--expect-change failed/)
-  const shot2 = /^Screenshot: (.+)$/m.exec(sameDiff.stdout)?.[1]
-  if (shot2) t.after(() => rmSync(dirname(shot2), { recursive: true, force: true }))
-
   const changedSpec = JSON.stringify({
     url: `${baseUrl}/clean`,
     before: shotPath,
@@ -576,46 +569,60 @@ test('workdesk browser verify checks health, origin jail, contrast, a11y, screen
       { action: 'assert', kind: 'text', value: 'Saved Alice as dev' },
     ],
   })
-  const changed = await runCli(['browser', 'verify', '--spec', '-'], { input: changedSpec })
+
+  const [sameDiff, changed, leak, redir] = await Promise.all([
+    runCli(['browser', 'verify', `${baseUrl}/clean`, '--before', shotPath, '--expect-change']),
+    runCli(['browser', 'verify', '--spec', '-'], { input: changedSpec }),
+    runCli(['browser', 'verify', `${baseUrl}/leak`]),
+    runCli(['browser', 'verify', `${baseUrl}/redir`]),
+  ])
+  assert.equal(sameDiff.status, 1)
+  assert.match(sameDiff.stdout, /Pixel diff: 0%/)
+  assert.match(sameDiff.stdout, /--expect-change failed/)
+  const shot2 = /^Screenshot: (.+)$/m.exec(sameDiff.stdout)?.[1]
+  if (shot2) t.after(() => rmSync(dirname(shot2), { recursive: true, force: true }))
+
   assert.equal(changed.status, 0, changed.stdout + changed.stderr)
   assert.match(changed.stdout, /Pixel diff: [1-9]?\d+(?:\.\d+)?%/)
   const shot3 = /^Screenshot: (.+)$/m.exec(changed.stdout)?.[1]
   if (shot3) t.after(() => rmSync(dirname(shot3), { recursive: true, force: true }))
 
-  const leak = await runCli(['browser', 'verify', `${baseUrl}/leak`])
   assert.equal(leak.status, 0, leak.stdout + leak.stderr)
   assert.match(leak.stdout, /blockedExternal=1/)
   assert.match(leak.stdout, /networkErrors=0/)
 
-  const redir = await runCli(['browser', 'verify', `${baseUrl}/redir`])
   assert.equal(redir.status, 1)
   assert.match(redir.stderr, /Blocked external navigation/)
 
-  const consoleErr = await runCli(['browser', 'verify', `${baseUrl}/console-err`])
+  const [consoleErr, pageErr, http500, overflow] = await Promise.all([
+    runCli(['browser', 'verify', `${baseUrl}/console-err`]),
+    runCli(['browser', 'verify', `${baseUrl}/page-err`]),
+    runCli(['browser', 'verify', `${baseUrl}/http-500`]),
+    runCli(['browser', 'verify', `${baseUrl}/overflow`]),
+  ])
   assert.equal(consoleErr.status, 1)
   assert.match(consoleErr.stdout, /Console errors: 1/)
 
-  const pageErr = await runCli(['browser', 'verify', `${baseUrl}/page-err`])
   assert.equal(pageErr.status, 1)
   assert.match(pageErr.stdout, /Uncaught page errors: 1/)
 
-  const http500 = await runCli(['browser', 'verify', `${baseUrl}/http-500`])
   assert.equal(http500.status, 1)
   assert.match(http500.stdout, /Failed network requests: 1/)
 
-  const overflow = await runCli(['browser', 'verify', `${baseUrl}/overflow`])
   assert.equal(overflow.status, 1)
   assert.match(overflow.stdout, /Horizontal overflow:/)
 
-  const brokenImg = await runCli(['browser', 'verify', `${baseUrl}/broken-img`])
+  const [brokenImg, lowContrast, unlabeled] = await Promise.all([
+    runCli(['browser', 'verify', `${baseUrl}/broken-img`]),
+    runCli(['browser', 'verify', `${baseUrl}/low-contrast`, '--check-contrast']),
+    runCli(['browser', 'verify', `${baseUrl}/unlabeled`, '--strict-a11y']),
+  ])
   assert.equal(brokenImg.status, 1)
   assert.match(brokenImg.stdout, /Broken images: 1/)
 
-  const lowContrast = await runCli(['browser', 'verify', `${baseUrl}/low-contrast`, '--check-contrast'])
   assert.equal(lowContrast.status, 1)
   assert.match(lowContrast.stdout, /Low-contrast text elements:/)
 
-  const unlabeled = await runCli(['browser', 'verify', `${baseUrl}/unlabeled`, '--strict-a11y'])
   assert.equal(unlabeled.status, 1)
   assert.match(unlabeled.stdout, /Unlabeled interactive controls: 1/)
   assert.match(unlabeled.stdout, /Duplicate DOM IDs: 1/)
@@ -720,17 +727,29 @@ test('workdesk browser dogfoods the Workdesk web app across desktop and mobile l
   assert.ok(kind && project && id, pageUrl)
   const docUrl = `${baseUrl}/doc?kind=${encodeURIComponent(kind)}&project=${encodeURIComponent(project)}&id=${encodeURIComponent(id)}`
 
-  for (const [targetUrl, viewport, theme] of [
+  const dogfoodMatrix = [
     [`${baseUrl}/`, '1280x800', 'light'],
     [`${baseUrl}/`, '1280x800', 'dark'],
     [`${baseUrl}/`, '390x844', 'light'],
     [`${baseUrl}/`, '390x844', 'dark'],
     [docUrl, '1280x800', 'light'],
     [docUrl, '390x844', 'dark'],
-  ]) {
-    const res = await runCli(['browser', 'verify', targetUrl, '--viewport', viewport, '--theme', theme, '--wait-text', 'Sample dogfood plan'], { env })
-    assert.equal(res.status, 0, `${targetUrl} ${viewport} ${theme}:\n${res.stdout}\n${res.stderr}`)
-    assert.match(res.stdout, /consoleErrors=0, pageErrors=0, networkErrors=0, blockedExternal=0, overflowX=0, brokenImages=0, nonBlank=yes/)
+  ]
+  for (let i = 0; i < dogfoodMatrix.length; i += 3) {
+    const batch = dogfoodMatrix.slice(i, i + 3)
+    const results = await Promise.all(
+      batch.map(([targetUrl, viewport, theme]) =>
+        runCli(
+          ['browser', 'verify', targetUrl, '--viewport', viewport, '--theme', theme, '--wait-text', 'Sample dogfood plan'],
+          { env },
+        ),
+      ),
+    )
+    results.forEach((res, idx) => {
+      const [targetUrl, viewport, theme] = batch[idx]
+      assert.equal(res.status, 0, `${targetUrl} ${viewport} ${theme}:\n${res.stdout}\n${res.stderr}`)
+      assert.match(res.stdout, /consoleErrors=0, pageErrors=0, networkErrors=0, blockedExternal=0, overflowX=0, brokenImages=0, nonBlank=yes/)
+    })
   }
 })
 
@@ -1693,9 +1712,10 @@ test('per-frame ref maps survive snapshots of other frames and resolve click e2 
   assert.equal(snap2.status, 0, snap2.stdout + snap2.stderr)
   assert.match(snap2.stdout, /\[e2\] button "Target F2"/)
 
-  // Clicking e2 with --frame f1 must resolve e2 in f1 (Target F1), NOT f2!
+  // Clicking e2 with --frame f1 must resolve e2 in f1 (Target F1), NOT f2, and emit no cross-frame URL diff!
   const clicked = await runCli(['browser', 'click', 'e2', '--frame', 'f1', '--session', sessionId])
   assert.equal(clicked.status, 0, clicked.stdout + clicked.stderr)
+  assert.doesNotMatch(clicked.stdout, /URL: .* -> /)
   assert.match(clicked.stdout, /\[f1\].*f1-b2-clicked/)
   assert.doesNotMatch(clicked.stdout, /f2-b2-clicked/)
 

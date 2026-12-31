@@ -392,6 +392,7 @@ const runShellHook = async (
         resolve({ exitCode, timedOut, stdout, envUpdates })
       })
 
+      child.stdin.on('error', () => {})
       child.stdin.end(`${JSON.stringify(stdinPayload)}\n`)
     })
   } finally {
@@ -1171,6 +1172,7 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
         resolve()
       })
 
+      child.stdin.on('error', () => {})
       child.stdin.end(options.prompt)
     })
 

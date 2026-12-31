@@ -1,8 +1,12 @@
 #!/bin/sh
 set -eu
 
-npm run lint
-npm run typecheck
+npm run lint &
+lint_pid=$!
+npm run typecheck &
+typecheck_pid=$!
+wait "$lint_pid"
+wait "$typecheck_pid"
 
 staged=$(git diff --cached --name-only)
 
@@ -27,21 +31,34 @@ for var in $(git rev-parse --local-env-vars); do
   unset "$var"
 done
 
-npm run test:app
+run_browser=0
+if printf '%s\n' "$staged" | grep -Eq '^plugins/workdesk/(src/browser|app/|web/|tests/browser\.test\.mjs)'; then
+  run_browser=1
+fi
 
-# Run all fast CLI/script tests on every commit; run the ~2-minute real-Chromium
-# browser suite only when browser, app, web, or browser test files are staged.
 set --
 for test_file in plugins/workdesk/tests/*.test.mjs; do
   case "$test_file" in
-    plugins/workdesk/tests/browser.test.mjs) ;;
+    plugins/workdesk/tests/browser.test.mjs)
+      if [ "$run_browser" -eq 1 ]; then
+        set -- "$@" "$test_file"
+      fi
+      ;;
     *) set -- "$@" "$test_file" ;;
   esac
 done
+
+npm run test:app &
+app_pid=$!
+
+scripts_status=0
 if [ "$#" -gt 0 ]; then
-  node --test "$@"
+  node --test "$@" || scripts_status=$?
 fi
 
-if printf '%s\n' "$staged" | grep -Eq '^plugins/workdesk/(src/browser|app/|web/|tests/browser\.test\.mjs)'; then
-  node --test plugins/workdesk/tests/browser.test.mjs
+app_status=0
+wait "$app_pid" || app_status=$?
+
+if [ "$scripts_status" -ne 0 ] || [ "$app_status" -ne 0 ]; then
+  exit 1
 fi

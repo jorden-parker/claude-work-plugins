@@ -155,7 +155,7 @@ export const RunStatusCard = ({ run }: { run: RunSummary }) => {
               {recentEvents.map(event => {
                 const badge = eventBadgeOf(event)
                 return (
-                  <li key={`${event.seq}-${event.ts}`} className="grid grid-cols-1 gap-1 text-[0.6875rem]">
+                  <li key={`${event.seq}-${event.ts}`} className="grid grid-cols-1 gap-1 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <Badge
                         variant="outline"
@@ -167,7 +167,7 @@ export const RunStatusCard = ({ run }: { run: RunSummary }) => {
                         {formatTimeOfDay(event.ts)}
                       </span>
                     </div>
-                    <ActivityMarkdown text={event.summary} className="text-[0.6875rem]" />
+                    <ActivityMarkdown text={event.summary} className="text-xs" />
                   </li>
                 )
               })}

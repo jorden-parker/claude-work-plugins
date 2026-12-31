@@ -612,7 +612,7 @@ const SelectedRunPanel = ({
                 return (
                   <li
                     key={`${event.seq}-${event.ts}`}
-                    className="grid min-w-0 grid-cols-1 gap-1.5 px-4 py-3 text-xs"
+                    className="grid min-w-0 grid-cols-1 gap-2 px-4 py-3.5 text-sm"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
@@ -636,7 +636,7 @@ const SelectedRunPanel = ({
                         ) : null}
                       </span>
                     </div>
-                    <ActivityMarkdown text={event.summary} className="text-xs" />
+                    <ActivityMarkdown text={event.summary} className="text-sm" />
                   </li>
                 )
               })}

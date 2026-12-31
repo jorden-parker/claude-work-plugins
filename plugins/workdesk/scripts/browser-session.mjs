@@ -255,10 +255,13 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
         const spec = controller.exportCheck();
         return { ok: true, output: JSON.stringify(spec, null, 2) };
     }
-    // Interactive mutating actions return compact deltas.
-    const prevSnap = controller.lastSnapshot;
-    const cursor = browser.markLogCursor();
+    // Interactive mutating actions return compact deltas against the matching scope
+    // (all-frames main snapshot when activeFrameId is null, or active frame snapshot)
+    // so clicking inside f1 shows synchronized changes across both f1 and f2 without
+    // diffing mismatched frame URLs.
     const frame = asString(params.frame);
+    const prevSnap = controller.lastSnapshotForFrame();
+    const cursor = browser.markLogCursor();
     const frameSuffix = frame ? ` [frame ${frame}]` : '';
     let label = cmd;
     if (cmd === 'click') {

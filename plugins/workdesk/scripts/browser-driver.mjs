@@ -17,13 +17,15 @@ import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs';
 import { normalizeModelId, priceUsage } from './spend.mjs';
 import { ansi, renderInlineTerminalMarkdown, renderTerminalMarkdown, shouldUseTerminalColor, stripUnsafeTerminalControls, } from './terminal-markdown.mjs';
 export const BROWSER_DRIVER_TOOLS = ['Bash'];
-export const BROWSER_DRIVER_ALLOWED_TOOLS = [
+export const BROWSER_SWEEP_ALLOWED_TOOLS = [
     'Bash(workdesk browser start *)',
     'Bash(workdesk browser start)',
     'Bash(workdesk browser open *)',
-    'Bash(workdesk browser frames*)',
+    'Bash(workdesk browser frames)',
+    'Bash(workdesk browser frames *)',
     'Bash(workdesk browser frame *)',
-    'Bash(workdesk browser snapshot*)',
+    'Bash(workdesk browser snapshot)',
+    'Bash(workdesk browser snapshot *)',
     'Bash(workdesk browser click *)',
     'Bash(workdesk browser fill *)',
     'Bash(workdesk browser select *)',
@@ -32,13 +34,22 @@ export const BROWSER_DRIVER_ALLOWED_TOOLS = [
     'Bash(workdesk browser scroll *)',
     'Bash(workdesk browser viewport *)',
     'Bash(workdesk browser theme *)',
-    'Bash(workdesk browser wait*)',
+    'Bash(workdesk browser wait)',
+    'Bash(workdesk browser wait *)',
     'Bash(workdesk browser style *)',
-    'Bash(workdesk browser logs*)',
-    'Bash(workdesk browser screenshot*)',
-    'Bash(workdesk browser export-check*)',
-    'Bash(workdesk browser status*)',
-    'Bash(workdesk browser stop*)',
+    'Bash(workdesk browser logs)',
+    'Bash(workdesk browser logs *)',
+    'Bash(workdesk browser screenshot)',
+    'Bash(workdesk browser screenshot *)',
+    'Bash(workdesk browser export-check)',
+    'Bash(workdesk browser export-check *)',
+    'Bash(workdesk browser status)',
+    'Bash(workdesk browser status *)',
+];
+export const BROWSER_DRIVER_ALLOWED_TOOLS = [
+    ...BROWSER_SWEEP_ALLOWED_TOOLS,
+    'Bash(workdesk browser stop)',
+    'Bash(workdesk browser stop *)',
 ];
 export const CODE_TRACE_TOOLS = ['Read', 'Glob', 'Grep'];
 const DEFAULT_VIEWPORT = '1280x800';
@@ -66,6 +77,7 @@ const INSPECT_OPTIONS = {
     full: { type: 'boolean' },
     'max-flows': { type: 'string' },
     sonnet: { type: 'boolean' },
+    haiku: { type: 'boolean' },
     model: { type: 'string' },
     trace: { type: 'boolean' },
     'opus-trace': { type: 'boolean' },
@@ -85,9 +97,10 @@ Options:
   --viewport <WxH>       Browser viewport size (default: 1280x800)
   --theme <light|dark>   Color scheme preference (default: light)
   --max-turns <n>        Driver turn cap in 1..120 (default: 50; per-flow cap under --full)
-  --full                 Multi-pass whole-app sweep: scout maps flows, fresh Haiku workers test each flow
+  --full                 Multi-pass whole-app sweep: scout maps flows, fresh workers test each flow
   --max-flows <n>        Max flows in --full sweep, 1..12 (default: 6; implies --full)
-  --sonnet               Use Sonnet 5.5 for the browser driver instead of Haiku 5.5
+  --sonnet               Use Sonnet 5.5 for the browser driver (default)
+  --haiku                Use cheaper Haiku 5.5 for the browser driver instead of Sonnet 5.5
   --model <id>           Explicit driver model override
   --trace                Run a separate 3-tool read-only Haiku code trace (Read, Glob, Grep)
   --opus-trace           Run the separate 3-tool read-only code trace on Opus 5.5 (effort: medium)
@@ -249,6 +262,8 @@ const BROWSER_DRIVER_SYSTEM_PROMPT = [
     '   If the page contains iframes, interact with them naturally using `--frame <fN>` (for click, fill, select, press, hover, scroll, wait, style, snapshot).',
     '   Refs are frame-scoped (`refsByFrame`), so snapshotting `f2` never clears `f1` refs — only re-snapshot frames whose state may have changed.',
     '4. Exercise the interactions or checks needed for the user goal systematically (header/sync toggles, dropdowns/selects, modals, buttons/forms, navigation across views, scrolling). For dual-iframe pages, compare both frames after each interaction.',
+    '   - Do NOT stop after testing only the landing or picker screen: complete selections/submissions (e.g. pick a dropdown option, click Continue/Submit) to advance into downstream views and test interactions across the app.',
+    '   - NEVER assume a toggle or switch is off just because `aria-pressed` is missing — test default behavior FIRST before clicking toggles.',
     '5. Always run `workdesk browser logs --all` to collect console errors, page errors, network errors, and blocked requests.',
     '6. Run `workdesk browser export-check` to produce a replayable verify spec when issues or key assertions are reproduced.',
     '7. Always finish with `workdesk browser stop` before writing your final response.',
@@ -320,7 +335,7 @@ const BROWSER_FLOW_SYSTEM_PROMPT = [
     '',
     'WORKFLOW:',
     '1. The browser session is already open from the previous step. Start by inspecting current state (`workdesk browser frames` and `workdesk browser snapshot`, or `--frame f1` and `--frame f2` in parallel). Only call `workdesk browser start` if `workdesk browser status` reports no active session. Only call `workdesk browser open <url>` if this flow needs to reset to the entry URL.',
-    '2. Thoroughly exercise EVERY interaction in your assigned flow (dropdowns, selects, buttons, inputs, modals, toggles, navigation, scrolling). On dual-iframe pages, compare both frames in parallel after each interaction.',
+    '2. Thoroughly exercise EVERY interaction in your assigned flow (dropdowns, selects, buttons, inputs, modals, toggles, navigation, scrolling). On dual-iframe pages, compare both frames in parallel after each interaction. Do NOT stop on the landing/picker screen — complete selections and Continue/Submit steps to test downstream screens, and test default sync behavior BEFORE clicking any toggle whose `aria-pressed` is missing.',
     '3. Run `workdesk browser logs --all` before finishing, and run `workdesk browser export-check` if you reproduce issues.',
     '4. NEVER run `workdesk browser stop` — the outer runner closes Chromium after all flows finish.',
     '',
@@ -731,6 +746,7 @@ const CODE_TRACE_SYSTEM_PROMPT = [
     'Use Read, Glob, and Grep to locate the exact source files and lines responsible for the reported browser findings.',
     'Never edit files or invent paths/symbols you did not directly read.',
     'Output concise root-cause findings citing exact `file:line` references and a brief explanation of each cause.',
+    'Do NOT add a top-level heading such as "Root Causes" or "Root-cause findings" — start directly with the concise summary or numbered list.',
 ].join('\n');
 export const formatInspectCostFooter = (stages) => {
     const parts = stages.map(s => `${s.name} (${s.model} · ${s.tools.length} tools · ${s.mcpCount} MCP · turns=${s.turns} · $${s.totalUsd.toFixed(4)})`);
@@ -789,8 +805,9 @@ const formatHumanOutput = (input) => {
         }
     }
     if (input.trace !== null) {
-        const traceBody = input.trace.text
-            ? renderTerminalMarkdown(input.trace.text, { color })
+        const cleanedTrace = input.trace.text.replace(/^(?:#{1,6}\s+|\*\*)?root[\s-]*causes?(?:\s+findings)?(?:\*\*)?:?\s*\n+/i, '');
+        const traceBody = cleanedTrace
+            ? renderTerminalMarkdown(cleanedTrace, { color })
             : '(no root-cause findings returned)';
         lines.push('', heading(`Root Causes (${input.trace.model}):`), traceBody);
     }
@@ -929,9 +946,10 @@ export const runInspect = async (options) => {
             ? false
             : env.WORKDESK_BROWSER_HEADLESS !== '1';
     const driverModelFamily = options.modelFamily ??
+        (options.haiku ? 'haiku' : undefined) ??
         (options.sonnet ? 'sonnet' : undefined) ??
         inferFamilyFromModelOverride(options.modelOverride) ??
-        'haiku';
+        'sonnet';
     const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, env);
     const runner = options.claudeRunner ?? runClaudeHeadless;
     const stopBrowser = options.stopBrowser ?? defaultStopBrowser;
@@ -1014,7 +1032,7 @@ export const runInspect = async (options) => {
                     modelOverride: options.modelOverride,
                     isolation: 'bare',
                     tools: [...BROWSER_DRIVER_TOOLS],
-                    allowedTools: [...BROWSER_DRIVER_ALLOWED_TOOLS],
+                    allowedTools: [...BROWSER_SWEEP_ALLOWED_TOOLS],
                     permissionMode: 'default',
                     maxTurns: SWEEP_SCOUT_MAX_TURNS,
                     effort: 'medium',
@@ -1065,7 +1083,7 @@ export const runInspect = async (options) => {
                         modelOverride: options.modelOverride,
                         isolation: 'bare',
                         tools: [...BROWSER_DRIVER_TOOLS],
-                        allowedTools: [...BROWSER_DRIVER_ALLOWED_TOOLS],
+                        allowedTools: [...BROWSER_SWEEP_ALLOWED_TOOLS],
                         permissionMode: 'default',
                         maxTurns: flowMaxTurns,
                         effort: 'medium',
@@ -1402,6 +1420,11 @@ export const inspectCommand = async (...args) => {
         process.exitCode = 2;
         return;
     }
+    if (values.sonnet && values.haiku) {
+        process.stderr.write(`Cannot combine --sonnet and --haiku.\n\n${INSPECT_USAGE}`);
+        process.exitCode = 2;
+        return;
+    }
     const url = (positionals[0] ?? '').trim();
     const goal = positionals.slice(1).join(' ').trim();
     if (url === '' || goal === '') {
@@ -1454,6 +1477,7 @@ export const inspectCommand = async (...args) => {
             full: values.full === true || maxFlows !== undefined,
             maxFlows,
             sonnet: values.sonnet === true,
+            haiku: values.haiku === true,
             modelOverride: values.model,
             trace: values.trace === true,
             opusTrace: values['opus-trace'] === true,
