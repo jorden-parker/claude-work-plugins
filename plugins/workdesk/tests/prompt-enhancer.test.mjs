@@ -163,7 +163,7 @@ const makeKeyReader = keys => {
   }
 }
 
-test('default mode passes Read/Glob/Grep (maxTurns=4, bare, 0 MCPs) and --no-scan drops to 0 tools (maxTurns=1)', async () => {
+test('default mode passes Read/Glob/Grep (maxTurns=8, bare, 0 MCPs) and --no-scan drops to 0 tools (maxTurns=1)', async () => {
   const resultPayload = JSON.stringify({
     intent: 'inspect',
     recommendedCommand: 'workdesk inspect http://localhost:3000 "Check sync state and console errors" --trace',
@@ -201,9 +201,10 @@ test('default mode passes Read/Glob/Grep (maxTurns=4, bare, 0 MCPs) and --no-sca
   assert.deepEqual(scanCall.tools, [...PROMPT_SCAN_TOOLS])
   assert.deepEqual(scanCall.allowedTools, [...PROMPT_SCAN_TOOLS])
   assert.equal(scanCall.permissionMode, 'default')
-  assert.equal(scanCall.maxTurns, 4)
+  assert.equal(scanCall.maxTurns, 8)
   assert.equal(scanCall.effort, 'low')
-  assert.equal(scanCall.persistSession, false)
+  assert.equal(scanCall.keepWarm, true)
+  assert.equal(scanCall.persistSession, true)
   assert.equal(typeof scanCall.pricer, 'function')
   assert.match(scanCall.systemPrompt, /REPO DISCOVERY/i)
   assert.match(scanCall.systemPrompt, /workdesk inspect/)
@@ -233,7 +234,74 @@ test('default mode passes Read/Glob/Grep (maxTurns=4, bare, 0 MCPs) and --no-sca
   assert.deepEqual(noScanCall.tools, [])
   assert.deepEqual(noScanCall.allowedTools, [])
   assert.equal(noScanCall.maxTurns, 1)
+  assert.equal(noScanCall.persistSession, false)
   assert.match(noScanCall.systemPrompt, /NO-SCAN MODE/i)
+
+  // Warm 0-tool finalize recovery on error_max_turns never throws away files Haiku already read
+  const finalizeCalls = []
+  let callNum = 0
+  const maxTurnRunner = async options => {
+    finalizeCalls.push(options)
+    callNum += 1
+    if (callNum === 1) {
+      return {
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+        sessionId: 'sess-max-turns-1',
+        requestedModel: 'haiku',
+        responseModel: 'claude-haiku-5-5',
+        isolation: 'bare',
+        text: '',
+        subtype: 'error_max_turns',
+        isError: true,
+        isTurnCapExhausted: true,
+        errorText: '',
+        initTools: ['Read', 'Glob', 'Grep'],
+        initMcpServers: [],
+        turns: [{ turnIndex: 1, requestKey: 'r1', model: 'claude-haiku-5-5', tools: ['Read'], usage: { input: 500, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 40, webSearchRequests: 0 }, promptTokens: 500, turnUsd: 0.0004, runUsd: 0.0004, isWarm: false, pricedBy: 'exact' }],
+        usage: { input: 500, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 40, webSearchRequests: 0 },
+        totalUsd: 0.0004,
+        reportedCostUsd: null,
+        durationMs: 25,
+      }
+    }
+    return {
+      exitCode: 0,
+      timedOut: false,
+      aborted: false,
+      sessionId: 'sess-max-turns-1',
+      requestedModel: 'haiku',
+      responseModel: 'claude-haiku-5-5',
+      isolation: 'bare',
+      text: '```workdesk-result\n{"intent":"inspect","recommendedCommand":"workdesk inspect https://app.localhost:1355/compare \\"Test sync\\" --trace","enhancedPrompt":"Test sync across both frames","why":"Recovered cleanly on finalize turn."}\n```',
+      subtype: 'success',
+      isError: false,
+      isTurnCapExhausted: false,
+      errorText: '',
+      initTools: [],
+      initMcpServers: [],
+      turns: [{ turnIndex: 1, requestKey: 'r2', model: 'claude-haiku-5-5', tools: [], usage: { input: 100, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 500, output: 80, webSearchRequests: 0 }, promptTokens: 600, turnUsd: 0.0002, runUsd: 0.0006, isWarm: true, pricedBy: 'exact' }],
+      usage: { input: 100, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 500, output: 80, webSearchRequests: 0 },
+      totalUsd: 0.0002,
+      reportedCostUsd: null,
+      durationMs: 12,
+    }
+  }
+  const recovered = await runPromptEnhancer({
+    goal: 'find what is not syncing',
+    dryRun: true,
+    cwd: sandbox.repositoryDir,
+    claudeRunner: maxTurnRunner,
+    write: () => {},
+  })
+  assert.equal(recovered.status, 'completed')
+  assert.equal(recovered.intent, 'inspect')
+  assert.equal(recovered.turns, 2)
+  assert.equal(finalizeCalls.length, 2)
+  assert.equal(finalizeCalls[1].resumeSessionId, 'sess-max-turns-1')
+  assert.deepEqual(finalizeCalls[1].tools, [])
+  assert.equal(finalizeCalls[1].maxTurns, 1)
 })
 
 test('buildLocalContextSnapshot captures project, branch, package scripts, active docs, and active goals while staying bounded', async () => {

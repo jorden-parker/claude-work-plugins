@@ -189,8 +189,11 @@ test('origin policy enforces strict loopback jail and explicit env-only extra or
   assert.equal(policy.isAllowedRequest('blob:https://example.com/abc'), false)
   assert.equal(policy.isAllowedRequest('file:///etc/hosts'), false)
 
-  // Passive visual assets (fonts, CSS, images, media) are allowed across safe http(s) hosts on GET/HEAD only.
+  // Passive visual assets (fonts, CSS, images, media) are allowed across safe http(s) hosts on GET/HEAD/OPTIONS only.
   assert.equal(policy.isAllowedPassiveAsset('https://assets.example.com/fonts/Font/Font-Font', 'Font', 'GET'), true)
+  assert.equal(policy.isAllowedPassiveAsset('https://assets.example.com/fonts/inter.woff2', 'Preflight', 'OPTIONS'), true)
+  assert.equal(policy.isAllowedPassiveAsset('https://assets.example.com/fonts/inter.woff2', 'Other', 'GET'), true)
+  assert.equal(policy.isAllowedPassiveAsset('https://assets.example.com/app.js', 'Other', 'GET'), false)
   assert.equal(policy.isAllowedPassiveAsset('https://fonts.googleapis.com/css2?family=Inter', 'Stylesheet', 'GET'), true)
   assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/logo.png', 'Image', 'HEAD'), true)
   assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/clip.mp4', 'Media', 'GET'), true)

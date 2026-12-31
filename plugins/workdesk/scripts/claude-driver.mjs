@@ -453,7 +453,9 @@ export const createStreamJsonParser = (options = {}) => {
                 responseModel = evt.model.trim();
             }
             if (Array.isArray(evt.tools)) {
-                initTools = evt.tools.filter((t) => typeof t === 'string');
+                initTools = evt.tools
+                    .map(t => (typeof t === 'string' ? t : isRecord(t) && typeof t.name === 'string' ? t.name : null))
+                    .filter((t) => t !== null);
             }
             if (Array.isArray(evt.mcp_servers)) {
                 initMcpServers = evt.mcp_servers

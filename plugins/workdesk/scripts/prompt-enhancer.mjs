@@ -1,7 +1,7 @@
 // Prompt Enhancer (`workdesk prompt`).
 // Translates a rough goal into a sharp, constraint-rich prompt and recommends
 // the cheapest effective Workdesk command using --bare mode (0 MCPs), with
-// default-on bounded read-only repo discovery (Read/Glob/Grep, maxTurns=4)
+// default-on bounded read-only repo discovery (Read/Glob/Grep, maxTurns=8)
 // and a --no-scan 0-tool opt-out (maxTurns=1).
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -300,7 +300,8 @@ const buildPromptEnhancerSystemPrompt = (scanEnabled) => [
     scanEnabled
         ? [
             'REPO DISCOVERY (MANDATORY BEFORE TRANSLATING):',
-            'You have read-only Read, Glob, and Grep tools (tight cap: maxTurns=4; use at most 2-3 quick targeted lookups).',
+            'You have read-only Read, Glob, and Grep tools (budget: up to 8 turns; aim for 2-4 fast lookups so you finish with turns to spare).',
+            'Always pass relative paths (e.g. `app/compare/page.tsx`) or exact paths returned by Glob/Grep — NEVER invent leading `/` repo paths like `/app/...`. Batch independent Read calls in parallel.',
             "BEFORE translating, use Glob/Grep/Read to look up what the user's mentioned feature, component, route, or bug actually does in this repository — discover real routes, UI controls, state fields, event/message names, ports/origins, or edge cases so `enhancedPrompt` and `recommendedCommand` contain specific, concrete test cases and real symbol/file references from the codebase (NO vague `<fill in>` placeholders!).",
         ].join('\n')
         : 'NO-SCAN MODE (0 TOOLS): Rely strictly on the Local Context Snapshot, attached documents, and the user request. Do not invent file paths or document IDs.',
@@ -712,7 +713,7 @@ export const runPromptEnhancer = async (options = {}) => {
     const effort = modelFamily === 'opus' ? 'medium' : 'low';
     const scanEnabled = options.noScan !== true;
     const activeTools = scanEnabled ? [...PROMPT_SCAN_TOOLS] : [];
-    const maxTurns = scanEnabled ? 4 : 1;
+    const maxTurns = scanEnabled ? 8 : 1;
     const systemPrompt = buildPromptEnhancerSystemPrompt(scanEnabled);
     const localContext = buildLocalContextSnapshot(cwd);
     const now = new Date();
@@ -759,7 +760,8 @@ export const runPromptEnhancer = async (options = {}) => {
             maxTurns,
             effort,
             systemPrompt,
-            persistSession: false,
+            keepWarm: scanEnabled,
+            persistSession: scanEnabled,
             pricer: spendPricer,
             onEvent: (evt) => {
                 tracker.recordLiveEvent(nodeLabel, evt);
@@ -770,10 +772,6 @@ export const runPromptEnhancer = async (options = {}) => {
                 }
             },
         });
-        if (res.isError && res.text.trim() === '') {
-            const detail = sanitizeOneLine(res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`);
-            throw new Error(`Prompt enhancer failed: ${detail}`);
-        }
         totalUsage = addUsage(totalUsage, res.usage);
         totalUsd += res.totalUsd;
         totalTurns += res.turns.length;
@@ -781,7 +779,46 @@ export const runPromptEnhancer = async (options = {}) => {
         requestedModel = res.requestedModel;
         responseModel = res.responseModel;
         mcpCount = res.initMcpServers.length;
-        return parsePromptEnhancerOutput(res.text);
+        let finalText = res.text;
+        if (res.isTurnCapExhausted && finalText.trim() === '' && res.sessionId) {
+            const finalizeRes = await runner({
+                prompt: 'Turn cap reached. Do not call any tools. Using everything you already read in this session, output ONLY the final fenced ```workdesk-result JSON block now.',
+                cwd,
+                authConfig,
+                modelFamily,
+                modelOverride: options.modelOverride,
+                isolation: 'bare',
+                tools: [],
+                allowedTools: [],
+                permissionMode: 'default',
+                maxTurns: 1,
+                effort,
+                systemPrompt,
+                resumeSessionId: res.sessionId,
+                persistSession: false,
+                pricer: spendPricer,
+                priorRunUsd: totalUsd,
+                onEvent: (evt) => {
+                    tracker.recordLiveEvent(nodeLabel, evt);
+                },
+            });
+            totalUsage = addUsage(totalUsage, finalizeRes.usage);
+            totalUsd += finalizeRes.totalUsd;
+            totalTurns += finalizeRes.turns.length;
+            totalDurationMs += finalizeRes.durationMs;
+            if (finalizeRes.responseModel)
+                responseModel = finalizeRes.responseModel;
+            finalText = finalizeRes.text;
+            if (finalizeRes.isError && finalText.trim() === '') {
+                const detail = sanitizeOneLine(finalizeRes.errorText || finalizeRes.subtype || `exit ${finalizeRes.exitCode ?? 'unknown'}`);
+                throw new Error(`Prompt enhancer failed: ${detail}`);
+            }
+        }
+        else if (res.isError && finalText.trim() === '') {
+            const detail = sanitizeOneLine(res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`);
+            throw new Error(`Prompt enhancer failed: ${detail}`);
+        }
+        return parsePromptEnhancerOutput(finalText);
     };
     let current;
     try {

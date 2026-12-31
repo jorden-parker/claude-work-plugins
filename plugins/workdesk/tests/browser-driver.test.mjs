@@ -303,7 +303,8 @@ test('Stage 1 configures bare 2-tool Haiku driver with general-purpose prompt an
   assert.equal(driverCall.permissionMode, 'default')
   assert.equal(driverCall.maxTurns, 20)
   assert.equal(driverCall.effort, 'medium')
-  assert.equal(driverCall.persistSession, false)
+  assert.equal(driverCall.keepWarm, true)
+  assert.equal(driverCall.persistSession, true)
   assert.equal(typeof driverCall.pricer, 'function')
 
   assert.match(driverCall.systemPrompt, /workdesk browser start/)
@@ -527,9 +528,10 @@ test('Stage 2 CODE_TRACE runs 3-tool Haiku or Opus with bounded <= 8 KB prompt, 
   assert.deepEqual(stage2Call.tools, ['Read', 'Glob', 'Grep'])
   assert.deepEqual(stage2Call.allowedTools, ['Read', 'Glob', 'Grep'])
   assert.equal(stage2Call.permissionMode, 'default')
-  assert.equal(stage2Call.maxTurns, 6)
+  assert.equal(stage2Call.maxTurns, 8)
   assert.equal(stage2Call.effort, 'low')
-  assert.equal(stage2Call.persistSession, false)
+  assert.equal(stage2Call.keepWarm, true)
+  assert.equal(stage2Call.persistSession, true)
   assert.ok(Buffer.byteLength(stage2Call.prompt, 'utf8') <= 8192)
 
   assert.equal(existsSync(specPath), true)

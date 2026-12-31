@@ -112,6 +112,15 @@ const emptyUsage = (): TokenUsage => ({
   webSearchRequests: 0,
 })
 
+const addUsage = (a: TokenUsage, b: TokenUsage): TokenUsage => ({
+  input: a.input + b.input,
+  cacheWrite5m: a.cacheWrite5m + b.cacheWrite5m,
+  cacheWrite1h: a.cacheWrite1h + b.cacheWrite1h,
+  cacheRead: a.cacheRead + b.cacheRead,
+  output: a.output + b.output,
+  webSearchRequests: a.webSearchRequests + b.webSearchRequests,
+})
+
 const spendPricer: UsagePricer = input => {
   const res = priceUsage({
     model: input.model,
@@ -431,7 +440,13 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
 
   tracker.startNode('ASK', authConfig.modelByFamily[modelFamily])
   let res: ClaudeRunResult
+  let answerText = ''
+  let totalTurns = 0
+  let totalUsd = 0
+  let totalUsage = emptyUsage()
+  let totalDurationMs = 0
   try {
+    const askSystemPrompt = buildAskSystemPrompt(resolvedDocs.length > 0)
     res = await runner({
       prompt: buildAskUserPrompt(question, resolvedDocs),
       cwd,
@@ -442,10 +457,11 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
       tools: [...ASK_TOOLS],
       allowedTools: [...ASK_TOOLS],
       permissionMode: 'default',
-      maxTurns: 6,
+      maxTurns: 10,
       effort,
-      systemPrompt: buildAskSystemPrompt(resolvedDocs.length > 0),
-      persistSession: false,
+      systemPrompt: askSystemPrompt,
+      keepWarm: true,
+      persistSession: true,
       pricer: spendPricer,
       onEvent: (evt: LiveAgentEvent) => {
         tracker.recordLiveEvent('ASK', evt)
@@ -456,7 +472,41 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
       },
     })
 
-    if (res.isError && res.text.trim() === '') {
+    totalTurns = res.turns.length
+    totalUsd = res.totalUsd
+    totalUsage = res.usage
+    totalDurationMs = res.durationMs
+    answerText = res.text
+
+    if (res.isTurnCapExhausted && answerText.trim() === '' && res.sessionId) {
+      const finalizeRes = await runner({
+        prompt: 'Turn cap reached. Do not call any tools. Answer the question concisely using what you already read.',
+        cwd,
+        authConfig,
+        modelFamily,
+        modelOverride: options.modelOverride,
+        isolation: 'bare',
+        tools: [],
+        allowedTools: [],
+        permissionMode: 'default',
+        maxTurns: 1,
+        effort,
+        systemPrompt: askSystemPrompt,
+        resumeSessionId: res.sessionId,
+        persistSession: false,
+        pricer: spendPricer,
+        priorRunUsd: totalUsd,
+      })
+      totalTurns += finalizeRes.turns.length
+      totalUsd += finalizeRes.totalUsd
+      totalUsage = addUsage(totalUsage, finalizeRes.usage)
+      totalDurationMs += finalizeRes.durationMs
+      answerText = finalizeRes.text
+      if (finalizeRes.isError && answerText.trim() === '') {
+        const detail = (finalizeRes.errorText || finalizeRes.subtype || `exit ${finalizeRes.exitCode ?? 'unknown'}`).trim()
+        throw new Error(`Ask failed: ${detail}`)
+      }
+    } else if (res.isError && answerText.trim() === '') {
       const detail = (res.errorText || res.subtype || `exit ${res.exitCode ?? 'unknown'}`).trim()
       throw new Error(`Ask failed: ${detail}`)
     }
@@ -466,15 +516,15 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
   }
   tracker.finish('completed')
 
-  const answer = res.text.trim()
+  const answer = answerText.trim()
   const modelLabel = formatModelLabel(res.responseModel ?? res.requestedModel, modelFamily)
-  const turns = res.turns.length
+  const turns = totalTurns
   const footer = formatAskCostFooter({
     modelLabel,
     toolCount: ASK_TOOLS.length,
     mcpCount: res.initMcpServers.length,
     turns,
-    totalUsd: res.totalUsd,
+    totalUsd,
   })
   const docSummaries = resolvedDocs.map(({ ref, kind, id, title, path }) => ({
     ref,
@@ -497,9 +547,9 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
           responseModel: res.responseModel,
           docs: docSummaries,
           turns,
-          usage: res.usage,
-          totalUsd: res.totalUsd,
-          durationMs: res.durationMs,
+          usage: totalUsage,
+          totalUsd,
+          durationMs: totalDurationMs,
         },
         null,
         2,
@@ -520,9 +570,9 @@ export const runAsk = async (options: RunAskOptions = {}): Promise<RunAskResult>
     responseModel: res.responseModel,
     docs: docSummaries,
     turns,
-    usage: res.usage,
-    totalUsd: res.totalUsd,
-    durationMs: res.durationMs,
+    usage: totalUsage,
+    totalUsd,
+    durationMs: totalDurationMs,
   }
 }
 

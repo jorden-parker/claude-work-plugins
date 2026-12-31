@@ -717,7 +717,9 @@ export const createStreamJsonParser = (
         responseModel = evt.model.trim()
       }
       if (Array.isArray(evt.tools)) {
-        initTools = evt.tools.filter((t): t is string => typeof t === 'string')
+        initTools = evt.tools
+          .map(t => (typeof t === 'string' ? t : isRecord(t) && typeof t.name === 'string' ? t.name : null))
+          .filter((t): t is string => t !== null)
       }
       if (Array.isArray(evt.mcp_servers)) {
         initMcpServers = evt.mcp_servers

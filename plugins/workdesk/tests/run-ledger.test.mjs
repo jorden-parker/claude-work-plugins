@@ -296,7 +296,7 @@ test('createLiveRunTracker writes atomic 0600 checkpoints, throttles intermediat
   )
   assert.equal(
     formatLiveTickerLine('ASK', { type: 'init', model: 'claude-haiku-5-5', tools: ['Read'], mcpCount: 0 }),
-    '  ▸ [ASK] claude-haiku-5-5 · 1 tools · 0 MCP',
+    '  ▸ [ASK] claude-haiku-5-5 · 1 tool · 0 MCP',
   )
   assert.equal(formatLiveTickerLine('ASK', { type: 'text', turnIndex: 1, preview: 'hi' }), null)
 })

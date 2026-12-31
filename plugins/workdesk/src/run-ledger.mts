@@ -560,7 +560,8 @@ export const formatLiveTickerLine = (node: string, evt: LiveAgentEvent): string 
   }
   if (evt.type === 'init') {
     const model = sanitizeText(evt.model, 48) ?? 'claude'
-    return `  ▸ [${safeNode}] ${model} · ${evt.tools.length} tools · ${evt.mcpCount} MCP`
+    const toolWord = evt.tools.length === 1 ? 'tool' : 'tools'
+    return `  ▸ [${safeNode}] ${model} · ${evt.tools.length} ${toolWord} · ${evt.mcpCount} MCP`
   }
   return null
 }

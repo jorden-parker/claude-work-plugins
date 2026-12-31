@@ -47,7 +47,8 @@ const MAX_EVENT_LOG_ITEMS = 200
 const ALLOWED_DATA_URL_PATTERN =
   /^data:(?:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)|font\/[a-z0-9.+-]+|application\/(?:font-[a-z0-9.+-]+|x-font-[a-z0-9.+-]+|vnd\.ms-fontobject))[;,]/i
 const PASSIVE_VISUAL_ASSET_TYPES = new Set(['Font', 'Stylesheet', 'Image', 'Media', 'TextTrack'])
-const PASSIVE_ASSET_METHODS = new Set(['GET', 'HEAD'])
+const PASSIVE_ASSET_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+const PASSIVE_VISUAL_EXT_PATTERN = /\.(?:woff2?|ttf|otf|eot|css|png|jpe?g|webp|avif|gif|svg|ico)$/i
 const METADATA_DNS_SINKHOLE_HOSTS = [
   'metadata.google.internal',
   '*.metadata.google.internal',
@@ -531,13 +532,18 @@ export const createOriginPolicy = (
   }
 
   const isAllowedPassiveAsset = (rawUrl: string, resourceType: string, method = 'GET'): boolean => {
-    if (!PASSIVE_VISUAL_ASSET_TYPES.has(resourceType)) return false
-    if (!PASSIVE_ASSET_METHODS.has(method.toUpperCase())) return false
-    if (ALLOWED_DATA_URL_PATTERN.test(rawUrl)) return true
-    if (rawUrl.startsWith('blob:')) {
-      return isSafeExternalHttpUrl(rawUrl.slice(5), { allowWs: false }) !== undefined
-    }
-    return isSafeExternalHttpUrl(rawUrl, { allowWs: false }) !== undefined
+    const upperMethod = method.toUpperCase()
+    if (!PASSIVE_ASSET_METHODS.has(upperMethod)) return false
+    const isPassiveType = PASSIVE_VISUAL_ASSET_TYPES.has(resourceType)
+    const isPreflight = resourceType === 'Preflight' && upperMethod === 'OPTIONS'
+    const isOther = resourceType === 'Other'
+    if (!isPassiveType && !isPreflight && !isOther) return false
+    if (ALLOWED_DATA_URL_PATTERN.test(rawUrl)) return isPassiveType
+    const candidate = rawUrl.startsWith('blob:') ? rawUrl.slice(5) : rawUrl
+    const parsed = isSafeExternalHttpUrl(candidate, { allowWs: false })
+    if (parsed === undefined) return false
+    if (isPassiveType) return true
+    return PASSIVE_VISUAL_EXT_PATTERN.test(parsed.pathname)
   }
 
   const isAllowedEmbeddedFrame = (rawUrl: string): boolean => {
@@ -778,6 +784,7 @@ export const buildChromeArgs = ({ profileDir, headed = false, originPolicy }: Bu
   ...(headed ? [] : ['--headless=new']),
   ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
   '--remote-debugging-pipe',
+  '--allow-insecure-localhost',
   `--host-resolver-rules=${originPolicy.hostResolverRules()}`,
   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
   '--no-first-run',

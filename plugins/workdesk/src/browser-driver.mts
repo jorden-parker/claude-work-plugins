@@ -42,7 +42,7 @@ const DEFAULT_THEME = 'light'
 const DEFAULT_MAX_TURNS = 12
 const MIN_MAX_TURNS = 1
 const MAX_MAX_TURNS = 20
-const TRACE_MAX_TURNS = 6
+const TRACE_MAX_TURNS = 8
 const MAX_TRACE_SUMMARY_BYTES = 8 * 1024
 const STOP_BROWSER_TIMEOUT_MS = 5_000
 
@@ -758,7 +758,8 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
         maxTurns,
         effort: 'medium',
         systemPrompt: BROWSER_DRIVER_SYSTEM_PROMPT,
-        persistSession: false,
+        keepWarm: true,
+        persistSession: true,
         pricer: spendPricer,
         onEvent: evt => emitTicker('BROWSER_DRIVER', evt),
       })
@@ -767,6 +768,39 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
         await stopBrowser()
       } catch {
         // Ignore cleanup errors so Chromium stop failures never mask primary results/errors.
+      }
+    }
+
+    if (driverRes.isTurnCapExhausted && driverRes.text.trim() === '' && driverRes.sessionId) {
+      const finalizeRes = await runner({
+        prompt:
+          'Turn cap reached. Do not call any tools. Using everything you already observed in the browser, output ONLY the final fenced ```workdesk-result JSON block now.',
+        cwd,
+        authConfig,
+        modelFamily: driverModelFamily,
+        modelOverride: options.modelOverride,
+        isolation: 'bare',
+        tools: [],
+        allowedTools: [],
+        permissionMode: 'default',
+        maxTurns: 1,
+        effort: 'medium',
+        systemPrompt: BROWSER_DRIVER_SYSTEM_PROMPT,
+        resumeSessionId: driverRes.sessionId,
+        persistSession: false,
+        pricer: spendPricer,
+        priorRunUsd: driverRes.totalUsd,
+      })
+      driverRes = {
+        ...driverRes,
+        text: finalizeRes.text,
+        isError: finalizeRes.isError && finalizeRes.text.trim() === '',
+        errorText: finalizeRes.errorText || driverRes.errorText,
+        turns: [...driverRes.turns, ...finalizeRes.turns],
+        usage: addUsage(driverRes.usage, finalizeRes.usage),
+        totalUsd: driverRes.totalUsd + finalizeRes.totalUsd,
+        durationMs: driverRes.durationMs + finalizeRes.durationMs,
+        isTurnCapExhausted: finalizeRes.text.trim() === '',
       }
     }
 
@@ -806,7 +840,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
       })
 
       tracker.startNode('CODE_TRACE', authConfig.modelByFamily[traceModelFamily])
-      const traceRes = await runner({
+      let traceRes = await runner({
         prompt: tracePrompt,
         cwd,
         authConfig,
@@ -818,10 +852,43 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
         maxTurns: TRACE_MAX_TURNS,
         effort: traceEffort,
         systemPrompt: CODE_TRACE_SYSTEM_PROMPT,
-        persistSession: false,
+        keepWarm: true,
+        persistSession: true,
         pricer: spendPricer,
         onEvent: evt => emitTicker('CODE_TRACE', evt),
       })
+
+      if (traceRes.isTurnCapExhausted && traceRes.text.trim() === '' && traceRes.sessionId) {
+        const finalizeTrace = await runner({
+          prompt:
+            'Turn cap reached. Do not call any tools. Summarize the root causes with exact file:line references from what you already read.',
+          cwd,
+          authConfig,
+          modelFamily: traceModelFamily,
+          isolation: 'bare',
+          tools: [],
+          allowedTools: [],
+          permissionMode: 'default',
+          maxTurns: 1,
+          effort: traceEffort,
+          systemPrompt: CODE_TRACE_SYSTEM_PROMPT,
+          resumeSessionId: traceRes.sessionId,
+          persistSession: false,
+          pricer: spendPricer,
+          priorRunUsd: traceRes.totalUsd,
+        })
+        traceRes = {
+          ...traceRes,
+          text: finalizeTrace.text,
+          isError: finalizeTrace.isError && finalizeTrace.text.trim() === '',
+          errorText: finalizeTrace.errorText || traceRes.errorText,
+          turns: [...traceRes.turns, ...finalizeTrace.turns],
+          usage: addUsage(traceRes.usage, finalizeTrace.usage),
+          totalUsd: traceRes.totalUsd + finalizeTrace.totalUsd,
+          durationMs: traceRes.durationMs + finalizeTrace.durationMs,
+          isTurnCapExhausted: finalizeTrace.text.trim() === '',
+        }
+      }
 
       if (traceRes.isError && traceRes.text.trim() === '') {
         const detail = (traceRes.errorText || traceRes.subtype || `exit ${traceRes.exitCode ?? 'unknown'}`).trim()
