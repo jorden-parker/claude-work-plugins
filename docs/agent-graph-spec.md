@@ -1,6 +1,6 @@
-# Workdesk Agent Graph Specification (Draft v0.4)
+# Workdesk Agent Graph Specification (Draft v0.5 — Rep 0 Verified)
 
-> **Status:** Draft v0.4 (hardened after adversarial CLI, codebase, and Bedrock 5.5 cost audit) — unified **Two-Stage Agent Graph** (`Plan Graph` → Human Approval → `Build Graph`) with **7 lean v1 micro-agents (1–3 tools each, 0 `Bash`)**.
+> **Status:** Draft v0.5 — **decisions locked, Rep 0 verified live**, and hardened with explicit compile-time loop-cap enforcement, fail-closed Diamond barriers, and 4-tool Figma pre-fetch (keeping all coding & verification nodes pure `--bare`, 0 MCP). Ready for **Phase 1A (`workdesk run <plan>`)** implementation.
 
 ## 1. Problem & Goal
 
@@ -30,7 +30,7 @@ Workdesk currently coordinates `/workdesk:plan` and `/workdesk:build` through lo
      - **Sonnet 5.5:** `$2.00` in / `$10.00` out / `$2.50` 5m write / `$0.10` cache read (`20×` Haiku input).
      - **Opus 5.5:** `$4.00` in / `$20.00` out / `$5.00` 5m write / `$0.20` cache read (`40×` Haiku input; thinking tokens billed at `$20/1M` output).
      - Optional `WORKDESK_BEDROCK_REGIONAL=1` (+10% on non-`global.*` 4.5+ models).
-   - Gate execution on confirmed Haiku 5.5 (`ANTHROPIC_DEFAULT_HAIKU_MODEL` from env or `~/.claude/settings.json`, or `WORKDESK_HAIKU_WORKER=1`), preventing silent fallback to Haiku 4.5 (`10×` pricier).
+   - Gate execution on confirmed Haiku 5.5 (`ANTHROPIC_DEFAULT_HAIKU_MODEL`, `WORKDESK_HAIKU_WORKER=1`, or proxy mode verified via Turn 1 `init` `responseModel === 'claude-haiku-5-5'`), preventing silent fallback to Haiku 4.5 (`10×` pricier).
 2. **Extreme tool minimization (`1–3` built-in tools per v1 headless agent):**
    - Every headless node receives *only* the exact built-in tools required for its single job via `--bare`, `--tools`, `--allowedTools`, `--disable-slash-commands`, `--no-chrome`, and `--strict-mcp-config`.
    - **Zero `Bash` on planners, skeptics, code editors, test authors, rescue, and verifiers.** All layout checks, `Run:` codegen/build steps, `workdesk run-check`, `workdesk browser verify`, diffs, ticks, lessons, and locks run in **0-token deterministic Node CLI nodes**.
@@ -60,10 +60,10 @@ Verified against Claude Code `2.1.358`:
    - `--bare` skips auto-loading `~/.claude/settings.json`, hooks, and keychain reads. Stripping `settings.json` too aggressively would drop `apiKeyHelper`, proxy `ANTHROPIC_BASE_URL` / `env` entries, model pins (`ANTHROPIC_DEFAULT_*_MODEL`), or user `SessionStart` env-bootstrap hooks (e.g. package-registry / artifact auth tokens written to `CLAUDE_ENV_FILE`).
    - **Required driver & preflight behavior:**
      1. **Load full `settings.json` `env` & auth config:** Read `~/.claude/settings.json` (respecting `CLAUDE_CONFIG_DIR`, plus project `settings.local.json` `env` if present), merge **all** configured `env` entries (proxy URLs, model pins, custom auth/registry vars) into `graphEnv`, and resolve the exact full model ID for `--model <fullId>`.
-     2. **Bridge user `PreToolUse(Bash)` & `SessionStart` env-refresh hooks inside the 0-token CLI (in-memory only):**
+     2. **Bridge user `PreToolUse(Bash)` & `SessionStart` env-refresh hooks inside the 0-token CLI (in-memory only, 60s TTL debounce):**
         - Because headless LLM nodes have zero `Bash`, they stay pure `--bare` (`hooks: {}`) with zero per-turn hook overhead.
         - **On Preflight & `--resume`:** Run any non-Workdesk `SessionStart` hooks from `~/.claude/settings.json` with a private `0o600` temp `CLAUDE_ENV_FILE` into an in-memory-only `graphEnv`.
-        - **Before CLI shell commands (`Run:` / `run-check`):** Run matching non-Workdesk `hooks.PreToolUse` (`Bash` / `*`) entries from `~/.claude/settings.json` by passing Claude Code's standard `PreToolUse` JSON payload (`{ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd }`) on stdin (plus a private `0o600` `CLAUDE_ENV_FILE`). This transparently supports hooks that refresh on-disk credentials (e.g., `~/.npmrc`), write `CLAUDE_ENV_FILE`, or return `hookSpecificOutput.updatedInput.command` — while keeping `receipt.command` set to the original unsensitized command so **secrets are never written to receipts, logs, checkpoints, or LLM prompts** (`WORKDESK_GRAPH_SKIP_ENV_HOOKS=1` opts out).
+        - **Before CLI shell commands (`Run:` / `run-check`):** Run matching non-Workdesk `hooks.PreToolUse` (`Bash` / `*`) entries from `~/.claude/settings.json` by passing Claude Code's standard `PreToolUse` JSON payload (`{ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd }`) on stdin (plus a private `0o600` `CLAUDE_ENV_FILE`), debounced on a 60s TTL for back-to-back checks (always bypassing debounce on `--resume` or `401`/`403`/`ExpiredToken` retry). This transparently supports hooks that refresh on-disk credentials (e.g., `~/.npmrc`), write `CLAUDE_ENV_FILE`, or return `hookSpecificOutput.updatedInput.command` — while keeping `receipt.command` set to the original unsensitized command so **secrets are never written to receipts, logs, checkpoints, or LLM prompts** (`WORKDESK_GRAPH_SKIP_ENV_HOOKS=1` opts out).
      3. **Write a sanitized `0o600` temp `--settings <file>`:** Copy all auth/provider/helper/proxy keys verbatim (`apiKeyHelper`, `apiKeyHelperTtlMs`, `awsAuthRefresh`, `awsCredentialExport`, `otelHeadersHelper`, `env`, proxy settings) while explicitly disabling bloat (`hooks: {}`, `enabledPlugins: {}`, `extraKnownMarketplaces: {}`). Per `claude --help`, `apiKeyHelper` via `--settings` works natively under `--bare`.
      4. **Proxy-safe Cost HUD pricing:** `priceUsage()` falls back by requested Claude 5.5 family (`opus` / `sonnet` / `haiku`) whenever a proxy or ARN returns an opaque model ID, so per-turn and combined `$` never degrade to `$0.0000`.
 2. **Exact required headless flags:**
@@ -71,11 +71,10 @@ Verified against Claude Code `2.1.358`:
    - Edit nodes add `--permission-mode acceptEdits`; read-only nodes add `--permission-mode default --add-dir <packetDir>` (so `/tmp/workdesk-build-packet-...` and Workdesk docs are readable without prompts).
    - **Warm `--resume` nodes MUST pass `--system-prompt-snapshot on`:** `--bare` defaults system-prompt snapshotting to `off`, which risks silent 5-minute cache busts on `--resume`.
    - **Bounded `CLAUDE.md` injection:** Because `--bare` skips `CLAUDE.md`, CLI injects a `<=4 KB` excerpt of repo-root `CLAUDE.md` into `--system-prompt-file` on planning, skeptic, edit, and verify nodes.
-3. **Figma MCP discovery & OAuth handling (confirmed `https://mcp.figma.com/mcp`):**
-   - Search all Claude Code MCP config scopes (`~/.claude.json` project-local + user, `<repo>/.mcp.json`, installed plugin `.mcp.json`, managed `managed-mcp.json`; `~/.claude/settings.json` does not store `mcpServers`), extracting ONLY the Figma server entry into a private `0o600` temp `--mcp-config <figma-only.json>` deleted immediately on exit.
-   - **OAuth keychain rule:** Official remote Figma MCP (`https://mcp.figma.com/mcp`) stores OAuth credentials in the OS keychain, which `--bare` never reads. Therefore:
-     - **All non-Figma nodes (Stage 1 + backend/test/rescue/spec-verify):** run pure `--bare --strict-mcp-config` (0 MCPs, 0 keychain reads).
-     - **Figma-attached UI nodes ONLY (`STEP_EDITOR` UI steps + `VERIFIER` visual branch when a Figma URL is linked):** run with keychain-capable isolation — `--safe-mode --strict-mcp-config --mcp-config <figma-only.json>` (or `--setting-sources "" --disable-slash-commands --strict-mcp-config --mcp-config <figma-only.json>` with `hooks: {}, enabledPlugins: {}` if Rep 0 shows `--safe-mode` blocks `--mcp-config`), verified in Rep 0.
+3. **Figma MCP isolation & 4-tool pre-fetch (Rep 0 verified on `https://mcp.figma.com/mcp`):**
+   - Rep 0 proved three critical facts live: (a) pure `--bare` runs at **79-token base prefix** with `apiKeyHelper` + proxy; (b) `--safe-mode` does not connect remote Figma MCP, whereas **`clean-oauth`** (`--setting-sources "" --disable-slash-commands --no-chrome --strict-mcp-config --mcp-config <figma-only.json> --settings <sanitized>`) connects cleanly with **`leakedMcps=0`**; (c) remote Figma MCP exposes **60 tools (+65,000 tokens)**, and `--disallowedTools` physically strips tool schemas from the prompt (`-43k+` tokens on just the 40 write/weave tools).
+   - **Zero-MCP UI Build & Verify architecture:** When a plan or UI step references a `figma.com` URL (or `--figma`), run a single cheap **1–2 turn Haiku `FIGMA_FETCH`** step (`clean-oauth`, `--disallowedTools` stripping 56 of 60 Figma tools to keep ONLY `get_design_context`, `get_screenshot`, `get_metadata`, `get_variable_defs` → `~$0.002`) that writes `design-context.md` + `reference.png` into the run's private folder (`~/.local/share/workdesk/runs/<docId>/figma/`).
+   - Both `STEP_EDITOR` (Haiku `--bare`, 0 MCP) and `VERIFIER` (Sonnet `--bare`, 0 MCP, **1 single cold write**) then read `design-context.md` + `reference.png` via `Read` (`--add-dir`), keeping **0 MCP schemas** on every coder and verifier and letting `STEP_EDITOR` share one warm Haiku session across mixed backend + UI steps. (Only if a UI step explicitly needs live interactive Figma querying does it attach 4-tool `clean-oauth`.)
 4. **In-process library calls & `--no-open`:**
    - Call Workdesk functions (`saveDocument`, `findProblemsInFile`, `runCheck`, `setStepsDone`, `buildLessons`) in-process (or pass `--no-open` if shelling out) so draft retries never spawn browser tabs.
 
@@ -96,9 +95,9 @@ Verified against Claude Code `2.1.358`:
 | Agent Node | Single Responsibility | Model | Effort | Built-In `--tools` | Count | Figma MCP | Max Turns | Session Mode |
 | --- | --- | --- | --- | --- | :---: | :---: | :---: | --- |
 | **`TEST_AUTHOR`** *(only if step has `Test:`)* | Write failing test(s) for Step N in an isolated context before coding | **Adaptive:** Haiku 5.5 routine; Opus 5.5 on risky / `Needs judgement:` / `--strict-tdd` | medium | `Read, Edit, Write` | **3** | **No** | **4** | Warm `--resume` (`<50k` & `≤4m15s`) |
-| **`STEP_EDITOR`** | Implement 1 routine step's prod code *(separate UI session if Figma URL)* | Haiku 5.5 | medium | `Read, Edit, Write` | **3** | **Only if step has Figma URL** | **6** | Warm `--resume` (`<55k` & `≤4m15s`) |
+| **`STEP_EDITOR`** | Implement 1 routine step's prod code *(reads pre-fetched Figma brief/PNG on UI steps)* | Haiku 5.5 | medium | `Read, Edit, Write` | **3** | **No** *(via `$0.002` 4-tool `FIGMA_FETCH`)* | **6** | Warm `--resume` (`<55k` & `≤4m15s`) |
 | **`OPUS_RESCUE`** | Diagnose + fix 1 stuck step OR implement 1 planned `Needs judgement:` step in **1 single cold Opus write** | Opus 5.5 | medium | `Read, Edit, Write` | **3** | **No** | **6** | Stateless (`1` unplanned/build) |
-| **`VERIFIER`** | Independent spec/diff + visual audit (single cold write unless Figma URL forks Branch B; jumps straight to deep on known risky/large diffs) | Sonnet 5.5 | low *(med deep)* | `Read` *(+`Glob,Grep` deep)* | **1** *(3 deep)* | **Only UI branch w/ Figma URL** | **3** *(8 deep)* | Stateless (`||` only if Figma) |
+| **`VERIFIER`** | Independent spec/diff + visual audit in **1 single cold Sonnet write** (reads rendered PNGs + pre-fetched Figma PNG; direct deep on risky/large diffs) | Sonnet 5.5 | low *(med deep)* | `Read` *(+`Glob,Grep` deep)* | **1** *(3 deep)* | **No** *(reads saved Figma PNG)* | **3** *(8 deep)* | Stateless |
 
 *Why merging `OPUS_DIAGNOSE` + `OPUS_PATCHER` → `OPUS_RESCUE` wins:* Splitting them discarded a warm 20k Opus cache (`$0.14`) only to pay a second cold 20k Opus write (`$0.16` = `$0.30` total), and left no implementer for `Needs judgement:` steps. A single 3-tool, 0-`Bash`, `maxTurns: 6` `OPUS_RESCUE` costs **`~$0.16`** (1 cold write), handles both stuck steps and `Needs judgement:`, and structurally cannot loop because `maxTurns: 6` + 0 `Bash` caps every turn.
 
@@ -131,8 +130,8 @@ flowchart LR
   APP -->|Tweak| DR
 ```
 
-- **Explicit scout partitioning:** Default to 1 scout on focused tasks, or 2 explicitly partitioned scouts (`impl + callers` vs `tests + build/check config`) to avoid duplicate scanning. Inject bounded `git ls-files` + `package.json` scripts at `$0`.
-- **Stage 1 path validation:** Validate layout (`findProblemsInFile`) and check **`Read:`** file paths only (exempting files created by earlier steps—never rejecting brand-new `Test:` files that don't exist yet on disk!).
+- **Explicit scout partitioning & fail-closed barrier validator:** Default to 1 scout on focused tasks, or 2 explicitly partitioned scouts (`impl + callers` vs `tests + build/check config`, chosen deterministically in 0-token TS) to avoid duplicate scanning. Inject bounded `git ls-files` + `package.json` scripts at `$0`. At the fan-in barrier, enforce **`all-required` with 1× single-branch Haiku retry** (never silently dropping a failed branch) and run a 0-token TS validator that cross-checks cited paths against `git ls-files` and verifies required brief sections are non-empty before spending cold Opus on `PLAN_DRAFTER`.
+- **Stage 1 path validation & anti-slop rubric:** Validate layout (`findProblemsInFile`) and check **`Read:`** file paths only (exempting files created by earlier steps—never rejecting brand-new `Test:` files that don't exist yet on disk!). Embed a compact 4-bullet anti-rubber-stamp rubric inside `PLAN_SKEPTIC` (no tautological checks, no unverified callers, no oversized steps, no skipped edge cases).
 - **Targeted JSON-patch revisions:** On a `PLAN_SKEPTIC` critique, warm-resumed `PLAN_DRAFTER` emits a compact section/step JSON patch (`~700` output tokens → **`~$0.025`**) instead of re-emitting the entire plan Markdown (`~3.5k` tokens → `$0.085`).
 - **Realistic Stage 1 cost budget (Bedrock 5.5, including Opus thinking tokens at `$20/1M`):**
   - Routine `<=2`-step plan (Haiku teach-back skeptic): **`~$0.14–$0.18`**.
@@ -169,14 +168,31 @@ flowchart LR
 - **Step-indexed `planReplace`:** Any plan correction returned by `OPUS_RESCUE` uses `{ step: N, markdown }` (blocking edits to `## Goal` / `## Scope`) validated via `findProblemsInFile` with atomic rollback on failure.
 - **Global rescue ceiling:** Hard-cap unplanned `OPUS_RESCUE` calls at **1 per build** (planned `Needs judgement:` steps excluded).
 
-### Universal Verification & Conditional Diamond
+### Compile-Time Loop-Cap Registry & Fail-Closed Barriers (`graph-runtime.mts`)
 
-1. **Gate 1 — Deterministic Execution Proof (CLI, 0 tokens):** Runs every `Done when:` and `## Checks` command via `workdesk run-check` (plus `workdesk browser verify --screenshot --check-contrast` for UI), confirms live `treeHash` receipts + red-to-green receipts + untouched locks, and computes a **universal `computeVerifyFingerprint(planPath, root)`** hashing `[planRevision, liveTreeHash]` (decoupled from `build-packet.mts`'s focused-only rejections so it works on 100% of UI, screenshot, `Needs judgement:`, and risky plans).
-2. **Gate 2 — Independent Audit (`VERIFIER` — Sonnet 5.5 `--bare`, read-only, 0 `Bash`):**
+Every backward edge in the graph MUST declare an explicit numeric `maxIterations` cap — `graph-runtime.mts` throws at graph construction time if any cycle is uncapped:
+
+| Loop / Barrier | Hard Ceiling | On Cap Exceeded |
+| --- | :---: | --- |
+| Stage 1 `VAL → PLAN_DRAFTER` (invalid layout / `Read:` paths) | `maxDraftValidationRetries = 2` | Pause at Human Gate (`$0`) |
+| Stage 1 `PLAN_DRAFTER ↔ Clarify` | `maxClarifyRounds = 1` | Draft with stated assumptions |
+| Stage 1 `PLAN_SKEPTIC → PLAN_DRAFTER` | `maxSkepticCycles = 1` *(2 opt-in)* | Surface both views at Human Plan Approval |
+| Stage 2 `CLI --red reject → TEST_AUTHOR` | `maxTestRedRetries = 2` (`1` on Opus) | Escalate to Human Gate / `OPUS_RESCUE` |
+| Stage 2 `STEP_EDITOR test_bug → TEST_AUTHOR` | `maxTestBugBounces = 1` / step | Escalate to `OPUS_RESCUE` / Human Gate |
+| Stage 2 `STEP_EDITOR` routine attempts | `maxStepAttempts = 2` (`1` post-Opus) | Trigger Circuit Breaker |
+| Stage 2 Unplanned `OPUS_RESCUE` calls | `maxUnplannedOpus = 1` / build | Pause at Human Gate (`$0`) |
+| Stage 2 `VERIFIER` shallow → deep widen | `maxVerifyWiden = 1` / pass | Emit final verdict |
+| Stage 2 `VERIFIER FAIL` repair cycles | `maxVerifyRepairs = 2` / build | Pause at Human Gate (`$0`) |
+| Global run safety rails | `maxSupersteps = 60` · `maxRunUsd = $2.50` (`--max-budget`) | Save checkpoint + exit `20` |
+| Parallel fan-in barriers | **`all-required` (fail-closed)** | Never silently drop a failed branch or mark verified on partial completion |
+
+### Universal Verification & Single-Write Audit
+
+1. **Gate 1 — Deterministic Execution Proof (CLI, 0 tokens):** Runs every `Done when:` and `## Checks` command via `workdesk run-check` (sequential by default to avoid shared-artifact/port races; plus `workdesk browser verify --screenshot --check-contrast` for UI), confirms live `treeHash` receipts + red-to-green receipts + untouched locks, and computes a **universal `computeVerifyFingerprint(planPath, root)`** hashing `[planRevision, liveTreeHash]` (decoupled from `build-packet.mts`'s focused-only rejections so it works on 100% of UI, screenshot, `Needs judgement:`, and risky plans).
+2. **Gate 2 — Independent Audit (`VERIFIER` — Sonnet 5.5 `--bare`, read-only, 0 `Bash`, 0 MCP):**
    - **Packet builder:** Uses `build-packet` when focused-eligible, and a graph-native diff + check-log + screenshot packet on UI / `Needs judgement:` / `RISKY_PATH` plans (never crashing into empty `Mode: full`).
-   - **Single cold write by default:** Runs 1 `VERIFIER` (`Read`, `maxTurns: 3`, 0 MCP) covering diff, logs, and local screenshots in one pass.
-   - **Parallel Branch B ONLY when Figma MCP is attached:** Forks a concurrent Figma-enabled visual `VERIFIER` branch (`Read` + Figma MCP, `maxTurns: 2`) solely to keep Figma MCP schemas out of the spec/diff branch.
-   - **Direct Deep Mode (no shallow→deep double spend):** Jumps straight to `VERIFIER` deep (`Read, Glob, Grep`, `maxTurns: 8`) when `RISKY_PATH`, `Needs judgement:`, oversized diff, or `--full-verify` is known deterministically; otherwise widens only if shallow emits `NEEDS_CONTEXT`.
+   - **Single cold write even on Figma UI plans:** Reads the diff packet, rendered desktop/mobile screenshots, and any pre-fetched `figma/design-context.md` + `figma/reference.png` in **one** 0-MCP Sonnet call (`Read`, `maxTurns: 3`), applying an embedded 4-bullet anti-slop rubric (no weakened assertions, dead code, missing callers, or skipped edge cases).
+   - **Direct Deep Mode (no shallow→deep double spend):** Jumps straight to `VERIFIER` deep (`Read, Glob, Grep`, `maxTurns: 8`) when `RISKY_PATH`, `Needs judgement:`, oversized diff, or `--full-verify` is known deterministically; otherwise widens at most `1×` if shallow emits `NEEDS_CONTEXT`.
 3. **Gate 3 — Universal Fingerprint Lock & Bounded Repair (CLI, 0 tokens):** Recomputes `computeVerifyFingerprint(planPath, root)` after `VERIFIER` returns `PASS`. Only an exact match authorizes `workdesk mark-verified`. Any `FAIL` records a lesson, unticks affected step(s), and allows at most **2 repair cycles** before Human Interrupt.
 
 ---
@@ -187,6 +203,7 @@ Combine existing Workdesk memory with lightweight run receipts at `$0` extra LLM
 
 - **Reuse `build-lessons.mts`:** Keep confirmed failure lessons & gotchas in Workdesk's existing deduplicated, sanitized lesson store (`listBuildLessons()`).
 - **Add `<=1 KB` `recipes.json` per repo:** Record only verified passing check/build/dev-server commands (e.g., unit test runner, typecheck, build script) with last-passed timestamp.
+- **0-token cross-run ledger telemetry:** Persist per-node retry counts, loop-cap hits, `errorSignature` frequencies, and cache hit rates inside `~/.local/share/workdesk/runs/<runId>.json` to highlight recurring friction without spending LLM tokens.
 - **No cached `file:line` anchors:** Line numbers go stale across commits and poison `PLAN_DRAFTER`; live `CODE_SCOUT` + `$0` `git ls-files` stays fresh for `$0.004`.
 
 ---
@@ -225,8 +242,8 @@ Combine existing Workdesk memory with lightweight run receipts at `$0` extra LLM
 
 ### Rollout Sequence
 
-- **Rep 0 — Live Auth, Proxy & Figma Dry-Run (Level 1, 1 real task before coding):** Run bare `claude -p` calls once on the target work machine to prove (a) sanitized `--settings` with `apiKeyHelper` + proxy `env` + model pins works under `--bare`, (b) preflight `SessionStart` `CLAUDE_ENV_FILE` bootstrap populates registry/artifact tokens for CLI checks without leaking secrets, (c) Figma MCP OAuth works under keychain-capable UI isolation, and (d) actual per-turn token counts & costs.
-- **Phase 1A — Build Graph (`workdesk run <plan>`):** Ship portable runtime/driver + Stage 2 Build Graph against existing `/workdesk:plan` docs (cuts initial blast radius in half and immediately fixes stuck-Haiku deadlocks, TDD locks, Figma isolation, and Cost HUD).
+- **Rep 0 — Live Auth, Proxy & Figma Dry-Run (`workdesk graph-probe`, DONE — `v1.71.0`):** Verified live on target work machine (`$0.0111`): bare Haiku 5.5 = **79-token prefix** via `apiKeyHelper` + proxy; `clean-oauth` connects remote Figma MCP (`leakedMcps=0`, 60 tools / `+65k` tokens, `-43k+` via `--disallowedTools`); all `PreToolUse(Bash)` env hooks exit `0` cleanly.
+- **Phase 1A — Build Graph (`workdesk run <plan>`, NEXT):** Ship portable `graph-runtime.mts` (with compile-time loop-cap registry + fail-closed barriers) + Stage 2 Build Graph (`FIGMA_FETCH` 4-tool pre-fetch, adaptive `TEST_AUTHOR` + byte locks, warm `--bare` `STEP_EDITOR`, 1-write `OPUS_RESCUE`, universal verify lock + single-write Sonnet `VERIFIER`, 60s-debounced `PreToolUse(Bash)` bridge, live Cost HUD, and `Ctrl-C` steering).
 - **Phase 1B — Plan Graph (`workdesk plan "<goal>"`):** Add Stage 1 Plan Graph (`CODE_SCOUT ||` → `PLAN_DRAFTER` ↔ `PLAN_SKEPTIC` → Human Approval) using the battle-tested Phase 1A runtime.
 - **Phase 2 — Earned Extensions:** Add `workdesk start` (`TRIAGE_ROUTER`), `BROWSER_DRIVER` (if needed), and glanceable Web App run controls in `src/api.mts`.
 
