@@ -8,9 +8,9 @@ import { homedir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 export const RUN_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/;
 const MAX_STRING_LEN = 240;
-const MAX_TITLE_LEN = 160;
-const MAX_EVENT_SUMMARY_LEN = 1200;
-const MAX_EVENTS = 80;
+const MAX_TITLE_LEN = 320;
+const MAX_EVENT_SUMMARY_LEN = 16000;
+const MAX_EVENTS = 300;
 const MAX_AGENTS = 32;
 const MAX_LOOP_ENTRIES = 64;
 const DEFAULT_FLUSH_THROTTLE_MS = 150;
@@ -39,13 +39,36 @@ const redactRunSummaryText = (value) => applySecretRedactions(value
     .replace(/(?:(?![\n\t])[\p{Cc}\p{Cf}])+/gu, ' '))
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+const balanceTruncatedMarkdown = (text) => {
+    let balanced = text;
+    const fenceMatches = balanced.match(/```/g);
+    if (fenceMatches !== null && fenceMatches.length % 2 === 1) {
+        return `${balanced}\n\`\`\``;
+    }
+    const lines = balanced.split('\n');
+    const lastLine = lines[lines.length - 1] ?? '';
+    // Strip inline code pairs on the last line before counting unmatched bold markers.
+    const withoutCode = lastLine.replace(/`[^`]*`/g, '');
+    const boldMatches = withoutCode.match(/\*\*/g);
+    if (boldMatches !== null && boldMatches.length % 2 === 1) {
+        const lastBoldIdx = lastLine.lastIndexOf('**');
+        if (lastBoldIdx !== -1) {
+            lines[lines.length - 1] = `${lastLine.slice(0, lastBoldIdx)}${lastLine.slice(lastBoldIdx + 2)}`;
+            balanced = lines.join('\n');
+        }
+    }
+    return balanced;
+};
 const sanitizeText = (value, maxLen = MAX_STRING_LEN, preserveNewlines = false) => {
     if (typeof value !== 'string')
         return null;
     const cleaned = preserveNewlines ? redactRunSummaryText(value) : redactRunText(value);
     if (cleaned === '')
         return null;
-    return cleaned.length <= maxLen ? cleaned : `${cleaned.slice(0, maxLen - 3).trimEnd()}...`;
+    if (cleaned.length <= maxLen)
+        return cleaned;
+    const sliced = `${cleaned.slice(0, maxLen - 3).trimEnd()}...`;
+    return preserveNewlines ? balanceTruncatedMarkdown(sliced) : sliced;
 };
 export const sanitizeActivityTitle = (value) => sanitizeText(value, MAX_TITLE_LEN);
 const nonNegativeNumber = (value, fallback = 0) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;

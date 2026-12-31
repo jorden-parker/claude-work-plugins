@@ -597,7 +597,7 @@ const truncateWithEllipsis = (text: string, maxLen: number): string => {
   return `${text.slice(0, maxLen - 3).trimEnd()}...`
 }
 
-const sanitizeAndRedactOneLine = (raw: string, maxLen = 400): string =>
+const sanitizeAndRedactOneLine = (raw: string, maxLen = 1000): string =>
   truncateWithEllipsis(
     applySecretRedactions(raw.replace(/[\p{Cc}\p{Cf}]+/gu, ' '))
       .replace(/\s+/g, ' ')
@@ -605,7 +605,7 @@ const sanitizeAndRedactOneLine = (raw: string, maxLen = 400): string =>
     maxLen,
   )
 
-const sanitizeAndRedactMultiline = (raw: string, maxLen = 1200): string =>
+const sanitizeAndRedactMultiline = (raw: string, maxLen = 16000): string =>
   truncateWithEllipsis(
     applySecretRedactions(
       raw
@@ -638,30 +638,30 @@ export const summarizeToolUse = (toolName: string, input: unknown): string => {
     case 'Edit':
     case 'MultiEdit':
     case 'Write':
-      return filePath ? sanitizeAndRedactOneLine(`${name} ${filePath}`, 400) : name
+      return filePath ? sanitizeAndRedactOneLine(`${name} ${filePath}`, 1000) : name
     case 'Grep': {
       const pattern = pickInputString(rec, 'pattern', 'query')
       const path = pickInputString(rec, 'path')
-      if (!pattern) return path ? sanitizeAndRedactOneLine(`Grep in ${path}`, 400) : 'Grep'
-      return sanitizeAndRedactOneLine(`Grep "${pattern}"${path ? ` in ${path}` : ''}`, 400)
+      if (!pattern) return path ? sanitizeAndRedactOneLine(`Grep in ${path}`, 1000) : 'Grep'
+      return sanitizeAndRedactOneLine(`Grep "${pattern}"${path ? ` in ${path}` : ''}`, 1000)
     }
     case 'Glob': {
       const pattern = pickInputString(rec, 'pattern')
       const path = pickInputString(rec, 'path')
-      if (!pattern) return path ? sanitizeAndRedactOneLine(`Glob in ${path}`, 400) : 'Glob'
-      return sanitizeAndRedactOneLine(`Glob ${pattern}${path ? ` in ${path}` : ''}`, 400)
+      if (!pattern) return path ? sanitizeAndRedactOneLine(`Glob in ${path}`, 1000) : 'Glob'
+      return sanitizeAndRedactOneLine(`Glob ${pattern}${path ? ` in ${path}` : ''}`, 1000)
     }
     case 'Bash': {
       const command = pickInputString(rec, 'command', 'cmd')
-      return command ? sanitizeAndRedactOneLine(`Bash: ${command}`, 400) : 'Bash'
+      return command ? sanitizeAndRedactOneLine(`Bash: ${command}`, 1000) : 'Bash'
     }
     case 'WebFetch': {
       const url = pickInputString(rec, 'url')
-      return url ? sanitizeAndRedactOneLine(`WebFetch ${url}`, 400) : 'WebFetch'
+      return url ? sanitizeAndRedactOneLine(`WebFetch ${url}`, 1000) : 'WebFetch'
     }
     case 'WebSearch': {
       const query = pickInputString(rec, 'query')
-      return query ? sanitizeAndRedactOneLine(`WebSearch "${query}"`, 400) : 'WebSearch'
+      return query ? sanitizeAndRedactOneLine(`WebSearch "${query}"`, 1000) : 'WebSearch'
     }
     default: {
       const detail = pickInputString(
@@ -678,7 +678,7 @@ export const summarizeToolUse = (toolName: string, input: unknown): string => {
         'selector',
         'title',
       )
-      return detail ? sanitizeAndRedactOneLine(`${name}: ${detail}`, 400) : name
+      return detail ? sanitizeAndRedactOneLine(`${name}: ${detail}`, 1000) : name
     }
   }
 }
@@ -806,7 +806,7 @@ export const createStreamJsonParser = (
             }
           } else if (block.type === 'text' && typeof block.text === 'string') {
             acc.textParts.push(block.text)
-            const preview = sanitizeAndRedactMultiline(block.text, 1200)
+            const preview = sanitizeAndRedactMultiline(block.text, 16000)
             if (preview !== '' && lastTextPreviewByTurn.get(key) !== preview) {
               lastTextPreviewByTurn.set(key, preview)
               emit({

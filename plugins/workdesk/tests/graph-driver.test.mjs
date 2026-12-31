@@ -608,9 +608,9 @@ process.stdin.once('end', () => {
   assert.ok(finishedAt - toolEvt.t >= 40, `expected tool_use to fire live before process exit (delta=${finishedAt - toolEvt.t}ms)`)
 })
 
-test('live text preview preserves markdown newlines up to 1200 chars, redacts secrets, and caps tool_use summaries at 400 chars', () => {
-  const longText = `Line one\nLine two with ANTHROPIC_API_KEY=sk-ant-secret-999\u0007\u202E\n${'x'.repeat(1300)}`
-  const longCmd = `echo ${'y'.repeat(450)}`
+test('live text preview preserves markdown newlines up to 16000 chars, redacts secrets, and caps tool_use summaries at 1000 chars', () => {
+  const longText = `Line one\nLine two with ANTHROPIC_API_KEY=sk-ant-secret-999\u0007\u202E\n${'x'.repeat(16200)}`
+  const longCmd = `echo ${'y'.repeat(1100)}`
   const events = []
   parseStreamJsonEvents(
     [
@@ -636,14 +636,14 @@ test('live text preview preserves markdown newlines up to 1200 chars, redacts se
 
   const toolEvt = events.find(e => e.type === 'tool_use')
   assert.ok(toolEvt)
-  assert.ok(toolEvt.summary.length <= 400)
-  assert.ok(toolEvt.summary.length > 160, 'tool_use summary must allow up to 400 chars')
+  assert.ok(toolEvt.summary.length <= 1000)
+  assert.ok(toolEvt.summary.length > 400, 'tool_use summary must allow up to 1000 chars')
 
   const textEvt = events.find(e => e.type === 'text')
   assert.ok(textEvt)
   assert.ok(textEvt.preview.includes('\n'), 'text preview must preserve newlines')
-  assert.ok(textEvt.preview.length <= 1200)
-  assert.ok(textEvt.preview.length > 140, 'text preview must allow up to 1200 chars')
+  assert.ok(textEvt.preview.length <= 16000)
+  assert.ok(textEvt.preview.length > 1200, 'text preview must allow up to 16000 chars')
   assert.match(textEvt.preview, /ANTHROPIC_API_KEY=\[REDACTED\]/)
   assert.doesNotMatch(textEvt.preview, /sk-ant-secret-999|\u0007|\u202E/)
 })

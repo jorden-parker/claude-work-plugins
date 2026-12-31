@@ -42,7 +42,7 @@ const components: Components = {
   ),
   pre: ({ node: _node, ...props }) => (
     <pre
-      className="overflow-x-auto rounded-md border border-border bg-muted/60 px-2.5 py-2 font-mono text-[0.6875rem] leading-snug text-foreground"
+      className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/60 px-2.5 py-2 font-mono text-[0.6875rem] leading-snug text-foreground"
       {...props}
     />
   ),
@@ -86,7 +86,7 @@ export const ActivityMarkdown = ({
   text: string
   className?: string
 }) => (
-  <div className={cn('grid grid-cols-1 gap-1.5 leading-relaxed text-foreground wrap-anywhere', className)}>
+  <div className={cn('grid min-w-0 grid-cols-1 gap-1.5 leading-relaxed text-foreground wrap-anywhere', className)}>
     <ReactMarkdown remarkPlugins={[remarkGfm, showHtmlAsText]} components={components}>
       {text}
     </ReactMarkdown>

@@ -54,7 +54,7 @@ const COMMAND_GUIDE = [
     { name: 'shortcut', takes: '<show|mine|search|epic|status>', purpose: 'strictly read-only Shortcut CLI (`short`) wrapper for bounded, PII-redacted ticket lookups (--limit, --json)' },
     { name: 'ask', takes: '[#kind:id|sc-id...] [question]', purpose: 'ask a cheap read-only question about a saved document, Shortcut ticket, or the codebase (--ticket [id], --opus, --sonnet, --no-doc, --json)' },
     { name: 'prompt', takes: '[doc|sc-id...] "<goal>"', purpose: 'translate a rough goal or Shortcut ticket into a sharp prompt and Workdesk command using read-only repo discovery (--ticket [id], --no-scan, --opus, --copy, --dry-run, --json)' },
-    { name: 'inspect', takes: '<url> "<goal>"', purpose: 'run a 2-tool Haiku browser driver over workdesk browser to test or diagnose a web app (--headed, --allow-origin, --trace, --opus-trace, --save-spec, --json)' },
+    { name: 'inspect', takes: '<url> "<goal>"', purpose: 'run a 1-tool Haiku browser driver over workdesk browser to test or diagnose a web app (--headed, --full, --max-flows, --max-turns, --allow-origin, --trace, --opus-trace, --save-spec, --json)' },
     { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
     { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
     { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --project <name or path such as . or ./feature>, --top [n], --current [--json], or for one document id)' },

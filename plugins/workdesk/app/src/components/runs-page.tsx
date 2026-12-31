@@ -362,7 +362,7 @@ const SelectedRunPanel = ({
   const resumeCommand = resumeCommandForRun(run)
 
   return (
-    <section aria-label="Selected run monitor" className="grid grid-cols-1 gap-4">
+    <section aria-label="Selected run monitor" className="grid min-w-0 grid-cols-1 gap-4">
       <Card>
         <CardHeader className="gap-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -605,14 +605,14 @@ const SelectedRunPanel = ({
           ) : (
             <ul
               aria-label="Live tool and activity timeline"
-              className="max-h-[42rem] divide-y divide-border overflow-y-auto"
+              className="divide-y divide-border"
             >
               {orderedEvents.map(event => {
                 const badge = eventBadgeOf(event)
                 return (
                   <li
                     key={`${event.seq}-${event.ts}`}
-                    className="grid grid-cols-1 gap-1.5 px-4 py-3 text-xs"
+                    className="grid min-w-0 grid-cols-1 gap-1.5 px-4 py-3 text-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">

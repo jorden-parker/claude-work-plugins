@@ -172,25 +172,25 @@ test('isValidRunId enforces strict regex and rejects path traversal', () => {
   }
 })
 
-test('run-ledger sanitizes title, startedAt, and 80-event ring buffer with secret redaction and multiline summary up to 1200 chars', t => {
+test('run-ledger sanitizes title, startedAt, and 300-event ring buffer with secret redaction and multiline summary up to 16000 chars', t => {
   const { runsDir, env } = makeTempRuns(t)
-  const rawEvents = Array.from({ length: 100 }, (_, i) => ({
+  const rawEvents = Array.from({ length: 320 }, (_, i) => ({
     seq: i + 1,
     ts: `2026-12-31T10:00:${String(i % 60).padStart(2, '0')}Z`,
     node: 'BROWSER_DRIVER',
     kind: 'tool',
     tool: 'Bash',
-    summary: `evt ${i + 1}\nline2\u0007\u202E Bearer secret_bearer_token_123 sk-ant-secret-999 AKIAIOSFODNN7EXAMPLE token=tok123 password=pw123 ANTHROPIC_API_KEY=anth_key_123 SHORTCUT_API_TOKEN=sc_tok_123 AWS_SECRET_ACCESS_KEY=aws_sec_123 DATABASE_PASSWORD=db_pw_123 GITHUB_TOKEN=gh_tok_123 promptTokens=1000 ${'z'.repeat(1300)}`,
+    summary: `evt ${i + 1}\nline2\u0007\u202E Bearer secret_bearer_token_123 sk-ant-secret-999 AKIAIOSFODNN7EXAMPLE token=tok123 password=pw123 ANTHROPIC_API_KEY=anth_key_123 SHORTCUT_API_TOKEN=sc_tok_123 AWS_SECRET_ACCESS_KEY=aws_sec_123 DATABASE_PASSWORD=db_pw_123 GITHUB_TOKEN=gh_tok_123 promptTokens=1000 **unclosed ${'z'.repeat(16200)}`,
     extraLeak: 'should-be-stripped',
   }))
-  rawEvents.push({ seq: 101, ts: '2026-12-31T10:02:00Z', node: 'X', kind: 'bogus_kind', summary: 'ignored' })
+  rawEvents.push({ seq: 321, ts: '2026-12-31T10:02:00Z', node: 'X', kind: 'bogus_kind', summary: 'ignored' })
 
   writeFileSync(
     join(runsDir, 'live-events-01.json'),
     JSON.stringify({
       runId: 'live-events-01',
       graphName: 'inspect',
-      title: `Inspect app\n\u0007 Bearer secret_tok_999 ${'a'.repeat(200)}`,
+      title: `Inspect app\n\u0007 Bearer secret_tok_999 ${'a'.repeat(360)}`,
       startedAt: '2026-12-31T10:00:00.000Z',
       updatedAt: '2026-12-31T10:02:00.000Z',
       status: 'running',
@@ -201,15 +201,16 @@ test('run-ledger sanitizes title, startedAt, and 80-event ring buffer with secre
   const summary = readRunSummary('live-events-01', env)
   assert.ok(summary)
   assert.equal(summary.startedAt, '2026-12-31T10:00:00.000Z')
-  assert.ok(summary.title && summary.title.length <= 160)
+  assert.ok(summary.title && summary.title.length <= 320)
   assert.doesNotMatch(summary.title, /secret_tok_999|[\u0000-\u001f]/)
-  assert.equal(summary.events.length, 80, 'events ring buffer must cap to last 80 valid events')
+  assert.equal(summary.events.length, 300, 'events ring buffer must cap to last 300 valid events')
   assert.equal(summary.events[0].seq, 21)
-  assert.equal(summary.events[79].seq, 100)
+  assert.equal(summary.events[299].seq, 320)
   for (const evt of summary.events) {
-    assert.ok(evt.summary.length <= 1200)
-    assert.ok(evt.summary.length > 200, 'summary should retain >200 chars up to 1200')
+    assert.ok(evt.summary.length <= 16000)
+    assert.ok(evt.summary.length > 1200, 'summary should retain >1200 chars up to 16000')
     assert.ok(evt.summary.includes('\n'), 'summary should preserve newlines')
+    assert.equal((evt.summary.match(/\*\*/g) ?? []).length % 2, 0, 'truncated summary should not leave dangling **')
     assert.match(evt.summary, /ANTHROPIC_API_KEY=\[REDACTED\]/)
     assert.match(evt.summary, /SHORTCUT_API_TOKEN=\[REDACTED\]/)
     assert.match(evt.summary, /AWS_SECRET_ACCESS_KEY=\[REDACTED\]/)

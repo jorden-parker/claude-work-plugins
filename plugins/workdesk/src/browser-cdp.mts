@@ -922,10 +922,21 @@ export const attachSecurityAndLogging = ({
         safe = addresses.every(addr => {
           const normalized = addr.trim().toLowerCase()
           if (normalized === '') return false
+          const ipv4 = parseIpv4Octets(normalized)
+          if (ipv4 !== undefined && ipv4[0] === 127) return false
+          const hostForm =
+            normalized.includes(':') && !normalized.startsWith('[') ? `[${normalized}]` : normalized
+          if (hostForm.startsWith('[')) {
+            const hextets = parseIpv6Hextets(hostForm)
+            if (hextets !== undefined) {
+              const embedded = extractEmbeddedIpv4(hextets)
+              if (embedded !== undefined && embedded[0] === 127) return false
+            }
+          }
           return (
-            !isPrivateOrLinkLocalHost(normalized) &&
-            !isLoopbackHostname(normalized) &&
-            blockedHostReason(normalized) === undefined
+            !isPrivateOrLinkLocalHost(hostForm) &&
+            !isLoopbackHostname(hostForm) &&
+            blockedHostReason(hostForm) === undefined
           )
         })
       }

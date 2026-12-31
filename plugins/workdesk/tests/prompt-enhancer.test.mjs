@@ -912,3 +912,57 @@ test('parsePromptEnhancerOutput and runPromptEnhancer strip ANSI, OSC, C1, and B
   assert.equal(res.enhancedPrompt, 'Goal\n- Check auth flow')
   assert.doesNotMatch(out, /\x1b\]0;|\x1b\[2J|\x1b\[31m|\u202e|\u009b/)
 })
+
+test('interactive action bar supports direct [p] plan and [a] ask launch even when intent is claude_prompt or inspect', async () => {
+  const claudePayload = JSON.stringify({
+    intent: 'claude_prompt',
+    recommendedCommand: '',
+    enhancedPrompt: 'Fix iframe click sync in compare-views.tsx',
+    why: 'Open-ended pairing session.',
+    notes: [],
+  })
+
+  // Pressing [p] on claude_prompt launches `workdesk plan` directly with enhancedPrompt
+  const mockPlan = makeMockRunner(`\`\`\`workdesk-result\n${claudePayload}\n\`\`\``)
+  let ranPlanArgs = null
+  let planOut = ''
+  const planRes = await runPromptEnhancer({
+    goal: 'fix sync',
+    noScan: true,
+    cwd: sandbox.repositoryDir,
+    claudeRunner: mockPlan.runner,
+    isTTY: true,
+    readKey: async () => 'p',
+    runWorkdeskCommand: async args => {
+      ranPlanArgs = args
+      return 0
+    },
+    write: chunk => {
+      planOut += chunk
+    },
+  })
+  assert.equal(planRes.ranCommand, true)
+  assert.equal(planRes.exitCode, 0)
+  assert.deepEqual(ranPlanArgs, ['plan', 'Fix iframe click sync in compare-views.tsx'])
+  assert.match(planOut, /\[p\] plan/)
+  assert.match(planOut, /\[a\] ask/)
+
+  // Pressing [a] on claude_prompt launches `workdesk ask` directly
+  const mockAsk = makeMockRunner(`\`\`\`workdesk-result\n${claudePayload}\n\`\`\``)
+  let ranAskArgs = null
+  const askRes = await runPromptEnhancer({
+    goal: 'explain sync',
+    noScan: true,
+    cwd: sandbox.repositoryDir,
+    claudeRunner: mockAsk.runner,
+    isTTY: true,
+    readKey: async () => 'a',
+    runWorkdeskCommand: async args => {
+      ranAskArgs = args
+      return 0
+    },
+    write: () => {},
+  })
+  assert.equal(askRes.ranCommand, true)
+  assert.deepEqual(ranAskArgs, ['ask', 'Fix iframe click sync in compare-views.tsx'])
+})

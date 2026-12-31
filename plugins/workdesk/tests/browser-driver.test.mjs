@@ -11,7 +11,9 @@ import {
   INSPECT_USAGE,
   buildCodeTracePrompt,
   inspectCommand,
+  mergeSweepFindings,
   parseBrowserDriverFindings,
+  parseSweepPlan,
   runInspect,
   validateExportCheckSpec,
 } from '../scripts/browser-driver.mjs'
@@ -287,7 +289,7 @@ test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt an
     allowOrigins: ['http://127.0.0.1:8787'],
     viewport: '390x844',
     theme: 'dark',
-    maxTurns: 99,
+    maxTurns: 250,
     cwd: dir,
     env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
     authConfig: makeDummyAuth(dir),
@@ -310,7 +312,7 @@ test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt an
   assert.deepEqual(driverCall.tools, ['Bash'])
   assert.deepEqual(driverCall.allowedTools, [...BROWSER_DRIVER_ALLOWED_TOOLS])
   assert.equal(driverCall.permissionMode, 'default')
-  assert.equal(driverCall.maxTurns, 20)
+  assert.equal(driverCall.maxTurns, 120)
   assert.equal(driverCall.effort, 'medium')
   assert.equal(driverCall.keepWarm, true)
   assert.equal(driverCall.persistSession, true)
@@ -539,7 +541,7 @@ test('Stage 2 CODE_TRACE runs 3-tool Haiku or Opus with bounded <= 8 KB prompt, 
   assert.deepEqual(stage2Call.tools, ['Read', 'Glob', 'Grep'])
   assert.deepEqual(stage2Call.allowedTools, ['Read', 'Glob', 'Grep'])
   assert.equal(stage2Call.permissionMode, 'default')
-  assert.equal(stage2Call.maxTurns, 8)
+  assert.equal(stage2Call.maxTurns, 16)
   assert.equal(stage2Call.effort, 'low')
   assert.equal(stage2Call.keepWarm, true)
   assert.equal(stage2Call.persistSession, true)
@@ -636,19 +638,25 @@ test('inspectCommand validates CLI flags, help, missing arguments, and --max-tur
     inspectCommand('http://127.0.0.1:3000', 'Check page', '--max-turns', '0'),
   )
   assert.equal(badTurnsZero.exitCode, 2)
-  assert.match(badTurnsZero.stderr, /--max-turns must be an integer between 1 and 20/)
+  assert.match(badTurnsZero.stderr, /--max-turns must be an integer between 1 and 120/)
 
   const badTurnsOver = await captureConsoleStreams(() =>
-    inspectCommand('http://127.0.0.1:3000', 'Check page', '--max-turns', '21'),
+    inspectCommand('http://127.0.0.1:3000', 'Check page', '--max-turns', '121'),
   )
   assert.equal(badTurnsOver.exitCode, 2)
-  assert.match(badTurnsOver.stderr, /--max-turns must be an integer between 1 and 20/)
+  assert.match(badTurnsOver.stderr, /--max-turns must be an integer between 1 and 120/)
 
   const badTurnsAlpha = await captureConsoleStreams(() =>
     inspectCommand('http://127.0.0.1:3000', 'Check page', '--max-turns', 'abc'),
   )
   assert.equal(badTurnsAlpha.exitCode, 2)
-  assert.match(badTurnsAlpha.stderr, /--max-turns must be an integer between 1 and 20/)
+  assert.match(badTurnsAlpha.stderr, /--max-turns must be an integer between 1 and 120/)
+
+  const badFlowsOver = await captureConsoleStreams(() =>
+    inspectCommand('http://127.0.0.1:3000', 'Check page', '--full', '--max-flows', '13'),
+  )
+  assert.equal(badFlowsOver.exitCode, 2)
+  assert.match(badFlowsOver.stderr, /--max-flows must be an integer between 1 and 12/)
 
   const unknownFlag = await captureConsoleStreams(() =>
     inspectCommand('http://127.0.0.1:3000', 'Check page', '--bogus'),
@@ -1010,4 +1018,102 @@ test('interactive [p] Plan a fix bridge triggers workdesk plan on issues_found a
       ...extra,
     })
   }
+})
+
+test('runInspect --full executes BROWSER_SCOUT then fresh per-flow workers over one live browser session and merges findings', async t => {
+  const dir = makeTempDir(t)
+  const scoutPayload = JSON.stringify({
+    frames: ['main', 'f1', 'f2'],
+    summary: 'Compare page with shop selector and catalog tabs',
+    flows: [
+      { id: 'flow-1', title: 'Shop selector', goal: 'Open shop dropdown and check sync across f1/f2' },
+      { id: 'flow-2', title: 'Catalog scroll', goal: 'Scroll f1 catalog and check f2 scroll sync' },
+    ],
+  })
+  const flow1Payload = JSON.stringify({
+    summary: 'Dropdown opens in f1 only',
+    status: 'issues_found',
+    frames: ['main', 'f1', 'f2'],
+    checks: [
+      {
+        action: 'Click `Select your shop` in `f1`',
+        expected: 'Dropdown opens in both frames',
+        actual: 'Opened in `f1`, stayed collapsed in `f2`',
+        status: 'fail',
+      },
+    ],
+    consoleErrors: [],
+    networkErrors: [],
+    exportCheckSpec: { url: 'http://127.0.0.1:4173/', steps: [{ action: 'click', target: '@e2' }] },
+    suggestedNextStep: 'Forward combobox click events',
+  })
+  const flow2Payload = JSON.stringify({
+    summary: 'Scroll synced cleanly',
+    status: 'pass',
+    frames: ['main', 'f1', 'f2'],
+    checks: [
+      {
+        action: 'Scroll `f1` down 400px',
+        expected: '`f2` mirrors scroll',
+        actual: 'Both frames scrolled',
+        status: 'ok',
+      },
+    ],
+    consoleErrors: [],
+    networkErrors: [],
+    exportCheckSpec: null,
+    suggestedNextStep: '',
+  })
+
+  const { calls, runner } = makeMockRunner([
+    { text: `\`\`\`workdesk-result\n${scoutPayload}\n\`\`\`` },
+    { text: `\`\`\`workdesk-result\n${flow1Payload}\n\`\`\`` },
+    { text: `\`\`\`workdesk-result\n${flow2Payload}\n\`\`\`` },
+  ])
+  let stopCalls = 0
+  let outputText = ''
+
+  const res = await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Test the entire compare app across both iframes',
+    full: true,
+    maxFlows: 4,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {
+      stopCalls += 1
+    },
+    noPlanPrompt: true,
+    write: chunk => {
+      outputText += chunk
+    },
+    writeTicker: () => {},
+  })
+
+  assert.equal(calls.length, 3)
+  assert.equal(stopCalls, 1)
+  assert.equal(res.status, 'issues_found')
+  assert.deepEqual(res.stages.map(s => s.name), ['BROWSER_SCOUT', 'BROWSER_FLOW_1', 'BROWSER_FLOW_2'])
+  assert.equal(res.findings.checks.length, 2)
+  assert.match(res.findings.checks[0].action, /^\[Shop selector\]/)
+  assert.match(res.findings.checks[1].action, /^\[Catalog scroll\]/)
+  assert.deepEqual(res.findings.exportCheckSpec, {
+    url: 'http://127.0.0.1:4173/',
+    steps: [{ action: 'click', target: '@e2' }],
+  })
+  // Flow 2 receives Flow 1 summary context without restarting browser
+  assert.match(calls[2].prompt, /Prior flows completed:/)
+  assert.match(calls[2].prompt, /Shop selector \(issues_found\)/)
+  assert.match(outputText, /BROWSER_SCOUT/)
+  assert.match(outputText, /BROWSER_FLOW_1/)
+  assert.match(outputText, /BROWSER_FLOW_2/)
+
+  // Verify pure helpers handle fallback when scout returns prose
+  const fallbackPlan = parseSweepPlan({ ...calls[0], text: 'Plain text map' }, 'Check app', 3)
+  assert.equal(fallbackPlan.flows.length, 1)
+  assert.equal(fallbackPlan.flows[0].goal, 'Check app')
+  const merged = mergeSweepFindings('App map', ['main'], [])
+  assert.equal(merged.status, 'pass')
 })

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { renderTerminalMarkdown, shouldUseTerminalColor, stripUnsafeTerminalControls } from '../scripts/terminal-markdown.mjs'
+import {
+  renderInlineTerminalMarkdown,
+  renderTerminalMarkdown,
+  shouldUseTerminalColor,
+  stripUnsafeTerminalControls,
+} from '../scripts/terminal-markdown.mjs'
 
 test('shouldUseTerminalColor respects explicit override, NO_COLOR, FORCE_COLOR, and TTY', () => {
   assert.equal(shouldUseTerminalColor({ color: true, env: { NO_COLOR: '1' } }), true)
@@ -80,4 +85,30 @@ test('renderTerminalMarkdown strips CSI, OSC, and BiDi injection under both colo
   assert.doesNotMatch(colorOut, /\u202e|\u202c/)
   assert.match(colorOut, /\x1b\[1mItem\x1b\[0m/)
   assert.match(colorOut, /\x1b\[36mcode\x1b\[0m/)
+})
+
+test('renderTerminalMarkdown handles bold wrapping inline code, links, stars, triple-asterisks, and double-underscores with zero stray **', () => {
+  const sample = [
+    '- **Check `compare-views.tsx` sync:** `f1` and `f2` diverge',
+    '- **`f1` vs `f2`:** dropdown options stay closed in `f2`',
+    '- **Click [Continue](https://example.com/next) now**',
+    '- **Math (2 * 3 = 6):** works inside bold',
+    '- ***Critical:*** check __both frames__ while keeping foo_bar_baz untouched',
+    '### **1. Sync bug in `bridge.ts`**',
+  ].join('\n')
+
+  const rendered = renderTerminalMarkdown(sample, { color: true })
+  const plain = rendered.replace(/\x1b\[[0-9;]*m/g, '')
+  assert.doesNotMatch(plain, /\*\*/)
+  assert.doesNotMatch(plain, /__/)
+  assert.match(plain, /Check compare-views\.tsx sync: f1 and f2 diverge/)
+  assert.match(plain, /f1 vs f2: dropdown options stay closed in f2/)
+  assert.match(plain, /Click Continue \(https:\/\/example\.com\/next\) now/)
+  assert.match(plain, /Math \(2 \* 3 = 6\): works inside bold/)
+  assert.match(plain, /Critical: check both frames while keeping foo_bar_baz untouched/)
+  assert.match(rendered, /\x1b\[1mCheck \x1b\[36mcompare-views\.tsx\x1b\[0m\x1b\[1m sync:\x1b\[0m/)
+
+  const inline = renderInlineTerminalMarkdown('Click **`Continue`** in `f1`', { color: true })
+  assert.doesNotMatch(inline.replace(/\x1b\[[0-9;]*m/g, ''), /\*\*/)
+  assert.match(inline, /\x1b\[36mContinue\x1b\[0m/)
 })

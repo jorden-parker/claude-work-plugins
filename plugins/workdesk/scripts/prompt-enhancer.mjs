@@ -324,14 +324,14 @@ const buildPromptEnhancerSystemPrompt = (scanEnabled) => [
         : 'NO-SCAN MODE (0 TOOLS): Rely strictly on the Local Context Snapshot, attached documents, and the user request. Do not invent file paths or document IDs.',
     '',
     'WORKDESK CAPABILITY CATALOG:',
-    '- workdesk inspect <url> "<goal>" — General-purpose 2-tool Haiku browser tester/debugger (clicks, fills, scrolls, handles iframes natively via workdesk browser, captures console/network errors, saves replayable export-check specs; flags: --headed, --allow-origin <url>, --trace / --opus-trace, --save-spec <file>).',
+    '- workdesk inspect <url> "<goal>" — General-purpose 1-tool Haiku browser tester/debugger (clicks, fills, scrolls, handles iframes natively via workdesk browser, captures console/network errors, saves replayable export-check specs; flags: --headed, --full for multi-pass whole-app sweeps across many screens, --max-flows <n>, --max-turns <n>, --allow-origin <url>, --trace / --opus-trace, --save-spec <file>).',
     '- workdesk ask [plan:<id>|handoff:<id>|doc:<id>|sc-<id>] "<question>" — 3-tool read-only Q&A (--opus for deep analysis).',
     '- workdesk plan [handoff:<id>|doc:<id>|sc-<id>] "<goal>" — Stage 1 Plan Graph (--fast for cheap Haiku-drafted tiny plans, --run to build after approval, --ticket-search "<query>" for Shortcut search).',
     '- workdesk run plan:<id> — Stage 2 Build Graph (--figma, --strict-tdd, --full-verify, --resume).',
     '- workdesk start "<task|sc-id>" — Front-door triage router.',
     '- workdesk shortcut <show|mine|search|epic> — Strictly read-only Shortcut CLI lookup.',
     '- workdesk browser verify <url> --spec <file> — $0 scripted browser verification.',
-    '- Plain Claude Code TUI prompt (intent: "claude_prompt") — Best when interactive coding, multi-turn exploration, or direct editing in the terminal is needed.',
+    '- Plain Claude Code TUI prompt (intent: "claude_prompt") — LAST RESORT ONLY when none of the Workdesk commands fit (e.g. an open-ended interactive pairing session). One-shot Workdesk commands run in minimal-tool isolation (0 MCPs, 1-3 tools, Haiku 5.5 where possible) and are almost ALWAYS far cheaper than an interactive Claude Code TUI session, so NEVER claim interactive Claude Code is cheaper than Workdesk. Prefer `inspect` for browser testing/UI bugs, `ask` for questions/investigations, `plan` for designing fixes/features, and `run` for executing a saved plan.',
     '',
     'CRITICAL SHELL RULE (MANDATORY):',
     '- ALWAYS emit shell-safe plan:<id>, handoff:<id>, doc:<id> (NEVER unquoted #plan:<id>) in recommendedCommand because shells strip # as comments!',
@@ -683,8 +683,12 @@ const readOneKeyFromStdin = async () => {
 };
 const buildActionBarPrompt = (params) => {
     const parts = [];
-    if (params.canRun)
-        parts.push('[r] run');
+    if (params.runLabel !== null)
+        parts.push(`[r] run ${params.runLabel}`);
+    if (params.showPlan)
+        parts.push('[p] plan');
+    if (params.showAsk)
+        parts.push('[a] ask');
     parts.push('[c] copy prompt');
     if (params.hasCommand)
         parts.push('[m] copy cmd');
@@ -1018,9 +1022,20 @@ export const runPromptEnhancer = async (options = {}) => {
     if (isInteractive && !options.dryRun) {
         const readKeyFn = options.readKey ?? readOneKeyFromStdin;
         const runCmdFn = options.runWorkdeskCommand ?? defaultRunWorkdeskCommand;
+        const attachedRefs = [
+            ...docSummaries.map(doc => doc.ref),
+            ...shortcutHydrated.refs,
+        ];
         for (let step = 0; step < 50; step += 1) {
+            const effectiveSub = safeArgs === null
+                ? null
+                : (safeArgs[0] === 'ai' || safeArgs[0] === 'doc') && safeArgs.length >= 2
+                    ? safeArgs[1]
+                    : safeArgs[0];
             write(buildActionBarPrompt({
-                canRun: safeArgs !== null,
+                runLabel: effectiveSub,
+                showPlan: effectiveSub !== 'plan',
+                showAsk: safeArgs === null,
                 hasCommand: current.recommendedCommand !== '',
                 canRefine: refinements < MAX_REFINEMENTS,
             }));
@@ -1043,6 +1058,21 @@ export const runPromptEnhancer = async (options = {}) => {
                 }
                 write('\n');
                 exitCode = await runCmdFn(safeArgs, cwd);
+                ranCommand = true;
+                break;
+            }
+            if (key === 'p') {
+                write('\n');
+                const planArgs = effectiveSub === 'plan' && safeArgs !== null
+                    ? safeArgs
+                    : ['plan', ...attachedRefs, current.enhancedPrompt];
+                exitCode = await runCmdFn(planArgs, cwd);
+                ranCommand = true;
+                break;
+            }
+            if (key === 'a' && safeArgs === null) {
+                write('\n');
+                exitCode = await runCmdFn(['ask', ...attachedRefs, current.enhancedPrompt], cwd);
                 ranCommand = true;
                 break;
             }

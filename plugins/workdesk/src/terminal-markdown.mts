@@ -5,6 +5,10 @@
 
 const ESC = String.fromCharCode(0x1b)
 const BEL = String.fromCharCode(0x07)
+const NUL = String.fromCharCode(0x00)
+const LINK_TOKEN_PATTERN = new RegExp(`${NUL}L(\\d+)${NUL}`, 'g')
+const CODE_TOKEN_PATTERN = new RegExp(`${NUL}C(\\d+)${NUL}`, 'g')
+const EMPTY_STYLE_PATTERN = new RegExp(`${ESC}\\[(?:1|2|3|4|36)m${ESC}\\[0m`, 'g')
 const ANSI_OSC_PATTERN = new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, 'g')
 const ANSI_CSI_PATTERN = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, 'g')
 const ANSI_TWO_BYTE_ESC_PATTERN = new RegExp(`${ESC}[@-Z\\\\-_]`, 'g')
@@ -54,24 +58,73 @@ export const ansi = {
   red: (text: string): string => `${RED}${text}${RESET}`,
 } as const
 
-const styleInlineMarkdown = (line: string): string => {
-  // Split around inline code spans so bold/italic/link rules never mangle code.
-  const parts = line.split(/(`[^`\n]+`)/g)
-  return parts
-    .map((segment, index) => {
-      if (index % 2 === 1 && segment.startsWith('`') && segment.endsWith('`')) {
-        return `${CYAN}${segment.slice(1, -1)}${RESET}`
-      }
-      return segment
-        .replace(/\[([^\]\n]+)\]\(([^)\s\n]+)\)/g, (_, label: string, url: string) => {
-          return `${UNDERLINE}${label}${RESET} ${DIM}(${url})${RESET}`
-        })
-        .replace(/\*\*([^*\n]+)\*\*/g, (_, inner: string) => `${BOLD}${inner}${RESET}`)
-        .replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[.,;:!?)\s]|$)/g, (_, lead: string, inner: string) => {
-          return `${lead}${ITALIC}${inner}${RESET}`
-        })
+const styleInlineMarkdown = (line: string, baseStyle = ''): string => {
+  // Tokenize inline code spans and Markdown links into inert NUL placeholders first
+  // (input has already passed stripUnsafeTerminalControls so \x00 cannot appear)
+  // so bold/italic spans wrapping inline code or links (e.g. `**Check \`f1\` sync:**`)
+  // match cleanly across the entire line without leaving stray `**` markers.
+  const codeTokens: string[] = []
+  let tokenized = line.replace(/``([^`\n]+)``|`([^`\n]+)`/g, (_, dbl: string | undefined, sgl: string | undefined) => {
+    const idx = codeTokens.length
+    codeTokens.push(dbl ?? sgl ?? '')
+    return `\x00C${idx}\x00`
+  })
+
+  const linkTokens: Array<{ label: string; url: string }> = []
+  tokenized = tokenized.replace(/\[([^\]\n]+)\]\(([^)\s\n]+)\)/g, (_, label: string, url: string) => {
+    const idx = linkTokens.length
+    linkTokens.push({ label, url })
+    return `\x00L${idx}\x00`
+  })
+
+  const restorePlaceholders = (text: string, resumeStyle: string): string =>
+    text
+      .replace(LINK_TOKEN_PATTERN, (_, rawIdx: string) => {
+        const token = linkTokens[Number(rawIdx)]
+        if (token === undefined) return ''
+        const styledLabel = restorePlaceholders(token.label, `${resumeStyle}${UNDERLINE}`)
+        return `${UNDERLINE}${styledLabel}${RESET}${resumeStyle} ${DIM}(${token.url})${RESET}${resumeStyle}`
+      })
+      .replace(CODE_TOKEN_PATTERN, (_, rawIdx: string) => {
+        const code = codeTokens[Number(rawIdx)]
+        if (code === undefined) return ''
+        return `${CYAN}${code}${RESET}${resumeStyle}`
+      })
+
+  const styled = tokenized
+    .replace(/\*\*\*((?:(?!\*\*\*).)+?)\*\*\*/g, (_, inner: string) => {
+      const spanStyle = `${baseStyle}${BOLD}${ITALIC}`
+      const content = restorePlaceholders(inner, spanStyle)
+      return `${BOLD}${ITALIC}${content}${RESET}${baseStyle}`
     })
-    .join('')
+    .replace(/\*\*((?:(?!\*\*).)+?)\*\*/g, (_, inner: string) => {
+      const spanStyle = `${baseStyle}${BOLD}`
+      const content = restorePlaceholders(inner, spanStyle)
+      return `${BOLD}${content}${RESET}${baseStyle}`
+    })
+    .replace(/(^|[^\w])__((?:(?!__).)+?)__(?=[^\w]|$)/g, (_, lead: string, inner: string) => {
+      const spanStyle = `${baseStyle}${BOLD}`
+      const content = restorePlaceholders(inner, spanStyle)
+      return `${lead}${BOLD}${content}${RESET}${baseStyle}`
+    })
+    .replace(/(^|[\s([{-])\*([^\s*](?:[^*]*?[^\s*])?)\*(?=[.,;:!?)\]}\s]|$)/g, (_, lead: string, inner: string) => {
+      const spanStyle = `${baseStyle}${ITALIC}`
+      const content = restorePlaceholders(inner, spanStyle)
+      return `${lead}${ITALIC}${content}${RESET}${baseStyle}`
+    })
+
+  return restorePlaceholders(styled, baseStyle).replace(EMPTY_STYLE_PATTERN, '')
+}
+
+export const renderInlineTerminalMarkdown = (
+  text: string,
+  options: { color?: boolean; isTTY?: boolean; env?: NodeJS.ProcessEnv } = {},
+): string => {
+  const sanitized = stripUnsafeTerminalControls(text)
+  if (!shouldUseTerminalColor(options)) {
+    return sanitized
+  }
+  return styleInlineMarkdown(sanitized)
 }
 
 export const renderTerminalMarkdown = (
@@ -115,8 +168,9 @@ export const renderTerminalMarkdown = (
     const headingMatch = /^(#{1,6})\s+(.*)$/.exec(rawLine)
     if (headingMatch !== null) {
       const level = headingMatch[1].length
-      const text = styleInlineMarkdown(headingMatch[2].trim())
-      out.push(level <= 2 ? `${BOLD}${CYAN}${text}${RESET}` : `${BOLD}${text}${RESET}`)
+      const headingStyle = level <= 2 ? `${BOLD}${CYAN}` : BOLD
+      const text = styleInlineMarkdown(headingMatch[2].trim(), headingStyle)
+      out.push(`${headingStyle}${text}${RESET}`)
       continue
     }
 
