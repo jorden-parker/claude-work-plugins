@@ -720,13 +720,21 @@ export const buildClaudeArgs = (options, tempFiles) => {
     const isolation = options.isolation ?? 'bare';
     const requestedModel = options.modelOverride?.trim() || options.authConfig.modelByFamily[options.modelFamily];
     const args = ['-p', '--output-format', 'stream-json', '--verbose'];
-    // `--bare` sets CLAUDE_CODE_SIMPLE=1 which strips tools outside Bash/Read/Edit.
-    // When non-bare built-ins (e.g. Glob/Grep/Write) are requested, use `--setting-sources ""`
-    // with explicit isolation flags so those tools exist while still keeping 0 MCPs/hooks/skills.
+    // `--bare` sets CLAUDE_CODE_SIMPLE=1 (stripping tools outside Bash/Read/Edit) AND disables Keychain OAuth.
+    // Switch to `--setting-sources ""` + explicit isolation flags when non-bare built-ins are needed
+    // OR when no explicit API-key / Bedrock / Vertex / Foundry / helper auth is configured (OAuth login).
     const needsNonBareBuiltins = isolation === 'bare' &&
         options.tools !== undefined &&
         options.tools.some(tool => !BARE_NATIVE_TOOLS.has(tool));
-    if (isolation === 'bare' && !needsNonBareBuiltins) {
+    const hasNonOAuthAuth = Boolean(options.authConfig.hasApiKeyHelper ||
+        options.authConfig.hasAwsAuthRefresh ||
+        options.authConfig.hasAwsCredentialExport ||
+        options.authConfig.usesBedrock ||
+        (options.authConfig.mergedEnv.ANTHROPIC_API_KEY ?? '').trim() ||
+        (options.authConfig.mergedEnv.ANTHROPIC_AUTH_TOKEN ?? '').trim() ||
+        options.authConfig.mergedEnv.CLAUDE_CODE_USE_VERTEX === '1' ||
+        options.authConfig.mergedEnv.CLAUDE_CODE_USE_FOUNDRY === '1');
+    if (isolation === 'bare' && !needsNonBareBuiltins && hasNonOAuthAuth) {
         args.push('--bare');
         if (tempFiles.settingsFile) {
             args.push('--settings', tempFiles.settingsFile);

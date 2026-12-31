@@ -217,9 +217,13 @@ test('parseStreamJsonEvents coalesces multi-block assistant turns without double
 
 test('buildClaudeArgs configures bare, non-bare built-ins fallback, safe-mode, clean-oauth, and warm system-prompt-snapshot', t => {
   const dir = makeTempDir(t, 'workdesk-args-')
-  const authConfig = loadClaudeAuthConfig(dir, { CLAUDE_CONFIG_DIR: join(dir, 'none') })
+  const authConfig = loadClaudeAuthConfig(dir, {
+    CLAUDE_CONFIG_DIR: join(dir, 'none'),
+    CLAUDE_CODE_USE_BEDROCK: '1',
+  })
+  const oauthConfig = loadClaudeAuthConfig(dir, { CLAUDE_CONFIG_DIR: join(dir, 'none') })
 
-  // Pure `--bare` is kept when tools is empty or only uses Bash/Read/Edit.
+  // Pure `--bare` is kept when non-OAuth auth is present and tools is empty or only uses Bash/Read/Edit.
   for (const nativeTools of [[], ['Read'], ['Bash', 'Read', 'Edit']]) {
     const bare = buildClaudeArgs(
       {
@@ -243,6 +247,23 @@ test('buildClaudeArgs configures bare, non-bare built-ins fallback, safe-mode, c
     assert.equal(bare.args[bare.args.indexOf('--system-prompt-snapshot') + 1], 'on')
     assert.equal(bare.args[bare.args.indexOf('--tools') + 1], nativeTools.join(','))
   }
+
+  // OAuth machines (no Bedrock/API key/helper) avoid `--bare` (which disables Keychain OAuth) and use `--setting-sources ""`.
+  const oauthArgs = buildClaudeArgs(
+    {
+      prompt: 'hi',
+      cwd: dir,
+      authConfig: oauthConfig,
+      modelFamily: 'sonnet',
+      isolation: 'bare',
+      tools: ['Bash'],
+      maxTurns: 6,
+    },
+    { settingsFile: '/tmp/s.json' },
+  )
+  assert.ok(!oauthArgs.args.includes('--bare'))
+  assert.ok(oauthArgs.args.includes('--setting-sources'))
+  assert.ok(oauthArgs.args.includes('--strict-mcp-config'))
 
   // Non-bare built-ins (Glob/Grep/Write) switch to `--setting-sources ""` so tools exist with 0 MCPs/hooks/skills.
   for (const extendedTools of [['Read', 'Edit', 'Write'], ['Read', 'Glob', 'Grep']]) {
@@ -453,6 +474,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
 
   const authConfig = loadClaudeAuthConfig(dir, {
     CLAUDE_CONFIG_DIR: join(dir, 'missing-claude'),
+    CLAUDE_CODE_USE_BEDROCK: '1',
     ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5',
   })
 

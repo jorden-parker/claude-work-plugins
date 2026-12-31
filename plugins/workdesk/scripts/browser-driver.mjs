@@ -1082,8 +1082,11 @@ export const runInspect = async (options) => {
             ? 0
             : 10_000;
     let heartbeatTimer;
+    let waitingForUserPrompt = false;
     if (effectiveHeartbeatMs > 0) {
         heartbeatTimer = setInterval(() => {
+            if (waitingForUserPrompt)
+                return;
             const idleSec = Math.round((Date.now() - lastActivityAt) / 1000);
             if (idleSec >= Math.floor(effectiveHeartbeatMs / 1000)) {
                 const totalSec = Math.round((Date.now() - startedAt) / 1000);
@@ -1269,6 +1272,7 @@ export const runInspect = async (options) => {
                             if (abortController.signal.aborted) {
                                 return cancelBeforeBrowser();
                             }
+                            waitingForUserPrompt = true;
                             write('\n[Enter] Run this plan · [e] Revise with AI · [w] Write my own · [q] Quit: ');
                             let rawKey = '';
                             try {
@@ -1276,6 +1280,9 @@ export const runInspect = async (options) => {
                             }
                             catch {
                                 rawKey = 'q';
+                            }
+                            finally {
+                                waitingForUserPrompt = false;
                             }
                             const key = rawKey.replace(/[\r\n]+$/, '').toLowerCase();
                             write('\n');
@@ -1286,7 +1293,14 @@ export const runInspect = async (options) => {
                                 return cancelBeforeBrowser();
                             }
                             if (key === 'e') {
-                                const rawFeedback = await readLineFn('What should change? (empty to go back): ');
+                                waitingForUserPrompt = true;
+                                let rawFeedback = null;
+                                try {
+                                    rawFeedback = await readLineFn('What should change? (empty to go back): ');
+                                }
+                                finally {
+                                    waitingForUserPrompt = false;
+                                }
                                 if (rawFeedback === null || abortController.signal.aborted) {
                                     return cancelBeforeBrowser();
                                 }
@@ -1358,7 +1372,14 @@ export const runInspect = async (options) => {
                                 continue;
                             }
                             if (key === 'w') {
-                                const rawCustom = await readLineFn('Your test plan (replaces AI brief; empty to go back): ');
+                                waitingForUserPrompt = true;
+                                let rawCustom = null;
+                                try {
+                                    rawCustom = await readLineFn('Your test plan (replaces AI brief; empty to go back): ');
+                                }
+                                finally {
+                                    waitingForUserPrompt = false;
+                                }
                                 if (rawCustom === null || abortController.signal.aborted) {
                                     return cancelBeforeBrowser();
                                 }
@@ -1772,6 +1793,7 @@ export const runInspect = async (options) => {
         let exitCode = findings.status === 'blocked' ? 1 : 0;
         const isInteractive = options.isTTY ?? (typeof options.readKey === 'function' ? true : Boolean(process.stdin.isTTY));
         if (findings.status === 'issues_found' && !options.json && !options.noPlanPrompt && isInteractive) {
+            waitingForUserPrompt = true;
             write('\n[p] Plan a fix from these findings · [q/Enter] Done: ');
             const readKeyFn = options.readKey ?? readOneKeyFromStdin;
             let rawKey = '';
@@ -1780,6 +1802,9 @@ export const runInspect = async (options) => {
             }
             catch {
                 rawKey = '';
+            }
+            finally {
+                waitingForUserPrompt = false;
             }
             const key = rawKey.replace(/[\r\n]+$/, '').toLowerCase();
             write('\n');

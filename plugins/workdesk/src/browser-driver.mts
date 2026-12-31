@@ -1367,8 +1367,10 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
         ? 0
         : 10_000
   let heartbeatTimer: NodeJS.Timeout | undefined
+  let waitingForUserPrompt = false
   if (effectiveHeartbeatMs > 0) {
     heartbeatTimer = setInterval(() => {
+      if (waitingForUserPrompt) return
       const idleSec = Math.round((Date.now() - lastActivityAt) / 1000)
       if (idleSec >= Math.floor(effectiveHeartbeatMs / 1000)) {
         const totalSec = Math.round((Date.now() - startedAt) / 1000)
@@ -1581,12 +1583,15 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
               if (abortController.signal.aborted) {
                 return cancelBeforeBrowser()
               }
+              waitingForUserPrompt = true
               write('\n[Enter] Run this plan · [e] Revise with AI · [w] Write my own · [q] Quit: ')
               let rawKey = ''
               try {
                 rawKey = await readKeyFn()
               } catch {
                 rawKey = 'q'
+              } finally {
+                waitingForUserPrompt = false
               }
               const key = rawKey.replace(/[\r\n]+$/, '').toLowerCase()
               write('\n')
@@ -1600,7 +1605,13 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
               }
 
               if (key === 'e') {
-                const rawFeedback = await readLineFn('What should change? (empty to go back): ')
+                waitingForUserPrompt = true
+                let rawFeedback: string | null = null
+                try {
+                  rawFeedback = await readLineFn('What should change? (empty to go back): ')
+                } finally {
+                  waitingForUserPrompt = false
+                }
                 if (rawFeedback === null || abortController.signal.aborted) {
                   return cancelBeforeBrowser()
                 }
@@ -1680,7 +1691,13 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
               }
 
               if (key === 'w') {
-                const rawCustom = await readLineFn('Your test plan (replaces AI brief; empty to go back): ')
+                waitingForUserPrompt = true
+                let rawCustom: string | null = null
+                try {
+                  rawCustom = await readLineFn('Your test plan (replaces AI brief; empty to go back): ')
+                } finally {
+                  waitingForUserPrompt = false
+                }
                 if (rawCustom === null || abortController.signal.aborted) {
                   return cancelBeforeBrowser()
                 }
@@ -2144,6 +2161,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
     let exitCode: 0 | 1 = findings.status === 'blocked' ? 1 : 0
     const isInteractive = options.isTTY ?? (typeof options.readKey === 'function' ? true : Boolean(process.stdin.isTTY))
     if (findings.status === 'issues_found' && !options.json && !options.noPlanPrompt && isInteractive) {
+      waitingForUserPrompt = true
       write('\n[p] Plan a fix from these findings · [q/Enter] Done: ')
       const readKeyFn = options.readKey ?? readOneKeyFromStdin
       let rawKey = ''
@@ -2151,6 +2169,8 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
         rawKey = await readKeyFn()
       } catch {
         rawKey = ''
+      } finally {
+        waitingForUserPrompt = false
       }
       const key = rawKey.replace(/[\r\n]+$/, '').toLowerCase()
       write('\n')
