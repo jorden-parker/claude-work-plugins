@@ -987,6 +987,7 @@ export const COMMAND_NAMES = [
   'run',
   'plan',
   'start',
+  'ask',
   'collect-day',
   'digest-days',
   'spend',

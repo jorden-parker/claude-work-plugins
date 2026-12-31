@@ -12,6 +12,7 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { listBuildLessons } from './build-lessons.mjs';
+import { pickDocumentInteractively } from './doc-picker.mjs';
 import { extractFencedWorkdeskResult, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { NOTHING_TO_RECORD, findProblemsInFile, findReferencedDocument, normalizeMarkdown, parseDocument, readLayout, saveDocument, slugify, stepsOf, } from './documents.mjs';
 import { numberSteps } from './layout.mjs';
@@ -46,7 +47,8 @@ const MAX_RECIPES_BYTES = 1024;
 const MAX_LESSONS_BYTES = 3072;
 const MAX_LISTED_FILES = 350;
 const FIGMA_URL_PATTERN = /https?:\/\/(?:www\.)?figma\.com\/[^\s)>\]]+/gi;
-const HANDOFF_REF_PATTERN = /#handoff:([A-Za-z0-9._-]+)/i;
+const HANDOFF_REF_PATTERN = /(?:^|[\s#])handoff:([A-Za-z0-9._-]+)/i;
+const DOC_REF_PATTERN = /(?:^|[\s#])doc:([A-Za-z0-9._-]+)/i;
 const READ_DETAIL_PATTERN = /^\s+[-*+]\s+\**read:/i;
 const TEST_DETAIL_PATTERN = /^\s+[-*+]\s+\**test:/i;
 const BACKTICK_PATH_PATTERN = /`([^`\n]+)`/g;
@@ -307,25 +309,37 @@ const readBuildLessonsSafe = (cwd) => {
     }
 };
 const extractHandoffContext = (cwd, goal, project) => {
-    const match = HANDOFF_REF_PATTERN.exec(goal);
-    if (!match)
+    const handoffMatch = HANDOFF_REF_PATTERN.exec(goal);
+    if (handoffMatch) {
+        const handoffId = handoffMatch[1];
+        try {
+            const doc = withCwd(cwd, () => findReferencedDocument('handoff', project, handoffId));
+            if (doc) {
+                const keepNames = new Set([
+                    'Goal',
+                    'User instructions and constraints',
+                    'Decisions and dead ends',
+                    'Next steps',
+                ]);
+                const excerpt = doc.sections
+                    .filter(s => keepNames.has(s.name))
+                    .map(s => `## ${s.name}\n${s.body}`)
+                    .join('\n\n');
+                return truncateUtf8(`# Referenced #handoff:${doc.id} (${doc.title})\n\n${excerpt}`, 4096).text;
+            }
+        }
+        catch {
+            return '';
+        }
+    }
+    const docMatch = DOC_REF_PATTERN.exec(goal);
+    if (!docMatch)
         return '';
-    const handoffId = match[1];
     try {
-        const doc = withCwd(cwd, () => findReferencedDocument('handoff', project, handoffId));
+        const doc = withCwd(cwd, () => findReferencedDocument('doc', project, docMatch[1]));
         if (!doc)
             return '';
-        const keepNames = new Set([
-            'Goal',
-            'User instructions and constraints',
-            'Decisions and dead ends',
-            'Next steps',
-        ]);
-        const excerpt = doc.sections
-            .filter(s => keepNames.has(s.name))
-            .map(s => `## ${s.name}\n${s.body}`)
-            .join('\n\n');
-        return truncateUtf8(`# Referenced #handoff:${doc.id} (${doc.title})\n\n${excerpt}`, 4096).text;
+        return truncateUtf8(`# Referenced #doc:${doc.id} (${doc.title})\n\n${doc.body}`, 4096).text;
     }
     catch {
         return '';
@@ -1880,7 +1894,35 @@ export const planGraphCommand = async (...args) => {
         process.stdout.write(PLAN_GRAPH_USAGE);
         return;
     }
-    const goal = positionals.join(' ').trim();
+    let goal = positionals.join(' ').trim();
+    const cwd = values.in ? (isAbsolute(values.in) ? values.in : resolve(process.cwd(), values.in)) : process.cwd();
+    if (goal === '' && !values.resume && process.stdin.isTTY && values.json !== true) {
+        const picked = await pickDocumentInteractively({
+            title: 'Pick a handoff or doc to plan from:',
+            kinds: ['handoff', 'doc'],
+            cwd,
+            allowNone: true,
+            noneLabel: 'None (type a planning goal)',
+        });
+        if (picked.status === 'cancelled') {
+            return;
+        }
+        if (picked.status === 'picked') {
+            goal = picked.candidate.ref;
+        }
+        else if (picked.status === 'none') {
+            const rl = createInterface({ input: process.stdin, output: process.stdout });
+            try {
+                goal = (await rl.question('Planning goal: ')).trim();
+            }
+            finally {
+                rl.close();
+            }
+            if (goal === '') {
+                return;
+            }
+        }
+    }
     if (goal === '' && !values.resume) {
         process.stderr.write(`Provide a planning goal or --resume <runId>.\n${PLAN_GRAPH_USAGE}`);
         process.exitCode = 2;
@@ -1896,7 +1938,6 @@ export const planGraphCommand = async (...args) => {
         }
         maxBudgetUsd = parsed;
     }
-    const cwd = values.in ? (isAbsolute(values.in) ? values.in : resolve(process.cwd(), values.in)) : process.cwd();
     if (!existsSync(cwd)) {
         process.stderr.write(`Checkout directory does not exist: ${cwd}\n`);
         process.exitCode = 2;

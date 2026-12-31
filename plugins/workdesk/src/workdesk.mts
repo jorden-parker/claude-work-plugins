@@ -74,6 +74,7 @@ const COMMAND_GUIDE: CommandGuideEntry[] = [
   { name: 'run', takes: '<plan|#plan:id>', purpose: 'execute a saved plan through the deterministic Stage 2 Agent Graph (--resume, --answer, --strict-tdd, --full-verify, --step-gate, --auto, --max-budget, --with-lsp, --figma)' },
   { name: 'plan', takes: '<goal|#handoff:id>', purpose: 'draft and adversarially verify a plan through the Stage 1 Agent Graph (--resume, --answer, --strict-plan, --max-budget, --yes, --json)' },
   { name: 'start', takes: '<task|ticket|#ref>', purpose: 'classify work with the 0-tool front-door router and pick the cheapest right path (--dry-run, --json)' },
+  { name: 'ask', takes: '[#kind:id...] [question]', purpose: 'ask a cheap read-only question about a saved document or the codebase (--opus, --sonnet, --no-doc, --json)' },
   { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
   { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
   { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --project <name or path such as . or ./feature>, --top [n], --current [--json], or for one document id)' },
@@ -1433,8 +1434,9 @@ const show = async (...showArguments: string[]): Promise<void> => {
   const showUsage = `show takes a kind (${Object.keys(allKinds()).join(', ')}), then part of an id to pick one that is not the newest, and optional --step <N>, --next or --checks.\n`
   const {
     values: { step: stepOption, next: isNextOnly = false, checks: isChecksOnly = false },
-    positionals: [kind, idPart = '', ...unexpectedArguments],
+    positionals: [kind, rawIdPart = '', ...unexpectedArguments],
   } = readOptions(showArguments, SHOW_OPTIONS, showUsage)
+  const idPart = kind ? rawIdPart.replace(new RegExp(`^#?${kind}:`), '') : rawIdPart
 
   await refresh()
 
@@ -2641,6 +2643,8 @@ const COMMANDS: Record<string, (...args: string[]) => void | Promise<void>> = {
   run: async (...args: string[]) => (await import('./build-graph.mjs')).runCommand(...args),
   plan: async (...args: string[]) => (await import('./plan-graph.mjs')).planGraphCommand(...args),
   start: async (...args: string[]) => (await import('./triage-router.mjs')).startCommand(...args),
+  ask: async (...args: string[]) => (await import('./ask-graph.mjs')).askCommand(...args),
+  _complete: async (...args: string[]) => (await import('./doc-picker.mjs')).completeCommand(...args),
   'collect-day': collectDayCommand,
   'digest-days': digestDaysCommand,
   spend: spendCommand,

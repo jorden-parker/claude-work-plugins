@@ -25,6 +25,7 @@ import {
   listDocuments,
   type StoredDocument,
 } from './documents.mjs'
+import { pickDocumentInteractively } from './doc-picker.mjs'
 import { resolveProjectName } from './projects.mjs'
 import { priceUsage } from './spend.mjs'
 
@@ -91,8 +92,8 @@ const CLASSIFIER_ROUTES = new Set<ClassifierRoute>([
   'direct_opus',
 ])
 
-const PLAN_REF_PATTERN = /^#plan:([A-Za-z0-9._-]+)$/
-const HANDOFF_REF_PATTERN = /^#handoff:([A-Za-z0-9._-]+)$/
+const PLAN_REF_PATTERN = /^#?plan:([A-Za-z0-9._-]+)$/
+const HANDOFF_REF_PATTERN = /^#?handoff:([A-Za-z0-9._-]+)$/
 const ANY_PLAN_REF_PATTERN = /#plan:([A-Za-z0-9._-]+)/
 const HANDOFF_CHECK_COMMAND_PATTERN = /\bCheck:\s*`[^`\n]+`/i
 const HANDOFF_NEEDS_OPUS_PATTERN = /\bNeeds Opus:/i
@@ -562,6 +563,8 @@ export interface StartCommandDeps {
   authConfig?: ClaudeAuthConfig
   stdout?: (chunk: string) => void
   stderr?: (chunk: string) => void
+  isTTY?: boolean
+  readLine?: (prompt: string) => Promise<string>
   readKey?: () => Promise<string>
   onConfirm?: (selected: { decision: TriageDecision; selectedRoute: TriageRoute; command: string }) => Promise<void> | void
 }
@@ -653,7 +656,51 @@ export const runStartCommand = async (
     return { exitCode: 0, confirmed: false, cancelled: false, dryRun: false }
   }
 
-  const input = positionals.join(' ').trim()
+  let input = positionals.join(' ').trim()
+  const isInteractive = deps.isTTY ?? (typeof deps.readLine === 'function' ? true : Boolean(process.stdin.isTTY))
+  if (input === '' && isInteractive && values.json !== true) {
+    const picked = await pickDocumentInteractively({
+      title: 'Pick a document to start from:',
+      kinds: ['plan', 'handoff', 'doc'],
+      cwd: deps.cwd,
+      allowNone: true,
+      noneLabel: 'None (type a task)',
+      isTTY: isInteractive,
+      readLine: deps.readLine,
+      write: writeOut,
+    })
+    if (picked.status === 'cancelled') {
+      return { exitCode: 0, confirmed: false, cancelled: true, dryRun: values['dry-run'] === true }
+    }
+    if (picked.status === 'picked') {
+      input = picked.candidate.ref
+    } else if (picked.status === 'none') {
+      const askTask =
+        deps.readLine ??
+        (async (prompt: string) => {
+          writeOut(prompt)
+          return await new Promise<string>(resolveLine => {
+            const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+            let settled = false
+            rl.once('line', line => {
+              settled = true
+              rl.close()
+              resolveLine(line)
+            })
+            rl.once('close', () => {
+              if (!settled) {
+                settled = true
+                resolveLine('')
+              }
+            })
+          })
+        })
+      input = (await askTask('Task description: ')).trim()
+      if (input === '') {
+        return { exitCode: 0, confirmed: false, cancelled: true, dryRun: values['dry-run'] === true }
+      }
+    }
+  }
   if (input === '') {
     writeErr(`Missing task description or reference.\n${START_USAGE}`)
     return { exitCode: 2, confirmed: false, cancelled: false, dryRun: false }

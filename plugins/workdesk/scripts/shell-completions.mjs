@@ -28,6 +28,11 @@ const CONCISE_COMMAND_PURPOSES = {
     browser: 'verify/drive a loopback or allowed web app, or manage allowed URLs',
     park: 'capture or list tangent thoughts in the Parking Lot',
     trim: 'trim unused Claude Code tools and MCP prefixes',
+    'graph-probe': 'run a read-only probe for auth, cache, Figma, and hooks',
+    run: 'execute a saved plan through Stage 2 Build Graph',
+    plan: 'draft and verify a plan through Stage 1 Plan Graph',
+    start: 'classify work and pick the cheapest right path',
+    ask: 'ask a read-only question about a saved doc or codebase',
     'collect-day': 'collect goals, docs, parked items and git activity for a day',
     'digest-days': 'digest saved day records by goal with weekday gaps',
     spend: 'estimate Claude session spend and cache hit rate',
@@ -228,6 +233,45 @@ const PARK_OPTIONS_GUIDE = [
     { name: 'project', type: 'string', purpose: 'park under a specific project name' },
     { name: 'no-project', type: 'boolean', purpose: 'park without attaching a project' },
 ];
+const RUN_OPTIONS_GUIDE = [
+    { name: 'resume', type: 'boolean', purpose: 'resume the latest paused/running checkpoint' },
+    { name: 'run-id', type: 'string', purpose: 'resume a specific run checkpoint ID' },
+    { name: 'strict-tdd', type: 'boolean', purpose: 'force Opus 5.5 for TEST_AUTHOR on Test: steps' },
+    { name: 'figma', type: 'boolean', purpose: 'pre-fetch Figma design context via Haiku' },
+    { name: 'full-verify', type: 'boolean', purpose: 'start VERIFIER directly in deep mode' },
+    { name: 'approve-opus', type: 'boolean', purpose: 'prompt before running OPUS_RESCUE' },
+    { name: 'no-approve-opus', type: 'boolean', purpose: 'allow OPUS_RESCUE without prompting' },
+    { name: 'max-budget', type: 'string', purpose: 'max run USD budget before pausing' },
+    { name: 'max-supersteps', type: 'string', purpose: 'max graph supersteps before pausing' },
+    { name: 'with-lsp', type: 'boolean', purpose: 'keep LSP enabled on editor nodes' },
+    { name: 'yes', type: 'boolean', purpose: 'accept defaults without TTY prompt' },
+    { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
+    { name: 'help', type: 'boolean', purpose: 'print run usage' },
+];
+const PLAN_OPTIONS_GUIDE = [
+    { name: 'in', type: 'string', purpose: 'repository checkout path', takesFile: true },
+    { name: 'replaces', type: 'string', purpose: 'earlier plan id this plan replaces' },
+    { name: 'for', type: 'string', purpose: 'epic or tool owner (#epic:<id> or #tool:<id>)' },
+    { name: 'strict-plan', type: 'boolean', purpose: 'force Sonnet skeptic and allow 2 cycles' },
+    { name: 'max-budget', type: 'string', purpose: 'max run USD cap before pausing' },
+    { name: 'resume', type: 'string', purpose: 'resume a paused Stage 1 checkpoint' },
+    { name: 'yes', type: 'boolean', purpose: 'auto-approve and save at approval gate' },
+    { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
+    { name: 'help', type: 'boolean', purpose: 'print plan usage' },
+];
+const START_OPTIONS_GUIDE = [
+    { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
+    { name: 'dry-run', type: 'boolean', purpose: 'classify without prompting for confirmation' },
+    { name: 'help', type: 'boolean', purpose: 'print start usage' },
+];
+const ASK_OPTIONS_GUIDE = [
+    { name: 'opus', type: 'boolean', purpose: 'use Opus 5.5 instead of Haiku 5.5' },
+    { name: 'sonnet', type: 'boolean', purpose: 'use Sonnet 5.5 instead of Haiku 5.5' },
+    { name: 'model', type: 'string', purpose: 'override the exact model ID' },
+    { name: 'no-doc', type: 'boolean', purpose: 'skip interactive document picker' },
+    { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
+    { name: 'help', type: 'boolean', purpose: 'print ask usage' },
+];
 const SPEND_OPTIONS_GUIDE = [
     { name: 'days', type: 'string', purpose: 'number of days to include (default 7)' },
     { name: 'project', type: 'string', purpose: 'filter to one project name or path' },
@@ -287,6 +331,10 @@ export const buildCompletionsByShell = ({ appName, commandGuide, commandsTakingK
         'stuck-packet': STUCK_PACKET_OPTIONS_GUIDE,
         'plan-draft': PLAN_DRAFT_OPTIONS_GUIDE,
         park: PARK_OPTIONS_GUIDE,
+        run: RUN_OPTIONS_GUIDE,
+        plan: PLAN_OPTIONS_GUIDE,
+        start: START_OPTIONS_GUIDE,
+        ask: ASK_OPTIONS_GUIDE,
         trim: TRIM_OPTIONS,
         spend: SPEND_OPTIONS_GUIDE,
         'digest-days': DIGEST_DAYS_OPTIONS_GUIDE,
@@ -310,6 +358,9 @@ export const buildCompletionsByShell = ({ appName, commandGuide, commandsTakingK
         `complete -c ${appName} -n ${fishSubcommandCondition('browser', 'scroll', 3)} -a 'up down left right'`,
         ...Object.entries(BROWSER_SUBCOMMAND_OPTIONS).flatMap(([sub, opts]) => fishOptionLines(appName, fishSubcommandCondition('browser', sub), opts)),
         `complete -c ${appName} -n ${fishConditionAt(2, ['completions'])} -a ${quoteForShell(shells.join(' '))}`,
+        ...['run', 'plan', 'start'].map(cmd => `complete -c ${appName} -n ${quoteForShell(`test (count (commandline -opc)) -eq 2; and test (commandline -opc)[2] = ${cmd}; and not string match -q -- "-*" (commandline -ct)`)} -a '(${appName} _complete fish ${cmd} 2>/dev/null)'`),
+        `complete -c ${appName} -n ${quoteForShell('test (count (commandline -opc)) -ge 2; and test (commandline -opc)[2] = ask; and not string match -q -- "-*" (commandline -ct); and begin; test (count (commandline -opc)) -eq 2; or string match -qr -- "^#?(plan|handoff|doc):" (commandline -ct); end')} -a '(${appName} _complete fish ask 2>/dev/null)'`,
+        `complete -c ${appName} -n ${quoteForShell('test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = show; and not string match -q -- "-*" (commandline -ct)')} -a '(${appName} _complete fish show (commandline -opc)[3] 2>/dev/null)'`,
         `complete -c ${appName} -n ${fishConditionAt(2, [...commandsTakingFiles, 'tick', 'open', 'run-check', 'mark-verified', 'build-packet', 'stuck-packet'])} -F`,
         `complete -c ${appName} -n ${fishConditionAt(3, ['check'])} -F`,
     ];
@@ -358,7 +409,7 @@ ${zshBrowserOptCases}
   fi
 elif [[ ($words[2] == search || $words[2] == organise) && $words[CURRENT-1] == --kind ]]; then
   compadd -- \${(f)"$(${appName} kinds 2>/dev/null)"}
-elif [[ ($words[2] == save || $words[2] == plan-draft) && $words[CURRENT-1] == --in ]]; then
+elif [[ ($words[2] == save || $words[2] == plan-draft || $words[2] == plan) && $words[CURRENT-1] == --in ]]; then
   _files -/
 elif [[ ($words[2] == save && $words[CURRENT-1] == --from-draft) || ($words[2] == stuck-packet && $words[CURRENT-1] == --log) ]]; then
   _files
@@ -369,19 +420,42 @@ ${zshTopOptCases}
 elif (( CURRENT == 3 )); then
   case $words[2] in
     ${commandsTakingKind.join('|')}) compadd -- \${(f)"$(${appName} kinds 2>/dev/null)"} ;;
+    run|plan|start|ask)
+      local -a doc_refs
+      doc_refs=(\${(f)"$(${appName} _complete zsh "$words[2]" 2>/dev/null)"})
+      (( \${#doc_refs} )) && _describe 'document' doc_refs
+      ;;
     trim) _describe 'trim command' trim_commands ;;
     build-lessons) _describe 'build-lessons command' build_lessons_commands; _files ;;
     completions) compadd ${shells.join(' ')} ;;
     ${commandsTakingFiles.join('|')}|tick|open|run-check|mark-verified|build-packet|stuck-packet) _files ;;
     organise) _describe 'organise command' organise_commands; compadd -- \${(f)"$(${appName} kinds 2>/dev/null)"}; _files -/ ;;
   esac
+elif (( CURRENT > 3 )) && [[ $words[2] == ask && ($words[CURRENT] == (plan|handoff|doc):* || $words[CURRENT] == '#'* ) ]]; then
+  local -a doc_refs
+  doc_refs=(\${(f)"$(${appName} _complete zsh ask 2>/dev/null)"})
+  (( \${#doc_refs} )) && _describe 'document' doc_refs
+elif (( CURRENT == 4 )) && [[ $words[2] == show && $words[CURRENT] != -* ]]; then
+  local -a doc_refs
+  doc_refs=(\${(f)"$(${appName} _complete zsh show "$words[3]" 2>/dev/null)"})
+  (( \${#doc_refs} )) && _describe 'document' doc_refs
 elif (( CURRENT == 4 )) && [[ $words[2] == check ]]; then
   _files
 fi`;
     const bashBrowserFlagCases = Object.entries(BROWSER_SUBCOMMAND_OPTIONS)
         .map(([sub, opts]) => `        ${sub}) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(opts))} -- "$current")) ;;`)
         .join('\n');
-    const bashScript = `_${appName}() {
+    const bashScript = `_${appName}_docs() {
+  local _wd_completions _wd_ifs
+  _wd_completions=$(${appName} _complete bash "$@" 2>/dev/null)
+  if [ -n "$_wd_completions" ]; then
+    _wd_ifs="$IFS"
+    IFS=$'\\n'
+    COMPREPLY=($_wd_completions)
+    IFS="$_wd_ifs"
+  fi
+}
+_${appName}() {
   local current="\${COMP_WORDS[COMP_CWORD]}"
   local prev="\${COMP_WORDS[COMP_CWORD-1]}"
   if [ "$COMP_CWORD" -eq 1 ]; then
@@ -515,7 +589,39 @@ ${bashBrowserFlagCases}
     show)
       case "$current" in
         -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(SHOW_OPTIONS_GUIDE))} -- "$current")) ;;
-        *) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${appName} kinds 2>/dev/null)" -- "$current")) ;;
+        *)
+          if [ "$COMP_CWORD" -eq 2 ]; then
+            COMPREPLY=($(compgen -W "$(${appName} kinds 2>/dev/null)" -- "$current"))
+          elif [ "$COMP_CWORD" -eq 3 ]; then
+            _${appName}_docs show "\${COMP_WORDS[2]}" "$current"
+          fi ;;
+      esac ;;
+    run)
+      case "$current" in
+        -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(RUN_OPTIONS_GUIDE))} -- "$current")) ;;
+        *) [ "$COMP_CWORD" -eq 2 ] && _${appName}_docs run "$current" ;;
+      esac ;;
+    plan)
+      if [ "$prev" = "--in" ]; then
+        COMPREPLY=($(compgen -d -- "$current"))
+      else
+        case "$current" in
+          -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(PLAN_OPTIONS_GUIDE))} -- "$current")) ;;
+          *) [ "$COMP_CWORD" -eq 2 ] && _${appName}_docs plan "$current" ;;
+        esac
+      fi ;;
+    start)
+      case "$current" in
+        -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(START_OPTIONS_GUIDE))} -- "$current")) ;;
+        *) [ "$COMP_CWORD" -eq 2 ] && _${appName}_docs start "$current" ;;
+      esac ;;
+    ask)
+      case "$current" in
+        -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(ASK_OPTIONS_GUIDE))} -- "$current")) ;;
+        *)
+          if [ "$COMP_CWORD" -eq 2 ] || [[ "$current" == '#'* ]] || [[ "$current" == plan:* ]] || [[ "$current" == handoff:* ]] || [[ "$current" == doc:* ]]; then
+            _${appName}_docs ask "$current"
+          fi ;;
       esac ;;
     assign) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${appName} kinds 2>/dev/null)" -- "$current")) ;;
     archive)

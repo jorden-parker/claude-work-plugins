@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 import { listBuildLessons } from './build-lessons.mjs'
+import { pickDocumentInteractively } from './doc-picker.mjs'
 import {
   type ClaudeAuthConfig,
   type ClaudeRunOptions,
@@ -85,7 +86,8 @@ const MAX_LESSONS_BYTES = 3072
 const MAX_LISTED_FILES = 350
 
 const FIGMA_URL_PATTERN = /https?:\/\/(?:www\.)?figma\.com\/[^\s)>\]]+/gi
-const HANDOFF_REF_PATTERN = /#handoff:([A-Za-z0-9._-]+)/i
+const HANDOFF_REF_PATTERN = /(?:^|[\s#])handoff:([A-Za-z0-9._-]+)/i
+const DOC_REF_PATTERN = /(?:^|[\s#])doc:([A-Za-z0-9._-]+)/i
 const READ_DETAIL_PATTERN = /^\s+[-*+]\s+\**read:/i
 const TEST_DETAIL_PATTERN = /^\s+[-*+]\s+\**test:/i
 const BACKTICK_PATH_PATTERN = /`([^`\n]+)`/g
@@ -574,23 +576,34 @@ const readBuildLessonsSafe = (cwd: string): string => {
 }
 
 const extractHandoffContext = (cwd: string, goal: string, project: string): string => {
-  const match = HANDOFF_REF_PATTERN.exec(goal)
-  if (!match) return ''
-  const handoffId = match[1]
+  const handoffMatch = HANDOFF_REF_PATTERN.exec(goal)
+  if (handoffMatch) {
+    const handoffId = handoffMatch[1]
+    try {
+      const doc = withCwd(cwd, () => findReferencedDocument('handoff', project, handoffId))
+      if (doc) {
+        const keepNames = new Set([
+          'Goal',
+          'User instructions and constraints',
+          'Decisions and dead ends',
+          'Next steps',
+        ])
+        const excerpt = doc.sections
+          .filter(s => keepNames.has(s.name))
+          .map(s => `## ${s.name}\n${s.body}`)
+          .join('\n\n')
+        return truncateUtf8(`# Referenced #handoff:${doc.id} (${doc.title})\n\n${excerpt}`, 4096).text
+      }
+    } catch {
+      return ''
+    }
+  }
+  const docMatch = DOC_REF_PATTERN.exec(goal)
+  if (!docMatch) return ''
   try {
-    const doc = withCwd(cwd, () => findReferencedDocument('handoff', project, handoffId))
+    const doc = withCwd(cwd, () => findReferencedDocument('doc', project, docMatch[1]))
     if (!doc) return ''
-    const keepNames = new Set([
-      'Goal',
-      'User instructions and constraints',
-      'Decisions and dead ends',
-      'Next steps',
-    ])
-    const excerpt = doc.sections
-      .filter(s => keepNames.has(s.name))
-      .map(s => `## ${s.name}\n${s.body}`)
-      .join('\n\n')
-    return truncateUtf8(`# Referenced #handoff:${doc.id} (${doc.title})\n\n${excerpt}`, 4096).text
+    return truncateUtf8(`# Referenced #doc:${doc.id} (${doc.title})\n\n${doc.body}`, 4096).text
   } catch {
     return ''
   }
@@ -2366,7 +2379,33 @@ export const planGraphCommand = async (...args: string[]): Promise<void> => {
     return
   }
 
-  const goal = positionals.join(' ').trim()
+  let goal = positionals.join(' ').trim()
+  const cwd = values.in ? (isAbsolute(values.in) ? values.in : resolve(process.cwd(), values.in)) : process.cwd()
+  if (goal === '' && !values.resume && process.stdin.isTTY && values.json !== true) {
+    const picked = await pickDocumentInteractively({
+      title: 'Pick a handoff or doc to plan from:',
+      kinds: ['handoff', 'doc'],
+      cwd,
+      allowNone: true,
+      noneLabel: 'None (type a planning goal)',
+    })
+    if (picked.status === 'cancelled') {
+      return
+    }
+    if (picked.status === 'picked') {
+      goal = picked.candidate.ref
+    } else if (picked.status === 'none') {
+      const rl = createInterface({ input: process.stdin, output: process.stdout })
+      try {
+        goal = (await rl.question('Planning goal: ')).trim()
+      } finally {
+        rl.close()
+      }
+      if (goal === '') {
+        return
+      }
+    }
+  }
   if (goal === '' && !values.resume) {
     process.stderr.write(`Provide a planning goal or --resume <runId>.\n${PLAN_GRAPH_USAGE}`)
     process.exitCode = 2
@@ -2384,7 +2423,6 @@ export const planGraphCommand = async (...args: string[]): Promise<void> => {
     maxBudgetUsd = parsed
   }
 
-  const cwd = values.in ? (isAbsolute(values.in) ? values.in : resolve(process.cwd(), values.in)) : process.cwd()
   if (!existsSync(cwd)) {
     process.stderr.write(`Checkout directory does not exist: ${cwd}\n`)
     process.exitCode = 2

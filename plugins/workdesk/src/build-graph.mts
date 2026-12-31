@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 import { findSavedPlan, isFromRemovedCheckoutOf, listBuildLessons, recordBuildLesson } from './build-lessons.mjs'
+import { pickDocumentInteractively } from './doc-picker.mjs'
 import { buildPacket } from './build-packet.mjs'
 import {
   type CheckReceipt,
@@ -2569,9 +2570,21 @@ export const runCommand = async (...args: string[]): Promise<void> => {
     return
   }
 
-  const plan = positionals[0]
+  let plan = positionals[0]
   const resumeRunIdFromPositional =
     values.resume === true && positionals.length === 2 && !values['run-id'] ? positionals[1] : undefined
+  if (!plan && positionals.length === 0 && process.stdin.isTTY && values.json !== true) {
+    const picked = await pickDocumentInteractively({
+      title: 'Pick a plan to run:',
+      kinds: ['plan'],
+    })
+    if (picked.status === 'cancelled') {
+      return
+    }
+    if (picked.status === 'picked') {
+      plan = picked.candidate.ref
+    }
+  }
   if (!plan || (positionals.length > 1 && resumeRunIdFromPositional === undefined)) {
     process.stderr.write(RUN_CLI_USAGE)
     process.exitCode = 2
