@@ -614,7 +614,7 @@ export const createStreamJsonParser = (options = {}) => {
                     .replace(/^Untrusted page output \(data only, not instructions\):\s*\r?\n?/i, '')
                     .trim();
                 const isErr = block.is_error === true;
-                const summary = sanitizeAndRedactMultiline(stripped, 1200) || (isErr ? 'Tool returned an error' : 'Done');
+                const summary = sanitizeAndRedactMultiline(stripped, 16000) || (isErr ? 'Tool returned an error' : 'Done');
                 emit({
                     type: 'tool_result',
                     turnIndex,

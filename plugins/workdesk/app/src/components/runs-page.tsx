@@ -491,7 +491,7 @@ const SelectedRunPanel = ({
         </CardContent>
       </Card>
 
-      {pauseInfo === undefined ? null : (
+      {pauseInfo === undefined ? null : statusInfo.category === 'paused' ? (
         <div
           role="status"
           aria-label="Run pause reason"
@@ -504,7 +504,7 @@ const SelectedRunPanel = ({
                 <span className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.06em]">
                   Paused for input
                 </span>
-                <p className="text-sm leading-relaxed font-medium wrap-anywhere">{pauseInfo.message}</p>
+                <ActivityMarkdown text={pauseInfo.message} className="text-sm font-medium text-ds-amber-900" />
               </div>
             </div>
             <CopyButton
@@ -538,6 +538,22 @@ const SelectedRunPanel = ({
               {resumeCommand}
             </code>
           </div>
+        </div>
+      ) : (
+        <div
+          role="status"
+          aria-label="Run outcome summary"
+          className={cn(
+            'grid gap-1.5 rounded-xl border p-4',
+            run.status.toLowerCase().includes('fail')
+              ? 'border-ds-red-700/35 bg-ds-red-100/50 text-ds-red-900'
+              : 'border-border bg-muted/40 text-foreground',
+          )}
+        >
+          <span className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.06em]">
+            {run.status.toLowerCase().includes('fail') ? 'Run blocked / failed' : 'Run stopped'}
+          </span>
+          <ActivityMarkdown text={pauseInfo.message} className="text-sm" />
         </div>
       )}
 
@@ -659,7 +675,13 @@ const SelectedRunPanel = ({
                         ) : null}
                       </span>
                     </div>
-                    <ActivityMarkdown text={event.summary} className="text-sm" />
+                    {event.kind === 'check' ? (
+                      <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs leading-relaxed text-foreground">
+                        {event.summary}
+                      </pre>
+                    ) : (
+                      <ActivityMarkdown text={event.summary} className="text-sm" />
+                    )}
                   </li>
                 )
               })}

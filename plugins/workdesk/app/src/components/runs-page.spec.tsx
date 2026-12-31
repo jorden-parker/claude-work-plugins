@@ -426,3 +426,34 @@ test('live RunsPage renders Stop run button for active runs and POSTs /api/runs/
   await userEvent.click(stopBtn)
   expect(fetchMock).toHaveBeenCalledWith(`/api/runs/${ACTIVE_RUN.runId}/stop`, { method: 'POST' })
 })
+
+test('failed inspect run renders Run blocked / failed without Paused for input or resume, and check events preserve newlines in pre with tool output label', () => {
+  const failedInspectRun: RunSummary = {
+    ...COMPLETED_RUN,
+    runId: 'inspect-failed-1',
+    graphName: 'inspect',
+    status: 'failed',
+    pauseReason: 'Both iframes loaded and shop dropdown failed to open.',
+    events: [
+      {
+        seq: 1,
+        ts: '2026-12-31T18:11:34Z',
+        node: 'CODE_TRACE',
+        kind: 'check',
+        tool: 'Read',
+        summary: '384 const [isSyncEnabled] = useState(true)\n385 const containerRef = useRef(null)',
+      },
+    ],
+  }
+
+  const { container } = render(<RunsPage initialRuns={[failedInspectRun]} now={NOW} />)
+  expect(screen.getByText('Run blocked / failed')).toBeInTheDocument()
+  expect(screen.getByText('Both iframes loaded and shop dropdown failed to open.')).toBeInTheDocument()
+  expect(screen.queryByText('Paused for input')).toBeNull()
+  expect(screen.queryByRole('button', { name: /Copy resume/ })).toBeNull()
+
+  expect(screen.getByText('Read output')).toBeInTheDocument()
+  const pre = container.querySelector('pre')
+  expect(pre).not.toBeNull()
+  expect(pre?.textContent).toBe('384 const [isSyncEnabled] = useState(true)\n385 const containerRef = useRef(null)')
+})

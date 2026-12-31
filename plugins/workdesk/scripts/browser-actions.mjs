@@ -281,6 +281,49 @@ const HELPER_WAIT_FRAME = `async function() {
 const HELPER_GET_URL_AND_TITLE = `function() {
   return { url: location.href, title: document.title || '' };
 }`;
+const HELPER_ELEMENT_VIEWPORT_RECT = `function() {
+  const r = this.getBoundingClientRect();
+  const win = this.ownerDocument && this.ownerDocument.defaultView ? this.ownerDocument.defaultView : window;
+  return {
+    left: r.left,
+    top: r.top,
+    right: r.right,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
+    vw: win.innerWidth || 0,
+    vh: win.innerHeight || 0,
+  };
+}`;
+const HELPER_IFRAME_CONTENT_RECT = `function() {
+  const r = this.getBoundingClientRect();
+  const win = this.ownerDocument && this.ownerDocument.defaultView ? this.ownerDocument.defaultView : window;
+  const cs = win.getComputedStyle(this);
+  const bl = parseFloat(cs.borderLeftWidth) || 0;
+  const bt = parseFloat(cs.borderTopWidth) || 0;
+  const br = parseFloat(cs.borderRightWidth) || 0;
+  const bb = parseFloat(cs.borderBottomWidth) || 0;
+  const pl = parseFloat(cs.paddingLeft) || 0;
+  const pt = parseFloat(cs.paddingTop) || 0;
+  const pr = parseFloat(cs.paddingRight) || 0;
+  const pb = parseFloat(cs.paddingBottom) || 0;
+  const cw = Math.max(0, this.clientWidth - pl - pr);
+  const ch = Math.max(0, this.clientHeight - pt - pb);
+  const totalLayoutW = this.offsetWidth || (cw + bl + br + pl + pr);
+  const totalLayoutH = this.offsetHeight || (ch + bt + bb + pt + pb);
+  const sx = totalLayoutW > 0 ? r.width / totalLayoutW : 1;
+  const sy = totalLayoutH > 0 ? r.height / totalLayoutH : 1;
+  return {
+    contentLeft: r.left + (bl + pl) * sx,
+    contentTop: r.top + (bt + pt) * sy,
+    contentWidth: cw * sx,
+    contentHeight: ch * sy,
+    layoutContentW: cw,
+    layoutContentH: ch,
+    parentVw: win.innerWidth || 0,
+    parentVh: win.innerHeight || 0,
+  };
+}`;
 const HELPER_STABLE_LOCATOR = `function(axRole, axName) {
   const el = this;
   if (!el || el.nodeType !== 1) return null;
@@ -1969,25 +2012,78 @@ export class BrowserController {
             return;
         this.actionJournal.push(entry);
     }
-    async getSessionViewportOffset(sessionId) {
-        let offsetX = 0;
-        let offsetY = 0;
-        let curSid = sessionId;
-        const visited = new Set();
-        while (curSid !== this.sid) {
-            if (visited.has(curSid))
-                break;
-            visited.add(curSid);
-            const info = this.browser.iframeSessions.get(curSid);
-            if (!info)
-                break;
-            const owner = await this.cdp.send('DOM.getFrameOwner', { frameId: info.targetId }, info.parentSessionId);
-            const { model } = await this.cdp.send('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }, info.parentSessionId);
-            offsetX += model.content[0];
-            offsetY += model.content[1];
-            curSid = info.parentSessionId;
+    async getIframeOwnerContentRect(anc) {
+        const ownerId = anc.ownerBackendNodeId ??
+            (await this.cdp
+                .send('DOM.getFrameOwner', { frameId: anc.frameId }, anc.parentSessionId)
+                .then(res => res.backendNodeId)
+                .catch(() => undefined));
+        if (ownerId === undefined)
+            return null;
+        const resolved = await this.cdp
+            .send('DOM.resolveNode', { backendNodeId: ownerId }, anc.parentSessionId)
+            .catch(() => null);
+        const objId = resolved?.object?.objectId;
+        if (objId) {
+            try {
+                const rect = await this.callOnObject(objId, HELPER_IFRAME_CONTENT_RECT, [], anc.parentSessionId).catch(() => null);
+                if (rect && Number.isFinite(rect.contentLeft) && Number.isFinite(rect.contentTop)) {
+                    return rect;
+                }
+            }
+            finally {
+                await this.releaseObject(objId, anc.parentSessionId);
+            }
         }
-        return { x: offsetX, y: offsetY };
+        // Fallback to DOM.getBoxModel if Runtime resolution failed.
+        const boxRes = await this.cdp
+            .send('DOM.getBoxModel', { backendNodeId: ownerId }, anc.parentSessionId)
+            .catch(() => null);
+        if (!boxRes?.model)
+            return null;
+        const cq = boxRes.model.content;
+        const contentLeft = Math.min(cq[0], cq[6]);
+        const contentTop = Math.min(cq[1], cq[3]);
+        const contentWidth = Math.max(0, Math.max(cq[2], cq[4]) - contentLeft);
+        const contentHeight = Math.max(0, Math.max(cq[5], cq[7]) - contentTop);
+        return {
+            contentLeft,
+            contentTop,
+            contentWidth,
+            contentHeight,
+            layoutContentW: contentWidth,
+            layoutContentH: contentHeight,
+            parentVw: 0,
+            parentVh: 0,
+        };
+    }
+    async mapRectThroughAncestors(initial, ancestors) {
+        let { left, top, right, bottom, vw, vh } = initial;
+        for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+            const ownerRect = await this.getIframeOwnerContentRect(ancestors[i]);
+            if (!ownerRect)
+                continue;
+            const refW = vw > 0 ? vw : ownerRect.layoutContentW;
+            const refH = vh > 0 ? vh : ownerRect.layoutContentH;
+            const scaleX = refW > 0 && ownerRect.contentWidth > 0 ? ownerRect.contentWidth / refW : 1;
+            const scaleY = refH > 0 && ownerRect.contentHeight > 0 ? ownerRect.contentHeight / refH : 1;
+            left = ownerRect.contentLeft + left * scaleX;
+            right = ownerRect.contentLeft + right * scaleX;
+            top = ownerRect.contentTop + top * scaleY;
+            bottom = ownerRect.contentTop + bottom * scaleY;
+            vw = ownerRect.parentVw;
+            vh = ownerRect.parentVh;
+        }
+        const width = Math.max(1, right - left);
+        const height = Math.max(1, bottom - top);
+        return {
+            x: (left + right) / 2,
+            y: (top + bottom) / 2,
+            left,
+            top,
+            width,
+            height,
+        };
     }
     async scrollAncestorsIntoView(frame) {
         for (const anc of frame.ancestors) {
@@ -2012,18 +2108,25 @@ export class BrowserController {
             ]);
         }
         const compute = async () => {
-            const offset = await this.getSessionViewportOffset(target.sessionId);
+            const localRect = await this.callOnObject(target.objectId, HELPER_ELEMENT_VIEWPORT_RECT, [], target.sessionId).catch(() => null);
+            if (localRect &&
+                Number.isFinite(localRect.left) &&
+                Number.isFinite(localRect.top) &&
+                Number.isFinite(localRect.right) &&
+                Number.isFinite(localRect.bottom)) {
+                return await this.mapRectThroughAncestors(localRect, target.frame.ancestors);
+            }
+            // Fallback to DOM.getBoxModel if getBoundingClientRect is unavailable (e.g. non-Element node).
             const { model } = await this.cdp.send('DOM.getBoxModel', { backendNodeId: target.backendNodeId }, target.sessionId);
             const q = model.border ?? model.content;
-            const left = offset.x + Math.min(q[0], q[6]);
-            const top = offset.y + Math.min(q[1], q[3]);
-            const right = offset.x + Math.max(q[2], q[4]);
-            const bottom = offset.y + Math.max(q[5], q[7]);
-            const width = Math.max(1, right - left);
-            const height = Math.max(1, bottom - top);
-            const x = offset.x + (q[0] + q[2] + q[4] + q[6]) / 4;
-            const y = offset.y + (q[1] + q[3] + q[5] + q[7]) / 4;
-            return { x, y, left, top, width, height, model };
+            return await this.mapRectThroughAncestors({
+                left: Math.min(q[0], q[6]),
+                top: Math.min(q[1], q[3]),
+                right: Math.max(q[2], q[4]),
+                bottom: Math.max(q[5], q[7]),
+                vw: 0,
+                vh: 0,
+            }, target.frame.ancestors);
         };
         let box = await compute();
         // If element lives inside an iframe taller/wider than the viewport, bring its point into the top viewport.
@@ -2052,10 +2155,11 @@ export class BrowserController {
         try {
             const { x, y } = await this.boxInTopViewport(target);
             const count = double ? 2 : 1;
+            const buttons = button === 'right' ? 2 : button === 'middle' ? 4 : 1;
             for (let clickCount = 1; clickCount <= count; clickCount += 1) {
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, this.sid);
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount }, this.sid);
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount }, this.sid);
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, pointerType: 'mouse' }, this.sid);
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount, pointerType: 'mouse' }, this.sid);
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount, pointerType: 'mouse' }, this.sid);
             }
             if (record) {
                 const innerRaw = splitPiercedTarget(rawTarget).target;
@@ -2076,7 +2180,7 @@ export class BrowserController {
         const target = await this.resolveTarget(rawTarget, { frame });
         try {
             const { x, y } = await this.boxInTopViewport(target);
-            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, this.sid);
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, pointerType: 'mouse' }, this.sid);
             if (record) {
                 const innerRaw = splitPiercedTarget(rawTarget).target;
                 this.recordAction({
@@ -2509,29 +2613,31 @@ export class BrowserController {
         }
         else if (frame !== undefined && frame.trim() !== '') {
             const targetFrame = await this.resolveFrame(frame);
-            if (targetFrame.alias !== 'main' && targetFrame.parentSessionId) {
-                const ownerId = targetFrame.ownerBackendNodeId ??
-                    (await this.cdp.send('DOM.getFrameOwner', { frameId: targetFrame.frameId }, targetFrame.parentSessionId))
-                        .backendNodeId;
+            if (targetFrame.alias !== 'main' && targetFrame.ancestors.length > 0) {
                 await this.scrollAncestorsIntoView(targetFrame);
-                const offset = await this.getSessionViewportOffset(targetFrame.parentSessionId);
-                const { model } = await this.cdp.send('DOM.getBoxModel', { backendNodeId: ownerId }, targetFrame.parentSessionId);
-                const q = model.border ?? model.content;
-                const left = offset.x + Math.min(q[0], q[6]);
-                const top = offset.y + Math.min(q[1], q[3]);
-                const width = Math.max(1, offset.x + Math.max(q[2], q[4]) - left);
-                const height = Math.max(1, offset.y + Math.max(q[5], q[7]) - top);
-                const scroll = (await this.callOnDocument(HELPER_GET_SCROLL, []).catch(() => null)) ?? {
-                    x: 0,
-                    y: 0,
-                };
-                params.clip = {
-                    x: Math.max(0, left + scroll.x),
-                    y: Math.max(0, top + scroll.y),
-                    width,
-                    height,
-                    scale: 1,
-                };
+                const selfAnc = targetFrame.ancestors[targetFrame.ancestors.length - 1];
+                const ownerRect = await this.getIframeOwnerContentRect(selfAnc);
+                if (ownerRect) {
+                    const box = await this.mapRectThroughAncestors({
+                        left: ownerRect.contentLeft,
+                        top: ownerRect.contentTop,
+                        right: ownerRect.contentLeft + ownerRect.contentWidth,
+                        bottom: ownerRect.contentTop + ownerRect.contentHeight,
+                        vw: ownerRect.parentVw,
+                        vh: ownerRect.parentVh,
+                    }, targetFrame.ancestors.slice(0, -1));
+                    const scroll = (await this.callOnDocument(HELPER_GET_SCROLL, []).catch(() => null)) ?? {
+                        x: 0,
+                        y: 0,
+                    };
+                    params.clip = {
+                        x: Math.max(0, box.left + scroll.x),
+                        y: Math.max(0, box.top + scroll.y),
+                        width: box.width,
+                        height: box.height,
+                        scale: 1,
+                    };
+                }
             }
             else if (fullPage) {
                 params.captureBeyondViewport = true;

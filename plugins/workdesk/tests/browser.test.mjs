@@ -1814,3 +1814,123 @@ test('formatActionDelta reports per-frame URL navigation and scroll position del
   assert.match(delta, /Frame URLs: \[f1\] http:\/\/localhost:54403\/shops -> http:\/\/localhost:54403\/menu \| \[f2\] http:\/\/localhost:54404\/shops \(unchanged\)/)
   assert.match(delta, /Frame Scroll: \[f1\] y:0->400 \| \[f2\] y:0 \(unchanged\)/)
 })
+
+test('clicking pointerdown-driven dropdown inside CSS transform:scale(0.45) cross-origin OOPIFs lands dead-center with trusted mouse input', { skip: !CHROME_BIN }, async t => {
+  const makeIframeHtml = label => `<!doctype html><html><body style="margin:0;height:1400px;position:relative;font-family:sans-serif">
+    <div style="position:absolute;left:440px;top:320px;width:320px">
+      <button id="shop-trigger" type="button" role="combobox" aria-expanded="false" style="width:320px;height:48px">Select your shop</button>
+      <div id="shop-menu" role="listbox" hidden style="margin-top:8px;border:1px solid #333;background:#fff">
+        <button id="opt-a" type="button" role="option" style="display:block;width:100%;height:40px">Shop Alpha</button>
+        <button id="opt-b" type="button" role="option" style="display:block;width:100%;height:40px">Shop Beta</button>
+      </div>
+      <p id="status" role="status">${label}:idle</p>
+    </div>
+    <script>
+      const trigger = document.getElementById('shop-trigger');
+      const menu = document.getElementById('shop-menu');
+      const status = document.getElementById('status');
+      // Radix/Base UI style: opens ONLY on real trusted primary pointerdown with buttons=1.
+      trigger.addEventListener('pointerdown', e => {
+        if (!e.isTrusted || e.button !== 0 || e.buttons !== 1) {
+          status.textContent = '${label}:rejected-pointerdown-' + e.isTrusted + '-' + e.buttons;
+          return;
+        }
+        menu.hidden = false;
+        trigger.setAttribute('aria-expanded', 'true');
+        status.textContent = '${label}:opened-trusted-buttons-' + e.buttons;
+      });
+      document.addEventListener('click', e => {
+        if (!e.isTrusted) return;
+        const t = e.target && e.target.id;
+        if (t) {
+          window.parent.postMessage({ type: 'sync-click', source: '${label}', id: t }, '*');
+        }
+      }, true);
+      document.getElementById('opt-a').addEventListener('click', e => {
+        if (!e.isTrusted) return;
+        menu.hidden = true;
+        trigger.textContent = 'Shop Alpha';
+        status.textContent = '${label}:selected-Shop-Alpha';
+      });
+      window.addEventListener('message', e => {
+        if (e.data && e.data.type === 'relay-click') {
+          status.textContent = '${label}:mirrored-' + e.data.id;
+        }
+      });
+    </script>
+  </body></html>`
+
+  const child1Srv = createServer((req, res) => {
+    if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(makeIframeHtml('f1'))
+  })
+  const child2Srv = createServer((req, res) => {
+    if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(makeIframeHtml('f2'))
+  })
+  await Promise.all([
+    new Promise(resolve => child1Srv.listen(0, '127.0.0.1', resolve)),
+    new Promise(resolve => child2Srv.listen(0, '127.0.0.1', resolve)),
+  ])
+  t.after(() => { child1Srv.close(); child2Srv.close() })
+  const f1Origin = `http://localhost:${child1Srv.address().port}`
+  const f2Origin = `http://localhost:${child2Srv.address().port}`
+
+  const parentSrv = createServer((req, res) => {
+    if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html><html><body style="margin:0;padding:16px">
+      <div style="display:flex;gap:16px">
+        <div style="width:576px;height:360px;overflow:hidden;position:relative">
+          <iframe id="left" src="${f1Origin}/" style="width:1280px;height:800px;border:2px solid #999;transform:scale(0.45);transform-origin:0 0"></iframe>
+        </div>
+        <div style="width:576px;height:360px;overflow:hidden;position:relative">
+          <iframe id="right" src="${f2Origin}/" style="width:1280px;height:800px;border:2px solid #999;transform:scale(0.45);transform-origin:0 0"></iframe>
+        </div>
+      </div>
+      <script>
+        window.addEventListener('message', e => {
+          if (e.data && e.data.type === 'sync-click' && e.data.source === 'f1') {
+            document.getElementById('right').contentWindow.postMessage({ type: 'relay-click', id: e.data.id }, '*');
+          }
+        });
+      </script>
+    </body></html>`)
+  })
+  await new Promise(resolve => parentSrv.listen(0, '127.0.0.1', resolve))
+  t.after(() => parentSrv.close())
+  const parentUrl = `http://127.0.0.1:${parentSrv.address().port}/`
+
+  const started = await runCli(['browser', 'start', '--viewport', '1280x800'])
+  assert.equal(started.status, 0, started.stdout + started.stderr)
+  const sessionId = /^Browser session started: (wd-b-[A-Za-z0-9]{6})/m.exec(started.stdout)?.[1]
+  assert.ok(sessionId, started.stdout)
+  t.after(async () => { await runCli(['browser', 'stop', '--session', sessionId]) })
+
+  const opened = await runCli(['browser', 'open', parentUrl, '--session', sessionId])
+  assert.equal(opened.status, 0, opened.stdout + opened.stderr)
+
+  const snap1 = await runCli(['browser', 'snapshot', '--frame', 'f1', '--session', sessionId])
+  assert.equal(snap1.status, 0, snap1.stdout + snap1.stderr)
+  assert.match(snap1.stdout, /\[e1\] combobox.*Select your shop/)
+
+  // Click combobox inside transform:scale(0.45) OOPIF f1 — must open on trusted pointerdown (buttons=1) AND relay trusted click to f2!
+  const clickTrigger = await runCli(['browser', 'click', 'e1', '--frame', 'f1', '--session', sessionId])
+  assert.equal(clickTrigger.status, 0, clickTrigger.stdout + clickTrigger.stderr)
+  assert.match(clickTrigger.stdout, /\[f1\].*Shop Alpha/)
+  assert.match(clickTrigger.stdout, /\[f1\].*f1:opened-trusted-buttons-1/)
+  assert.match(clickTrigger.stdout, /\[f2\].*f2:mirrored-shop-trigger/)
+
+  // Now snapshot f1 to get option ref, click "Shop Alpha" inside the same scaled OOPIF, and verify selection!
+  const snapOpen = await runCli(['browser', 'snapshot', '--frame', 'f1', '--session', sessionId])
+  assert.equal(snapOpen.status, 0, snapOpen.stdout + snapOpen.stderr)
+  const optRef = /\[(e\d+)\] option "Shop Alpha"/.exec(snapOpen.stdout)?.[1]
+  assert.ok(optRef, snapOpen.stdout)
+
+  const clickOption = await runCli(['browser', 'click', optRef, '--frame', 'f1', '--session', sessionId])
+  assert.equal(clickOption.status, 0, clickOption.stdout + clickOption.stderr)
+  assert.match(clickOption.stdout, /\[f1\].*f1:selected-Shop-Alpha/)
+  assert.match(clickOption.stdout, /\[f2\].*f2:mirrored-opt-a/)
+})

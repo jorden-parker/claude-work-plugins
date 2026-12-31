@@ -216,14 +216,14 @@ const sanitizeNumericMap = (raw: unknown, maxEntries = MAX_LOOP_ENTRIES): Record
 const sanitizePauseReason = (raw: unknown): PauseReasonSummary | null => {
   if (raw === null || raw === undefined) return null
   if (typeof raw === 'string') {
-    return sanitizeText(raw, 300)
+    return sanitizeText(raw, 4000, true)
   }
   if (!isRecord(raw)) return null
 
   const message =
-    sanitizeText(raw.message, 300) ??
-    sanitizeText(raw.reason, 300) ??
-    sanitizeText(raw.summary, 300) ??
+    sanitizeText(raw.message, 4000, true) ??
+    sanitizeText(raw.reason, 4000, true) ??
+    sanitizeText(raw.summary, 4000, true) ??
     sanitizeText(raw.code, 120)
   if (message === null) return null
 

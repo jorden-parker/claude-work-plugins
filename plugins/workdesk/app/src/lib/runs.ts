@@ -197,11 +197,13 @@ export const eventBadgeOf = (event: RunActivityEvent): EventBadgePresentation =>
         label: 'Pause',
         className: 'border-ds-amber-700/35 bg-ds-amber-100 text-ds-amber-900',
       }
-    case 'check':
+    case 'check': {
+      const tool = (event.tool ?? '').trim()
       return {
-        label: 'Check',
+        label: tool ? `${tool} output` : 'Check',
         className: 'border-ds-green-700/30 bg-ds-green-100 text-ds-green-900',
       }
+    }
     case 'node_start':
       return {
         label: 'Start',
