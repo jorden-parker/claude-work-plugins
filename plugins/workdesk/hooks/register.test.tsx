@@ -4,11 +4,18 @@ import type { Engine } from 'claude-code/testing'
 
 import {
   buildThrashAdvisoryNote,
+  classifyVerifierOutcome,
   compactHandoffSkillPrompt,
   compactPlanSkillPrompt,
   compactToolOutput,
+  evaluateVerifierOutcome,
+  extractRunCheckUnderlyingCommands,
+  findMissingExecutedCommands,
   isBashRepoMutating,
+  isBashVerificationInvalidating,
   isBuildVerifierPassText,
+  isCheckCommandExecutionSuccessful,
+  isFocusedVerifierPassText,
   isPlanUpdaterWrapupAllowedBash,
   normalizePlanContract,
   continueAfterReplanClear,
@@ -7591,4 +7598,367 @@ test('compactPlanSkillPrompt preserves edit instructions and compactToolOutput k
   expect(new TextEncoder().encode(compacted).length).toBeLessThanOrEqual(1024)
   expect(compacted).toContain('ℹ pass 10')
   expect(compacted).toContain('/tmp/spill.log')
+})
+
+test('verifier outcome classification handles toolsUsedLine, result.content, handbackReport, markdown variants, and [1m] Bedrock ARNs', () => {
+  const sonnetModel = 'global.anthropic.claude-sonnet-5-5'
+  const opaqueArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opaque123'
+
+  // [1m] suffix matches opaque ARN env pin in either direction
+  expect(modelFamily(`${opaqueArn}[1m]`, { sonnet: opaqueArn })).toBe('sonnet')
+  expect(modelFamily(opaqueArn, { sonnet: `${opaqueArn}[1m]` })).toBe('sonnet')
+
+  // focused-verifier PASS survives Claude Code's prepended toolsUsedLine, result.content, and handbackReport
+  expect(
+    classifyVerifierOutcome(
+      'workdesk:focused-verifier',
+      {
+        result: {
+          resolvedModel: sonnetModel,
+          toolsUsedLine: 'Tools used: Read (1)',
+        },
+        text: 'Tools used: Read (1)\n\nPASS\n- All checks verified.',
+      },
+      {},
+    ),
+  ).toBe('passed')
+
+  expect(
+    classifyVerifierOutcome(
+      'workdesk:focused-verifier',
+      {
+        result: {
+          resolvedModel: sonnetModel,
+          harnessNoteCount: 1,
+          content: [
+            { type: 'text', text: '[harness note]' },
+            { type: 'text', text: '**PASS**\n- Verified cleanly.' },
+          ],
+        },
+        text: 'Tools used: Read (1)\n[harness note]\n**PASS**\n- Verified cleanly.',
+      },
+      {},
+    ),
+  ).toBe('passed')
+
+  expect(
+    classifyVerifierOutcome(
+      'workdesk:focused-verifier',
+      {
+        result: {
+          resolvedModel: sonnetModel,
+          handback: 'send',
+          handbackReport: { text: 'PASS\n- Handed back cleanly.' },
+        },
+        text: 'The subagent handed back a report.',
+      },
+      {},
+    ),
+  ).toBe('passed')
+
+  // Withheld handback or FAIL/NEEDS_CONTEXT must NOT pass
+  expect(
+    classifyVerifierOutcome(
+      'workdesk:focused-verifier',
+      {
+        result: {
+          resolvedModel: sonnetModel,
+          handback: 'withheld',
+          content: [{ type: 'text', text: 'PASS' }],
+        },
+        text: 'PASS',
+      },
+      {},
+    ),
+  ).toBe('not_passed')
+  expect(isFocusedVerifierPassText('FAIL\n- PASS expected')).toBe(false)
+  expect(isFocusedVerifierPassText('NEEDS_CONTEXT\n- need diff')).toBe(false)
+  expect(isFocusedVerifierPassText('PASS? No, step 2 failed')).toBe(false)
+
+  // build-verifier accepts common markdown formats and rejects fail/blocked or verifier warning prefix
+  for (const passText of [
+    '- **Result:** `pass`',
+    '- **Result**: `pass`',
+    '- **Result:** **PASS**',
+    '### Result: pass',
+    '## Result\n\n`pass`',
+    '- **Verdict:** `PASS`',
+    'PASS\n- All checks verified.',
+  ]) {
+    expect(isBuildVerifierPassText(passText)).toBe(true)
+  }
+  for (const nonPassText of [
+    '- **Result:** `fail`',
+    '- **Result**: `blocked`',
+    '- **Result:** `fail`\n- **Verdict:** `pass`',
+    '[Workdesk verifier warning: subagent ended with status "stopped" — verdict is NOT valid for mark-verified.]\n\n- **Result:** `pass`',
+    'Browser verification: PASS',
+  ]) {
+    expect(isBuildVerifierPassText(nonPassText)).toBe(false)
+  }
+
+  // Diagnostic reason is returned when rejected
+  const haikuEval = evaluateVerifierOutcome(
+    'workdesk:focused-verifier',
+    { result: { resolvedModel: 'global.anthropic.claude-haiku-5-5' }, text: 'PASS' },
+    {},
+  )
+  expect(haikuEval.outcome).toBe('not_passed')
+  expect(haikuEval.reason).toContain('instead of Sonnet')
+})
+
+test('check-command matching handles real rg exit-1 output, chained run-check, cd/prefix equivalents, and batched test runners', () => {
+  // Real Claude Code Bash exit-1 text and workdesk run-check exit-1 on rg/grep count as successful
+  expect(isCheckCommandExecutionSuccessful('rg oldHelper src/', { isError: true, text: 'Exit code 1' })).toBe(true)
+  expect(
+    isCheckCommandExecutionSuccessful('cd app && rg oldHelper src/', {
+      isError: true,
+      text: 'Command exited with non-zero status code 1',
+    }),
+  ).toBe(true)
+  expect(
+    isCheckCommandExecutionSuccessful(`workdesk run-check "${PLAN_PATH}" -- rg oldHelper src/`, {
+      isError: true,
+      text: 'Receipt: #3 (FAIL, exit 1, 14ms, tree abcdef012345)\nLog: /tmp/workdesk-build-checks-1234567890ab/check-3.log\n',
+    }),
+  ).toBe(true)
+  // Exit code 2 or non-empty rg output is NOT treated as a clean 0-match check
+  expect(
+    isCheckCommandExecutionSuccessful('rg oldHelper src/', {
+      isError: true,
+      text: 'rg: src/: No such file or directory (os error 2)',
+    }),
+  ).toBe(false)
+  expect(
+    isCheckCommandExecutionSuccessful(`workdesk run-check "${PLAN_PATH}" -- rg oldHelper src/`, {
+      isError: true,
+      text: 'Receipt: #3 (FAIL, exit 2, 14ms, tree abcdef012345)\nLog: /tmp/l.log\n---\nrg: invalid regex\n',
+    }),
+  ).toBe(false)
+
+  // Chained workdesk run-check commands and shellSingleQuote escaped quotes are all extracted
+  const chained =
+    `workdesk run-check "${PLAN_PATH}" --command='npm run lint' && ` +
+    `workdesk run-check "${PLAN_PATH}" --command 'rg '\\''oldHelper'\\'' src/'`
+  expect(extractRunCheckUnderlyingCommands(chained)).toEqual(['npm run lint', "rg 'oldHelper' src/"])
+
+  // Equivalent directory/runner invocations satisfy required checks
+  expect(
+    findMissingExecutedCommands(
+      [
+        'npm test',
+        'cd plugins/workdesk/app && npm test',
+        'cd plugins/workdesk/app && npm run lint',
+        'node --test tests/a.test.mjs',
+        'node --test tests/b.test.mjs',
+      ],
+      [
+        'npm run test',
+        'cd /Users/jorden/repo/plugins/workdesk/app && npm run lint && npm test',
+        'node --test tests/a.test.mjs tests/b.test.mjs',
+      ],
+    ),
+  ).toEqual([])
+
+  expect(
+    findMissingExecutedCommands(
+      ['cd plugins/workdesk/app && npm test', 'node --test tests/a.test.mjs'],
+      ['npm --prefix plugins/workdesk/app run test', 'node --test tests/*.test.mjs'],
+    ),
+  ).toEqual([])
+
+  // Filtered test run must NOT satisfy an unfiltered required check or a different filter
+  expect(
+    findMissingExecutedCommands(
+      ['node --test tests/a.test.mjs'],
+      ['node --test --test-name-pattern=onlyOne tests/a.test.mjs'],
+    ),
+  ).toEqual(['node --test tests/a.test.mjs'])
+  expect(
+    findMissingExecutedCommands(
+      ['node --test --test-name-pattern=foo tests/a.test.mjs'],
+      ['node --test --test-name-pattern=bar tests/a.test.mjs'],
+    ),
+  ).toEqual(['node --test --test-name-pattern=foo tests/a.test.mjs'])
+  // Unfiltered full-file run DOES satisfy a filtered required check on the same file
+  expect(
+    findMissingExecutedCommands(
+      ['node --test --test-name-pattern=foo tests/a.test.mjs'],
+      ['node --test tests/a.test.mjs'],
+    ),
+  ).toEqual([])
+})
+
+test('mark-verified gate unlocks after real-format Sonnet PASS, survives handoff/commit/cleanup/follow-up, supports async verifiers, and explains denials', async ($, on) => {
+  const rev = '0123456789abcdef'
+  const checksOutput = [
+    `File: ${PLAN_PATH}`,
+    'Progress: 2/2',
+    'Verification: pending',
+    `Revision: ${rev}`,
+    'Required checks (2):',
+    '  1. `cd app && npm test` (## Checks)',
+    '  2. `rg oldHelper src/` (Step 2)',
+  ].join('\n')
+  let childId = 'bv-real-1'
+  let agentAnswer: Record<string, unknown> = {
+    result: {
+      agentId: childId,
+      resolvedModel: 'global.anthropic.claude-sonnet-5-5',
+      toolsUsedLine: 'Tools used: Bash (3), Read (2)',
+    },
+    text: 'Tools used: Bash (3), Read (2)\n\n- **Result**: **PASS**\n- **Checks:** all passed',
+  }
+
+  on('session.model', () => ({ value: 'global.anthropic.claude-haiku-5-5' }))
+  on('command.run', () => ({ text: 'ok' }))
+  on('process.run', (_, e) => {
+    if (e.argv[1] === 'list') return exitedWith(0, planListedAt('2/2'))
+    return exitedWith(0, checksOutput)
+  })
+  on('agent.spawn', () => ({ model: 'global.anthropic.claude-sonnet-5-5', agentId: childId }))
+  on('agent.report', (_, e) => ({ text: e.text }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Agent') return agentAnswer as never
+    if (e.tool === 'Bash' && e.command.includes('rg oldHelper')) {
+      return { isError: true, result: '', text: 'Exit code 1' } as never
+    }
+    return { result: 'ok', text: 'ok' } as never
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+
+  // 1. Premature mark-verified explains no verifier has completed yet
+  const beforeVerify = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`,
+  })
+  expect(beforeVerify.deny).toContain('Workdesk verification gate')
+  expect(beforeVerify.deny).toContain('No independent Sonnet verification has completed')
+
+  // 2. Full build-verifier run with real Claude Code outputs unlocks mark-verified
+  await $.agent.spawn({
+    tool_use_id: 'tu-real-1',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  await $.tool.call({ agentId: childId, tool: 'Read', file_path: '/repo/src/app.ts' })
+  await $.tool.call({ agentId: childId, tool: 'Bash', command: 'npm --prefix app run test' })
+  await $.tool.call({ agentId: childId, tool: 'Bash', command: 'rg oldHelper src/' })
+  await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:build-verifier',
+    description: 'verify',
+    prompt: 'verify',
+  } as never)
+
+  // Non-mutating / non-plan bookkeeping after PASS must NOT wipe buildVerifierOutcome
+  await $.tool.call({ tool: 'Edit', file_path: HANDOFF_PATH, old_string: '- [ ]', new_string: '- [x]' })
+  await $.tool.call({ tool: 'Bash', command: `workdesk tick "${HANDOFF_PATH}" 1` })
+  await $.tool.call({ tool: 'Bash', command: 'rm -rf "$PACKET_DIR" && rm -rf "$(dirname "$PACKET")"' })
+  await $.tool.call({ tool: 'Bash', command: 'git add src/app.ts && git commit -m "feat: done" && git push' })
+  await $.command.run(typedBuild('yes, mark it verified'))
+  expect(isBashVerificationInvalidating('git add src/app.ts && git commit -m "x"')).toBe(false)
+  expect(isBashRepoMutating('git commit -m "x"')).toBe(true)
+  expect(isBashVerificationInvalidating('git checkout -- src/app.ts')).toBe(true)
+
+  const allowedVerify = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`,
+  })
+  expect(allowedVerify.deny).toBeUndefined()
+
+  // 3. Repo code edit after PASS invalidates verification and explains why in the gate deny message
+  await $.tool.call(EDIT_CODE)
+  const afterEditVerify = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`,
+  })
+  expect(afterEditVerify.deny).toContain('Workdesk verification gate')
+  expect(afterEditVerify.deny).toContain('modified by Edit')
+
+  // 4. Async/backgrounded verifier completing via agent.report unlocks mark-verified
+  childId = 'fv-async-1'
+  agentAnswer = {
+    result: { agentId: childId, status: 'async_launched', resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: 'Async agent launched.',
+  }
+  await $.agent.spawn({
+    tool_use_id: 'tu-async-1',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:focused-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:focused-verifier',
+    description: 'verify',
+    prompt: 'verify',
+  } as never)
+  const whileRunning = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`,
+  })
+  expect(whileRunning.deny).toContain('still running in the background')
+
+  await (
+    $.agent as unknown as { report: (e: Record<string, unknown>) => Promise<{ text: string }> }
+  ).report({
+    agentId: childId,
+    subagentType: 'workdesk:focused-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    status: 'completed',
+    text: 'PASS\n- Everything checks out.',
+  })
+  const afterAsyncPass = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`,
+  })
+  expect(afterAsyncPass.deny).toBeUndefined()
+
+  // 5. Stopped agent.report before foreground Agent return must NOT be overwritten to passed
+  childId = 'bv-stopped-1'
+  agentAnswer = {
+    result: { agentId: childId, resolvedModel: 'global.anthropic.claude-sonnet-5-5' },
+    text: '- **Result:** `pass`',
+  }
+  await $.agent.spawn({
+    tool_use_id: 'tu-stop-1',
+    prompt: 'verify',
+    description: 'verify',
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    parentModel: 'global.anthropic.claude-haiku-5-5',
+    background: false,
+    fork: false,
+  })
+  await (
+    $.agent as unknown as { report: (e: Record<string, unknown>) => Promise<{ text: string }> }
+  ).report({
+    agentId: childId,
+    subagentType: 'workdesk:build-verifier',
+    provider: { plugin: 'workdesk', tier: 'user' },
+    status: 'stopped',
+    text: '- **Result:** `pass`',
+  })
+  await $.tool.call({
+    tool: 'Agent',
+    subagent_type: 'workdesk:build-verifier',
+    description: 'verify',
+    prompt: 'verify',
+  } as never)
+  const afterStopped = await $.tool.call({
+    tool: 'Bash',
+    command: `workdesk mark-verified "${PLAN_PATH}" --revision ${rev}`,
+  })
+  expect(afterStopped.deny).toContain('ended with status "stopped"')
 })

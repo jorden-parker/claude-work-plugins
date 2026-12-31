@@ -150,13 +150,13 @@ import {
   buildResetTickThresholdFor,
   buildResetTickedNote,
   buildThrashAdvisoryNote,
-  classifyVerifierOutcome,
   compactHandoffSkillPrompt,
   compactPlanSkillPrompt,
   compactToolOutput,
   continueAfterBatonClear,
   continueAfterReplanClear,
   evaluateHaiku55Gate,
+  evaluateVerifierOutcome,
   extractArchivedDocument,
   extractBuildPlanUpdate,
   extractErrorSignatureFromOutput,
@@ -170,11 +170,14 @@ import {
   extractReplacedHandoffId,
   extractRequiredCheckCommands,
   extractRunCheckUnderlyingCommand,
+  extractRunCheckUnderlyingCommands,
   extractSavedHandoffId,
   extractTargetFilePath,
   findMissingExecutedCommands,
   formatWorkdeskStatusLine,
+  hasVerifierCodeInspectionStats,
   isBashRepoMutating,
+  isBashVerificationInvalidating,
   isBuildResetGraceExpired,
   isBuildResetSafeTool,
   isBuildVerifierPassText,
@@ -558,6 +561,76 @@ function armCacheExpiryTimer(
   })
 }
 
+async function finalizeVerifierOutcome(
+  $: EngineInterface,
+  verifierTelemetry: Map<string, { inspectedCode: boolean; ranBashCommands: string[] }>,
+  params: {
+    subagentType: string
+    childId?: string
+    answer: { isError?: boolean; text?: string; result?: unknown }
+    reportedText?: string
+    reportStatus?: string
+    fallbackModel?: string
+  },
+): Promise<{ outcome: 'passed' | 'not_passed'; reason?: string; guardNotes: string[] }> {
+  const guardNotes: string[] = []
+  const evaluated = evaluateVerifierOutcome(params.subagentType, params.answer, await readModelEnv($), {
+    reportedText: params.reportedText,
+    reportStatus: params.reportStatus,
+    fallbackModel: params.fallbackModel,
+  })
+  let outcome = evaluated.outcome
+  const reasons: string[] = evaluated.reason !== undefined ? [evaluated.reason] : []
+  if (params.subagentType === BUILD_VERIFIER_AGENT) {
+    const telemetry = params.childId !== undefined ? verifierTelemetry.get(params.childId) : undefined
+    if (params.childId !== undefined) {
+      verifierTelemetry.delete(params.childId)
+    }
+    if (outcome === 'passed' && telemetry !== undefined) {
+      const inspectedCode = telemetry.inspectedCode || hasVerifierCodeInspectionStats(params.answer.result)
+      if (!inspectedCode) {
+        outcome = 'not_passed'
+        reasons.push(
+          'workdesk:build-verifier returned pass without calling Read, Grep, or Glob to inspect source/test files',
+        )
+        guardNotes.push(
+          'Workdesk verification guard: workdesk:build-verifier returned pass without calling Read, Grep, or Glob to inspect any source or test files. Treat this verdict as incomplete — do NOT run workdesk mark-verified; re-run workdesk:build-verifier once instructing it to read changed/untracked source & test files and callers, or stop with verification pending.',
+        )
+      }
+      const act = await read($, sessionActivity)
+      if (act.isBuildActive && act.buildTargetKind !== 'handoff' && act.activePlanId !== undefined) {
+        const shown = await $.process
+          .run([`${$.plugin.root}/bin/workdesk`, 'show', 'plan', act.activePlanId, '--checks'])
+          .catch(() => undefined)
+        if (shown?.exitCode === 0 && !SHOWN_INACTIVE_OR_FOREIGN_PATTERN.test(shown.stdout)) {
+          const prog = /^Progress:\s*(\d+)\/(\d+)\s*$/m.exec(shown.stdout)
+          if (prog !== null && Number(prog[1]) === Number(prog[2]) && Number(prog[2]) > 0) {
+            const req = extractRequiredCheckCommands(shown.stdout)
+            const missing = req.length > 0 ? findMissingExecutedCommands(req, telemetry.ranBashCommands) : []
+            if (missing.length > 0) {
+              outcome = 'not_passed'
+              reasons.push(
+                `workdesk:build-verifier missed required plan checks: ${missing.map(cmd => `\`${cmd}\``).join(', ')}`,
+              )
+              guardNotes.push(
+                `Workdesk verification guard: workdesk:build-verifier returned pass without running all required plan checks on this whole-plan build. Missing checks: ${missing.map(cmd => `\`${cmd}\``).join(', ')}. Do NOT run workdesk mark-verified; re-run workdesk:build-verifier once naming these missing checks, or stop with verification pending.`,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+  const reason = outcome === 'passed' ? undefined : reasons.join('; ') || undefined
+  await update(
+    $,
+    sessionActivity,
+    current => ({ ...current, buildVerifierOutcome: outcome, buildVerifierReason: reason }),
+    { lasts: 'transcript' },
+  )
+  return { outcome, reason, guardNotes }
+}
+
 export { continueAfterBatonClear, nextCommandForBatonPass }
 
 export const register: Register = on => {
@@ -576,6 +649,22 @@ export const register: Register = on => {
   const stepWorkerWatches = new Map<string, StepWorkerWatch>()
   const scoutStepIndices = new Map<string, number>()
   const verifierTelemetry = new Map<string, { inspectedCode: boolean; ranBashCommands: string[] }>()
+  const verifierMeta = new Map<
+    string,
+    { subagentType: string; model?: string; reportText?: string; reportStatus?: string; isAsync?: boolean }
+  >()
+  const setVerifierMeta = (
+    agentId: string,
+    entry: { subagentType: string; model?: string; reportText?: string; reportStatus?: string; isAsync?: boolean },
+  ) => {
+    if (!verifierMeta.has(agentId) && verifierMeta.size >= 50) {
+      const oldestKey = verifierMeta.keys().next().value
+      if (oldestKey !== undefined) {
+        verifierMeta.delete(oldestKey)
+      }
+    }
+    verifierMeta.set(agentId, entry)
+  }
   const builderRanCommands: string[] = []
   let buildThrash = {
     editedSinceLastBash: false,
@@ -665,6 +754,8 @@ export const register: Register = on => {
         isPlanReaderCall = true
       } else if (planScoutAgentIds.has(e.agentId)) {
         isPlanScoutCall = true
+      } else if (verifierAgentIds.has(e.agentId)) {
+        // Known verifier subagent
       } else {
         const listedAgent = (await $.agent.list().catch(() => undefined))?.find(({ id }) => id === e.agentId)
         if (listedAgent?.type === STEP_WORKER_AGENT) {
@@ -809,7 +900,13 @@ export const register: Register = on => {
             !BEDROCK_ARN_PATTERN.test(effectiveModel) &&
             locoHome !== undefined)
         if (!isLocal) {
-          return { deny: MARK_VERIFIED_GATE_DENY }
+          const detail =
+            mainActivity.buildVerifierReason !== undefined
+              ? ` Reason: ${mainActivity.buildVerifierReason}.`
+              : mainActivity.buildVerifierOutcome === undefined
+                ? ' No independent Sonnet verification has completed on the current state yet.'
+                : ''
+          return { deny: `${MARK_VERIFIED_GATE_DENY}${detail}` }
         }
       }
       if (
@@ -927,6 +1024,8 @@ export const register: Register = on => {
         autocompleteCache = undefined
       }
 
+      const isKnownReadOnlyChild =
+        isPlanReaderCall || isPlanScoutCall || (e.agentId !== undefined && verifierAgentIds.has(e.agentId))
       if (documentEdited || tickCommand || saveCommand) {
         if (e.agentId === undefined) {
           resetBuildThrash()
@@ -940,7 +1039,13 @@ export const register: Register = on => {
         if (documentEdited || tickCommand) {
           await syncEditedChecklists($, editedDocumentIdsOf(e, answer.text ?? ''))
         }
-      } else if (workCall && !isStepWorkerCall && !isPlanUpdaterCall && !(await isReadOnlyPlanAgent($, e.agentId))) {
+      } else if (
+        workCall &&
+        !isStepWorkerCall &&
+        !isPlanUpdaterCall &&
+        !isKnownReadOnlyChild &&
+        !(await isReadOnlyPlanAgent($, e.agentId))
+      ) {
         didWork = true
         await rememberWork($)
         await update(
@@ -967,8 +1072,7 @@ export const register: Register = on => {
       if (e.agentId === undefined && e.tool === 'Bash') {
         if (isCheckCommandExecutionSuccessful(e.command, answer)) {
           builderRanCommands.push(e.command)
-          const runCheckInner = extractRunCheckUnderlyingCommand(e.command)
-          if (runCheckInner !== undefined) {
+          for (const runCheckInner of extractRunCheckUnderlyingCommands(e.command)) {
             builderRanCommands.push(runCheckInner)
           }
         }
@@ -979,7 +1083,7 @@ export const register: Register = on => {
         !isPlanReaderCall &&
         !isPlanScoutCall &&
         !stepWorkerAgentIds.has(e.agentId) &&
-        (e.tool === 'Read' || e.tool === 'Bash' || ['Grep', 'Glob'].includes(e.tool))
+        (e.tool === 'Read' || e.tool === 'Bash' || ['Grep', 'Glob', 'LSP'].includes(e.tool))
       ) {
         let telemetry = verifierTelemetry.get(e.agentId)
         if (telemetry === undefined) {
@@ -993,8 +1097,7 @@ export const register: Register = on => {
           if (e.tool === 'Bash') {
             if (isCheckCommandExecutionSuccessful(e.command, answer)) {
               telemetry.ranBashCommands.push(e.command)
-              const runCheckInner = extractRunCheckUnderlyingCommand(e.command)
-              if (runCheckInner !== undefined) {
+              for (const runCheckInner of extractRunCheckUnderlyingCommands(e.command)) {
                 telemetry.ranBashCommands.push(runCheckInner)
               }
             }
@@ -1054,66 +1157,89 @@ export const register: Register = on => {
         }
       }
 
-      if (
-        e.agentId === undefined &&
-        e.tool === 'Agent' &&
-        (e.subagent_type === FOCUSED_VERIFIER_AGENT || e.subagent_type === BUILD_VERIFIER_AGENT)
-      ) {
-        let outcome = classifyVerifierOutcome(e.subagent_type, answer, await readModelEnv($))
-        if (e.subagent_type === BUILD_VERIFIER_AGENT) {
-          const childId =
-            answer.result !== null &&
-            typeof answer.result === 'object' &&
-            typeof (answer.result as { agentId?: unknown }).agentId === 'string'
-              ? (answer.result as { agentId: string }).agentId
+      const agentResultObj =
+        e.tool === 'Agent' && answer.result !== null && typeof answer.result === 'object'
+          ? (answer.result as { agentId?: unknown; agentType?: unknown; status?: unknown })
+          : undefined
+      const verifierSubagentType =
+        e.agentId === undefined && e.tool === 'Agent'
+          ? e.subagent_type === FOCUSED_VERIFIER_AGENT || e.subagent_type === BUILD_VERIFIER_AGENT
+            ? e.subagent_type
+            : typeof agentResultObj?.agentType === 'string' &&
+                (agentResultObj.agentType === FOCUSED_VERIFIER_AGENT ||
+                  agentResultObj.agentType === BUILD_VERIFIER_AGENT)
+              ? agentResultObj.agentType
               : undefined
-          const telemetry = childId !== undefined ? verifierTelemetry.get(childId) : undefined
+          : undefined
+      if (verifierSubagentType !== undefined) {
+        const childId = typeof agentResultObj?.agentId === 'string' ? agentResultObj.agentId : undefined
+        if (agentResultObj?.status === 'async_launched' || agentResultObj?.status === 'remote_launched') {
           if (childId !== undefined) {
-            verifierTelemetry.delete(childId)
+            const existingMeta = verifierMeta.get(childId)
+            setVerifierMeta(childId, { subagentType: verifierSubagentType, ...existingMeta, isAsync: true })
           }
-          if (outcome === 'passed' && telemetry !== undefined) {
-            if (!telemetry.inspectedCode) {
-              outcome = 'not_passed'
-              verifierGuardNotes.push(
-                'Workdesk verification guard: workdesk:build-verifier returned pass without calling Read, Grep, or Glob to inspect any source or test files. Treat this verdict as incomplete — do NOT run workdesk mark-verified; re-run workdesk:build-verifier once instructing it to read changed/untracked source & test files and callers, or stop with verification pending.',
-              )
-            }
-            const act = await read($, sessionActivity)
-            if (act.isBuildActive && act.buildTargetKind !== 'handoff' && act.activePlanId !== undefined) {
-              const shown = await $.process
-                .run([`${$.plugin.root}/bin/workdesk`, 'show', 'plan', act.activePlanId, '--checks'])
-                .catch(() => undefined)
-              if (shown?.exitCode === 0 && !SHOWN_INACTIVE_OR_FOREIGN_PATTERN.test(shown.stdout)) {
-                const prog = /^Progress:\s*(\d+)\/(\d+)\s*$/m.exec(shown.stdout)
-                if (prog !== null && Number(prog[1]) === Number(prog[2]) && Number(prog[2]) > 0) {
-                  const req = extractRequiredCheckCommands(shown.stdout)
-                  const missing = req.length > 0 ? findMissingExecutedCommands(req, telemetry.ranBashCommands) : []
-                  if (missing.length > 0) {
-                    outcome = 'not_passed'
-                    verifierGuardNotes.push(
-                      `Workdesk verification guard: workdesk:build-verifier returned pass without running all required plan checks on this whole-plan build. Missing checks: ${missing.map(cmd => `\`${cmd}\``).join(', ')}. Do NOT run workdesk mark-verified; re-run workdesk:build-verifier once naming these missing checks, or stop with verification pending.`,
-                    )
-                  }
-                }
-              }
-            }
+          await update(
+            $,
+            sessionActivity,
+            current => ({
+              ...current,
+              buildVerifierOutcome: undefined,
+              buildVerifierReason: `${verifierSubagentType} is still running in the background`,
+            }),
+            { lasts: 'transcript' },
+          )
+        } else {
+          const meta = childId !== undefined ? verifierMeta.get(childId) : undefined
+          if (childId !== undefined) {
+            verifierMeta.delete(childId)
           }
+          const finalized = await finalizeVerifierOutcome($, verifierTelemetry, {
+            subagentType: verifierSubagentType,
+            childId,
+            answer,
+            reportedText: meta?.reportText,
+            reportStatus: meta?.reportStatus,
+            fallbackModel: (childId !== undefined ? lastLoopModel.get(childId) : undefined) ?? meta?.model,
+          })
+          verifierGuardNotes.push(...finalized.guardNotes)
         }
-        await update($, sessionActivity, current => ({ ...current, buildVerifierOutcome: outcome }), {
-          lasts: 'transcript',
-        })
-      } else if (
-        !answer.isError &&
-        (isCandidateFileEdit || (isCandidateBashEdit && !markVerifiedCommand) || documentEdited || tickCommand) &&
-        !(await isReadOnlyPlanAgent($, e.agentId))
-      ) {
-        if (isCandidateFileEdit || (isCandidateBashEdit && !markVerifiedCommand)) {
+      } else if (!answer.isError && !isKnownReadOnlyChild && !(await isReadOnlyPlanAgent($, e.agentId))) {
+        const markVerifiedClearCommand =
+          markVerifiedCommand && /\s--clear(?:\s|$)/.test(e.command.split('<<')[0] ?? '')
+        const isVerificationBashEdit =
+          call.tool === 'Bash' && !markVerifiedCommand && isBashVerificationInvalidating(call.command)
+        if (isCandidateFileEdit || isVerificationBashEdit) {
           builderRanCommands.length = 0
         }
-        if ((await read($, sessionActivity)).buildVerifierOutcome !== undefined) {
-          await update($, sessionActivity, current => ({ ...current, buildVerifierOutcome: undefined }), {
-            lasts: 'transcript',
-          })
+        const currentAct = await read($, sessionActivity)
+        const editedIds = documentEdited || tickCommand ? editedDocumentIdsOf(e, answer.text ?? '') : []
+        const activePlanTouched =
+          (documentEdited || tickCommand) &&
+          (currentAct.activePlanId !== undefined
+            ? editedIds.includes(currentAct.activePlanId) || (tickCommand && editedIds.length === 0)
+            : (documentEdited && /[/\\]Plans[/\\]/i.test(extractTargetFilePath(call) ?? '')) || tickCommand)
+        if (
+          (isCandidateFileEdit || isVerificationBashEdit || activePlanTouched || markVerifiedClearCommand) &&
+          currentAct.buildVerifierOutcome !== undefined
+        ) {
+          const editedFile = isCandidateFileEdit ? extractTargetFilePath(call) : undefined
+          const invalidationReason = markVerifiedClearCommand
+            ? 'verification was cleared via workdesk mark-verified --clear'
+            : isCandidateFileEdit
+              ? `working tree was modified by ${call.tool}${editedFile ? ` (${editedFile})` : ''} after verification`
+              : activePlanTouched
+                ? 'the active plan document was modified after verification'
+                : 'working tree was modified by a mutating Bash command after verification'
+          await update(
+            $,
+            sessionActivity,
+            current => ({
+              ...current,
+              buildVerifierOutcome: undefined,
+              buildVerifierReason: invalidationReason,
+            }),
+            { lasts: 'transcript' },
+          )
         }
       }
 
@@ -1496,6 +1622,7 @@ export const register: Register = on => {
                 ...answer,
                 context: [
                   ...(answer.context ?? []),
+                  ...verifierGuardNotes,
                   autoHandoffGraceEndedNote(existingHandoffId),
                   ...(thrashNote === undefined ? [] : [thrashNote]),
                 ],
@@ -1548,7 +1675,12 @@ export const register: Register = on => {
                   : autoHandoffWindingDownNote(usage, thresholds, existingHandoffId)
                 return {
                   ...answer,
-                  context: [...(answer.context ?? []), note, ...(thrashNote === undefined ? [] : [thrashNote])],
+                  context: [
+                    ...(answer.context ?? []),
+                    ...verifierGuardNotes,
+                    note,
+                    ...(thrashNote === undefined ? [] : [thrashNote]),
+                  ],
                 }
               }
             }
@@ -2028,6 +2160,7 @@ export const register: Register = on => {
               buildPinnedModel: undefined,
               buildTargetKind: undefined,
               buildVerifierOutcome: undefined,
+              buildVerifierReason: undefined,
               ...CLEAR_BUILD_RESET_ALL,
             }
           : {}),
@@ -2366,6 +2499,7 @@ export const register: Register = on => {
               buildPinnedModel: undefined,
               buildTargetKind: undefined,
               buildVerifierOutcome: undefined,
+              buildVerifierReason: undefined,
               ...CLEAR_BUILD_RESET_ALL,
               pendingReplanId: undefined,
             }
@@ -2499,6 +2633,7 @@ export const register: Register = on => {
         buildPinnedModel: undefined,
         buildTargetKind: undefined,
         buildVerifierOutcome: undefined,
+        buildVerifierReason: undefined,
         ...CLEAR_BUILD_RESET_ALL,
         isPlanActive: false,
         planPlainTurns: 0,
@@ -2587,6 +2722,7 @@ export const register: Register = on => {
         isBuildActive: true,
         buildTargetKind: 'handoff' as const,
         buildVerifierOutcome: undefined,
+        buildVerifierReason: undefined,
         isPlanActive: false,
         planPlainTurns: 0,
         pendingPickupHandoff: false,
@@ -2619,6 +2755,7 @@ export const register: Register = on => {
           buildPinnedModel: undefined,
           buildTargetKind: undefined,
           buildVerifierOutcome: undefined,
+          buildVerifierReason: undefined,
           ...CLEAR_BUILD_RESET_ALL,
           pendingReplanId: undefined,
         }),
@@ -2641,6 +2778,7 @@ export const register: Register = on => {
           buildPinnedModel: undefined,
           buildTargetKind: undefined,
           buildVerifierOutcome: undefined,
+          buildVerifierReason: undefined,
           ...CLEAR_BUILD_RESET_ALL,
           pendingReplanId: undefined,
         }),
@@ -2692,6 +2830,7 @@ export const register: Register = on => {
               buildPinnedModel: undefined,
               buildTargetKind: undefined,
               buildVerifierOutcome: undefined,
+              buildVerifierReason: undefined,
               ...CLEAR_BUILD_RESET_ALL,
               pendingReplanId: undefined,
               isPlanActive: true,
@@ -2703,11 +2842,18 @@ export const register: Register = on => {
                 planPlainTurns: 0,
                 ...CLEAR_BUILD_RESET_CYCLE,
                 buildTargetKind: 'plan',
-                buildVerifierOutcome: undefined,
                 pendingReplanId: undefined,
               }
             : {}
-      if (command === BUILD_COMMAND) {
+      const trimmedCommandArgs = e.args.trim()
+      const currentForBuild = command === BUILD_COMMAND ? await read($, sessionActivity) : undefined
+      const isBuildFollowupAnswer =
+        command === BUILD_COMMAND &&
+        currentForBuild?.isBuildActive === true &&
+        trimmedCommandArgs !== '' &&
+        buildPlanUpdate === undefined &&
+        !/\bfull\s+review\b/i.test(trimmedCommandArgs)
+      if (command === BUILD_COMMAND && !isBuildFollowupAnswer) {
         resetBuildThrash()
         builderRanCommands.length = 0
       }
@@ -2720,11 +2866,14 @@ export const register: Register = on => {
           ...(command === BUILD_COMMAND
             ? buildPlanUpdate !== undefined
               ? { activePlanId: buildPlanUpdate.activePlanId }
-              : !current.isBuildActive || e.args.trim() === ''
+              : !current.isBuildActive || trimmedCommandArgs === ''
                 ? { activePlanId: undefined }
                 : {}
             : {}),
           ...buildPinUpdate,
+          ...(command === BUILD_COMMAND && !isBuildFollowupAnswer
+            ? { buildVerifierOutcome: undefined, buildVerifierReason: undefined }
+            : {}),
           ...(roots.length > 0 || current.planScoutPending || current.planScoutActive || current.planScoutRoots?.length
             ? { planScoutPending: roots.length > 0, planScoutActive: false, planScoutRoots: roots }
             : {}),
@@ -3028,6 +3177,12 @@ export const register: Register = on => {
     const started = await next(spawnRequest)
     if (isVerifier && started.deny === undefined && started.agentId !== undefined) {
       verifierAgentIds.add(started.agentId)
+      if (e.subagentType === BUILD_VERIFIER_AGENT || e.subagentType === FOCUSED_VERIFIER_AGENT) {
+        setVerifierMeta(started.agentId, {
+          subagentType: e.subagentType,
+          ...(started.model !== undefined ? { model: started.model } : {}),
+        })
+      }
     }
     if (e.subagentType === BUILD_VERIFIER_AGENT && started.deny === undefined && started.agentId !== undefined) {
       if (verifierTelemetry.size >= 50) {
@@ -3223,6 +3378,7 @@ export const register: Register = on => {
     stepWorkerTurnWarned.clear()
     scoutStepIndices.clear()
     verifierTelemetry.clear()
+    verifierMeta.clear()
     builderRanCommands.length = 0
     resetBuildThrash()
     const loaded = await next(e)
@@ -3415,11 +3571,45 @@ export const register: Register = on => {
   on('agent.report', async ($, e, next) => {
     let reportText = e.text
     if (e.subagentType === BUILD_VERIFIER_AGENT || e.subagentType === FOCUSED_VERIFIER_AGENT) {
+      const existingMeta = verifierMeta.get(e.agentId)
       if (e.status !== 'completed') {
-        await update($, sessionActivity, current => ({ ...current, buildVerifierOutcome: 'not_passed' as const }), {
-          lasts: 'transcript',
+        setVerifierMeta(e.agentId, {
+          subagentType: e.subagentType,
+          ...existingMeta,
+          reportText: e.text,
+          reportStatus: e.status,
         })
+        await update(
+          $,
+          sessionActivity,
+          current => ({
+            ...current,
+            buildVerifierOutcome: 'not_passed' as const,
+            buildVerifierReason: `${e.subagentType} ended with status "${e.status}" instead of "completed"`,
+          }),
+          { lasts: 'transcript' },
+        )
         reportText = `[Workdesk verifier warning: subagent ended with status "${e.status}" — verdict is NOT valid for mark-verified.]\n\n${reportText}`
+      } else if (existingMeta?.isAsync === true) {
+        verifierMeta.delete(e.agentId)
+        const finalized = await finalizeVerifierOutcome($, verifierTelemetry, {
+          subagentType: e.subagentType,
+          childId: e.agentId,
+          answer: { text: e.text },
+          reportedText: e.text,
+          reportStatus: e.status,
+          fallbackModel: lastLoopModel.get(e.agentId) ?? existingMeta.model,
+        })
+        if (finalized.guardNotes.length > 0) {
+          reportText = `${finalized.guardNotes.join('\n')}\n\n${reportText}`
+        }
+      } else {
+        setVerifierMeta(e.agentId, {
+          subagentType: e.subagentType,
+          ...existingMeta,
+          reportText: e.text,
+          reportStatus: e.status,
+        })
       }
     } else if (e.subagentType === STEP_WORKER_AGENT) {
       const capped =

@@ -102,14 +102,16 @@ export const modelFamily = (modelId: string | undefined, env?: ModelEnv): ModelF
   if (trimmed === '') {
     return 'unknown'
   }
-  const lower = trimmed.toLowerCase()
-  if (env?.opus !== undefined && env.opus.trim() !== '' && env.opus.trim().toLowerCase() === lower) {
+  const lower = trimmed.toLowerCase().replace(/\[1m\]$/i, '')
+  const matchesEnv = (pin: string | undefined): boolean =>
+    pin !== undefined && pin.trim() !== '' && pin.trim().toLowerCase().replace(/\[1m\]$/i, '') === lower
+  if (matchesEnv(env?.opus)) {
     return 'opus'
   }
-  if (env?.sonnet !== undefined && env.sonnet.trim() !== '' && env.sonnet.trim().toLowerCase() === lower) {
+  if (matchesEnv(env?.sonnet)) {
     return 'sonnet'
   }
-  if (env?.haiku !== undefined && env.haiku.trim() !== '' && env.haiku.trim().toLowerCase() === lower) {
+  if (matchesEnv(env?.haiku)) {
     return 'haiku'
   }
   if (LOCAL_MODEL_PATTERN.test(trimmed)) {
@@ -515,12 +517,25 @@ const PATH_TRAVERSAL_PATTERN = /(?:^|\/)\.\.(?:\/|$)/
 const SCRIPT_WRITER_PATTERN =
   /(?:writeFileSync|writeFile|appendFileSync|appendFile|write_text|write_bytes|\bopen\([^)]*(?:,|mode\s*=)[^)]*['"][wa+x]|File\.write\b|File\.open\([^)]*['"][wa+])/
 
+const SAFE_DIRNAME_SUB_PATTERN = /^\$\(\s*dirname\s+(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)$/
+
 const isSafeSonnetRedirectTarget = (target: string, rawCommand: string): boolean => {
   if (PATH_TRAVERSAL_PATTERN.test(target)) {
     return false
   }
   if (SAFE_NULL_REDIRECT_TARGET.test(target) || SAFE_TEMP_REDIRECT_TARGET.test(target)) {
     return true
+  }
+  const dirnameMatch = SAFE_DIRNAME_SUB_PATTERN.exec(target.trim())
+  if (dirnameMatch !== null) {
+    const inner = (dirnameMatch[1] ?? dirnameMatch[2] ?? dirnameMatch[3] ?? '').trim()
+    if (inner === '' || PATH_TRAVERSAL_PATTERN.test(inner)) {
+      return false
+    }
+    if (/^(?:\/(?:private\/)?tmp\/|\/(?:private\/)?var\/folders\/)[^/]+\//.test(inner)) {
+      return true
+    }
+    return SAFE_LOG_VAR_TARGET.test(inner) && isSafeSonnetRedirectTarget(inner, rawCommand)
   }
   const varMatch = SAFE_LOG_VAR_TARGET.exec(target)
   if (varMatch?.[1] === undefined) {
@@ -536,7 +551,7 @@ const isSafeSonnetRedirectTarget = (target: string, rawCommand: string): boolean
       return !PATH_TRAVERSAL_PATTERN.test(val) && (/^\$\(mktemp\b|^`mktemp\b/.test(val) || SAFE_TEMP_REDIRECT_TARGET.test(val))
     })
   }
-  return /(?:log|tmp|temp)/i.test(varName)
+  return /(?:log|tmp|temp|packet)/i.test(varName)
 }
 
 const gitSubcommandOf = (args: string[]): { subcommand: string; rest: string[] } => {
@@ -735,27 +750,48 @@ const tokenizeSegmentArgs = (segment: string): string[] => {
   const tokens: string[] = []
   let cur = ''
   let quote: "'" | '"' | null = null
+  let hasToken = false
   for (let i = 0; i < segment.length; i += 1) {
     const ch = segment[i] ?? ''
-    if (quote !== null) {
-      if (ch === quote) quote = null
+    const next = segment[i + 1] ?? ''
+    if (quote === "'") {
+      if (ch === "'") quote = null
       else cur += ch
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '\\' && (next === '"' || next === '\\' || next === '$' || next === '`')) {
+        cur += next
+        i += 1
+        continue
+      }
+      if (ch === '"') quote = null
+      else cur += ch
+      continue
+    }
+    if (ch === '\\' && next !== '') {
+      cur += next
+      hasToken = true
+      i += 1
       continue
     }
     if (ch === "'" || ch === '"') {
       quote = ch
+      hasToken = true
       continue
     }
     if (/\s/.test(ch)) {
-      if (cur !== '') {
+      if (hasToken) {
         tokens.push(cur)
         cur = ''
+        hasToken = false
       }
       continue
     }
     cur += ch
+    hasToken = true
   }
-  if (cur !== '') tokens.push(cur)
+  if (hasToken) tokens.push(cur)
   return tokens
 }
 
@@ -871,18 +907,24 @@ const isInlineScriptFlag = (cmd: string, arg: string): boolean => {
   return false
 }
 
-export const isBashRepoMutating = (command: string, depth = 0): boolean => {
+const VERIFICATION_SAFE_GIT_SUBCOMMANDS = new Set(['add', 'commit', 'push'])
+
+export const isBashRepoMutating = (
+  command: string,
+  depth = 0,
+  options?: { allowGitCommitAndPush?: boolean; ignoreWorkdeskSubcommands?: boolean },
+): boolean => {
   const heredoc = splitHandoffHeredoc(command)
   if (heredoc !== undefined && heredoc.valid && heredoc.hasExtraAfterClosing) {
     if (depth >= 3) return true
-    if (isBashRepoMutating(heredoc.afterClosing, depth + 1)) {
+    if (isBashRepoMutating(heredoc.afterClosing, depth + 1, options)) {
       return true
     }
   }
   const head = heredoc !== undefined && heredoc.valid ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ') : command
   for (const sub of extractCommandSubstitutions(head)) {
     if (depth >= 3) return true
-    if (isBashRepoMutating(sub, depth + 1)) {
+    if (isBashRepoMutating(sub, depth + 1, options)) {
       return true
     }
   }
@@ -899,12 +941,12 @@ export const isBashRepoMutating = (command: string, depth = 0): boolean => {
     const { cmd, args } = stripShellWrappers(tokens)
     if (cmd === 'workdesk' || cmd === 'workdesk.mjs') {
       const subcmd = args.find(arg => !arg.startsWith('-')) ?? ''
-      if (SONNET_DISALLOWED_WORKDESK_SUBCOMMANDS.has(subcmd)) {
+      if (options?.ignoreWorkdeskSubcommands !== true && SONNET_DISALLOWED_WORKDESK_SUBCOMMANDS.has(subcmd)) {
         return true
       }
       if (subcmd === 'run-check') {
-        const inner = extractRunCheckUnderlyingCommand(unwrapped)
-        if (inner !== undefined && (depth >= 3 || isBashRepoMutating(inner, depth + 1))) {
+        const innerCommands = extractRunCheckUnderlyingCommands(unwrapped)
+        if (innerCommands.some(inner => depth >= 3 || isBashRepoMutating(inner, depth + 1, options))) {
           return true
         }
       }
@@ -915,13 +957,13 @@ export const isBashRepoMutating = (command: string, depth = 0): boolean => {
       const innerScript = cIdx !== -1 ? args[cIdx + 1] : undefined
       if (innerScript !== undefined) {
         if (depth >= 3) return true
-        if (isBashRepoMutating(innerScript, depth + 1)) {
+        if (isBashRepoMutating(innerScript, depth + 1, options)) {
           return true
         }
       }
       if (heredoc !== undefined && heredoc.valid && heredoc.body.trim() !== '') {
         if (depth >= 3) return true
-        if (isBashRepoMutating(heredoc.body, depth + 1)) {
+        if (isBashRepoMutating(heredoc.body, depth + 1, options)) {
           return true
         }
       }
@@ -938,8 +980,10 @@ export const isBashRepoMutating = (command: string, depth = 0): boolean => {
     }
     if (cmd === 'git') {
       const { subcommand, rest } = gitSubcommandOf(args)
+      const isAllowedGit =
+        options?.allowGitCommitAndPush === true && VERIFICATION_SAFE_GIT_SUBCOMMANDS.has(subcommand)
       if (
-        SONNET_DISALLOWED_GIT_SUBCOMMANDS.has(subcommand) ||
+        (!isAllowedGit && SONNET_DISALLOWED_GIT_SUBCOMMANDS.has(subcommand)) ||
         (subcommand === 'branch' && !isReadOnlyGitBranchArgs(rest)) ||
         args.some(arg => arg === '--output' || arg.startsWith('--output='))
       ) {
@@ -983,6 +1027,9 @@ export const isBashRepoMutating = (command: string, depth = 0): boolean => {
   }
   return false
 }
+
+export const isBashVerificationInvalidating = (command: string): boolean =>
+  isBashRepoMutating(command, 0, { allowGitCommitAndPush: true, ignoreWorkdeskSubcommands: true })
 
 const STEP_WORKER_ALLOWED_WORKDESK_SUBCOMMANDS = new Set(['show', 'list', 'browser'])
 const PLAN_UPDATER_ALLOWED_WORKDESK_SUBCOMMANDS = new Set([
@@ -1604,49 +1651,219 @@ export const extractPlanTrackingUpdate = (
   return undefined
 }
 
-export const isBuildVerifierPassText = (text: string): boolean =>
-  /^\s*(?:[-*]\s*)?\*{0,2}Result:\*{0,2}\s*`?pass`?\b/im.test(text)
+const VERIFIER_WARNING_PREFIX = /^\[Workdesk verifier warning:/m
+const LEADING_TOOLS_USED_LINES = /^(?:\s*Tools used:[^\r\n]*(?:\r?\n|$))+/i
+const BUILD_VERIFIER_FAIL_LINE_PATTERN =
+  /^\s*(?:(?:[-*+]|\d+\.|>|#{1,6})\s+)*\*{0,2}(?:Result|Verdict)\*{0,2}\s*:\*{0,2}\s*(?:\*{0,2}`?|`?\*{0,2})(?:fail|blocked)(?:`?\*{0,2}|\*{0,2}`?)(?=$|[\s.,;:)—–-])/im
+const BUILD_VERIFIER_HEADING_FAIL_PATTERN =
+  /^\s*#{1,6}\s*(?:Result|Verdict)\s*\r?\n(?:\s*\r?\n)?\s*(?:[-*+]\s+)?(?:\*{0,2}`?|`?\*{0,2})(?:fail|blocked)(?:`?\*{0,2}|\*{0,2}`?)(?=$|[\s.,;:)—–-])/im
+const BUILD_VERIFIER_PASS_LINE_PATTERN =
+  /^\s*(?:(?:[-*+]|\d+\.|>|#{1,6})\s+)*\*{0,2}(?:Result|Verdict)\*{0,2}\s*:\*{0,2}\s*(?:\*{0,2}`?|`?\*{0,2})pass(?:`?\*{0,2}|\*{0,2}`?)(?=$|[\s.,;:)—–-])/im
+const BUILD_VERIFIER_HEADING_PASS_PATTERN =
+  /^\s*#{1,6}\s*(?:Result|Verdict)\s*\r?\n(?:\s*\r?\n)?\s*(?:[-*+]\s+)?(?:\*{0,2}`?|`?\*{0,2})pass(?:`?\*{0,2}|\*{0,2}`?)(?=$|[\s.,;:)—–-])/im
+const FOCUSED_VERIFIER_PASS_LINE_PATTERN =
+  /^(?:\*{0,2}(?:Verdict|Result)\*{0,2}\s*:\*{0,2}\s*)?(?:\*{0,2}`?|`?\*{0,2})PASS(?:`?\*{0,2}|\*{0,2}`?)(?:\.?\s*(?:[:—–-].*)?)$/
+
+export const isFocusedVerifierPassText = (text: string): boolean => {
+  if (VERIFIER_WARNING_PREFIX.test(text)) {
+    return false
+  }
+  const cleaned = text.replace(LEADING_TOOLS_USED_LINES, '')
+  const firstLine =
+    cleaned
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .find(Boolean) ?? ''
+  return FOCUSED_VERIFIER_PASS_LINE_PATTERN.test(firstLine)
+}
+
+export const isBuildVerifierPassText = (text: string): boolean => {
+  if (VERIFIER_WARNING_PREFIX.test(text)) {
+    return false
+  }
+  if (BUILD_VERIFIER_FAIL_LINE_PATTERN.test(text) || BUILD_VERIFIER_HEADING_FAIL_PATTERN.test(text)) {
+    return false
+  }
+  if (BUILD_VERIFIER_PASS_LINE_PATTERN.test(text) || BUILD_VERIFIER_HEADING_PASS_PATTERN.test(text)) {
+    return true
+  }
+  return isFocusedVerifierPassText(text)
+}
+
+export const hasVerifierCodeInspectionStats = (result: unknown): boolean => {
+  if (result === null || typeof result !== 'object') {
+    return false
+  }
+  const obj = result as {
+    toolStats?: { readCount?: unknown; searchCount?: unknown }
+    toolsUsed?: unknown
+  }
+  if (
+    obj.toolStats !== undefined &&
+    obj.toolStats !== null &&
+    typeof obj.toolStats === 'object' &&
+    ((typeof obj.toolStats.readCount === 'number' && obj.toolStats.readCount > 0) ||
+      (typeof obj.toolStats.searchCount === 'number' && obj.toolStats.searchCount > 0))
+  ) {
+    return true
+  }
+  return (
+    Array.isArray(obj.toolsUsed) &&
+    obj.toolsUsed.some(tool => tool === 'Read' || tool === 'Grep' || tool === 'Glob' || tool === 'LSP')
+  )
+}
+
+type VerifierResultShape = {
+  turnLimit?: unknown
+  noReportNote?: unknown
+  handback?: unknown
+  handbackReport?: { text?: unknown }
+  content?: unknown
+  harnessNoteCount?: unknown
+  harnessTailCount?: unknown
+  toolsUsedLine?: unknown
+  adviceNotes?: unknown
+  resolvedModel?: unknown
+  modelsUsed?: unknown
+}
+
+const stripLeadingHarnessLines = (raw: string, result: VerifierResultShape | undefined): string => {
+  let text = raw.trimStart()
+  if (typeof result?.toolsUsedLine === 'string' && result.toolsUsedLine.trim() !== '') {
+    const prefix = result.toolsUsedLine.trim()
+    if (text.startsWith(prefix)) {
+      text = text.slice(prefix.length).trimStart()
+    }
+  }
+  if (Array.isArray(result?.adviceNotes)) {
+    for (const note of result.adviceNotes) {
+      if (typeof note === 'string' && note.trim() !== '' && text.startsWith(note.trim())) {
+        text = text.slice(note.trim().length).trimStart()
+      }
+    }
+  }
+  return text.replace(LEADING_TOOLS_USED_LINES, '')
+}
+
+export const extractVerifierReportText = (
+  answer: { text?: string; result?: unknown },
+  reportedText?: string,
+): string => {
+  const result =
+    answer.result !== null && typeof answer.result === 'object'
+      ? (answer.result as VerifierResultShape)
+      : undefined
+  if (
+    result?.handbackReport !== null &&
+    typeof result?.handbackReport === 'object' &&
+    typeof result.handbackReport.text === 'string' &&
+    result.handbackReport.text.trim() !== ''
+  ) {
+    return result.handbackReport.text
+  }
+  if (typeof reportedText === 'string' && reportedText.trim() !== '') {
+    return reportedText
+  }
+  if (Array.isArray(result?.content)) {
+    const blocks = result.content
+    const start =
+      typeof result.harnessNoteCount === 'number' && result.harnessNoteCount > 0 ? result.harnessNoteCount : 0
+    const end =
+      typeof result.harnessTailCount === 'number' && result.harnessTailCount > 0
+        ? Math.max(start, blocks.length - result.harnessTailCount)
+        : blocks.length
+    const fromContent = blocks
+      .slice(start, end)
+      .filter(
+        (block): block is { type: 'text'; text: string } =>
+          block !== null &&
+          typeof block === 'object' &&
+          (block as { type?: unknown }).type === 'text' &&
+          typeof (block as { text?: unknown }).text === 'string',
+      )
+      .map(block => block.text)
+      .join('\n')
+      .trim()
+    if (fromContent !== '') {
+      return fromContent
+    }
+  }
+  return stripLeadingHarnessLines(answer.text ?? '', result)
+}
+
+export const evaluateVerifierOutcome = (
+  subagentType: string,
+  answer: { isError?: boolean; text?: string; result?: unknown },
+  modelEnv: ModelEnv,
+  extra?: { reportedText?: string; reportStatus?: string; fallbackModel?: string },
+): { outcome: 'passed' | 'not_passed'; reason?: string } => {
+  if (answer.isError === true) {
+    return { outcome: 'not_passed', reason: `${subagentType} returned an error` }
+  }
+  if (extra?.reportStatus !== undefined && extra.reportStatus !== 'completed') {
+    return {
+      outcome: 'not_passed',
+      reason: `${subagentType} ended with status "${extra.reportStatus}" instead of "completed"`,
+    }
+  }
+  if (VERIFIER_WARNING_PREFIX.test(answer.text ?? '')) {
+    return { outcome: 'not_passed', reason: `${subagentType} ended without a valid completed verdict` }
+  }
+  const result =
+    answer.result !== null && typeof answer.result === 'object'
+      ? (answer.result as VerifierResultShape)
+      : undefined
+  if (result?.turnLimit !== undefined) {
+    return { outcome: 'not_passed', reason: `${subagentType} stopped at its turn limit` }
+  }
+  if (result?.noReportNote !== undefined) {
+    return { outcome: 'not_passed', reason: `${subagentType} ended without returning a report` }
+  }
+  if (result?.handback === 'withheld') {
+    return { outcome: 'not_passed', reason: `${subagentType} report was withheld` }
+  }
+  if (typeof result?.resolvedModel === 'string' && result.resolvedModel.trim() !== '') {
+    if (modelFamily(result.resolvedModel, modelEnv) !== 'sonnet') {
+      return {
+        outcome: 'not_passed',
+        reason: `${subagentType} ran on ${result.resolvedModel} instead of Sonnet`,
+      }
+    }
+  } else if (Array.isArray(result?.modelsUsed) && result.modelsUsed.length > 0) {
+    if (!result.modelsUsed.some(model => typeof model === 'string' && modelFamily(model, modelEnv) === 'sonnet')) {
+      return {
+        outcome: 'not_passed',
+        reason: `${subagentType} ran on ${result.modelsUsed.join(', ')} instead of Sonnet`,
+      }
+    }
+  } else if (typeof extra?.fallbackModel === 'string' && extra.fallbackModel.trim() !== '') {
+    if (modelFamily(extra.fallbackModel, modelEnv) !== 'sonnet') {
+      return {
+        outcome: 'not_passed',
+        reason: `${subagentType} ran on ${extra.fallbackModel} instead of Sonnet`,
+      }
+    }
+  }
+  const text = extractVerifierReportText(answer, extra?.reportedText)
+  if (subagentType === FOCUSED_VERIFIER_AGENT) {
+    return isFocusedVerifierPassText(text)
+      ? { outcome: 'passed' }
+      : { outcome: 'not_passed', reason: `${subagentType} did not return PASS on its verdict line` }
+  }
+  if (subagentType === BUILD_VERIFIER_AGENT) {
+    return isBuildVerifierPassText(text)
+      ? { outcome: 'passed' }
+      : { outcome: 'not_passed', reason: `${subagentType} did not return an explicit Result: pass verdict` }
+  }
+  return { outcome: 'not_passed', reason: `unrecognized verifier agent "${subagentType}"` }
+}
 
 export const classifyVerifierOutcome = (
   subagentType: string,
   answer: { isError?: boolean; text?: string; result?: unknown },
   modelEnv: ModelEnv,
-): 'passed' | 'not_passed' => {
-  if (answer.isError === true) {
-    return 'not_passed'
-  }
-  const result =
-    answer.result !== null && typeof answer.result === 'object'
-      ? (answer.result as {
-          turnLimit?: unknown
-          noReportNote?: unknown
-          resolvedModel?: unknown
-          modelsUsed?: unknown
-        })
-      : undefined
-  if (result?.turnLimit !== undefined || result?.noReportNote !== undefined) {
-    return 'not_passed'
-  }
-  if (typeof result?.resolvedModel === 'string' && result.resolvedModel.trim() !== '') {
-    if (modelFamily(result.resolvedModel, modelEnv) !== 'sonnet') {
-      return 'not_passed'
-    }
-  } else if (
-    Array.isArray(result?.modelsUsed) &&
-    result.modelsUsed.length > 0 &&
-    !result.modelsUsed.some(model => typeof model === 'string' && modelFamily(model, modelEnv) === 'sonnet')
-  ) {
-    return 'not_passed'
-  }
-  const text = answer.text ?? ''
-  if (subagentType === FOCUSED_VERIFIER_AGENT) {
-    return /^\s*PASS(?:\b|$)/.test(text) ? 'passed' : 'not_passed'
-  }
-  if (subagentType === BUILD_VERIFIER_AGENT) {
-    return isBuildVerifierPassText(text) ? 'passed' : 'not_passed'
-  }
-  return 'not_passed'
-}
+  extra?: { reportedText?: string; reportStatus?: string; fallbackModel?: string },
+): 'passed' | 'not_passed' => evaluateVerifierOutcome(subagentType, answer, modelEnv, extra).outcome
 
 export const extractHandoffTrackingUpdate = (
   e: ToolCallInput,
@@ -2125,15 +2342,41 @@ const UTF8_DECODER = new TextDecoder()
 
 export const utf8ByteLength = (text: string): number => UTF8_ENCODER.encode(text).length
 
+const RG_OR_GREP_CMD_PATTERN =
+  /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)|(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*&&\s*))*(?:rg|grep)\b/
+const BARE_EXIT_1_ONLY_PATTERN =
+  /^(?:exit\s+code\s+1|command\s+exited\s+with(?:\s+non-zero)?\s+(?:status\s+)?(?:code\s+)?1)\.?$/i
+const RUN_CHECK_EXIT_1_HEADER_PATTERN = /^Receipt:\s*#\d+\s*\(FAIL,\s*exit\s+1\b/i
+
 export const isCheckCommandExecutionSuccessful = (
   command: string,
-  answer: { isError?: boolean; text?: string },
+  answer: { isError?: boolean; text?: string; result?: unknown },
 ): boolean => {
   if (answer.isError !== true) {
     return true
   }
   const trimmedOutput = (answer.text ?? '').trim()
-  return trimmedOutput === '' && /^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:rg|grep)\b/.test(command.trim())
+  const runCheckUnderlying = extractRunCheckUnderlyingCommands(command)
+  if (runCheckUnderlying.length === 1 && RG_OR_GREP_CMD_PATTERN.test(runCheckUnderlying[0]!.trim())) {
+    return RUN_CHECK_EXIT_1_HEADER_PATTERN.test(trimmedOutput) && !trimmedOutput.includes('\n---\n')
+  }
+  if (!RG_OR_GREP_CMD_PATTERN.test(command.trim())) {
+    return false
+  }
+  if (trimmedOutput === '' || BARE_EXIT_1_ONLY_PATTERN.test(trimmedOutput)) {
+    return true
+  }
+  const resultObj =
+    answer.result !== null && typeof answer.result === 'object'
+      ? (answer.result as { stdout?: unknown; stderr?: unknown })
+      : undefined
+  return (
+    typeof resultObj?.stdout === 'string' &&
+    resultObj.stdout.trim() === '' &&
+    typeof resultObj?.stderr === 'string' &&
+    resultObj.stderr.trim() === '' &&
+    !/\bexit(?:ed)?(?:\s+with)?(?:\s+code|\s+status)?\s+(?:[2-9]|[1-9]\d+)\b/i.test(trimmedOutput)
+  )
 }
 
 export const normalizePlanContract = (markdown: string): string => {
@@ -2220,21 +2463,58 @@ export const compactToolOutput = (text: string, budgetBytes: number, spillPath?:
   return `${headText}${marker}${tailText}${suffix}`
 }
 
-export const extractRunCheckUnderlyingCommand = (bashCommand: string): string | undefined => {
-  const firstLine = (bashCommand.split('<<')[0] ?? '').trim()
-  if (!/\b(?:workdesk|workdesk\.mjs)["']?\s+run-check\b/.test(firstLine)) {
-    return undefined
+export const extractRunCheckUnderlyingCommands = (bashCommand: string): string[] => {
+  const heredoc = splitHandoffHeredoc(bashCommand)
+  const head =
+    heredoc !== undefined && heredoc.valid
+      ? heredoc.commandPrefix.replace(HEREDOC_TOKEN_PATTERN, ' ')
+      : (bashCommand.split('<<')[0] ?? '')
+  if (!/\b(?:workdesk|workdesk\.mjs)["']?\s+run-check\b/.test(head)) {
+    return []
   }
-  const cmdFlag = /--command(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(firstLine)
-  if (cmdFlag !== null) {
-    return (cmdFlag[1] ?? cmdFlag[2] ?? cmdFlag[3] ?? '').trim() || undefined
+  const scanned = scanShellCommand(head)
+  const extracted: string[] = []
+  for (const segment of scanned.segments) {
+    const unwrapped = segment.text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+    const { cmd, args } = stripShellWrappers(tokenizeSegmentArgs(unwrapped))
+    if (cmd !== 'workdesk' && cmd !== 'workdesk.mjs') {
+      continue
+    }
+    const subIdx = args.findIndex(arg => !arg.startsWith('-'))
+    if (subIdx === -1 || args[subIdx] !== 'run-check') {
+      continue
+    }
+    for (let i = subIdx + 1; i < args.length; i += 1) {
+      const arg = args[i] ?? ''
+      if (arg === '--command') {
+        const value = (args[i + 1] ?? '').trim()
+        if (value !== '' && !extracted.includes(value)) {
+          extracted.push(value)
+        }
+        i += 1
+        continue
+      }
+      if (arg.startsWith('--command=')) {
+        const value = arg.slice('--command='.length).trim()
+        if (value !== '' && !extracted.includes(value)) {
+          extracted.push(value)
+        }
+        continue
+      }
+      if (arg === '--') {
+        const rest = args.slice(i + 1).join(' ').trim()
+        if (rest !== '' && !extracted.includes(rest)) {
+          extracted.push(rest)
+        }
+        break
+      }
+    }
   }
-  const sepIdx = firstLine.indexOf(' -- ')
-  if (sepIdx !== -1) {
-    return firstLine.slice(sepIdx + 4).trim() || undefined
-  }
-  return undefined
+  return extracted
 }
+
+export const extractRunCheckUnderlyingCommand = (bashCommand: string): string | undefined =>
+  extractRunCheckUnderlyingCommands(bashCommand)[0]
 
 export const extractErrorSignatureFromOutput = (output: string): string | undefined => {
   const match = /^Error signature:\s*([a-f0-9]{8,64})\s*$/m.exec(output)
@@ -2358,8 +2638,188 @@ const matchesCommandBoundary = (haystack: string, needle: string): boolean => {
   if (needle === '') {
     return false
   }
-  const pattern = new RegExp(`(?:^|[\\s;&|(\\n])${escapeForRegex(needle)}(?:$|[\\s;&|)><\\n])`)
+  const pattern = new RegExp(`(?:^|[\\s;&|(=\\n])${escapeForRegex(needle)}(?:$|[\\s;&|)><\\n])`)
   return pattern.test(haystack)
+}
+
+const stripLeadingDotSlash = (token: string): string => token.replace(/^\.\//, '')
+
+const canonicalizeSingleCommand = (raw: string): string => {
+  const cleaned = raw
+    .trim()
+    .replace(/^[\s({!]+/, '')
+    .replace(/[\s)}]+$/, '')
+    .replace(/\s+\|\|\s+true$/i, '')
+    .replace(/\s+2>&1(?=\s|$)/g, '')
+    .replace(/\s+>\s*\/dev\/null(?=\s|$)/g, '')
+    .trim()
+  const tokens = tokenizeSegmentArgs(cleaned).map(tok =>
+    tok.startsWith('--') && tok.includes('=') ? tok : stripLeadingDotSlash(tok),
+  )
+  const expanded: string[] = []
+  for (const tok of tokens) {
+    const eqMatch = /^(--(?:prefix|dir|cwd|test-name-pattern|test-reporter))=(.+)$/.exec(tok)
+    if (eqMatch !== null) {
+      expanded.push(eqMatch[1]!, stripLeadingDotSlash(eqMatch[2]!))
+    } else {
+      expanded.push(tok)
+    }
+  }
+  if (expanded[0] === 'npm') {
+    if (expanded[1] === 'run' && expanded[2] === 'test') {
+      expanded.splice(1, 1)
+    } else if (expanded[1] === '--prefix' && expanded[3] === 'run' && expanded[4] === 'test') {
+      expanded.splice(3, 1)
+    }
+  }
+  return expanded.join(' ')
+}
+
+const splitCommandWithDirPrefix = (cmd: string): { dir?: string; inner: string } => {
+  const trimmed = cmd.trim().replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+  const cdMatch = /^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&\s*(.+)$/.exec(trimmed)
+  if (cdMatch !== null) {
+    const dir = stripLeadingDotSlash((cdMatch[1] ?? cdMatch[2] ?? cdMatch[3] ?? '').replace(/\/+$/, ''))
+    return { dir, inner: canonicalizeSingleCommand(cdMatch[4] ?? '') }
+  }
+  const canonical = canonicalizeSingleCommand(trimmed)
+  const npmPrefix = /^npm\s+--prefix\s+(\S+)\s+(.+)$/.exec(canonical)
+  if (npmPrefix !== null) {
+    return { dir: stripLeadingDotSlash(npmPrefix[1]!.replace(/\/+$/, '')), inner: `npm ${npmPrefix[2]!}` }
+  }
+  const pnpmDir = /^pnpm\s+(?:--dir|-C)\s+(\S+)\s+(.+)$/.exec(canonical)
+  if (pnpmDir !== null) {
+    return { dir: stripLeadingDotSlash(pnpmDir[1]!.replace(/\/+$/, '')), inner: `pnpm ${pnpmDir[2]!}` }
+  }
+  const yarnCwd = /^yarn\s+--cwd\s+(\S+)\s+(.+)$/.exec(canonical)
+  if (yarnCwd !== null) {
+    return { dir: stripLeadingDotSlash(yarnCwd[1]!.replace(/\/+$/, '')), inner: `yarn ${yarnCwd[2]!}` }
+  }
+  const gitC = /^git\s+-C\s+(\S+)\s+(.+)$/.exec(canonical)
+  if (gitC !== null) {
+    return { dir: stripLeadingDotSlash(gitC[1]!.replace(/\/+$/, '')), inner: `git ${gitC[2]!}` }
+  }
+  return { inner: canonical }
+}
+
+const dirSuffixMatches = (execDir: string | undefined, reqDir: string | undefined): boolean => {
+  if (reqDir === undefined) {
+    return execDir === undefined
+  }
+  if (execDir === undefined) {
+    return false
+  }
+  return execDir === reqDir || execDir.endsWith(`/${reqDir}`)
+}
+
+const TEST_FILTER_FLAGS = new Set([
+  '--test-name-pattern',
+  '-t',
+  '-k',
+  '--grep',
+  '-g',
+  '--filter',
+  '--testNamePattern',
+])
+
+const parseTestRunnerInvocation = (
+  canonical: string,
+): { runner: string; hasFilter: boolean; filterKey: string; targets: string[] } | undefined => {
+  const tokens = canonical.split(' ').filter(Boolean)
+  let runner = ''
+  let restIdx = 0
+  if (tokens[0] === 'node' && tokens[1] === '--test') {
+    runner = 'node --test'
+    restIdx = 2
+  } else if (tokens[0] === 'pytest' || tokens[0] === 'jest' || tokens[0] === 'vitest') {
+    runner = tokens[0]
+    restIdx = tokens[0] === 'vitest' && tokens[1] === 'run' ? 2 : 1
+  } else if (
+    (tokens[0] === 'npx' || tokens[0] === 'pnpm' || tokens[0] === 'bunx') &&
+    (tokens[1] === 'vitest' || tokens[1] === 'jest')
+  ) {
+    runner = tokens[1]
+    restIdx = tokens[1] === 'vitest' && tokens[2] === 'run' ? 3 : 2
+  } else if ((tokens[0] === 'python' || tokens[0] === 'python3') && tokens[1] === '-m' && tokens[2] === 'pytest') {
+    runner = 'pytest'
+    restIdx = 3
+  } else if (tokens[0] === 'uv' && tokens[1] === 'run' && tokens[2] === 'pytest') {
+    runner = 'pytest'
+    restIdx = 3
+  } else if (tokens[0] === 'bun' && tokens[1] === 'test') {
+    runner = 'bun test'
+    restIdx = 2
+  } else if (tokens[0] === 'npm' && tokens[1] === 'test' && tokens[2] === '--') {
+    runner = 'npm test --'
+    restIdx = 3
+  } else {
+    return undefined
+  }
+  const targets: string[] = []
+  const filterParts: string[] = []
+  let hasFilter = false
+  for (let i = restIdx; i < tokens.length; i += 1) {
+    const tok = tokens[i] ?? ''
+    if (tok === '--') continue
+    if (tok.startsWith('-')) {
+      const flagName = tok.split('=')[0] ?? tok
+      if (TEST_FILTER_FLAGS.has(flagName)) {
+        hasFilter = true
+        if (tok.includes('=')) {
+          filterParts.push(tok)
+        } else {
+          filterParts.push(`${flagName}=${tokens[i + 1] ?? ''}`)
+          i += 1
+        }
+        continue
+      }
+      if (!tok.includes('=') && (flagName === '--test-reporter' || flagName === '--config' || flagName === '-c')) {
+        i += 1
+      }
+    } else {
+      targets.push(stripLeadingDotSlash(tok))
+    }
+  }
+  return targets.length > 0 ? { runner, hasFilter, filterKey: filterParts.join('\u001f'), targets } : undefined
+}
+
+const targetMatchesGlobOrLiteral = (execTarget: string, reqTarget: string): boolean => {
+  if (execTarget === reqTarget) return true
+  if (!execTarget.includes('*')) return false
+  const regexStr = execTarget
+    .split('*')
+    .map(part => escapeForRegex(part))
+    .join('[^/]+')
+  return new RegExp(`^${regexStr}$`).test(reqTarget)
+}
+
+const expandExecutedSegments = (cmd: string): Array<{ dir?: string; inner: string }> => {
+  const results: Array<{ dir?: string; inner: string }> = []
+  results.push(splitCommandWithDirPrefix(cmd))
+  const scanned = scanShellCommand(cmd.split('<<')[0] ?? '')
+  let activeCd: string | undefined
+  for (const segment of scanned.segments) {
+    const unwrapped = segment.text.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, '')
+    const pureCd = /^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))$/.exec(unwrapped)
+    if (pureCd !== null) {
+      const nextDir = stripLeadingDotSlash((pureCd[1] ?? pureCd[2] ?? pureCd[3] ?? '').replace(/\/+$/, ''))
+      activeCd = nextDir === '-' ? undefined : nextDir
+      continue
+    }
+    const split = splitCommandWithDirPrefix(unwrapped)
+    if (split.dir !== undefined) {
+      results.push(split)
+    } else if (activeCd !== undefined) {
+      results.push({ dir: activeCd, inner: split.inner })
+      results.push({ inner: split.inner })
+    } else {
+      results.push(split)
+    }
+    if (segment.nextOp === '|' || segment.text.endsWith(')')) {
+      activeCd = undefined
+    }
+  }
+  return results
 }
 
 export const extractRequiredCheckCommands = (checksOutput: string): string[] => {
@@ -2460,14 +2920,43 @@ export const findMissingExecutedCommands = (
 ): string[] => {
   const normalizedExecuted = executedBashCommands.map(cmd => {
     const normalized = normalizeCheckCommand(cmd)
-    return { normalized, unquoted: stripCommandQuotes(normalized) }
+    return {
+      normalized,
+      unquoted: stripCommandQuotes(normalized),
+      segments: expandExecutedSegments(cmd),
+    }
   })
   return requiredCommands.filter(required => {
     const normalizedReq = normalizeCheckCommand(required)
     const unquotedReq = stripCommandQuotes(normalizedReq)
-    return !normalizedExecuted.some(
-      ({ normalized, unquoted }) =>
-        matchesCommandBoundary(normalized, normalizedReq) || matchesCommandBoundary(unquoted, unquotedReq),
-    )
+    const reqSplit = splitCommandWithDirPrefix(required)
+    const reqTest = parseTestRunnerInvocation(reqSplit.inner)
+    return !normalizedExecuted.some(({ normalized, unquoted, segments }) => {
+      if (matchesCommandBoundary(normalized, normalizedReq) || matchesCommandBoundary(unquoted, unquotedReq)) {
+        return true
+      }
+      return segments.some(execSeg => {
+        if (!dirSuffixMatches(execSeg.dir, reqSplit.dir)) {
+          return false
+        }
+        if (execSeg.inner === reqSplit.inner) {
+          return true
+        }
+        if (reqTest !== undefined) {
+          const execTest = parseTestRunnerInvocation(execSeg.inner)
+          if (
+            execTest !== undefined &&
+            execTest.runner === reqTest.runner &&
+            (!execTest.hasFilter || (reqTest.hasFilter && execTest.filterKey === reqTest.filterKey)) &&
+            reqTest.targets.every(reqTarget =>
+              execTest.targets.some(execTarget => targetMatchesGlobOrLiteral(execTarget, reqTarget)),
+            )
+          ) {
+            return true
+          }
+        }
+        return false
+      })
+    })
   })
 }
