@@ -5,7 +5,7 @@ import { createConnection, createServer } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserController, formatActionDelta, formatFrames, formatSnapshot, parseTheme, parseViewport, shortTmpRoot, } from './browser-actions.mjs';
-import { launchCdpBrowser, parseExtraOriginsEnv, parseLoopbackUrl, sanitizePageText, sanitizeUrlForLog, } from './browser-cdp.mjs';
+import { launchCdpBrowser, loadConfiguredAllowedUrlRules, parseAllowedExtraOrigin, parseLoopbackUrl, removeDirWithRetry, sanitizePageText, sanitizeUrlForLog, } from './browser-cdp.mjs';
 const SESSION_PREFIX = 'wd-b-';
 const SESSION_DIR_PATTERN = /^wd-b-[A-Za-z0-9]{6}$/;
 const SOCKET_NAME = 's';
@@ -358,7 +358,7 @@ export const runBroker = async (sessionDir) => {
         catch {
             // Best-effort browser cleanup.
         }
-        rmSync(sessionDir, { recursive: true, force: true });
+        await removeDirWithRetry(sessionDir);
         const ptr = readPrivateJson(activePointerPath());
         if (ptr?.id === basename(sessionDir)) {
             rmSync(activePointerPath(), { force: true });
@@ -378,7 +378,7 @@ export const runBroker = async (sessionDir) => {
         browser = await launchCdpBrowser({
             headed: Boolean(meta.headed),
             allowOrigins,
-            extraOrigins: parseExtraOriginsEnv(),
+            extraOrigins: loadConfiguredAllowedUrlRules().all,
         });
         const activeBrowser = browser;
         const viewport = meta.viewport ? parseViewport(meta.viewport) : { width: 1280, height: 800 };
@@ -460,7 +460,11 @@ export const runBroker = async (sessionDir) => {
     }
 };
 export const startSession = async ({ headed = false, allowOrigins = [], idleSeconds = 180, viewport = '1280x800', theme = 'light', } = {}) => {
-    const normalizedOrigins = allowOrigins.map(origin => parseLoopbackUrl(origin, { originOnly: true }).origin);
+    const allowedRules = loadConfiguredAllowedUrlRules().all;
+    const normalizedOrigins = allowOrigins
+        .map(origin => parseAllowedExtraOrigin(origin, allowedRules))
+        .filter(item => item.isLoopback)
+        .map(item => item.origin);
     parseViewport(viewport);
     parseTheme(theme);
     const idleMs = Math.min(Math.max(Math.round(idleSeconds * 1000), MIN_IDLE_MS), MAX_IDLE_MS);
@@ -492,7 +496,7 @@ export const startSession = async ({ headed = false, allowOrigins = [], idleSeco
     while (Date.now() < deadline) {
         const meta = readPrivateJson(metaPath);
         if (meta?.error) {
-            rmSync(sessionDir, { recursive: true, force: true });
+            await removeDirWithRetry(sessionDir);
             throw new Error(meta.error);
         }
         if (meta?.ready && existsSync(socketPath)) {
@@ -509,7 +513,7 @@ export const startSession = async ({ headed = false, allowOrigins = [], idleSeco
             setTimeout(resolve, 60);
         });
     }
-    rmSync(sessionDir, { recursive: true, force: true });
+    await removeDirWithRetry(sessionDir);
     throw new Error('Timed out starting browser session broker.');
 };
 export const callSession = async (cmd, params = {}, { sessionId } = {}) => {
@@ -557,7 +561,7 @@ export const stopSessions = async ({ sessionId, all = false, } = {}) => {
                 catch { /* ignore */ }
             }
             await waitForDirGone(dir, 1000);
-            rmSync(dir, { recursive: true, force: true });
+            await removeDirWithRetry(dir);
         }
         stopped += 1;
     }

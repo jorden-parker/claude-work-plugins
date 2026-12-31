@@ -23,9 +23,16 @@ import {
   createCdpConnection,
   createOriginPolicy,
   findBrowserBinary,
+  loadConfiguredAllowedUrlRules,
+  matchesAllowedUrlRule,
+  parseAllowedExtraOrigin,
+  parseAllowedUrlRule,
+  parseAllowedUrlsEnv,
+  parseBrowserTargetUrl,
   parseExtraOriginsEnv,
   parseLoopbackUrl,
   redactSecrets,
+  removeDirWithRetry,
   sanitizePageText,
   sanitizeUrlForLog,
 } from '../scripts/browser-cdp.mjs'
@@ -1070,4 +1077,286 @@ test('verify handles nested scrolled OOPIFs, srcdoc, blocked iframes, scrolled e
   assert.match(errRes.stdout, /Console errors: [1-9]\d*/)
   assert.match(errRes.stdout, /consoleError: oopif-console-fail/)
   assert.match(errRes.stdout, /Failed network requests: 1/)
+})
+
+test('allowed URL rules support origins, path prefixes, and subdomain wildcards while blocking unsafe hosts', () => {
+  // Valid formats and canonicalization
+  const originRule = parseAllowedUrlRule('https://app.dev:443/')
+  assert.equal(originRule.canonical, 'https://app.dev')
+  assert.equal(originRule.pathPrefix, null)
+  assert.equal(originRule.isWildcard, false)
+
+  const pathRule = parseAllowedUrlRule('https://host.example.com/app/')
+  assert.equal(pathRule.canonical, 'https://host.example.com/app')
+  assert.equal(pathRule.pathPrefix, '/app')
+  assert.equal(parseAllowedUrlRule('https://host.example.com/app/*').canonical, 'https://host.example.com/app')
+
+  const wildcardRule = parseAllowedUrlRule('https://*.preview.example.com')
+  assert.equal(wildcardRule.canonical, 'https://*.preview.example.com')
+  assert.equal(wildcardRule.isWildcard, true)
+  assert.equal(wildcardRule.resolverHost, '*.preview.example.com')
+
+  const localWildcard = parseAllowedUrlRule('http://*.test:3000/dashboard')
+  assert.equal(localWildcard.canonical, 'http://*.test:3000/dashboard')
+  assert.equal(localWildcard.port, '3000')
+  assert.equal(localWildcard.pathPrefix, '/dashboard')
+
+  // Path-prefix navigation vs same-origin subresource matching
+  assert.equal(matchesAllowedUrlRule(pathRule, new URL('https://host.example.com/app'), { enforcePath: true }), true)
+  assert.equal(matchesAllowedUrlRule(pathRule, new URL('https://host.example.com/app/settings?tab=1'), { enforcePath: true }), true)
+  assert.equal(matchesAllowedUrlRule(pathRule, new URL('https://host.example.com/application'), { enforcePath: true }), false)
+  assert.equal(matchesAllowedUrlRule(pathRule, new URL('https://host.example.com/admin'), { enforcePath: true }), false)
+  assert.equal(matchesAllowedUrlRule(pathRule, new URL('https://host.example.com/app/%2e%2e/admin'), { enforcePath: true }), false)
+  assert.equal(matchesAllowedUrlRule(pathRule, new URL('https://host.example.com/app/%2fadmin'), { enforcePath: true }), false)
+  // Same-origin assets & websockets remain allowed when enforcePath is false
+  assert.equal(matchesAllowedUrlRule(pathRule, new URL('https://host.example.com/static/bundle.js'), { enforcePath: false }), true)
+  assert.equal(matchesAllowedUrlRule(pathRule, new URL('wss://host.example.com/socket'), { allowWs: true, enforcePath: false }), true)
+
+  // Wildcard subdomain matching
+  assert.equal(matchesAllowedUrlRule(wildcardRule, new URL('https://pr-42.preview.example.com/page')), true)
+  assert.equal(matchesAllowedUrlRule(wildcardRule, new URL('https://a.b.preview.example.com/')), true)
+  assert.equal(matchesAllowedUrlRule(wildcardRule, new URL('https://preview.example.com/')), false)
+  assert.equal(matchesAllowedUrlRule(wildcardRule, new URL('https://evil-preview.example.com/')), false)
+  assert.equal(matchesAllowedUrlRule(wildcardRule, new URL('http://pr-42.preview.example.com/')), false)
+
+  // Unsafe inputs always rejected
+  const unsafeRules = [
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'ftp://files.example.com',
+    'https://user:pass@app.dev',
+    'https://user@app.dev',
+    'https://app.dev?token=1',
+    'https://app.dev/app?',
+    'https://app.dev/app#',
+    'https://app.dev/a/../b',
+    'https://app.dev/a/%2e%2e/b',
+    'https://app.dev/a/*/b',
+    'https://*.com',
+    'https://*.org',
+    'https://*',
+    'https://a.*.example.com',
+    'http://169.254.169.254',
+    'http://169.254.0.1:8080',
+    'http://0.0.0.0:3000',
+    'http://100.100.100.200',
+    'http://metadata.google.internal',
+    'http://metadata.google.internal.',
+    'http://sub.metadata.google.internal',
+    'http://metadata.goog',
+    'http://instance-data.ec2.internal',
+    'http://[::]',
+    'http://[fe80::1]',
+    'http://[fd00:ec2::254]',
+    'http://[::ffff:169.254.169.254]',
+    'http://[::ffff:0:169.254.169.254]',
+    'http://[::169.254.169.254]',
+    'http://[64:ff9b::169.254.169.254]',
+    'http://[64:ff9b:1::169.254.169.254]',
+  ]
+  for (const bad of unsafeRules) {
+    assert.throws(() => parseAllowedUrlRule(bad), `should reject ${bad}`)
+  }
+
+  // Env parsing and OriginPolicy enforcement
+  const rules = parseAllowedUrlsEnv('https://host.example.com/app, https://*.preview.example.com\nhttps://app.dev')
+  assert.equal(rules.length, 3)
+
+  assert.equal(parseBrowserTargetUrl('https://host.example.com/app/home', rules).isLoopback, false)
+  assert.throws(() => parseBrowserTargetUrl('https://host.example.com/admin', rules), /outside allowed path prefix/)
+  assert.throws(() => parseBrowserTargetUrl('https://unlisted.example.com/', rules), /workdesk browser allow add/)
+
+  // --allow-origin accepts already-allowed origins without widening a path-prefix rule
+  assert.equal(parseAllowedExtraOrigin('https://host.example.com', rules).isLoopback, false)
+  assert.throws(() => parseAllowedExtraOrigin('https://unlisted.example.com', rules), /Blocked non-loopback host/)
+
+  const policy = createOriginPolicy([], rules)
+  assert.equal(policy.isAllowedNavigation('https://host.example.com/app/home'), true)
+  assert.equal(policy.isAllowedNavigation('https://host.example.com/admin'), false)
+  assert.equal(policy.isAllowedRequest('https://host.example.com/static/main.js'), true)
+  assert.equal(policy.isAllowedRequest('blob:https://host.example.com/abc'), true)
+  assert.equal(policy.isAllowedNavigation('https://pr-7.preview.example.com/'), true)
+  assert.equal(policy.isAllowedNavigation('https://preview.example.com/'), false)
+  assert.match(policy.hostResolverRules(), /EXCLUDE host\.example\.com/)
+  assert.match(policy.hostResolverRules(), /EXCLUDE \*\.preview\.example\.com/)
+  assert.match(policy.hostResolverRules(), /EXCLUDE app\.dev/)
+})
+
+test('fake CDP pipe scopes path-prefix navigations while allowing same-origin assets and wildcard subdomains', async () => {
+  const fromBrowser = new PassThrough()
+  const toBrowser = new PassThrough()
+  const sent = []
+  let readBuf = Buffer.alloc(0)
+  toBrowser.on('data', chunk => {
+    readBuf = Buffer.concat([readBuf, chunk])
+    let idx = readBuf.indexOf(0)
+    while (idx !== -1) {
+      const msg = JSON.parse(readBuf.subarray(0, idx).toString('utf8'))
+      readBuf = readBuf.subarray(idx + 1)
+      sent.push(msg)
+      toBrowser.emit('cdp-reply', msg)
+      idx = readBuf.indexOf(0)
+    }
+  })
+  toBrowser.on('cdp-reply', msg => {
+    fromBrowser.write(`${JSON.stringify({ id: msg.id, result: {} })}\0`)
+  })
+
+  const cdp = createCdpConnection(fromBrowser, toBrowser)
+  const rules = parseAllowedUrlsEnv('https://host.example.com/app, https://*.preview.example.com')
+  const originPolicy = createOriginPolicy([], rules)
+  const events = {
+    consoleErrors: [],
+    consoleWarnings: [],
+    pageErrors: [],
+    failedRequests: [],
+    blockedRequests: [],
+    dialogs: [],
+    inflightCount: 0,
+  }
+  attachSecurityAndLogging({ cdp, originPolicy, events, allowedTargetIds: new Set(['t1']), mainSessionId: 's1' })
+
+  const emit = (method, params, sessionId = 's1') =>
+    fromBrowser.write(`${JSON.stringify({ method, params, sessionId })}\0`)
+
+  emit('Fetch.requestPaused', { requestId: 'doc-ok', networkId: 'n1', request: { url: 'https://host.example.com/app/home' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'asset-ok', networkId: 'n2', request: { url: 'https://host.example.com/static/app.js' }, resourceType: 'Script' })
+  emit('Fetch.requestPaused', { requestId: 'doc-bad', networkId: 'n3', request: { url: 'https://host.example.com/admin' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'wc-ok', networkId: 'n4', request: { url: 'https://pr-12.preview.example.com/' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'wc-bad', networkId: 'n5', request: { url: 'https://preview.example.com/' }, resourceType: 'Document' })
+
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.ok(sent.some(m => m.method === 'Fetch.continueRequest' && m.params.requestId === 'doc-ok'))
+  assert.ok(sent.some(m => m.method === 'Fetch.continueRequest' && m.params.requestId === 'asset-ok'))
+  assert.ok(sent.some(m => m.method === 'Fetch.failRequest' && m.params.requestId === 'doc-bad'))
+  assert.ok(sent.some(m => m.method === 'Fetch.continueRequest' && m.params.requestId === 'wc-ok'))
+  assert.ok(sent.some(m => m.method === 'Fetch.failRequest' && m.params.requestId === 'wc-bad'))
+  assert.equal(events.blockedRequests.length, 2)
+  cdp.destroy()
+})
+
+test('workdesk browser allow CLI persists 0600 allowlist, honors env vars, and refuses unsafe permissions or CLI bypass', async t => {
+  const scratch = mkdtempSync(join(tmpdir(), 'wd-allow-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const allowFile = join(scratch, 'browser-allowed-urls.json')
+  const baseEnv = {
+    WORKDESK_BROWSER_ALLOWED_URLS_FILE: allowFile,
+    WORKDESK_BROWSER_ALLOWED_URLS: '',
+    WORKDESK_BROWSER_EXTRA_ORIGINS: '',
+  }
+
+  const initial = await runCli(['browser', 'allow', 'list', '--json'], { env: baseEnv })
+  assert.equal(initial.status, 0, initial.stderr)
+  assert.deepEqual(JSON.parse(initial.stdout).saved, [])
+
+  const added = await runCli(
+    ['browser', 'allow', 'add', 'https://app.dev/', 'https://host.example.com/app/*', 'https://*.preview.example.com'],
+    { env: baseEnv },
+  )
+  assert.equal(added.status, 0, added.stderr)
+  assert.match(added.stdout, /Added: https:\/\/app\.dev, https:\/\/host\.example\.com\/app, https:\/\/\*\.preview\.example\.com/)
+  assert.equal(lstatSync(allowFile).mode & 0o777, 0o600)
+
+  const duplicate = await runCli(['browser', 'allow', 'add', 'https://app.dev'], { env: baseEnv })
+  assert.equal(duplicate.status, 0, duplicate.stderr)
+  assert.match(duplicate.stdout, /Already allowed: https:\/\/app\.dev/)
+
+  const plain = await runCli(['browser', 'allow', 'list', '--plain'], { env: baseEnv })
+  assert.equal(plain.status, 0, plain.stderr)
+  assert.deepEqual(plain.stdout.trim().split('\n'), [
+    'https://*.preview.example.com',
+    'https://app.dev',
+    'https://host.example.com/app',
+  ])
+
+  const withEnv = await runCli(['browser', 'allow', 'list', '--json'], {
+    env: {
+      ...baseEnv,
+      WORKDESK_BROWSER_ALLOWED_URLS: 'https://staging.example.com/portal',
+      WORKDESK_BROWSER_EXTRA_ORIGINS: 'http://devbox.local:8080',
+    },
+  })
+  assert.equal(withEnv.status, 0, withEnv.stderr)
+  const parsedList = JSON.parse(withEnv.stdout)
+  assert.deepEqual(parsedList.envAllowedUrls, ['https://staging.example.com/portal'])
+  assert.deepEqual(parsedList.envExtraOrigins, ['http://devbox.local:8080'])
+  assert.equal(parsedList.effective.length, 5)
+
+  // Verify loadConfiguredAllowedUrlRules merges saved + env cleanly
+  const loaded = loadConfiguredAllowedUrlRules({
+    file: allowFile,
+    allowedUrlsEnv: 'https://staging.example.com/portal',
+    extraOriginsEnv: 'http://devbox.local:8080',
+  })
+  assert.equal(loaded.all.length, 5)
+
+  // Verify cannot bypass jail via --allow-origin or unallowed path
+  const blockedHost = await runCli(['browser', 'verify', 'https://not-allowed.example/'], { env: baseEnv })
+  assert.equal(blockedHost.status, 2)
+  assert.match(blockedHost.stderr, /workdesk browser allow add https:\/\/not-allowed\.example/)
+
+  const blockedFlagBypass = await runCli(
+    ['browser', 'verify', 'http://127.0.0.1:4747/', '--allow-origin', 'https://not-allowed.example'],
+    { env: baseEnv },
+  )
+  assert.equal(blockedFlagBypass.status, 2)
+  assert.match(blockedFlagBypass.stderr, /Blocked non-loopback host/)
+
+  const blockedPath = await runCli(['browser', 'verify', 'https://host.example.com/admin'], { env: baseEnv })
+  assert.equal(blockedPath.status, 2)
+  assert.match(blockedPath.stderr, /outside allowed path prefix/)
+
+  // Invalid/unsafe URL cannot be added
+  const blockedMetadata = await runCli(['browser', 'allow', 'add', 'http://169.254.169.254'], { env: baseEnv })
+  assert.equal(blockedMetadata.status, 2)
+  assert.match(blockedMetadata.stderr, /Blocked host/)
+
+  // Remove by unnormalized URL works
+  const removed = await runCli(['browser', 'allow', 'rm', 'https://host.example.com/app/'], { env: baseEnv })
+  assert.equal(removed.status, 0, removed.stderr)
+  assert.match(removed.stdout, /Removed: https:\/\/host\.example\.com\/app/)
+
+  // Group/world-writable file is refused
+  chmodSync(allowFile, 0o664)
+  const unsafePerms = await runCli(['browser', 'allow', 'list'], { env: baseEnv })
+  assert.equal(unsafePerms.status, 1)
+  assert.match(unsafePerms.stderr, /unsafe permissions/)
+  chmodSync(allowFile, 0o600)
+
+  // Clear empties saved entries
+  const cleared = await runCli(['browser', 'allow', 'clear'], { env: baseEnv })
+  assert.equal(cleared.status, 0, cleared.stderr)
+  assert.match(cleared.stdout, /Cleared 2 saved allowed URLs/)
+  const afterClear = await runCli(['browser', 'allow', 'list', '--json'], { env: baseEnv })
+  assert.deepEqual(JSON.parse(afterClear.stdout).saved, [])
+})
+
+test('removeDirWithRetry retries transient ENOTEMPTY/EBUSY cleanup races and never throws on exhaustion', async () => {
+  let calls = 0
+  await removeDirWithRetry('/tmp/wd-c-transient', {
+    attempts: 4,
+    delayMs: 1,
+    rm: () => {
+      calls += 1
+      if (calls < 3) {
+        const err = new Error('directory not empty')
+        err.code = calls === 1 ? 'ENOTEMPTY' : 'EBUSY'
+        throw err
+      }
+    },
+  })
+  assert.equal(calls, 3)
+
+  let persistentCalls = 0
+  await removeDirWithRetry('/tmp/wd-c-persistent', {
+    attempts: 3,
+    delayMs: 1,
+    rm: () => {
+      persistentCalls += 1
+      const err = new Error('still busy')
+      err.code = 'ENOTEMPTY'
+      throw err
+    },
+  })
+  assert.equal(persistentCalls, 3)
 })

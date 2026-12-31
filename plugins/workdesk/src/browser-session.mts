@@ -28,8 +28,10 @@ import {
 import {
   type CdpBrowser,
   launchCdpBrowser,
-  parseExtraOriginsEnv,
+  loadConfiguredAllowedUrlRules,
+  parseAllowedExtraOrigin,
   parseLoopbackUrl,
+  removeDirWithRetry,
   sanitizePageText,
   sanitizeUrlForLog,
 } from './browser-cdp.mjs'
@@ -440,7 +442,7 @@ export const runBroker = async (sessionDir: string): Promise<void> => {
     } catch {
       // Best-effort browser cleanup.
     }
-    rmSync(sessionDir, { recursive: true, force: true })
+    await removeDirWithRetry(sessionDir)
     const ptr = readPrivateJson<ActivePointer>(activePointerPath())
     if (ptr?.id === basename(sessionDir)) {
       rmSync(activePointerPath(), { force: true })
@@ -462,7 +464,7 @@ export const runBroker = async (sessionDir: string): Promise<void> => {
     browser = await launchCdpBrowser({
       headed: Boolean(meta.headed),
       allowOrigins,
-      extraOrigins: parseExtraOriginsEnv(),
+      extraOrigins: loadConfiguredAllowedUrlRules().all,
     })
     const activeBrowser = browser
     const viewport = meta.viewport ? parseViewport(meta.viewport) : { width: 1280, height: 800 }
@@ -549,7 +551,11 @@ export const startSession = async ({
   viewport = '1280x800',
   theme = 'light',
 }: StartSessionOptions = {}): Promise<StartSessionResult> => {
-  const normalizedOrigins = allowOrigins.map(origin => parseLoopbackUrl(origin, { originOnly: true }).origin)
+  const allowedRules = loadConfiguredAllowedUrlRules().all
+  const normalizedOrigins = allowOrigins
+    .map(origin => parseAllowedExtraOrigin(origin, allowedRules))
+    .filter(item => item.isLoopback)
+    .map(item => item.origin)
   parseViewport(viewport)
   parseTheme(theme)
   const idleMs = Math.min(Math.max(Math.round(idleSeconds * 1000), MIN_IDLE_MS), MAX_IDLE_MS)
@@ -584,7 +590,7 @@ export const startSession = async ({
   while (Date.now() < deadline) {
     const meta = readPrivateJson<SessionMeta>(metaPath)
     if (meta?.error) {
-      rmSync(sessionDir, { recursive: true, force: true })
+      await removeDirWithRetry(sessionDir)
       throw new Error(meta.error)
     }
     if (meta?.ready && existsSync(socketPath)) {
@@ -601,7 +607,7 @@ export const startSession = async ({
       setTimeout(resolve, 60)
     })
   }
-  rmSync(sessionDir, { recursive: true, force: true })
+  await removeDirWithRetry(sessionDir)
   throw new Error('Timed out starting browser session broker.')
 }
 
@@ -656,7 +662,7 @@ export const stopSessions = async ({
         try { process.kill(meta.chromePid, 'SIGTERM') } catch { /* ignore */ }
       }
       await waitForDirGone(dir, 1000)
-      rmSync(dir, { recursive: true, force: true })
+      await removeDirWithRetry(dir)
     }
     stopped += 1
   }
