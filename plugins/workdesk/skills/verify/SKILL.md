@@ -93,7 +93,7 @@ workdesk browser status
 workdesk browser stop [--all]
 ```
 
-For pages with iframes (same-origin, cross-port/cross-site loopback via `--allow-origin`, `srcdoc`, or nested):
+For pages with iframes (same-origin, cross-port/cross-site, embedded third-party, `srcdoc`, or nested):
 - `open` and `snapshot` automatically include child frame elements under `--- frame f1: ... ---` headers with directly clickable refs (`e1`, `e2`, ...), and action deltas show updates across all frames.
 - Target a specific iframe without switching context via `--frame <selector>` or `"<frame> >> <target>"`, or switch context with `workdesk browser frame <selector>` (and back with `workdesk browser frame main`).
 - `export-check` preserves per-step `frame` locators and extra loopback `allowOrigins` for replay in `workdesk browser verify --spec -`.
@@ -111,7 +111,7 @@ Always run `workdesk browser stop` when finished (idle sessions also auto-stop a
 
 ## Security boundary and allowed URLs
 
-`workdesk browser` is loopback-only by default, runs an ephemeral profile over `--remote-debugging-pipe` with no open debugging TCP port, blocks external origins, downloads, file pickers, and popups, and exposes no arbitrary JS eval. Never try to bypass the origin jail.
+`workdesk browser` keeps top-level navigations and main-frame scripts/XHR/fetch jailed to loopback plus explicitly allowed URLs, runs an ephemeral profile over `--remote-debugging-pipe` with no open debugging TCP port, blocks downloads, file pickers, popups, credentials, non-`http(s)` schemes, and link-local/cloud-metadata addresses, and exposes no arbitrary JS eval. External passive visual assets (fonts, stylesheets, images, media, text tracks) and embedded iframes (with their own same-origin resources) are allowed across safe `http(s)` hosts by default. Never try to bypass the origin jail.
 
 - You may inspect what non-loopback URLs are permitted with `workdesk browser allow list`.
 - Agents are blocked from modifying the allowlist or overriding `WORKDESK_BROWSER_ALLOWED_URLS` / `WORKDESK_BROWSER_EXTRA_ORIGINS`. If a target URL is blocked, ask the user to add it in their terminal with `workdesk browser allow add <url>` (accepts origins like `https://app.dev`, path prefixes like `https://host/app`, and subdomain wildcards like `https://*.preview.example.com`).

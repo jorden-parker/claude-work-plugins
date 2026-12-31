@@ -593,7 +593,7 @@ const parseModifiers = (list: string[] | undefined): number => {
 // Hardcoded page functions (no user input is ever interpolated into JS source).
 const HELPER_WAIT_READY = `async function(maxQuietMs) {
   if (document.fonts && document.fonts.ready) {
-    await Promise.race([document.fonts.ready.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
+    await Promise.race([document.fonts.ready.catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   }
   await Promise.race([
     new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),

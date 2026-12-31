@@ -44,7 +44,21 @@ const SENSITIVE_QUERY_KEYS = new Set([
 ])
 const MAX_CDP_BUFFER_BYTES = 32 * 1024 * 1024
 const MAX_EVENT_LOG_ITEMS = 200
-const ALLOWED_DATA_URL_PATTERN = /^data:(?:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)|font\/[a-z0-9.+-]+)[;,]/i
+const ALLOWED_DATA_URL_PATTERN =
+  /^data:(?:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)|font\/[a-z0-9.+-]+|application\/(?:font-[a-z0-9.+-]+|x-font-[a-z0-9.+-]+|vnd\.ms-fontobject))[;,]/i
+const PASSIVE_VISUAL_ASSET_TYPES = new Set(['Font', 'Stylesheet', 'Image', 'Media', 'TextTrack'])
+const PASSIVE_ASSET_METHODS = new Set(['GET', 'HEAD'])
+const METADATA_DNS_SINKHOLE_HOSTS = [
+  'metadata.google.internal',
+  '*.metadata.google.internal',
+  'metadata.goog',
+  '*.metadata.goog',
+  'metadata.azure.internal',
+  '*.metadata.azure.internal',
+  'instance-data',
+  'instance-data.ec2.internal',
+]
+const MAX_FRAME_ORIGINS = 500
 
 const MACOS_BROWSER_PATHS = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -91,6 +105,8 @@ export interface OriginPolicy {
   addLoopbackOrigin: (rawUrl: string) => ParsedLoopbackUrl
   isAllowedNavigation: (rawUrl: string) => boolean
   isAllowedRequest: (rawUrl: string) => boolean
+  isAllowedPassiveAsset: (rawUrl: string, resourceType: string, method?: string) => boolean
+  isAllowedEmbeddedFrame: (rawUrl: string) => boolean
   hostResolverRules: () => string
   listOrigins: () => string[]
 }
@@ -161,8 +177,11 @@ export interface AttachSecurityAndLoggingOptions {
   events: BrowserEvents
   allowedTargetIds: Set<string>
   mainSessionId: string
+  mainFrameId?: string
   iframeSessions?: Map<string, IframeSessionInfo>
   pendingSessionInits?: Set<Promise<void>>
+  frameOrigins?: Map<string, string>
+  embeddedFrameOrigins?: Set<string>
 }
 
 export interface BuildChromeArgsOptions {
@@ -450,6 +469,20 @@ export const parseAllowedExtraOrigin = (
   throw new Error(formatAllowedUrlBlockError(parsed, allowedRules))
 }
 
+const isSafeExternalHttpUrl = (rawUrl: string, { allowWs = false }: { allowWs?: boolean } = {}): URL | undefined => {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return undefined
+  }
+  const protocols = allowWs ? ['http:', 'https:', 'ws:', 'wss:'] : ['http:', 'https:']
+  if (!protocols.includes(parsed.protocol)) return undefined
+  if (parsed.username !== '' || parsed.password !== '') return undefined
+  if (blockedHostReason(parsed.hostname.toLowerCase()) !== undefined) return undefined
+  return parsed
+}
+
 export const createOriginPolicy = (
   initialOrigins: string[] = [],
   extraOrigins: ExtraOriginInput[] = [],
@@ -457,7 +490,6 @@ export const createOriginPolicy = (
   const loopbackOrigins = new Set<string>()
   const allowedOrigins = new Set<string>()
   const allowedRules: AllowedUrlRule[] = []
-  const extraHosts = new Set<string>()
 
   const addLoopbackOrigin = (rawUrl: string): ParsedLoopbackUrl => {
     const parsed = parseLoopbackUrl(rawUrl, { originOnly: false })
@@ -475,22 +507,11 @@ export const createOriginPolicy = (
     if (!rule.isWildcard && rule.pathPrefix === null) {
       allowedOrigins.add(rule.canonical)
     }
-    if (!isLoopbackHostname(rule.hostname)) {
-      extraHosts.add(rule.resolverHost)
-    }
   }
 
   const isAllowedHttpOrWs = (rawUrl: string, allowWs: boolean, enforcePath: boolean): boolean => {
-    let parsed: URL
-    try {
-      parsed = new URL(rawUrl)
-    } catch {
-      return false
-    }
-    const protocols = allowWs ? ['http:', 'https:', 'ws:', 'wss:'] : ['http:', 'https:']
-    if (!protocols.includes(parsed.protocol)) return false
-    if (parsed.username !== '' || parsed.password !== '') return false
-    if (blockedHostReason(parsed.hostname.toLowerCase()) !== undefined) return false
+    const parsed = isSafeExternalHttpUrl(rawUrl, { allowWs })
+    if (parsed === undefined) return false
     if (loopbackOrigins.has(normalizeHttpOrigin(parsed))) return true
     return allowedRules.some(rule => matchesAllowedUrlRule(rule, parsed, { allowWs, enforcePath }))
   }
@@ -509,15 +530,26 @@ export const createOriginPolicy = (
     return isAllowedHttpOrWs(rawUrl, true, false)
   }
 
-  const hostResolverRules = (): string => {
-    const excludes = ['localhost', '*.localhost', '127.0.0.1', '::1']
-    for (const host of extraHosts) {
-      if (/^(?:\*\.)?[A-Za-z0-9.:-]+$/.test(host) && !excludes.includes(host)) {
-        excludes.push(host)
-      }
+  const isAllowedPassiveAsset = (rawUrl: string, resourceType: string, method = 'GET'): boolean => {
+    if (!PASSIVE_VISUAL_ASSET_TYPES.has(resourceType)) return false
+    if (!PASSIVE_ASSET_METHODS.has(method.toUpperCase())) return false
+    if (ALLOWED_DATA_URL_PATTERN.test(rawUrl)) return true
+    if (rawUrl.startsWith('blob:')) {
+      return isSafeExternalHttpUrl(rawUrl.slice(5), { allowWs: false }) !== undefined
     }
-    return `MAP * ~NOTFOUND , ${excludes.map(host => `EXCLUDE ${host}`).join(' , ')}`
+    return isSafeExternalHttpUrl(rawUrl, { allowWs: false }) !== undefined
   }
+
+  const isAllowedEmbeddedFrame = (rawUrl: string): boolean => {
+    if (rawUrl === 'about:blank' || rawUrl === 'about:srcdoc') return true
+    if (rawUrl.startsWith('blob:')) {
+      return isSafeExternalHttpUrl(rawUrl.slice(5), { allowWs: false }) !== undefined
+    }
+    return isSafeExternalHttpUrl(rawUrl, { allowWs: false }) !== undefined
+  }
+
+  const hostResolverRules = (): string =>
+    METADATA_DNS_SINKHOLE_HOSTS.map(host => `MAP ${host} ~NOTFOUND`).join(' , ')
 
   return {
     allowedOrigins,
@@ -525,6 +557,8 @@ export const createOriginPolicy = (
     addLoopbackOrigin,
     isAllowedNavigation,
     isAllowedRequest,
+    isAllowedPassiveAsset,
+    isAllowedEmbeddedFrame,
     hostResolverRules,
     listOrigins: () => Array.from(new Set([...loopbackOrigins, ...allowedRules.map(rule => rule.canonical)])),
   }
@@ -745,7 +779,6 @@ export const buildChromeArgs = ({ profileDir, headed = false, originPolicy }: Bu
   ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
   '--remote-debugging-pipe',
   `--host-resolver-rules=${originPolicy.hostResolverRules()}`,
-  '--proxy-server=direct://',
   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
   '--no-first-run',
   '--no-default-browser-check',
@@ -762,7 +795,7 @@ export const buildChromeArgs = ({ profileDir, headed = false, originPolicy }: Bu
   '--metrics-recording-only',
   '--no-pings',
   '--mute-audio',
-  '--disable-features=MediaRouter,AutofillServerCommunication,Translate,OptimizationHints',
+  '--disable-features=MediaRouter,AutofillServerCommunication,Translate,OptimizationHints,NetworkPrediction',
   `--user-data-dir=${profileDir}`,
   'about:blank',
 ]
@@ -773,28 +806,113 @@ export const attachSecurityAndLogging = ({
   events,
   allowedTargetIds,
   mainSessionId,
+  mainFrameId,
   iframeSessions = new Map<string, IframeSessionInfo>(),
   pendingSessionInits = new Set<Promise<void>>(),
+  frameOrigins = new Map<string, string>(),
+  embeddedFrameOrigins = new Set<string>(),
 }: AttachSecurityAndLoggingOptions): void => {
   const blockedRequestIds = new Set<string>()
   const inflightRequestIds = new Set<string>()
   const requestMeta = new Map<string, { url: string; method: string }>()
   const knownSessions = new Set<string>([mainSessionId])
+  const pageSessions = new Set<string>([mainSessionId])
   const trackedFrameSessions = new Set<string>([mainSessionId])
+  const iframeWorkerOrigins = new Map<string, string>()
 
   const reqKey = (sid: string | undefined, requestId: string): string => `${sid ?? mainSessionId}:${requestId}`
   const isTrackedSession = (sid: string | undefined): boolean => sid === undefined || trackedFrameSessions.has(sid)
+
+  const recordFrameOrigin = (frameId: string | undefined, rawUrl: string): void => {
+    if (!frameId) return
+    if (rawUrl === 'about:blank') {
+      frameOrigins.delete(frameId)
+      return
+    }
+    const parsed = isSafeExternalHttpUrl(rawUrl, { allowWs: false })
+    if (parsed === undefined) return
+    const origin = normalizeHttpOrigin(parsed)
+    if (frameOrigins.size >= MAX_FRAME_ORIGINS && !frameOrigins.has(frameId)) {
+      const oldest = frameOrigins.keys().next().value
+      if (oldest !== undefined) frameOrigins.delete(oldest)
+    }
+    frameOrigins.set(frameId, origin)
+    if (embeddedFrameOrigins.size >= MAX_FRAME_ORIGINS && !embeddedFrameOrigins.has(origin)) {
+      const oldestOrigin = embeddedFrameOrigins.values().next().value
+      if (oldestOrigin !== undefined) embeddedFrameOrigins.delete(oldestOrigin)
+    }
+    embeddedFrameOrigins.add(origin)
+  }
+
+  const resolveSubframeOrigin = (sid: string | undefined, frameId: string | undefined): string | undefined => {
+    if (frameId !== undefined) {
+      const mapped = frameOrigins.get(frameId)
+      if (mapped !== undefined) return mapped
+    }
+    if (sid !== undefined) {
+      const workerOrigin = iframeWorkerOrigins.get(sid)
+      if (workerOrigin !== undefined && workerOrigin !== '') return workerOrigin
+      const info = iframeSessions.get(sid)
+      if (info !== undefined) {
+        const byTarget = frameOrigins.get(info.targetId)
+        if (byTarget !== undefined) return byTarget
+        const parsed = isSafeExternalHttpUrl(info.url, { allowWs: false })
+        if (parsed !== undefined) return normalizeHttpOrigin(parsed)
+      }
+    }
+    return undefined
+  }
+
+  const isAllowedSubframeResource = (
+    rawUrl: string,
+    sid: string | undefined,
+    frameId: string | undefined,
+  ): boolean => {
+    const isBlob = rawUrl.startsWith('blob:')
+    const candidate = isBlob ? rawUrl.slice(5) : rawUrl
+    const parsed = isSafeExternalHttpUrl(candidate, { allowWs: !isBlob })
+    if (parsed === undefined) return false
+    const reqOrigin = normalizeHttpOrigin(parsed)
+    const expectedOrigin = resolveSubframeOrigin(sid, frameId)
+    if (expectedOrigin !== undefined) return reqOrigin === expectedOrigin
+    return embeddedFrameOrigins.has(reqOrigin)
+  }
 
   const handleFetchPaused: CdpEventHandler = async (params, sid) => {
     const requestId = asString(params.requestId)
     if (requestId === undefined) return
     const reqObj = isRecord(params.request) ? params.request : undefined
     const rawUrl = asString(reqObj?.url) ?? ''
+    const method = asString(reqObj?.method) ?? 'GET'
     const resourceType = asString(params.resourceType) ?? ''
-    const allowed =
-      resourceType === 'Document'
-        ? originPolicy.isAllowedNavigation(rawUrl)
-        : originPolicy.isAllowedRequest(rawUrl)
+    const frameId = asString(params.frameId)
+    const isIframeSession = sid !== undefined && (iframeSessions.has(sid) || iframeWorkerOrigins.has(sid))
+    const isPageSession = sid === undefined || pageSessions.has(sid)
+    const isSubframe =
+      isIframeSession ||
+      (isPageSession && frameId !== undefined && mainFrameId !== undefined && frameId !== mainFrameId)
+
+    let allowed = false
+    if (resourceType === 'Document') {
+      if (isSubframe) {
+        allowed = originPolicy.isAllowedEmbeddedFrame(rawUrl)
+        if (allowed) {
+          const iframeInfo = sid !== undefined ? iframeSessions.get(sid) : undefined
+          const targetFrameId = frameId ?? iframeInfo?.targetId
+          recordFrameOrigin(targetFrameId, rawUrl)
+          if (iframeInfo !== undefined && (frameId === undefined || frameId === iframeInfo.targetId)) {
+            iframeInfo.url = rawUrl
+          }
+        }
+      } else {
+        allowed = originPolicy.isAllowedNavigation(rawUrl)
+      }
+    } else {
+      allowed =
+        originPolicy.isAllowedRequest(rawUrl) ||
+        originPolicy.isAllowedPassiveAsset(rawUrl, resourceType, method) ||
+        (isSubframe && isAllowedSubframeResource(rawUrl, sid, frameId))
+    }
     if (allowed) {
       await cdp.send('Fetch.continueRequest', { requestId }, sid).catch(() => {})
       return
@@ -818,6 +936,10 @@ export const attachSecurityAndLogging = ({
 
     const targetType = asString(info.type)
     const targetId = asString(info.targetId)
+    const targetUrl = asString(info.url) ?? ''
+    if (targetType === 'page' && targetId && allowedTargetIds.has(targetId)) {
+      pageSessions.add(sid)
+    }
     const isIframe = targetType === 'iframe' && targetId !== undefined
     if (isIframe) {
       trackedFrameSessions.add(sid)
@@ -825,8 +947,14 @@ export const attachSecurityAndLogging = ({
         sessionId: sid,
         parentSessionId: parentSid ?? mainSessionId,
         targetId,
-        url: asString(info.url) ?? '',
+        url: targetUrl,
       })
+      if (!frameOrigins.has(targetId) && targetUrl !== '') {
+        recordFrameOrigin(targetId, targetUrl)
+      }
+    } else if (parentSid !== undefined && (iframeSessions.has(parentSid) || iframeWorkerOrigins.has(parentSid))) {
+      const parentOrigin = resolveSubframeOrigin(parentSid, undefined) ?? ''
+      iframeWorkerOrigins.set(sid, parentOrigin)
     }
 
     const setup = (async () => {
@@ -867,9 +995,15 @@ export const attachSecurityAndLogging = ({
   cdp.on('Target.detachedFromTarget', params => {
     const sid = asString(params.sessionId)
     if (sid === undefined || sid === mainSessionId) return
+    const detachedIframe = iframeSessions.get(sid)
+    if (detachedIframe !== undefined) {
+      frameOrigins.delete(detachedIframe.targetId)
+    }
     knownSessions.delete(sid)
+    pageSessions.delete(sid)
     trackedFrameSessions.delete(sid)
     iframeSessions.delete(sid)
+    iframeWorkerOrigins.delete(sid)
     const prefix = `${sid}:`
     for (const key of Array.from(inflightRequestIds)) {
       if (key.startsWith(prefix)) inflightRequestIds.delete(key)
@@ -1146,16 +1280,27 @@ export const launchCdpBrowser = async ({
       undefined,
       startupTimeoutMs,
     )
+    await cdp.send('Page.enable', {}, sessionId)
+    const mainFrameTree = await cdp
+      .send<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree', {}, sessionId, startupTimeoutMs)
+      .catch(() => null)
+    const mainFrameId = mainFrameTree?.frameTree?.frame?.id ?? targetId
+
     const iframeSessions = new Map<string, IframeSessionInfo>()
     const pendingSessionInits = new Set<Promise<void>>()
+    const frameOrigins = new Map<string, string>()
+    const embeddedFrameOrigins = new Set<string>()
     attachSecurityAndLogging({
       cdp,
       originPolicy,
       events,
       allowedTargetIds,
       mainSessionId: sessionId,
+      mainFrameId,
       iframeSessions,
       pendingSessionInits,
+      frameOrigins,
+      embeddedFrameOrigins,
     })
 
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {})
@@ -1163,7 +1308,6 @@ export const launchCdpBrowser = async ({
     await cdp.send('Target.setDiscoverTargets', { discover: true }).catch(() => {})
     await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => {})
     await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId).catch(() => {})
-    await cdp.send('Page.enable', {}, sessionId)
     await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId).catch(() => {})
     await cdp.send('DOM.enable', {}, sessionId)
     await cdp.send('Accessibility.enable', {}, sessionId)
@@ -1203,6 +1347,8 @@ export const launchCdpBrowser = async ({
       events.failedRequests.length = 0
       events.blockedRequests.length = 0
       events.dialogs.length = 0
+      frameOrigins.clear()
+      embeddedFrameOrigins.clear()
     }
 
     return {

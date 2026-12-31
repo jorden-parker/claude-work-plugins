@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -180,18 +180,48 @@ test('origin policy enforces strict loopback jail and explicit env-only extra or
   assert.equal(policy.isAllowedRequest('ws://127.0.0.1:4747/hmr'), true)
   assert.equal(policy.isAllowedRequest('ws://127.0.0.1:9999/hmr'), false)
   assert.equal(policy.isAllowedRequest('data:image/png;base64,AAAA'), true)
+  assert.equal(policy.isAllowedRequest('data:font/woff2;base64,AAAA'), true)
+  assert.equal(policy.isAllowedRequest('data:application/font-woff2;base64,AAAA'), true)
+  assert.equal(policy.isAllowedRequest('data:application/x-font-woff;base64,AAAA'), true)
+  assert.equal(policy.isAllowedRequest('data:application/vnd.ms-fontobject;base64,AAAA'), true)
   assert.equal(policy.isAllowedRequest('data:text/html,hi'), false)
   assert.equal(policy.isAllowedRequest('blob:http://127.0.0.1:4747/abc'), true)
   assert.equal(policy.isAllowedRequest('blob:https://example.com/abc'), false)
   assert.equal(policy.isAllowedRequest('file:///etc/hosts'), false)
-  assert.equal(
-    policy.hostResolverRules(),
-    'MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1 , EXCLUDE app.local , EXCLUDE api.internal',
-  )
+
+  // Passive visual assets (fonts, CSS, images, media) are allowed across safe http(s) hosts on GET/HEAD only.
+  assert.equal(policy.isAllowedPassiveAsset('https://assets.example.com/fonts/Font/Font-Font', 'Font', 'GET'), true)
+  assert.equal(policy.isAllowedPassiveAsset('https://fonts.googleapis.com/css2?family=Inter', 'Stylesheet', 'GET'), true)
+  assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/logo.png', 'Image', 'HEAD'), true)
+  assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/clip.mp4', 'Media', 'GET'), true)
+  assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/fonts/Font-Font', 'Font', 'POST'), false)
+  assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/app.js', 'Script', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('https://cdn.example.com/api', 'Fetch', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://169.254.169.254/latest/meta-data/', 'Font', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('http://metadata.google.internal/font', 'Font', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('https://user:pass@cdn.example.com/font.woff2', 'Font', 'GET'), false)
+  assert.equal(policy.isAllowedPassiveAsset('file:///etc/passwd', 'Image', 'GET'), false)
+
+  // Embedded iframes are allowed for safe http(s)/about/blob URLs, still blocking unsafe schemes and metadata hosts.
+  assert.equal(policy.isAllowedEmbeddedFrame('https://embed.example.com/widget'), true)
+  assert.equal(policy.isAllowedEmbeddedFrame('about:srcdoc'), true)
+  assert.equal(policy.isAllowedEmbeddedFrame('about:blank'), true)
+  assert.equal(policy.isAllowedEmbeddedFrame('blob:https://embed.example.com/abc'), true)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://169.254.169.254/latest/meta-data/'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('http://metadata.google.internal/'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('file:///etc/passwd'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('javascript:alert(1)'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('data:text/html,<h1>hi</h1>'), false)
+  assert.equal(policy.isAllowedEmbeddedFrame('https://user:pass@embed.example.com/'), false)
+
+  assert.match(policy.hostResolverRules(), /MAP metadata\.google\.internal ~NOTFOUND/)
+  assert.match(policy.hostResolverRules(), /MAP instance-data\.ec2\.internal ~NOTFOUND/)
+  assert.doesNotMatch(policy.hostResolverRules(), /MAP \* ~NOTFOUND/)
   const chromeArgs = buildChromeArgs({ profileDir: '/tmp/wd-c-test', originPolicy: policy })
   assert.ok(chromeArgs.includes('--use-mock-keychain'))
   assert.ok(chromeArgs.includes('--password-store=basic'))
   assert.ok(chromeArgs.includes('--disable-component-extensions-with-background-pages'))
+  assert.equal(chromeArgs.includes('--proxy-server=direct://'), false)
 })
 
 test('sanitization strips control/bidi chars and redacts secrets and sensitive query params', () => {
@@ -284,23 +314,50 @@ test('fake CDP pipe enforces origin jail, auto-dismisses dialogs and excludes bl
     dialogs: [],
     inflightCount: 0,
   }
-  attachSecurityAndLogging({ cdp, originPolicy, events, allowedTargetIds: new Set(['t1']), mainSessionId: 's1' })
+  const iframeSessions = new Map()
+  attachSecurityAndLogging({
+    cdp,
+    originPolicy,
+    events,
+    allowedTargetIds: new Set(['t1']),
+    mainSessionId: 's1',
+    mainFrameId: 'main-frame',
+    iframeSessions,
+  })
 
   const emit = (method, params, sessionId = 's1') =>
     fromBrowser.write(`${JSON.stringify({ method, params, sessionId })}\0`)
 
-  emit('Fetch.requestPaused', { requestId: 'r1', networkId: 'n1', request: { url: 'http://127.0.0.1:4747/ok' }, resourceType: 'Document' })
-  emit('Fetch.requestPaused', { requestId: 'r2', networkId: 'n2', request: { url: 'https://evil.example/leak' }, resourceType: 'Fetch' })
-  emit('Fetch.requestPaused', { requestId: 'r3', networkId: 'n3', request: { url: 'http://127.0.0.1:9999/other' }, resourceType: 'XHR' })
+  emit('Fetch.requestPaused', { requestId: 'r1', networkId: 'n1', frameId: 'main-frame', request: { url: 'http://127.0.0.1:4747/ok' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'r2', networkId: 'n2', frameId: 'main-frame', request: { url: 'https://evil.example/leak' }, resourceType: 'Fetch' })
+  emit('Fetch.requestPaused', { requestId: 'r3', networkId: 'n3', frameId: 'main-frame', request: { url: 'http://127.0.0.1:9999/other' }, resourceType: 'XHR' })
+  // External passive visual assets on GET are allowed, while POST / Script / metadata IP stay blocked.
+  emit('Fetch.requestPaused', { requestId: 'r-font-ok', networkId: 'n4', frameId: 'main-frame', request: { url: 'https://assets.example/fonts/Font/Font-Font', method: 'GET' }, resourceType: 'Font' })
+  emit('Fetch.requestPaused', { requestId: 'r-css-ok', networkId: 'n5', frameId: 'main-frame', request: { url: 'https://assets.example/theme.css', method: 'GET' }, resourceType: 'Stylesheet' })
+  emit('Fetch.requestPaused', { requestId: 'r-img-ok', networkId: 'n6', frameId: 'main-frame', request: { url: 'https://assets.example/logo.png', method: 'GET' }, resourceType: 'Image' })
+  emit('Fetch.requestPaused', { requestId: 'r-font-post-bad', networkId: 'n7', frameId: 'main-frame', request: { url: 'https://assets.example/fonts/Font-Font', method: 'POST' }, resourceType: 'Font' })
+  emit('Fetch.requestPaused', { requestId: 'r-font-meta-bad', networkId: 'n8', frameId: 'main-frame', request: { url: 'http://169.254.169.254/latest/meta-data/', method: 'GET' }, resourceType: 'Font' })
+  emit('Fetch.requestPaused', { requestId: 'r-script-bad', networkId: 'n9', frameId: 'main-frame', request: { url: 'https://assets.example/app.js', method: 'GET' }, resourceType: 'Script' })
+  // Embedded iframe is allowed and can load its own same-origin scripts/fetch, while top-level nav & main-frame fetch to that origin stay blocked.
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-ok', networkId: 'n10', frameId: 'child-frame', request: { url: 'https://embed.example/widget' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-js-ok', networkId: 'n11', frameId: 'child-frame', request: { url: 'https://embed.example/widget.js' }, resourceType: 'Script' })
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-api-ok', networkId: 'n12', frameId: 'child-frame', request: { url: 'https://embed.example/api/state' }, resourceType: 'Fetch' })
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-xorigin-bad', networkId: 'n13', frameId: 'child-frame', request: { url: 'https://tracker.example/collect' }, resourceType: 'Fetch' })
+  emit('Fetch.requestPaused', { requestId: 'r-main-to-embed-bad', networkId: 'n14', frameId: 'main-frame', request: { url: 'https://embed.example/api/state' }, resourceType: 'Fetch' })
+  emit('Fetch.requestPaused', { requestId: 'r-main-nav-bad', networkId: 'n15', frameId: 'main-frame', request: { url: 'https://embed.example/widget' }, resourceType: 'Document' })
+  emit('Fetch.requestPaused', { requestId: 'r-iframe-meta-bad', networkId: 'n16', frameId: 'child-frame-2', request: { url: 'http://169.254.169.254/latest/meta-data/' }, resourceType: 'Document' })
   emit('Network.loadingFailed', { requestId: 'n2', errorText: 'net::ERR_BLOCKED_BY_CLIENT' })
   emit('Page.javascriptDialogOpening', { type: 'alert', message: 'hello' })
 
   await new Promise(resolve => setTimeout(resolve, 50))
-  assert.ok(sent.some(m => m.method === 'Fetch.continueRequest' && m.params.requestId === 'r1'))
-  assert.ok(sent.some(m => m.method === 'Fetch.failRequest' && m.params.requestId === 'r2'))
-  assert.ok(sent.some(m => m.method === 'Fetch.failRequest' && m.params.requestId === 'r3'))
+  for (const okId of ['r1', 'r-font-ok', 'r-css-ok', 'r-img-ok', 'r-iframe-ok', 'r-iframe-js-ok', 'r-iframe-api-ok']) {
+    assert.ok(sent.some(m => m.method === 'Fetch.continueRequest' && m.params.requestId === okId), `expected continue for ${okId}`)
+  }
+  for (const badId of ['r2', 'r3', 'r-font-post-bad', 'r-font-meta-bad', 'r-script-bad', 'r-iframe-xorigin-bad', 'r-main-to-embed-bad', 'r-main-nav-bad', 'r-iframe-meta-bad']) {
+    assert.ok(sent.some(m => m.method === 'Fetch.failRequest' && m.params.requestId === badId), `expected fail for ${badId}`)
+  }
   assert.ok(sent.some(m => m.method === 'Page.handleJavaScriptDialog' && m.params.accept === false))
-  assert.equal(events.blockedRequests.length, 2)
+  assert.equal(events.blockedRequests.length, 9)
   assert.equal(events.failedRequests.length, 0)
   assert.equal(events.dialogs.length, 1)
   cdp.destroy()
@@ -881,7 +938,7 @@ const startDualIframeServers = async () => {
         <div style="height:900px">outer spacer</div>
         <iframe id="outer" title="Outer OOPIF" src="http://localhost:${s2Port}/nested-host" style="margin-left:40px;width:620px;height:220px;border:4px solid #ffffff;padding:4px"></iframe>
         <iframe id="sd" title="Srcdoc Pane" srcdoc="<!doctype html><html><body><button id='sdb' type='button' onclick=&quot;document.getElementById('sdout').textContent='srcdoc-clicked'&quot;>Srcdoc Action</button><p id='sdout'>srcdoc-idle</p></body></html>" style="width:220px;height:90px;border:2px solid #cccccc"></iframe>
-        <iframe id="evil" title="Blocked Frame" src="https://example.com/" style="width:180px;height:80px"></iframe>
+        <iframe id="evil" title="Blocked Frame" src="http://169.254.169.254/latest/meta-data/" style="width:180px;height:80px"></iframe>
       </body></html>`)
       return
     }
@@ -1177,9 +1234,149 @@ test('allowed URL rules support origins, path prefixes, and subdomain wildcards 
   assert.equal(policy.isAllowedRequest('blob:https://host.example.com/abc'), true)
   assert.equal(policy.isAllowedNavigation('https://pr-7.preview.example.com/'), true)
   assert.equal(policy.isAllowedNavigation('https://preview.example.com/'), false)
-  assert.match(policy.hostResolverRules(), /EXCLUDE host\.example\.com/)
-  assert.match(policy.hostResolverRules(), /EXCLUDE \*\.preview\.example\.com/)
-  assert.match(policy.hostResolverRules(), /EXCLUDE app\.dev/)
+  assert.match(policy.hostResolverRules(), /MAP metadata\.google\.internal ~NOTFOUND/)
+})
+
+test('real Chromium loads external fonts/stylesheets/images and embedded iframes without allowlisting while keeping main-frame scripts/fetch jailed', { skip: !CHROME_BIN }, async t => {
+  const mediaDir = join(PLUGIN, 'web', '_next', 'static', 'media')
+  const woff2Name = readdirSync(mediaDir).find(name => name.endsWith('.woff2'))
+  assert.ok(woff2Name, 'expected at least one bundled .woff2 fixture font')
+  const fontBytes = readFileSync(join(mediaDir, woff2Name))
+  const logoPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+
+  const assetHits = []
+  const assetServer = createServer((req, res) => {
+    const url = req.url ?? '/'
+    assetHits.push(url)
+    if (url === '/fonts/Font/Font-Font') {
+      res.writeHead(200, {
+        'Content-Type': 'font/woff2',
+        'Access-Control-Allow-Origin': '*',
+      })
+      res.end(fontBytes)
+      return
+    }
+    if (url === '/theme.css') {
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' })
+      res.end(`@font-face {
+        font-family: 'RemoteFixtureFont';
+        src: url('/fonts/Font/Font-Font') format('woff2');
+        font-display: block;
+      }
+      body { font-family: 'RemoteFixtureFont', sans-serif; background: rgb(245, 247, 250); color: #111111; }`)
+      return
+    }
+    if (url === '/logo.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' })
+      res.end(logoPng)
+      return
+    }
+    if (url === '/embed') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body>
+        <button id="embed-btn" type="button">Ping Embed</button>
+        <p id="embed-status" role="status">embed-ready</p>
+        <script src="/embed.js"></script>
+      </body></html>`)
+      return
+    }
+    if (url === '/embed.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' })
+      res.end(`document.getElementById('embed-btn').addEventListener('click', async () => {
+        const res = await fetch('/embed-api');
+        const text = await res.text();
+        document.getElementById('embed-status').textContent = 'embed-' + text;
+      });`)
+      return
+    }
+    if (url === '/embed-api') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      res.end('pong')
+      return
+    }
+    if (url === '/blocked.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' })
+      res.end(`window.__shouldNeverRun = true; document.getElementById('script-status').textContent = 'script-ran';`)
+      return
+    }
+    if (url === '/blocked-api') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      res.end('leaked')
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+
+  await new Promise(resolve => assetServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => assetServer.close())
+  const assetOrigin = `http://localhost:${assetServer.address().port}`
+
+  const appServer = createServer((req, res) => {
+    if (req.url === '/favicon.ico') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html><html><head>
+      <title>External Assets & Embed</title>
+      <link rel="stylesheet" href="${assetOrigin}/theme.css" />
+    </head><body>
+      <h1>Visual Assets Test</h1>
+      <img src="${assetOrigin}/logo.png" alt="Logo" width="16" height="16" />
+      <p id="font-status">font-pending</p>
+      <p id="css-status">css-pending</p>
+      <p id="script-status">script-blocked</p>
+      <iframe id="widget" title="Embedded Widget" src="${assetOrigin}/embed" style="width:320px;height:120px"></iframe>
+      <script src="${assetOrigin}/blocked.js"></script>
+      <script>
+        fetch('${assetOrigin}/blocked-api').then(() => {
+          document.getElementById('script-status').textContent = 'fetch-leaked';
+        }).catch(() => {});
+        const bg = getComputedStyle(document.body).backgroundColor;
+        document.getElementById('css-status').textContent = bg === 'rgb(245, 247, 250)' ? 'css-loaded' : 'css-miss:' + bg;
+        document.fonts.load('16px RemoteFixtureFont').then(faces => {
+          document.getElementById('font-status').textContent = faces.some(f => f.status === 'loaded') ? 'font-loaded' : 'font-failed';
+        }).catch(() => {
+          document.getElementById('font-status').textContent = 'font-error';
+        });
+      </script>
+    </body></html>`)
+  })
+
+  await new Promise(resolve => appServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => appServer.close())
+  const appUrl = `http://127.0.0.1:${appServer.address().port}/`
+
+  // No --allow-origin and no allowlist: external font/CSS/image + embedded iframe (with its own JS/fetch) must work,
+  // while main-frame external <script> and fetch() stay blocked!
+  const spec = JSON.stringify({
+    url: appUrl,
+    steps: [
+      { action: 'wait', text: 'font-loaded' },
+      { action: 'assert', kind: 'text', value: 'css-loaded' },
+      { action: 'assert', kind: 'text', value: 'script-blocked' },
+      { action: 'click', target: '#widget >> #embed-btn' },
+      { action: 'wait', frame: '#widget', text: 'embed-pong' },
+      { action: 'assert', kind: 'text', frame: '#widget', value: 'embed-pong' },
+    ],
+  })
+  const res = await runCli(['browser', 'verify', '--spec', '-'], { input: spec })
+  assert.equal(res.status, 0, res.stdout + res.stderr)
+  assert.match(res.stdout, /^Browser verification: PASS$/m)
+  assert.match(res.stdout, /consoleErrors=0, pageErrors=0, networkErrors=0, blockedExternal=2, overflowX=0, brokenImages=0, nonBlank=yes/)
+  assert.ok(assetHits.includes('/fonts/Font/Font-Font'), `expected font hit, got: ${assetHits.join(', ')}`)
+  assert.ok(assetHits.includes('/theme.css'))
+  assert.ok(assetHits.includes('/logo.png'))
+  assert.ok(assetHits.includes('/embed'))
+  assert.ok(assetHits.includes('/embed.js'))
+  assert.ok(assetHits.includes('/embed-api'))
+  assert.equal(assetHits.includes('/blocked.js'), false)
+  assert.equal(assetHits.includes('/blocked-api'), false)
 })
 
 test('fake CDP pipe scopes path-prefix navigations while allowing same-origin assets and wildcard subdomains', async () => {
