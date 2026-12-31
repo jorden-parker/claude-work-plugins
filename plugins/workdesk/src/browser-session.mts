@@ -30,6 +30,7 @@ import {
   loadConfiguredAllowedUrlRules,
   parseAllowedExtraOrigin,
   parseLoopbackUrl,
+  removeDirWithRetry,
   sanitizePageText,
   sanitizeUrlForLog,
 } from './browser-cdp.mjs'
@@ -411,7 +412,7 @@ export const runBroker = async (sessionDir: string): Promise<void> => {
     } catch {
       // Best-effort browser cleanup.
     }
-    rmSync(sessionDir, { recursive: true, force: true })
+    await removeDirWithRetry(sessionDir)
     const ptr = readPrivateJson<ActivePointer>(activePointerPath())
     if (ptr?.id === basename(sessionDir)) {
       rmSync(activePointerPath(), { force: true })
@@ -559,7 +560,7 @@ export const startSession = async ({
   while (Date.now() < deadline) {
     const meta = readPrivateJson<SessionMeta>(metaPath)
     if (meta?.error) {
-      rmSync(sessionDir, { recursive: true, force: true })
+      await removeDirWithRetry(sessionDir)
       throw new Error(meta.error)
     }
     if (meta?.ready && existsSync(socketPath)) {
@@ -576,7 +577,7 @@ export const startSession = async ({
       setTimeout(resolve, 60)
     })
   }
-  rmSync(sessionDir, { recursive: true, force: true })
+  await removeDirWithRetry(sessionDir)
   throw new Error('Timed out starting browser session broker.')
 }
 
@@ -631,7 +632,7 @@ export const stopSessions = async ({
         try { process.kill(meta.chromePid, 'SIGTERM') } catch { /* ignore */ }
       }
       await waitForDirGone(dir, 1000)
-      rmSync(dir, { recursive: true, force: true })
+      await removeDirWithRetry(dir)
     }
     stopped += 1
   }

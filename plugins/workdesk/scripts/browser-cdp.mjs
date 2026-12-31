@@ -732,6 +732,25 @@ export const shortTmpRoot = () => {
     }
     return defaultTmp;
 };
+export const removeDirWithRetry = async (dir, { attempts = 6, delayMs = 60, rm = rmSync, } = {}) => {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+        try {
+            rm(dir, { recursive: true, force: true });
+            return;
+        }
+        catch (err) {
+            const code = err?.code;
+            if (code !== 'ENOTEMPTY' && code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') {
+                return;
+            }
+            if (attempt + 1 < attempts) {
+                await new Promise(resolve => {
+                    setTimeout(resolve, delayMs * (attempt + 1));
+                });
+            }
+        }
+    }
+};
 export const launchCdpBrowser = async ({ headed = false, allowOrigins = [], extraOrigins = loadConfiguredAllowedUrlRules().all, timeoutMs = 15000, chromeBin, } = {}) => {
     const executable = chromeBin ?? findBrowserBinary();
     if (executable === undefined) {
@@ -759,24 +778,34 @@ export const launchCdpBrowser = async ({ headed = false, allowOrigins = [], extr
                 // Process may already have exited.
             }
             await new Promise(resolve => {
-                const timer = setTimeout(() => {
+                let done = false;
+                let killTimer;
+                const finish = () => {
+                    if (done)
+                        return;
+                    done = true;
+                    clearTimeout(termTimer);
+                    if (killTimer !== undefined)
+                        clearTimeout(killTimer);
+                    resolve();
+                };
+                const termTimer = setTimeout(() => {
                     try {
                         activeChild.kill('SIGKILL');
                     }
                     catch {
                         // Ignore exit race.
                     }
-                    resolve();
-                }, 400);
-                if (typeof timer.unref === 'function')
-                    timer.unref();
-                activeChild.once('exit', () => {
-                    clearTimeout(timer);
-                    resolve();
-                });
+                    killTimer = setTimeout(finish, 300);
+                    if (typeof killTimer.unref === 'function')
+                        killTimer.unref();
+                }, 800);
+                if (typeof termTimer.unref === 'function')
+                    termTimer.unref();
+                activeChild.once('exit', finish);
             });
         }
-        rmSync(profileDir, { recursive: true, force: true });
+        await removeDirWithRetry(profileDir);
     };
     try {
         child = spawn(executable, buildChromeArgs({ profileDir, headed, originPolicy }), {
