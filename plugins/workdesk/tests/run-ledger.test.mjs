@@ -339,3 +339,34 @@ test('createLiveRunTracker writes atomic 0600 checkpoints, throttles intermediat
     null,
   )
 })
+
+test('run-ledger records pid and auto-heals dead-pid running checkpoints to aborted', t => {
+  const { runsDir, env } = makeTempRuns(t)
+  const tracker = createLiveRunTracker({
+    runId: 'alive-pid-run',
+    graphName: 'inspect',
+    title: 'Active run',
+    env,
+    throttleMs: 0,
+  })
+  tracker.startNode('BROWSER_DRIVER', 'claude-sonnet-5-5')
+  const alive = readRunSummary('alive-pid-run', env)
+  assert.equal(alive?.status, 'running')
+  assert.equal(alive?.pid, process.pid)
+
+  writeFileSync(
+    join(runsDir, 'dead-pid-run.json'),
+    JSON.stringify({
+      runId: 'dead-pid-run',
+      graphName: 'inspect',
+      title: 'Interrupted run',
+      status: 'running',
+      pid: 999999,
+      updatedAt: new Date().toISOString(),
+      events: [],
+    }),
+  )
+  const healed = readRunSummary('dead-pid-run', env)
+  assert.equal(healed?.status, 'aborted')
+  assert.match(healed?.pauseReason?.message ?? '', /Process exited/)
+})

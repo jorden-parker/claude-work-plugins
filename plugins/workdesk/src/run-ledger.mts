@@ -102,6 +102,7 @@ export interface RunSummary {
   docId: string | null
   planPath: string | null
   status: string
+  pid?: number | null
   currentNode: string | null
   supersteps: number
   totalUsd: number
@@ -428,10 +429,24 @@ const extractDocId = (raw: Record<string, unknown>): string | null => {
   return null
 }
 
+const STALE_LEGACY_RUNNING_MS = 10 * 60_000
+
+const isProcessAlive = (pid: number): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    return code === 'EPERM'
+  }
+}
+
 const sanitizeRunCheckpoint = (
   raw: unknown,
   fallbackRunId: string,
   fallbackUpdatedAt: string,
+  fileMtimeMs?: number,
 ): RunSummary | undefined => {
   if (!isRecord(raw)) return undefined
 
@@ -443,17 +458,37 @@ const sanitizeRunCheckpoint = (
   const title = sanitizeActivityTitle(raw.title)
   const docId = extractDocId(raw)
   const planPath = sanitizeText(raw.planPath, 512)
-  const status = sanitizeText(raw.status, 48) ?? 'unknown'
+  let status = sanitizeText(raw.status, 48) ?? 'unknown'
+  const pid =
+    typeof raw.pid === 'number' && Number.isInteger(raw.pid) && raw.pid > 0 ? raw.pid : null
   const currentNode = sanitizeText(raw.currentNode, 80)
   const supersteps = nonNegativeInt(raw.supersteps, 0)
   const totalUsd = nonNegativeNumber(raw.totalUsd, 0)
   const maxRunUsd = nonNegativeNumberOrNull(raw.maxRunUsd)
   const startedAt = sanitizeOptionalIso(raw.startedAt)
   const updatedAt = sanitizeUpdatedAt(raw.updatedAt, fallbackUpdatedAt)
-  const pauseReason = sanitizePauseReason(raw.pauseReason)
+  let pauseReason = sanitizePauseReason(raw.pauseReason)
   const telemetry = sanitizeTelemetry(raw.telemetry)
   const loopCounts = sanitizeNumericMap(raw.loopCounts)
   const events = sanitizeActivityEvents(raw.events, updatedAt)
+
+  if (status.toLowerCase() === 'running') {
+    const deadByPid = pid !== null && !isProcessAlive(pid)
+    const staleLegacy =
+      pid === null &&
+      typeof fileMtimeMs === 'number' &&
+      Number.isFinite(fileMtimeMs) &&
+      Date.now() - fileMtimeMs > STALE_LEGACY_RUNNING_MS
+    if (deadByPid || staleLegacy) {
+      status = 'aborted'
+      if (pauseReason === null) {
+        pauseReason = {
+          message: 'Process exited before completing (interrupted or stopped).',
+          choices: [],
+        }
+      }
+    }
+  }
 
   return {
     runId,
@@ -462,6 +497,7 @@ const sanitizeRunCheckpoint = (
     docId,
     planPath,
     status,
+    ...(pid !== null ? { pid } : {}),
     currentNode,
     supersteps,
     totalUsd,
@@ -508,7 +544,7 @@ const readCheckpointFile = (runsDir: string, runsDirReal: string, fileName: stri
     return undefined
   }
 
-  return sanitizeRunCheckpoint(parsed, runIdFromName, stat.mtime.toISOString())
+  return sanitizeRunCheckpoint(parsed, runIdFromName, stat.mtime.toISOString(), stat.mtimeMs)
 }
 
 const compareRunsNewestFirst = (a: RunSummary, b: RunSummary): number => {
@@ -673,6 +709,7 @@ export const createLiveRunTracker = (options: CreateLiveRunTrackerOptions): Live
     docId: options.docId && isValidRunId(options.docId) ? options.docId : null,
     planPath: sanitizeText(options.planPath, 512),
     status: 'running',
+    pid: process.pid,
     currentNode: null,
     supersteps: 0,
     totalUsd: 0,

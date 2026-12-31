@@ -1122,3 +1122,46 @@ test('runInspect --full executes BROWSER_SCOUT then fresh per-flow workers over 
   const merged = mergeSweepFindings('App map', ['main'], [])
   assert.equal(merged.status, 'pass')
 })
+
+test('runInspect runs fast 3-tool Haiku CONTEXT_BRIEF before BROWSER_DRIVER and injects ground truth into driver prompt', async t => {
+  const dir = makeTempDir(t)
+  const briefText = '- Sync toggle starts ON (`useState(true)`) in `compare-views.tsx:384`.\n- Click shop dropdown in `f1`, verify `f2` mirrors.'
+  const driverPayload = JSON.stringify({
+    summary: 'Tested sync with toggle kept ON',
+    status: 'issues_found',
+    frames: ['main', 'f1', 'f2'],
+    checks: [],
+    consoleErrors: [],
+    networkErrors: [],
+    exportCheckSpec: null,
+    suggestedNextStep: '',
+  })
+
+  const { calls, runner } = makeMockRunner([
+    { text: briefText },
+    { text: `\`\`\`workdesk-result\n${driverPayload}\n\`\`\`` },
+  ])
+
+  const res = await runInspect({
+    url: 'http://127.0.0.1:4173/compare',
+    goal: 'Test iframe click sync',
+    contextBrief: true,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    noPlanPrompt: true,
+    write: () => {},
+    writeTicker: () => {},
+  })
+
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].modelFamily, 'haiku')
+  assert.deepEqual(calls[0].tools, ['Read', 'Glob', 'Grep'])
+  assert.equal(calls[0].maxTurns, 5)
+  assert.equal(calls[1].modelFamily, 'sonnet')
+  assert.match(calls[1].prompt, /Repo Context Brief/)
+  assert.match(calls[1].prompt, /Sync toggle starts ON/)
+  assert.deepEqual(res.stages.map(s => s.name), ['CONTEXT_BRIEF', 'BROWSER_DRIVER'])
+})

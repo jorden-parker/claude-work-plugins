@@ -353,6 +353,7 @@ const INSPECT_OPTIONS_GUIDE = [
     { name: 'model', type: 'string', purpose: 'explicit driver model override' },
     { name: 'trace', type: 'boolean', purpose: 'run read-only Haiku code trace for root causes' },
     { name: 'opus-trace', type: 'boolean', purpose: 'run read-only Opus 5.5 code trace for root causes' },
+    { name: 'no-context', type: 'boolean', purpose: 'skip pre-flight repo context brief before opening browser' },
     { name: 'save-spec', type: 'string', purpose: 'save exported export-check JSON spec to file', takesFile: true },
     { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
     { name: 'help', type: 'boolean', purpose: 'print inspect usage' },

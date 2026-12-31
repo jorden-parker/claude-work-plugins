@@ -1146,19 +1146,38 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
     let exitCode: number | null = null
 
     await new Promise<void>(resolve => {
+      const useProcessGroup = process.platform !== 'win32'
       const child = spawn(claudeBin, args, {
         cwd: options.cwd,
         env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
+        detached: useProcessGroup,
       })
+
+      const killTree = (sig: NodeJS.Signals): void => {
+        if (child.pid !== undefined && useProcessGroup) {
+          try {
+            process.kill(-child.pid, sig)
+            return
+          } catch {
+            // Fall back to direct child kill if process group already exited.
+          }
+        }
+        try {
+          child.kill(sig)
+        } catch {
+          // Child already exited.
+        }
+      }
 
       let killTimer: ReturnType<typeof setTimeout> | undefined
       const terminate = (): void => {
-        if (child.killed) return
-        child.kill('SIGTERM')
+        if (child.killed || child.exitCode !== null) return
+        killTree('SIGTERM')
         killTimer = setTimeout(() => {
-          child.kill('SIGKILL')
-        }, 3000)
+          killTree('SIGKILL')
+        }, 1000)
+        killTimer.unref()
       }
 
       const timeoutMs = options.timeoutMs ?? 120_000
@@ -1171,6 +1190,21 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
         aborted = true
         terminate()
       }
+
+      const onProcessSignal = (): void => {
+        aborted = true
+        terminate()
+      }
+
+      const onProcessExit = (): void => {
+        if (!child.killed && child.exitCode === null) {
+          killTree('SIGKILL')
+        }
+      }
+
+      process.on('SIGINT', onProcessSignal)
+      process.on('SIGTERM', onProcessSignal)
+      process.on('exit', onProcessExit)
 
       if (options.signal) {
         if (options.signal.aborted) {
@@ -1196,19 +1230,24 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
         stderr += chunk
       })
 
-      child.on('error', err => {
+      const cleanupListeners = (): void => {
         clearTimeout(timer)
         if (killTimer) clearTimeout(killTimer)
         options.signal?.removeEventListener('abort', onAbort)
+        process.off('SIGINT', onProcessSignal)
+        process.off('SIGTERM', onProcessSignal)
+        process.off('exit', onProcessExit)
+      }
+
+      child.on('error', err => {
+        cleanupListeners()
         stderr += err.message
         exitCode = 1
         resolve()
       })
 
       child.on('close', code => {
-        clearTimeout(timer)
-        if (killTimer) clearTimeout(killTimer)
-        options.signal?.removeEventListener('abort', onAbort)
+        cleanupListeners()
         if (buffer.trim() !== '') parser.pushLine(buffer)
         exitCode = code
         resolve()

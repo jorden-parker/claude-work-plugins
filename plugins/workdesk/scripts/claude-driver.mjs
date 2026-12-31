@@ -819,19 +819,39 @@ export const runClaudeHeadless = async (options) => {
         let aborted = false;
         let exitCode = null;
         await new Promise(resolve => {
+            const useProcessGroup = process.platform !== 'win32';
             const child = spawn(claudeBin, args, {
                 cwd: options.cwd,
                 env: childEnv,
                 stdio: ['pipe', 'pipe', 'pipe'],
+                detached: useProcessGroup,
             });
+            const killTree = (sig) => {
+                if (child.pid !== undefined && useProcessGroup) {
+                    try {
+                        process.kill(-child.pid, sig);
+                        return;
+                    }
+                    catch {
+                        // Fall back to direct child kill if process group already exited.
+                    }
+                }
+                try {
+                    child.kill(sig);
+                }
+                catch {
+                    // Child already exited.
+                }
+            };
             let killTimer;
             const terminate = () => {
-                if (child.killed)
+                if (child.killed || child.exitCode !== null)
                     return;
-                child.kill('SIGTERM');
+                killTree('SIGTERM');
                 killTimer = setTimeout(() => {
-                    child.kill('SIGKILL');
-                }, 3000);
+                    killTree('SIGKILL');
+                }, 1000);
+                killTimer.unref();
             };
             const timeoutMs = options.timeoutMs ?? 120_000;
             const timer = setTimeout(() => {
@@ -842,6 +862,18 @@ export const runClaudeHeadless = async (options) => {
                 aborted = true;
                 terminate();
             };
+            const onProcessSignal = () => {
+                aborted = true;
+                terminate();
+            };
+            const onProcessExit = () => {
+                if (!child.killed && child.exitCode === null) {
+                    killTree('SIGKILL');
+                }
+            };
+            process.on('SIGINT', onProcessSignal);
+            process.on('SIGTERM', onProcessSignal);
+            process.on('exit', onProcessExit);
             if (options.signal) {
                 if (options.signal.aborted) {
                     onAbort();
@@ -865,20 +897,23 @@ export const runClaudeHeadless = async (options) => {
             child.stderr.on('data', chunk => {
                 stderr += chunk;
             });
-            child.on('error', err => {
+            const cleanupListeners = () => {
                 clearTimeout(timer);
                 if (killTimer)
                     clearTimeout(killTimer);
                 options.signal?.removeEventListener('abort', onAbort);
+                process.off('SIGINT', onProcessSignal);
+                process.off('SIGTERM', onProcessSignal);
+                process.off('exit', onProcessExit);
+            };
+            child.on('error', err => {
+                cleanupListeners();
                 stderr += err.message;
                 exitCode = 1;
                 resolve();
             });
             child.on('close', code => {
-                clearTimeout(timer);
-                if (killTimer)
-                    clearTimeout(killTimer);
-                options.signal?.removeEventListener('abort', onAbort);
+                cleanupListeners();
                 if (buffer.trim() !== '')
                     parser.pushLine(buffer);
                 exitCode = code;

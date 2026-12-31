@@ -5,7 +5,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -90,6 +90,8 @@ const MIN_SWEEP_MAX_FLOWS = 1
 const MAX_SWEEP_MAX_FLOWS = 12
 const SWEEP_SCOUT_MAX_TURNS = 14
 const DEFAULT_SWEEP_FLOW_MAX_TURNS = 24
+const CONTEXT_BRIEF_MAX_TURNS = 5
+const MAX_CONTEXT_BRIEF_BYTES = 2400
 const MAX_TRACE_SUMMARY_BYTES = 8 * 1024
 const MAX_EXPORT_SPEC_BYTES = 64 * 1024
 const STOP_BROWSER_TIMEOUT_MS = 5_000
@@ -109,6 +111,7 @@ const INSPECT_OPTIONS = {
   model: { type: 'string' },
   trace: { type: 'boolean' },
   'opus-trace': { type: 'boolean' },
+  'no-context': { type: 'boolean' },
   'save-spec': { type: 'string' },
   json: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
@@ -133,6 +136,7 @@ Options:
   --model <id>           Explicit driver model override
   --trace                Run a separate 3-tool read-only Haiku code trace (Read, Glob, Grep)
   --opus-trace           Run the separate 3-tool read-only code trace on Opus 5.5 (effort: medium)
+  --no-context           Skip the fast pre-flight Haiku repo context brief before opening Chromium
   --save-spec <path>     Save exported export-check JSON spec to this file (mode 0600)
   --json                 Print machine-readable JSON output
   -h, --help             Show this help message
@@ -161,6 +165,7 @@ export interface BrowserDriverFindings {
 }
 
 export type InspectStageName =
+  | 'CONTEXT_BRIEF'
   | 'BROWSER_DRIVER'
   | 'BROWSER_SCOUT'
   | `BROWSER_FLOW_${number}`
@@ -214,6 +219,7 @@ export interface RunInspectOptions {
   modelOverride?: string
   trace?: boolean
   opusTrace?: boolean
+  contextBrief?: boolean
   saveSpec?: string
   json?: boolean
   runId?: string
@@ -455,7 +461,7 @@ const BROWSER_SCOUT_SYSTEM_PROMPT = [
   'WORKFLOW:',
   '1. Start the browser with the exact start command from the user prompt and open the target URL.',
   '2. Run `workdesk browser frames` and `workdesk browser snapshot` (and if iframes exist, `workdesk browser snapshot --frame f1` and `--frame f2` in parallel).',
-  '3. Map out distinct, ordered user flows/screens that together cover the entire app and the user goal (up to the requested maxFlows).',
+  '3. Map out ONLY distinct, ordered user flows that directly serve the user goal and correspond to controls/screens you actually observed (up to maxFlows). For a focused feature check (e.g. iframe sync), plan 1-2 focused flows — NEVER invent extra unrelated flows or random buttons.',
   '4. Do NOT run `workdesk browser stop` — leave the browser session running for the flow workers that immediately follow.',
   '',
   'STRICT RULES:',
@@ -557,15 +563,25 @@ const buildBrowserScoutPrompt = (input: {
   theme: string
   maxFlows: number
   maxTurns: number
-}): string =>
-  [
+  contextBrief?: string
+}): string => {
+  const lines = [
     `Target URL: ${input.url}`,
     `Overall testing goal: ${input.goal}`,
     `Start command: ${buildStartCommand(input)}`,
     `Open command: workdesk browser open ${shellQuoteArg(input.url)}`,
     `Max flows to plan: ${input.maxFlows}`,
     `Turn budget: ${input.maxTurns} turns total (do NOT stop the browser).`,
-  ].join('\n')
+  ]
+  if (input.contextBrief) {
+    lines.push(
+      '',
+      'Repo Context Brief (ground truth from codebase — stay strictly focused on this feature and user goal):',
+      input.contextBrief,
+    )
+  }
+  return lines.join('\n')
+}
 
 const buildBrowserFlowPrompt = (input: {
   url: string
@@ -577,6 +593,7 @@ const buildBrowserFlowPrompt = (input: {
   priorFlowNotes: readonly string[]
   startCommand: string
   maxTurns: number
+  contextBrief?: string
 }): string => {
   const lines = [
     `Target URL: ${input.url}`,
@@ -587,6 +604,9 @@ const buildBrowserFlowPrompt = (input: {
     `Fallback start command (ONLY if status reports no running session): ${input.startCommand}`,
     `Turn budget: ${input.maxTurns} turns total (do NOT stop the browser; save last 2 turns for logs/export-check/JSON).`,
   ]
+  if (input.contextBrief) {
+    lines.push('', 'Repo Context Brief (ground truth from codebase):', input.contextBrief)
+  }
   if (input.priorFlowNotes.length > 0) {
     lines.push('Prior flows completed:', ...input.priorFlowNotes.map(note => `- ${note}`))
   }
@@ -601,22 +621,45 @@ const buildBrowserDriverPrompt = (input: {
   viewport: string
   theme: string
   maxTurns: number
+  contextBrief?: string
 }): string => {
-  const startParts = ['workdesk browser start']
-  if (input.headed) startParts.push('--headed')
-  for (const origin of input.allowOrigins) {
-    startParts.push(`--allow-origin ${shellQuoteArg(origin)}`)
-  }
-  startParts.push(`--viewport ${input.viewport}`)
-  startParts.push(`--theme ${input.theme}`)
-
-  return [
+  const lines = [
     `Target URL: ${input.url}`,
     `Task / what to test or diagnose: ${input.goal}`,
-    `Start command: ${startParts.join(' ')}`,
+    `Start command: ${buildStartCommand(input)}`,
     `Open command: workdesk browser open ${shellQuoteArg(input.url)}`,
-    `Turn budget: ${input.maxTurns} turns total (save turns for export-check, stop, and final JSON).`,
-  ].join('\n')
+    `Turn budget: ${input.maxTurns} turns total (save turns for logs, export-check, stop, and final JSON).`,
+  ]
+  if (input.contextBrief) {
+    lines.push(
+      '',
+      'Repo Context Brief (ground truth from codebase — follow default states and stay strictly focused on the user goal; do NOT click unrelated controls):',
+      input.contextBrief,
+    )
+  }
+  return lines.join('\n')
+}
+
+const CONTEXT_BRIEF_SYSTEM_PROMPT = [
+  'You are CONTEXT_BRIEF, a fast, strictly read-only pre-flight investigator (budget: 5 turns; aim for 2-3 fast lookups).',
+  'Before a browser agent opens the target URL to test the user goal, inspect the 2-4 most relevant source files in this repository using Glob, Grep, and Read.',
+  'Always pass relative paths (e.g. `app/compare/page.tsx`) or exact paths returned by Glob/Grep.',
+  'Output ONLY a concise, actionable brief (max 12 lines, plain Markdown bullets) covering:',
+  '- What the feature/route actually does and how it is wired (key file paths).',
+  '- Real default states from code (especially toggles/switches like `useState(true)` so the browser tester does NOT accidentally turn features off).',
+  '- A concrete 3-6 step ordered test plan strictly matching the user goal (forbidding random unrelated clicks).',
+  'If the repo has no matching route/source files, output a 1-line note saying no matching source was found.',
+].join('\n')
+
+const isGitRepoDir = (dir: string): boolean => {
+  let cur = resolve(dir)
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (existsSync(join(cur, '.git'))) return true
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return false
 }
 
 const FORBIDDEN_SPEC_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
@@ -1286,12 +1329,35 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
   const flowMaxTurns =
     options.maxTurns !== undefined ? clampMaxTurns(options.maxTurns) : DEFAULT_SWEEP_FLOW_MAX_TURNS
 
+  const abortController = new AbortController()
+  let interruptedBySignal: NodeJS.Signals | null = null
+  const handleSignal = (sig: NodeJS.Signals): void => {
+    if (interruptedBySignal !== null) {
+      // Second Ctrl+C: exit immediately (claude-driver's exit hook SIGKILLs the child process group).
+      process.exit(130)
+    }
+    interruptedBySignal = sig
+    abortController.abort()
+    tracker.finish('aborted', `Interrupted by user (${sig})`)
+    if (!options.json) {
+      writeTicker(`\nInterrupted (${sig}) — stopping agent and closing browser (press Ctrl+C again to force exit)...\n`)
+    }
+  }
+  const installSignalHandlers = options.claudeRunner === undefined
+  if (installSignalHandlers) {
+    process.on('SIGINT', handleSignal)
+    process.on('SIGTERM', handleSignal)
+  }
+
   const runWithFinalize = async (
     stageName: InspectStageName,
     runOpts: ClaudeRunOptions,
     finalizePrompt: string,
   ): Promise<ClaudeRunResult> => {
-    let res = await runner(runOpts)
+    let res = await runner({ ...runOpts, signal: abortController.signal })
+    if (abortController.signal.aborted) {
+      throw new Error(`Interrupted by user (${interruptedBySignal ?? 'SIGINT'})`)
+    }
     if (res.isTurnCapExhausted && res.text.trim() === '' && res.sessionId) {
       const finalizeRes = await runner({
         ...runOpts,
@@ -1303,6 +1369,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
         persistSession: false,
         priorRunUsd: res.totalUsd,
         onEvent: undefined,
+        signal: abortController.signal,
       })
       res = {
         ...res,
@@ -1327,6 +1394,69 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
     let findings: BrowserDriverFindings
     const stages: InspectStageTelemetry[] = []
 
+    const shouldRunContextBrief =
+      options.contextBrief !== false && (options.contextBrief === true || isGitRepoDir(cwd))
+    let contextBriefText: string | undefined
+    if (shouldRunContextBrief) {
+      tracker.startNode('CONTEXT_BRIEF', authConfig.modelByFamily.haiku)
+      activeStageName = 'CONTEXT_BRIEF'
+      activeTurnNum = 0
+      lastActionSummary = 'reading repo context for feature'
+      lastActivityAt = Date.now()
+      if (!options.json) {
+        writeTicker('  ▸ [CONTEXT_BRIEF] Reading repo context before opening browser...\n')
+      }
+      try {
+        const briefRes = await runWithFinalize(
+          'CONTEXT_BRIEF',
+          {
+            prompt: `Target URL: ${parsedTarget.url}\nUser goal: ${goal}\nFind the relevant route/component/sync files and write the concise pre-flight brief.`,
+            cwd,
+            authConfig,
+            modelFamily: 'haiku',
+            isolation: 'bare',
+            tools: [...CODE_TRACE_TOOLS],
+            allowedTools: [...CODE_TRACE_TOOLS],
+            permissionMode: 'default',
+            maxTurns: CONTEXT_BRIEF_MAX_TURNS,
+            effort: 'low',
+            systemPrompt: CONTEXT_BRIEF_SYSTEM_PROMPT,
+            keepWarm: true,
+            persistSession: true,
+            pricer: spendPricer,
+            onEvent: evt => emitTicker('CONTEXT_BRIEF', evt),
+          },
+          'Turn cap reached. Do not call any tools. Output ONLY the concise pre-flight brief (max 12 lines) from what you already read.',
+        )
+        const rawBrief = stripUnsafeTerminalControls(briefRes.text).trim()
+        if (rawBrief !== '') {
+          contextBriefText = truncateUtf8Bytes(rawBrief, MAX_CONTEXT_BRIEF_BYTES)
+        }
+        const briefModelLabel = formatInspectModelLabel(
+          briefRes.responseModel ?? briefRes.requestedModel,
+          'haiku',
+        )
+        stages.push({
+          name: 'CONTEXT_BRIEF',
+          model: briefModelLabel,
+          modelFamily: 'haiku',
+          requestedModel: briefRes.requestedModel,
+          responseModel: briefRes.responseModel,
+          tools: [...CODE_TRACE_TOOLS],
+          mcpCount: briefRes.initMcpServers.length,
+          turns: briefRes.turns.length,
+          turnDetails: briefRes.turns,
+          usage: briefRes.usage,
+          totalUsd: briefRes.totalUsd,
+          durationMs: briefRes.durationMs,
+          isTurnCapExhausted: briefRes.isTurnCapExhausted,
+        })
+      } catch (err) {
+        if (abortController.signal.aborted) throw err
+        // Context brief is best-effort; proceed to browser inspection if pre-flight fails.
+      }
+    }
+
     if (isFullSweep) {
       const startCommand = buildStartCommand({ headed, allowOrigins, viewport, theme })
       try {
@@ -1350,6 +1480,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
               theme,
               maxFlows,
               maxTurns: SWEEP_SCOUT_MAX_TURNS,
+              contextBrief: contextBriefText,
             }),
             cwd,
             authConfig,
@@ -1422,6 +1553,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
                 priorFlowNotes,
                 startCommand,
                 maxTurns: flowMaxTurns,
+                contextBrief: contextBriefText,
               }),
               cwd,
               authConfig,
@@ -1488,6 +1620,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
             viewport,
             theme,
             maxTurns,
+            contextBrief: contextBriefText,
           }),
           cwd,
           authConfig,
@@ -1504,6 +1637,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
           persistSession: true,
           pricer: spendPricer,
           onEvent: evt => emitTicker('BROWSER_DRIVER', evt),
+          signal: abortController.signal,
         })
       } finally {
         try {
@@ -1511,6 +1645,10 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
         } catch {
           // Ignore cleanup errors so Chromium stop failures never mask primary results/errors.
         }
+      }
+
+      if (abortController.signal.aborted) {
+        throw new Error(`Interrupted by user (${interruptedBySignal ?? 'SIGINT'})`)
       }
 
       if (driverRes.isTurnCapExhausted && driverRes.text.trim() === '' && driverRes.sessionId) {
@@ -1532,6 +1670,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
           persistSession: false,
           pricer: spendPricer,
           priorRunUsd: driverRes.totalUsd,
+          signal: abortController.signal,
         })
         driverRes = {
           ...driverRes,
@@ -1607,6 +1746,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
         persistSession: true,
         pricer: spendPricer,
         onEvent: evt => emitTicker('CODE_TRACE', evt),
+        signal: abortController.signal,
       })
 
       if (traceRes.isTurnCapExhausted && traceRes.text.trim() === '' && traceRes.sessionId) {
@@ -1773,11 +1913,19 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
       output,
     }
   } catch (error) {
-    tracker.finish('failed', error instanceof Error ? error.message : String(error))
+    if (interruptedBySignal !== null) {
+      tracker.finish('aborted', `Interrupted by user (${interruptedBySignal})`)
+    } else {
+      tracker.finish('failed', error instanceof Error ? error.message : String(error))
+    }
     throw error
   } finally {
     if (heartbeatTimer !== undefined) {
       clearInterval(heartbeatTimer)
+    }
+    if (installSignalHandlers) {
+      process.off('SIGINT', handleSignal)
+      process.off('SIGTERM', handleSignal)
     }
   }
 }
@@ -1797,6 +1945,7 @@ export const inspectCommand = async (...args: string[]): Promise<void> => {
     model?: string
     trace?: boolean
     'opus-trace'?: boolean
+    'no-context'?: boolean
     'save-spec'?: string
     json?: boolean
     help?: boolean
@@ -1891,13 +2040,19 @@ export const inspectCommand = async (...args: string[]): Promise<void> => {
       modelOverride: values.model,
       trace: values.trace === true,
       opusTrace: values['opus-trace'] === true,
+      contextBrief: values['no-context'] === true ? false : undefined,
       saveSpec: values['save-spec'],
       json: values.json === true,
       cwd: process.cwd(),
     })
     process.exitCode = result.exitCode
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    const message = error instanceof Error ? error.message : String(error)
+    if (message.startsWith('Interrupted by user')) {
+      process.exitCode = 130
+      return
+    }
+    process.stderr.write(`${message}\n`)
     process.exitCode = 1
   }
 }
