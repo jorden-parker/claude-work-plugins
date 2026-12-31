@@ -64,9 +64,11 @@ Verified against Claude Code `2.1.358`:
    - Edit nodes add `--permission-mode acceptEdits`; read-only nodes add `--permission-mode default --add-dir <packetDir>` (so `/tmp/workdesk-build-packet-...` and Workdesk docs are readable without prompts).
    - **Warm `--resume` nodes MUST pass `--system-prompt-snapshot on`:** `--bare` defaults system-prompt snapshotting to `off`, which risks silent 5-minute cache busts on `--resume`.
    - **Bounded `CLAUDE.md` injection:** Because `--bare` skips `CLAUDE.md`, CLI injects a `<=4 KB` excerpt of repo-root `CLAUDE.md` into `--system-prompt-file` on planning, skeptic, edit, and verify nodes.
-3. **Figma MCP discovery & OAuth handling:**
+3. **Figma MCP discovery & OAuth handling (confirmed `https://mcp.figma.com/mcp`):**
    - Search all Claude Code MCP config scopes (`~/.claude.json` project-local + user, `<repo>/.mcp.json`, installed plugin `.mcp.json`, managed `managed-mcp.json`; `~/.claude/settings.json` does not store `mcpServers`), extracting ONLY the Figma server entry into a private `0o600` temp `--mcp-config <figma-only.json>` deleted immediately on exit.
-   - **Rep 0 OAuth check:** Official remote Figma MCP (`https://mcp.figma.com/mcp`) stores OAuth tokens in the OS keychain, which `--bare` skips. Rep 0 explicitly verifies whether Figma MCP works under `--bare` on the target machine; if keychain OAuth requires it, ONLY Figma-attached UI nodes fall back to `--safe-mode --strict-mcp-config --mcp-config <figma-only.json>` while all non-UI nodes stay `--bare`.
+   - **OAuth keychain rule:** Official remote Figma MCP (`https://mcp.figma.com/mcp`) stores OAuth credentials in the OS keychain, which `--bare` never reads. Therefore:
+     - **All non-Figma nodes (Stage 1 + backend/test/rescue/spec-verify):** run pure `--bare --strict-mcp-config` (0 MCPs, 0 keychain reads).
+     - **Figma-attached UI nodes ONLY (`STEP_EDITOR` UI steps + `VERIFIER` visual branch when a Figma URL is linked):** run with keychain-capable isolation — `--safe-mode --strict-mcp-config --mcp-config <figma-only.json>` (or `--setting-sources "" --disable-slash-commands --strict-mcp-config --mcp-config <figma-only.json>` with `hooks: {}, enabledPlugins: {}` if Rep 0 shows `--safe-mode` blocks `--mcp-config`), verified in Rep 0.
 4. **In-process library calls & `--no-open`:**
    - Call Workdesk functions (`saveDocument`, `findProblemsInFile`, `runCheck`, `setStepsDone`, `buildLessons`) in-process (or pass `--no-open` if shelling out) so draft retries never spawn browser tabs.
 
@@ -228,7 +230,7 @@ Combine existing Workdesk memory with lightweight run receipts at `$0` extra LLM
 | # | Decision | Recommended Default | Alternative |
 | :---: | --- | --- | --- |
 | 1 | **`TEST_AUTHOR` model** | **Adaptive:** Isolated Haiku 5.5 routine (`~$0.008`) + **Opus 5.5** on risky / `Needs judgement:` / `--strict-tdd` *(keeps Sonnet 100% read-only)* | **Sonnet 5.5** (or Opus 5.5) on every `Test:` step (`~$0.20–$0.25`/plan) |
-| 2 | **Figma MCP auth & tool filter (work machine)** | **Read-only Figma tools**; test `--bare` vs `--safe-mode` OAuth in Rep 0 *(confirm whether your Figma MCP uses static token or OAuth keychain)* | Expose full Figma MCP server tools on Stage 2 UI nodes |
+| 2 | **Figma MCP tool filter (`https://mcp.figma.com/mcp` OAuth confirmed)** | **Read-only Figma tools** on Stage 2 UI nodes (keychain-capable isolation; all other nodes stay `--bare`, 0 MCP) | Expose all tools from the Figma MCP server on Stage 2 UI nodes |
 | 3 | **Phase 1 rollout order** | **`1A` Build Graph (`workdesk run`) first → `1B` Plan Graph (`workdesk plan`)** *(half the blast radius)* | Ship Stage 1 + Stage 2 together in one release |
 | 4 | **Stateless node session persistence vs `workdesk spend`** | **Keep `.jsonl` transcripts tagged `#plan:<id>`** (auto-tracked in `workdesk spend`) | Pass **`--no-session-persistence`** (cleaner `/resume` picker; cost tracked only in graph ledger) |
 | 5 | **Codegen commands & `LSP` on editors** | **0-token CLI runs `Run:` lines (0 `Bash` on coders) + `LSP` off** (`--with-lsp` opt-in) | Opt-in scoped `Bash` / `LSP` always included |
