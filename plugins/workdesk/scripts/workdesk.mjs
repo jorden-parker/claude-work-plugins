@@ -52,6 +52,8 @@ const COMMAND_GUIDE = [
     { name: 'plan', takes: '<goal|#handoff:id>', purpose: 'draft and adversarially verify a plan through the Stage 1 Agent Graph (--resume, --answer, --strict-plan, --max-budget, --yes, --json)' },
     { name: 'start', takes: '<task|ticket|#ref>', purpose: 'classify work with the 0-tool front-door router and pick the cheapest right path (--dry-run, --json)' },
     { name: 'ask', takes: '[#kind:id...] [question]', purpose: 'ask a cheap read-only question about a saved document or the codebase (--opus, --sonnet, --no-doc, --json)' },
+    { name: 'prompt', takes: '[doc...] "<goal>"', purpose: 'translate a rough goal into a sharp prompt and Workdesk command using read-only repo discovery (--no-scan, --opus, --copy, --dry-run, --json)' },
+    { name: 'inspect', takes: '<url> "<goal>"', purpose: 'run a 2-tool Haiku browser driver over workdesk browser to test or diagnose a web app (--headed, --allow-origin, --trace, --opus-trace, --save-spec, --json)' },
     { name: 'collect-day', takes: '[YYYY-MM-DD]', purpose: 'collect goals, documents, parked items, git commits and GitHub activity for a day' },
     { name: 'digest-days', takes: '', purpose: 'digest saved day records by goal with weekday gaps (--since <day>, --until <day>)' },
     { name: 'spend', takes: '[document-id]', purpose: 'estimate Claude session spend and cache hit rate (--days <n>, --project <name or path such as . or ./feature>, --top [n], --current [--json], or for one document id)' },
@@ -195,11 +197,123 @@ const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DATED_ID_PATTERN = /^\d{4}-\d{2}-\d{2}-/;
 const SHELLS = ['fish', 'zsh', 'bash'];
 const USAGE_COMMAND_WIDTH = 24;
-const USAGE = `Usage: workdesk [command]
+const NAMESPACE_GROUPS = {
+    ai: {
+        summary: 'AI workflows, prompt translation, browser inspection, and spend tools',
+        visibleOrder: ['prompt', 'ask', 'inspect', 'start', 'plan', 'run', 'spend', 'trim', 'probe'],
+        commands: {
+            prompt: 'prompt',
+            ask: 'ask',
+            inspect: 'inspect',
+            start: 'start',
+            plan: 'plan',
+            run: 'run',
+            spend: 'spend',
+            trim: 'trim',
+            probe: 'graph-probe',
+            'graph-probe': 'graph-probe',
+        },
+    },
+    doc: {
+        summary: 'Browse, search, organise, and manage saved Workdesk documents',
+        visibleOrder: ['list', 'show', 'search', 'park', 'archive', 'assign', 'organise', 'tidy', 'raw', 'names'],
+        commands: {
+            list: 'list',
+            show: 'show',
+            search: 'search',
+            park: 'park',
+            archive: 'archive',
+            assign: 'assign',
+            organise: 'organise',
+            tidy: 'tidy',
+            raw: 'raw',
+            names: 'names',
+        },
+    },
+    app: {
+        summary: 'Local web app server and Workdesk CLI installation',
+        visibleOrder: ['open', 'serve', 'stop', 'install', 'update', 'uninstall', 'completions', 'version'],
+        commands: {
+            open: 'open',
+            serve: 'serve',
+            stop: 'stop',
+            install: 'install',
+            update: 'update',
+            uninstall: 'uninstall',
+            completions: 'completions',
+            version: 'version',
+        },
+    },
+    dev: {
+        summary: 'Internal skill and hook plumbing commands',
+        visibleOrder: [
+            'save',
+            'check',
+            'tick',
+            'template',
+            'kinds',
+            'plan-draft',
+            'run-check',
+            'mark-verified',
+            'build-lessons',
+            'build-packet',
+            'stuck-packet',
+            'collect-day',
+            'digest-days',
+        ],
+        commands: {
+            save: 'save',
+            check: 'check',
+            tick: 'tick',
+            template: 'template',
+            kinds: 'kinds',
+            'plan-draft': 'plan-draft',
+            'run-check': 'run-check',
+            'mark-verified': 'mark-verified',
+            'build-lessons': 'build-lessons',
+            'build-packet': 'build-packet',
+            'stuck-packet': 'stuck-packet',
+            'collect-day': 'collect-day',
+            'digest-days': 'digest-days',
+        },
+    },
+};
+const GUIDE_BY_NAME = new Map(COMMAND_GUIDE.map(entry => [entry.name, entry]));
+const formatGuideRows = (names, mapTarget) => names
+    .map(name => {
+    const target = mapTarget?.[name] ?? name;
+    const entry = GUIDE_BY_NAME.get(target);
+    const takes = entry?.takes ?? '';
+    const purpose = entry?.purpose ?? '';
+    return `  ${`${name} ${takes}`.trimEnd().padEnd(USAGE_COMMAND_WIDTH)}${purpose}`;
+})
+    .join('\n');
+const formatNamespaceUsage = (ns) => {
+    const group = NAMESPACE_GROUPS[ns];
+    return `Usage: workdesk ${ns} <command> [options]\n\n${group.summary}.\n\n${formatGuideRows(group.visibleOrder, group.commands)}\n`;
+};
+const USAGE = `Usage: workdesk [namespace] <command> [options]
 
-With no command, open is run.
+With no command, open is run. All subcommands also work directly at the top level
+(e.g. workdesk run, workdesk show, workdesk update).
 
-${COMMAND_GUIDE.map(({ name, takes, purpose }) => `  ${`${name} ${takes}`.padEnd(USAGE_COMMAND_WIDTH)}${purpose}`).join('\n')}
+AI workflows (workdesk ai <command>):
+${formatGuideRows(NAMESPACE_GROUPS.ai.visibleOrder, NAMESPACE_GROUPS.ai.commands)}
+
+Documents (workdesk doc <command>):
+${formatGuideRows(NAMESPACE_GROUPS.doc.visibleOrder, NAMESPACE_GROUPS.doc.commands)}
+
+Browser (workdesk browser <command>):
+${formatGuideRows(['browser'])}
+
+App & setup (workdesk app <command>):
+${formatGuideRows(NAMESPACE_GROUPS.app.visibleOrder, NAMESPACE_GROUPS.app.commands)}
+
+Internal / skill helpers (workdesk dev <command>):
+${formatGuideRows(NAMESPACE_GROUPS.dev.visibleOrder, NAMESPACE_GROUPS.dev.commands)}
+
+Help:
+${formatGuideRows(['help'])}
 
 A layout is the JSON file a plugin ships for one kind of document. A kind is handoff, or the name of a folder in the workdesk folder.
 `;
@@ -2061,10 +2175,13 @@ const COMMANDS = {
     park,
     trim: async (...args) => (await import('./trim.mjs')).trimCommand(...args),
     'graph-probe': async (...args) => (await import('./graph-probe.mjs')).graphProbeCommand(...args),
+    probe: async (...args) => (await import('./graph-probe.mjs')).graphProbeCommand(...args),
     run: async (...args) => (await import('./build-graph.mjs')).runCommand(...args),
     plan: async (...args) => (await import('./plan-graph.mjs')).planGraphCommand(...args),
     start: async (...args) => (await import('./triage-router.mjs')).startCommand(...args),
     ask: async (...args) => (await import('./ask-graph.mjs')).askCommand(...args),
+    prompt: async (...args) => (await import('./prompt-enhancer.mjs')).promptCommand(...args),
+    inspect: async (...args) => (await import('./browser-driver.mjs')).inspectCommand(...args),
     _complete: async (...args) => (await import('./doc-picker.mjs')).completeCommand(...args),
     'collect-day': collectDayCommand,
     'digest-days': digestDaysCommand,
@@ -2086,7 +2203,23 @@ const COMMANDS = {
     '--help': printUsage,
     '-h': printUsage,
 };
-const [commandName = 'open', ...commandArguments] = process.argv.slice(2);
+const [rawCommandName = 'open', ...rawCommandArguments] = process.argv.slice(2);
+let commandName = rawCommandName;
+let commandArguments = rawCommandArguments;
+if (Object.hasOwn(NAMESPACE_GROUPS, rawCommandName)) {
+    const ns = rawCommandName;
+    const [sub, ...rest] = rawCommandArguments;
+    if (!sub || sub === 'help' || sub === '--help' || sub === '-h') {
+        process.stdout.write(formatNamespaceUsage(ns));
+        process.exit(0);
+    }
+    const target = NAMESPACE_GROUPS[ns].commands[sub];
+    if (target === undefined) {
+        exitWith(2, `Unknown ${ns} command: ${sub}\n\n${formatNamespaceUsage(ns)}`);
+    }
+    commandName = target;
+    commandArguments = rest;
+}
 if (!Object.hasOwn(COMMANDS, commandName)) {
     exitWith(2, USAGE);
 }

@@ -59,10 +59,13 @@ const CONCISE_COMMAND_PURPOSES: Record<string, string> = {
   park: 'capture or list tangent thoughts in the Parking Lot',
   trim: 'trim unused Claude Code tools and MCP prefixes',
   'graph-probe': 'run a read-only probe for auth, cache, Figma, and hooks',
+  probe: 'run a read-only probe for auth, cache, Figma, and hooks',
   run: 'execute a saved plan through Stage 2 Build Graph',
   plan: 'draft and verify a plan through Stage 1 Plan Graph',
   start: 'classify work and pick the cheapest right path',
   ask: 'ask a read-only question about a saved doc or codebase',
+  prompt: 'translate a rough goal into a sharp prompt and Workdesk command',
+  inspect: 'test or diagnose a web app with a 2-tool Haiku browser driver',
   'collect-day': 'collect goals, docs, parked items and git activity for a day',
   'digest-days': 'digest saved day records by goal with weekday gaps',
   spend: 'estimate Claude session spend and cache hit rate',
@@ -76,6 +79,36 @@ const CONCISE_COMMAND_PURPOSES: Record<string, string> = {
   completions: 'print shell completion script for fish, zsh or bash',
   version: 'print the Workdesk version',
   help: 'print all Workdesk commands and usage',
+}
+
+export const TOP_LEVEL_NAMESPACES: readonly CompletionEntry[] = [
+  { name: 'ai', purpose: 'AI workflows (prompt, ask, inspect, start, plan, run, spend, trim, probe)' },
+  { name: 'doc', purpose: 'saved documents (list, show, search, park, archive, assign, organise, tidy)' },
+  { name: 'browser', purpose: 'verify/drive a web app in Chromium, or manage allowed URLs' },
+  { name: 'app', purpose: 'web app & CLI lifecycle (open, stop, update, install, uninstall, version)' },
+  { name: 'dev', purpose: 'internal skill & hook helpers (save, check, tick, run-check, build-packet)' },
+  { name: 'help', purpose: 'print grouped Workdesk commands and usage' },
+]
+
+export const NAMESPACE_SUBCOMMANDS: Record<'ai' | 'doc' | 'app' | 'dev', readonly string[]> = {
+  ai: ['prompt', 'ask', 'inspect', 'start', 'plan', 'run', 'spend', 'trim', 'probe'],
+  doc: ['list', 'show', 'search', 'park', 'archive', 'assign', 'organise', 'tidy', 'raw', 'names'],
+  app: ['open', 'serve', 'stop', 'install', 'update', 'uninstall', 'completions', 'version'],
+  dev: [
+    'save',
+    'check',
+    'tick',
+    'template',
+    'kinds',
+    'plan-draft',
+    'run-check',
+    'mark-verified',
+    'build-lessons',
+    'build-packet',
+    'stuck-packet',
+    'collect-day',
+    'digest-days',
+  ],
 }
 
 const conciseCommandEntry = (entry: CompletionEntry): CompletionEntry => ({
@@ -110,6 +143,8 @@ const BROWSER_SUBCOMMANDS: readonly CompletionEntry[] = [
   { name: 'allow', purpose: 'show or manage persistent allowed non-loopback URLs' },
   { name: 'start', purpose: 'start an interactive headless or headed browser session' },
   { name: 'open', purpose: 'navigate the active browser session to a loopback or allowed URL' },
+  { name: 'frames', purpose: 'list frames and iframes in the active page' },
+  { name: 'frame', purpose: 'switch default frame target (main, parent, fN, or selector)' },
   { name: 'snapshot', purpose: 'print a compact accessibility tree snapshot with element refs' },
   { name: 'click', purpose: 'click a target ref or selector' },
   { name: 'fill', purpose: 'fill text into an input' },
@@ -329,6 +364,39 @@ const ASK_OPTIONS_GUIDE: readonly CompletionOption[] = [
   { name: 'help', type: 'boolean', purpose: 'print ask usage' },
 ]
 
+const PROMPT_OPTIONS_GUIDE: readonly CompletionOption[] = [
+  { name: 'opus', type: 'boolean', purpose: 'use Opus 5.5 instead of Haiku 5.5' },
+  { name: 'sonnet', type: 'boolean', purpose: 'use Sonnet 5.5 instead of Haiku 5.5' },
+  { name: 'model', type: 'string', purpose: 'override the exact model ID' },
+  { name: 'no-doc', type: 'boolean', purpose: 'skip interactive document picker' },
+  { name: 'no-scan', type: 'boolean', purpose: 'skip read-only repo discovery (0 tools, ~$0.0005)' },
+  { name: 'copy', type: 'boolean', purpose: 'copy the enhanced prompt to clipboard' },
+  { name: 'copy-cmd', type: 'boolean', purpose: 'copy the recommended command to clipboard' },
+  { name: 'dry-run', type: 'boolean', purpose: 'print result without interactive action bar' },
+  { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
+  { name: 'help', type: 'boolean', purpose: 'print prompt usage' },
+]
+
+const INSPECT_OPTIONS_GUIDE: readonly CompletionOption[] = [
+  { name: 'headed', type: 'boolean', purpose: 'open a visible Chromium window' },
+  { name: 'allow-origin', type: 'string', purpose: 'extra allowed origin (repeatable)' },
+  { name: 'viewport', type: 'string', purpose: 'browser viewport size WxH (default 1280x800)' },
+  { name: 'theme', type: 'string', purpose: 'color scheme preference (light or dark)', values: ['light', 'dark'] },
+  { name: 'max-turns', type: 'string', purpose: 'driver turn cap in 1..20 (default 12)' },
+  { name: 'sonnet', type: 'boolean', purpose: 'use Sonnet 5.5 instead of Haiku 5.5' },
+  { name: 'model', type: 'string', purpose: 'explicit driver model override' },
+  { name: 'trace', type: 'boolean', purpose: 'run read-only Haiku code trace for root causes' },
+  { name: 'opus-trace', type: 'boolean', purpose: 'run read-only Opus 5.5 code trace for root causes' },
+  { name: 'save-spec', type: 'string', purpose: 'save exported export-check JSON spec to file', takesFile: true },
+  { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
+  { name: 'help', type: 'boolean', purpose: 'print inspect usage' },
+]
+
+const PROBE_OPTIONS_GUIDE: readonly CompletionOption[] = [
+  { name: 'skip-figma', type: 'boolean', purpose: 'skip the Figma MCP isolation check' },
+  { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
+]
+
 const SPEND_OPTIONS_GUIDE: readonly CompletionOption[] = [
   { name: 'days', type: 'string', purpose: 'number of days to include (default 7)' },
   { name: 'project', type: 'string', purpose: 'filter to one project name or path' },
@@ -357,14 +425,14 @@ const ORGANISE_OPTIONS_GUIDE: readonly CompletionOption[] = [
 
 const fishConditionAt = (position: number, commandNames: readonly string[] = []): string =>
   quoteForShell(
-    `test (count (commandline -opc)) -eq ${position}${
-      commandNames.length === 0 ? '' : `; and contains -- (commandline -opc)[2] ${commandNames.join(' ')}`
-    }`,
+    commandNames.length === 0
+      ? `test (count (commandline -opc)) -eq ${position}`
+      : `__workdesk_at ${position} ${commandNames.join(' ')}`,
   )
 
 const fishSubcommandCondition = (commandName: string, subcommand: string, position?: number): string =>
   quoteForShell(
-    `test (count (commandline -opc)) ${position !== undefined ? `-eq ${position}` : '-ge 3'}; and test (commandline -opc)[2] = ${commandName}; and test (commandline -opc)[3] = ${subcommand}`,
+    `set -l t (__workdesk_tokens); test (count $t) ${position !== undefined ? `-eq ${position}` : '-ge 3'}; and test "$t[2]" = ${commandName}; and test "$t[3]" = ${subcommand}`,
   )
 
 const fishOptionLines = (appName: string, condition: string, options: readonly CompletionOption[]): string[] =>
@@ -424,6 +492,10 @@ export const buildCompletionsByShell = ({
     plan: PLAN_OPTIONS_GUIDE,
     start: START_OPTIONS_GUIDE,
     ask: ASK_OPTIONS_GUIDE,
+    prompt: PROMPT_OPTIONS_GUIDE,
+    inspect: INSPECT_OPTIONS_GUIDE,
+    probe: PROBE_OPTIONS_GUIDE,
+    'graph-probe': PROBE_OPTIONS_GUIDE,
     trim: TRIM_OPTIONS,
     spend: SPEND_OPTIONS_GUIDE,
     'digest-days': DIGEST_DAYS_OPTIONS_GUIDE,
@@ -431,16 +503,50 @@ export const buildCompletionsByShell = ({
     organise: ORGANISE_OPTIONS_GUIDE,
   }
 
-  const conciseCommands = commandGuide.map(conciseCommandEntry)
+  const conciseByName = new Map(commandGuide.map(conciseCommandEntry).map(entry => [entry.name, entry]))
+  const namespaceEntries = (ns: 'ai' | 'doc' | 'app' | 'dev'): CompletionEntry[] =>
+    NAMESPACE_SUBCOMMANDS[ns].map(name => ({
+      name,
+      purpose:
+        CONCISE_COMMAND_PURPOSES[name] ??
+        conciseByName.get(name === 'probe' ? 'graph-probe' : name)?.purpose ??
+        name,
+    }))
 
   const fishLines: string[] = [
+    `function __${appName}_tokens`,
+    '  set -l t (commandline -opc)',
+    '  if test (count $t) -ge 3; and contains -- $t[2] ai doc app dev',
+    '    printf "%s\\n" $t[1] $t[3..-1]',
+    '    return',
+    '  end',
+    '  printf "%s\\n" $t',
+    'end',
+    `function __${appName}_is_ns`,
+    '  set -l t (commandline -opc)',
+    '  test (count $t) -eq 2; and test "$t[2]" = "$argv[1]"',
+    'end',
+    `function __${appName}_at`,
+    `  set -l t (__${appName}_tokens)`,
+    '  test (count $t) -eq $argv[1]; and contains -- $t[2] $argv[2..-1]',
+    'end',
+    `function __${appName}_cmd`,
+    `  set -l t (__${appName}_tokens)`,
+    '  test (count $t) -ge 2; and contains -- $t[2] $argv',
+    'end',
     `complete -c ${appName} -f`,
-    ...conciseCommands.map(
+    ...TOP_LEVEL_NAMESPACES.map(
       ({ name, purpose }) => `complete -c ${appName} -n ${fishConditionAt(1)} -a ${name} -d ${quoteForShell(purpose)}`,
+    ),
+    ...(['ai', 'doc', 'app', 'dev'] as const).flatMap(ns =>
+      namespaceEntries(ns).map(
+        ({ name, purpose }) =>
+          `complete -c ${appName} -n ${quoteForShell(`__${appName}_is_ns ${ns}`)} -a ${name} -d ${quoteForShell(purpose)}`,
+      ),
     ),
     `complete -c ${appName} -n ${fishConditionAt(2, commandsTakingKind)} -a '(${appName} kinds 2>/dev/null)'`,
     ...Object.entries(commandOptionMap).flatMap(([cmd, opts]) =>
-      fishOptionLines(appName, quoteForShell(`contains -- (commandline -opc)[2] ${cmd}`), opts),
+      fishOptionLines(appName, quoteForShell(`__${appName}_cmd ${cmd}`), opts),
     ),
     ...ORGANISE_SUBCOMMANDS.map(
       ({ name, purpose }) =>
@@ -462,7 +568,7 @@ export const buildCompletionsByShell = ({
       ({ name, purpose }) =>
         `complete -c ${appName} -n ${fishSubcommandCondition('browser', 'allow', 3)} -a ${name} -d ${quoteForShell(purpose)}`,
     ),
-    `complete -c ${appName} -n ${quoteForShell('test (count (commandline -opc)) -ge 4; and test (commandline -opc)[2] = browser; and test (commandline -opc)[3] = allow; and contains -- (commandline -opc)[4] remove rm del delete')} -a '(${appName} browser allow list --plain 2>/dev/null)'`,
+    `complete -c ${appName} -n ${quoteForShell(`set -l t (__${appName}_tokens); test (count $t) -ge 4; and test "$t[2]" = browser; and test "$t[3]" = allow; and contains -- $t[4] remove rm del delete`)} -a '(${appName} browser allow list --plain 2>/dev/null)'`,
     `complete -c ${appName} -n ${fishSubcommandCondition('browser', 'theme', 3)} -a 'light dark'`,
     `complete -c ${appName} -n ${fishSubcommandCondition('browser', 'scroll', 3)} -a 'up down left right'`,
     ...Object.entries(BROWSER_SUBCOMMAND_OPTIONS).flatMap(([sub, opts]) =>
@@ -471,10 +577,13 @@ export const buildCompletionsByShell = ({
     `complete -c ${appName} -n ${fishConditionAt(2, ['completions'])} -a ${quoteForShell(shells.join(' '))}`,
     ...(['run', 'plan', 'start'] as const).map(
       cmd =>
-        `complete -c ${appName} -n ${quoteForShell(`test (count (commandline -opc)) -eq 2; and test (commandline -opc)[2] = ${cmd}; and not string match -q -- "-*" (commandline -ct)`)} -a '(${appName} _complete fish ${cmd} 2>/dev/null)'`,
+        `complete -c ${appName} -n ${quoteForShell(`__${appName}_at 2 ${cmd}; and not string match -q -- "-*" (commandline -ct)`)} -a '(${appName} _complete fish ${cmd} 2>/dev/null)'`,
     ),
-    `complete -c ${appName} -n ${quoteForShell('test (count (commandline -opc)) -ge 2; and test (commandline -opc)[2] = ask; and not string match -q -- "-*" (commandline -ct); and begin; test (count (commandline -opc)) -eq 2; or string match -qr -- "^#?(plan|handoff|doc):" (commandline -ct); end')} -a '(${appName} _complete fish ask 2>/dev/null)'`,
-    `complete -c ${appName} -n ${quoteForShell('test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = show; and not string match -q -- "-*" (commandline -ct)')} -a '(${appName} _complete fish show (commandline -opc)[3] 2>/dev/null)'`,
+    ...(['ask', 'prompt'] as const).map(
+      cmd =>
+        `complete -c ${appName} -n ${quoteForShell(`set -l t (__${appName}_tokens); test (count $t) -ge 2; and test "$t[2]" = ${cmd}; and not string match -q -- "-*" (commandline -ct); and begin; test (count $t) -eq 2; or string match -qr -- "^#?(plan|handoff|doc):" (commandline -ct); end`)} -a '(${appName} _complete fish ${cmd} 2>/dev/null)'`,
+    ),
+    `complete -c ${appName} -n ${quoteForShell(`set -l t (__${appName}_tokens); test (count $t) -eq 3; and test "$t[2]" = show; and not string match -q -- "-*" (commandline -ct)`)} -a '(set -l t (__${appName}_tokens); ${appName} _complete fish show $t[3] 2>/dev/null)'`,
     `complete -c ${appName} -n ${fishConditionAt(2, [...commandsTakingFiles, 'tick', 'open', 'run-check', 'mark-verified', 'build-packet', 'stuck-packet'])} -F`,
     `complete -c ${appName} -n ${fishConditionAt(3, ['check'])} -F`,
   ]
@@ -494,15 +603,34 @@ export const buildCompletionsByShell = ({
     .join('\n')
 
   const zshScript = `#compdef ${appName}
-${zshEntryArray('workdesk_commands', conciseCommands)}
+${zshEntryArray('workdesk_namespaces', TOP_LEVEL_NAMESPACES)}
+${zshEntryArray('workdesk_ai_commands', namespaceEntries('ai'))}
+${zshEntryArray('workdesk_doc_commands', namespaceEntries('doc'))}
+${zshEntryArray('workdesk_app_commands', namespaceEntries('app'))}
+${zshEntryArray('workdesk_dev_commands', namespaceEntries('dev'))}
 ${zshEntryArray('browser_commands', BROWSER_SUBCOMMANDS)}
 ${zshEntryArray('browser_allow_commands', BROWSER_ALLOW_SUBCOMMANDS)}
 ${zshEntryArray('trim_commands', TRIM_SUBCOMMANDS)}
 ${zshEntryArray('organise_commands', ORGANISE_SUBCOMMANDS)}
 ${zshEntryArray('build_lessons_commands', BUILD_LESSONS_SUBCOMMANDS)}
 if (( CURRENT == 2 )); then
-  _describe 'command' workdesk_commands
-elif [[ $words[2] == browser ]]; then
+  _describe 'namespace' workdesk_namespaces
+  return
+fi
+if [[ $words[2] == (ai|doc|app|dev) ]]; then
+  if (( CURRENT == 3 )); then
+    case $words[2] in
+      ai) _describe 'ai command' workdesk_ai_commands ;;
+      doc) _describe 'doc command' workdesk_doc_commands ;;
+      app) _describe 'app command' workdesk_app_commands ;;
+      dev) _describe 'dev command' workdesk_dev_commands ;;
+    esac
+    return
+  fi
+  words=( "$words[1]" "\${words[@]:2}" )
+  (( CURRENT-- ))
+fi
+if [[ $words[2] == browser ]]; then
   if (( CURRENT == 3 )); then
     _describe 'browser command' browser_commands
   elif [[ ($words[3] == verify || $words[3] == start) && $words[CURRENT-1] == --theme ]]; then
@@ -524,6 +652,10 @@ ${zshBrowserOptCases}
   elif (( CURRENT >= 5 )) && [[ $words[3] == allow && ($words[4] == remove || $words[4] == rm || $words[4] == del || $words[4] == delete) ]]; then
     compadd -- \${(f)"$(${appName} browser allow list --plain 2>/dev/null)"}
   fi
+elif [[ $words[2] == inspect && $words[CURRENT-1] == --theme ]]; then
+  compadd -- light dark
+elif [[ $words[2] == inspect && $words[CURRENT-1] == --save-spec ]]; then
+  _files
 elif [[ ($words[2] == search || $words[2] == organise) && $words[CURRENT-1] == --kind ]]; then
   compadd -- \${(f)"$(${appName} kinds 2>/dev/null)"}
 elif [[ ($words[2] == save || $words[2] == plan-draft || $words[2] == plan) && $words[CURRENT-1] == --in ]]; then
@@ -537,7 +669,7 @@ ${zshTopOptCases}
 elif (( CURRENT == 3 )); then
   case $words[2] in
     ${commandsTakingKind.join('|')}) compadd -- \${(f)"$(${appName} kinds 2>/dev/null)"} ;;
-    run|plan|start|ask)
+    run|plan|start|ask|prompt)
       local -a doc_refs
       doc_refs=(\${(f)"$(${appName} _complete zsh "$words[2]" 2>/dev/null)"})
       (( \${#doc_refs} )) && _describe 'document' doc_refs
@@ -548,9 +680,9 @@ elif (( CURRENT == 3 )); then
     ${commandsTakingFiles.join('|')}|tick|open|run-check|mark-verified|build-packet|stuck-packet) _files ;;
     organise) _describe 'organise command' organise_commands; compadd -- \${(f)"$(${appName} kinds 2>/dev/null)"}; _files -/ ;;
   esac
-elif (( CURRENT > 3 )) && [[ $words[2] == ask && ($words[CURRENT] == (plan|handoff|doc):* || $words[CURRENT] == '#'* ) ]]; then
+elif (( CURRENT > 3 )) && [[ ($words[2] == ask || $words[2] == prompt) && ($words[CURRENT] == (plan|handoff|doc):* || $words[CURRENT] == '#'* ) ]]; then
   local -a doc_refs
-  doc_refs=(\${(f)"$(${appName} _complete zsh ask 2>/dev/null)"})
+  doc_refs=(\${(f)"$(${appName} _complete zsh "$words[2]" 2>/dev/null)"})
   (( \${#doc_refs} )) && _describe 'document' doc_refs
 elif (( CURRENT == 4 )) && [[ $words[2] == show && $words[CURRENT] != -* ]]; then
   local -a doc_refs
@@ -578,9 +710,24 @@ _${appName}() {
   local current="\${COMP_WORDS[COMP_CWORD]}"
   local prev="\${COMP_WORDS[COMP_CWORD-1]}"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W ${quoteForShell(commandGuide.map(command => command.name).join(' '))} -- "$current"))
+    COMPREPLY=($(compgen -W ${quoteForShell(TOP_LEVEL_NAMESPACES.map(ns => ns.name).join(' '))} -- "$current"))
     return
   fi
+  case "\${COMP_WORDS[1]}" in
+    ai|doc|app|dev)
+      if [ "$COMP_CWORD" -eq 2 ]; then
+        case "\${COMP_WORDS[1]}" in
+          ai) COMPREPLY=($(compgen -W ${quoteForShell(NAMESPACE_SUBCOMMANDS.ai.join(' '))} -- "$current")) ;;
+          doc) COMPREPLY=($(compgen -W ${quoteForShell(NAMESPACE_SUBCOMMANDS.doc.join(' '))} -- "$current")) ;;
+          app) COMPREPLY=($(compgen -W ${quoteForShell(NAMESPACE_SUBCOMMANDS.app.join(' '))} -- "$current")) ;;
+          dev) COMPREPLY=($(compgen -W ${quoteForShell(NAMESPACE_SUBCOMMANDS.dev.join(' '))} -- "$current")) ;;
+        esac
+        return
+      fi
+      COMP_WORDS=("\${COMP_WORDS[0]}" "\${COMP_WORDS[@]:2}")
+      COMP_CWORD=$((COMP_CWORD - 1))
+      prev="\${COMP_WORDS[COMP_CWORD-1]}" ;;
+  esac
   case "\${COMP_WORDS[1]}" in
     browser)
       if [ "$COMP_CWORD" -eq 2 ]; then
@@ -734,13 +881,32 @@ ${bashBrowserFlagCases}
         -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(START_OPTIONS_GUIDE))} -- "$current")) ;;
         *) [ "$COMP_CWORD" -eq 2 ] && _${appName}_docs start "$current" ;;
       esac ;;
-    ask)
+    ask|prompt)
       case "$current" in
-        -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(ASK_OPTIONS_GUIDE))} -- "$current")) ;;
+        -*)
+          if [ "\${COMP_WORDS[1]}" = "prompt" ]; then
+            COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(PROMPT_OPTIONS_GUIDE))} -- "$current"))
+          else
+            COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(ASK_OPTIONS_GUIDE))} -- "$current"))
+          fi ;;
         *)
           if [ "$COMP_CWORD" -eq 2 ] || [[ "$current" == '#'* ]] || [[ "$current" == plan:* ]] || [[ "$current" == handoff:* ]] || [[ "$current" == doc:* ]]; then
-            _${appName}_docs ask "$current"
+            _${appName}_docs "\${COMP_WORDS[1]}" "$current"
           fi ;;
+      esac ;;
+    inspect)
+      if [ "$prev" = "--theme" ]; then
+        COMPREPLY=($(compgen -W 'light dark' -- "$current"))
+      elif [ "$prev" = "--save-spec" ]; then
+        COMPREPLY=($(compgen -f -- "$current"))
+      else
+        case "$current" in
+          -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(INSPECT_OPTIONS_GUIDE))} -- "$current")) ;;
+        esac
+      fi ;;
+    probe|graph-probe)
+      case "$current" in
+        -*) COMPREPLY=($(compgen -W ${quoteForShell(flagsOf(PROBE_OPTIONS_GUIDE))} -- "$current")) ;;
       esac ;;
     assign) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(${appName} kinds 2>/dev/null)" -- "$current")) ;;
     archive)

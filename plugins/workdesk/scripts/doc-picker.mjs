@@ -99,6 +99,7 @@ const resolveCompleteRequest = (args) => {
             break;
         case 'start':
         case 'ask':
+        case 'prompt':
             kinds = ['plan', 'handoff', 'doc'];
             prefix = arg3 ?? arg2;
             break;

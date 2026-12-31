@@ -969,6 +969,8 @@ export const saveUnderWorkdeskFolder = (folder, project, id, title) => {
   )
 }
 
+export const TOP_LEVEL_NAMESPACE_NAMES = ['ai', 'app', 'browser', 'dev', 'doc', 'help']
+
 export const COMMAND_NAMES = [
   'open',
   'serve',
@@ -983,11 +985,13 @@ export const COMMAND_NAMES = [
   'tidy',
   'park',
   'trim',
-  'graph-probe',
+  'probe',
   'run',
   'plan',
   'start',
   'ask',
+  'prompt',
+  'inspect',
   'collect-day',
   'digest-days',
   'spend',

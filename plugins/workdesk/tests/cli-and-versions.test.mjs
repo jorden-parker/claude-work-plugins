@@ -146,7 +146,7 @@ test('an unknown command prints the usage', () => {
   const answered = runWorkdesk(['frobnicate'])
 
   assert.equal(answered.status, 2)
-  assert.match(answered.stderr, /^Usage: workdesk \[command\]/)
+  assert.match(answered.stderr, /^Usage: workdesk \[namespace\] <command>/)
 })
 
 test('list prints this project\'s documents of every kind, and of one kind when asked', () => {
@@ -361,12 +361,12 @@ test('kinds prints handoff and every kind that has a folder', () => {
   assert.equal(runWorkdesk(['kinds']).stdout, 'handoff\nplan\nrelease-notes\n')
 })
 
-test('help prints every command and version prints the version of the plugin', () => {
+test('help prints every command grouped by namespace and version prints the version of the plugin', () => {
   for (const spelling of ['help', '--help', '-h']) {
     const helped = runWorkdesk([spelling])
 
     assert.equal(helped.status, 0)
-    assert.match(helped.stdout, /^Usage: workdesk \[command\]/)
+    assert.match(helped.stdout, /^Usage: workdesk \[namespace\] <command>/)
     for (const commandName of COMMAND_NAMES) {
       assert.match(helped.stdout, new RegExp(`^  ${commandName}\\b`, 'm'))
     }
@@ -374,6 +374,12 @@ test('help prints every command and version prints the version of the plugin', (
   for (const spelling of ['version', '--version']) {
     assert.equal(runWorkdesk([spelling]).stdout, `${PLUGIN_VERSION}\n`)
   }
+  // Namespace routing works identically to flat aliases
+  assert.equal(runWorkdesk(['app', 'version']).stdout, `${PLUGIN_VERSION}\n`)
+  assert.equal(runWorkdesk(['dev', 'kinds']).stdout, runWorkdesk(['kinds']).stdout)
+  assert.match(runWorkdesk(['ai']).stdout, /^Usage: workdesk ai <command>/)
+  assert.match(runWorkdesk(['doc']).stdout, /^Usage: workdesk doc <command>/)
+  assert.equal(runWorkdesk(['ai', 'no-such-cmd']).status, 2)
 })
 
 test('install puts the command and its completions in the home folder, and the command runs this copy', () => {

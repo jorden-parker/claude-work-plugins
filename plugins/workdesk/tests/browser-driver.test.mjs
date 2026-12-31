@@ -1,0 +1,629 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import {
+  BROWSER_DRIVER_ALLOWED_TOOLS,
+  BROWSER_DRIVER_TOOLS,
+  CODE_TRACE_TOOLS,
+  INSPECT_USAGE,
+  buildCodeTracePrompt,
+  inspectCommand,
+  runInspect,
+} from '../scripts/browser-driver.mjs'
+import { loadClaudeAuthConfig } from '../scripts/claude-driver.mjs'
+import { priceUsage } from '../scripts/spend.mjs'
+
+const makeTempDir = (t, prefix = 'workdesk-browser-driver-') => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+const makeDummyAuth = dir =>
+  loadClaudeAuthConfig(dir, {
+    CLAUDE_CONFIG_DIR: join(dir, 'missing-claude-config'),
+  })
+
+const makeMockRunner = handlerOrQueue => {
+  const calls = []
+  const queue = Array.isArray(handlerOrQueue) ? [...handlerOrQueue] : null
+  const runner = async options => {
+    calls.push(options)
+    if (typeof handlerOrQueue === 'function') {
+      return await handlerOrQueue(options, calls.length - 1)
+    }
+    const next = queue.shift() ?? {}
+    if (next.throwError) {
+      throw next.throwError
+    }
+    const family = options.modelFamily ?? 'haiku'
+    const responseModel =
+      next.responseModel ??
+      (family === 'opus'
+        ? 'global.anthropic.claude-opus-5-5'
+        : family === 'sonnet'
+          ? 'global.anthropic.claude-sonnet-5-5'
+          : 'global.anthropic.claude-haiku-5-5')
+    const usage = {
+      input: 1500,
+      cacheWrite5m: 0,
+      cacheWrite1h: 0,
+      cacheRead: 2000,
+      output: 220,
+      webSearchRequests: 0,
+      ...next.usage,
+    }
+    const priced = options.pricer
+      ? options.pricer({ model: responseModel, fallbackFamily: family, ...usage })
+      : priceUsage({ model: responseModel, fallbackFamily: family, ...usage })
+    const turns = next.turns ?? [
+      {
+        turnIndex: 1,
+        requestKey: 'req-1:msg-1',
+        model: responseModel,
+        tools: [...(options.tools ?? [])],
+        usage,
+        promptTokens: priced.promptTokens,
+        turnUsd: priced.usd,
+        runUsd: priced.usd,
+        isWarm: usage.cacheRead > 0,
+        pricedBy: priced.pricedBy,
+      },
+    ]
+    return {
+      exitCode: next.exitCode ?? 0,
+      timedOut: next.timedOut ?? false,
+      aborted: next.aborted ?? false,
+      sessionId: next.sessionId ?? `mock-sess-${calls.length}`,
+      requestedModel: options.modelOverride ?? options.authConfig.modelByFamily[family],
+      responseModel,
+      isolation: options.isolation ?? 'bare',
+      text: next.text ?? '',
+      subtype: next.subtype ?? 'success',
+      isError: next.isError ?? false,
+      isTurnCapExhausted: next.isTurnCapExhausted ?? false,
+      errorText: next.errorText ?? '',
+      initTools: [...(options.tools ?? [])],
+      initMcpServers: next.initMcpServers ?? [],
+      turns,
+      usage,
+      totalUsd: next.totalUsd ?? priced.usd,
+      reportedCostUsd: null,
+      durationMs: next.durationMs ?? 25,
+    }
+  }
+  return { calls, runner }
+}
+
+const captureConsoleStreams = async fn => {
+  const stdoutChunks = []
+  const stderrChunks = []
+  const origOut = process.stdout.write.bind(process.stdout)
+  const origErr = process.stderr.write.bind(process.stderr)
+  const prevExitCode = process.exitCode
+  process.exitCode = undefined
+  process.stdout.write = chunk => {
+    stdoutChunks.push(String(chunk))
+    return true
+  }
+  process.stderr.write = chunk => {
+    stderrChunks.push(String(chunk))
+    return true
+  }
+  try {
+    await fn()
+    return {
+      stdout: stdoutChunks.join(''),
+      stderr: stderrChunks.join(''),
+      exitCode: process.exitCode ?? 0,
+    }
+  } finally {
+    process.stdout.write = origOut
+    process.stderr.write = origErr
+    process.exitCode = prevExitCode
+  }
+}
+
+test('exported tool constants enforce 2-tool browser driver and 3-tool code trace', () => {
+  assert.deepEqual(BROWSER_DRIVER_TOOLS, ['Read', 'Bash'])
+  assert.deepEqual(BROWSER_DRIVER_ALLOWED_TOOLS, ['Read', 'Bash(workdesk browser *)'])
+  assert.deepEqual(CODE_TRACE_TOOLS, ['Read', 'Glob', 'Grep'])
+})
+
+test('fail-fast URL guard rejects non-loopback URLs and disallowed --allow-origin with 0 LLM tokens', async t => {
+  const dir = makeTempDir(t)
+  const { calls, runner } = makeMockRunner([])
+  let stopCalls = 0
+
+  await assert.rejects(
+    () =>
+      runInspect({
+        url: 'https://app.example.com/dashboard',
+        goal: 'Check dashboard rendering',
+        cwd: dir,
+        env: {},
+        authConfig: makeDummyAuth(dir),
+        claudeRunner: runner,
+        stopBrowser: async () => {
+          stopCalls += 1
+        },
+        write: () => {},
+      }),
+    err => {
+      assert.match(err.message, /workdesk browser allow add https:\/\/app\.example\.com/)
+      return true
+    },
+  )
+
+  assert.equal(calls.length, 0)
+  assert.equal(stopCalls, 0)
+
+  await assert.rejects(
+    () =>
+      runInspect({
+        url: 'http://127.0.0.1:4173',
+        goal: 'Check API origin',
+        allowOrigins: ['https://api.example.com'],
+        cwd: dir,
+        env: {},
+        authConfig: makeDummyAuth(dir),
+        claudeRunner: runner,
+        stopBrowser: async () => {
+          stopCalls += 1
+        },
+        write: () => {},
+      }),
+    err => {
+      assert.match(err.message, /workdesk browser allow add https:\/\/api\.example\.com/)
+      return true
+    },
+  )
+
+  assert.equal(calls.length, 0)
+  assert.equal(stopCalls, 0)
+})
+
+test('fail-fast guard permits allowlisted non-loopback URL and validates viewport/theme before invoking Claude', async t => {
+  const dir = makeTempDir(t)
+  const { calls, runner } = makeMockRunner([
+    {
+      text: '```workdesk-result\n{"summary":"Staging ok","status":"pass","frames":[],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":null,"suggestedNextStep":""}\n```',
+    },
+  ])
+
+  await assert.rejects(
+    () =>
+      runInspect({
+        url: 'http://127.0.0.1:4173',
+        goal: 'Bad viewport check',
+        viewport: 'invalid',
+        cwd: dir,
+        env: {},
+        authConfig: makeDummyAuth(dir),
+        claudeRunner: runner,
+        stopBrowser: async () => {},
+        write: () => {},
+      }),
+    /Invalid viewport/,
+  )
+  assert.equal(calls.length, 0)
+
+  const allowFile = join(dir, 'allowed-urls.json')
+  writeFileSync(allowFile, JSON.stringify({ version: 1, allowedUrls: ['https://staging.example.com'] }), {
+    mode: 0o600,
+  })
+
+  const res = await runInspect({
+    url: 'https://staging.example.com/login',
+    goal: 'Check login form',
+    cwd: dir,
+    env: { WORKDESK_BROWSER_ALLOWED_URLS_FILE: allowFile },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    write: () => {},
+  })
+
+  assert.equal(calls.length, 1)
+  assert.equal(res.status, 'pass')
+})
+
+test('Stage 1 configures bare 2-tool Haiku driver with general-purpose prompt and forwards options', async t => {
+  const dir = makeTempDir(t)
+  let stopCalls = 0
+  const { calls, runner } = makeMockRunner([
+    {
+      text: [
+        'Inspection complete.',
+        '```workdesk-result',
+        JSON.stringify({
+          summary: 'Tested login form and preview iframe; submit button returned 500.',
+          status: 'issues_found',
+          frames: ['main', 'f1 (iframe#preview)'],
+          checks: [
+            { action: 'Open login page', expected: 'Form visible', actual: 'Form rendered', status: 'ok' },
+            {
+              action: 'Click submit in preview',
+              expected: '200 OK',
+              actual: '500 Internal Server Error',
+              status: 'fail',
+              error: 'POST /api/login returned 500',
+            },
+          ],
+          consoleErrors: ['Uncaught TypeError: Cannot read properties of undefined'],
+          networkErrors: ['500 POST http://127.0.0.1:4173/api/login'],
+          exportCheckSpec: { url: 'http://127.0.0.1:4173/', steps: [{ action: 'click', target: '@e1' }] },
+          suggestedNextStep: 'Inspect /api/login error handler.',
+        }),
+        '```',
+      ].join('\n'),
+    },
+  ])
+
+  let outputText = ''
+  const result = await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Test login submit and preview pane',
+    headed: true,
+    allowOrigins: ['http://127.0.0.1:8787'],
+    viewport: '390x844',
+    theme: 'dark',
+    maxTurns: 99,
+    cwd: dir,
+    env: {},
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {
+      stopCalls += 1
+    },
+    write: chunk => {
+      outputText += chunk
+    },
+  })
+
+  assert.equal(calls.length, 1)
+  assert.equal(stopCalls, 1)
+
+  const driverCall = calls[0]
+  assert.equal(driverCall.modelFamily, 'haiku')
+  assert.equal(driverCall.isolation, 'bare')
+  assert.deepEqual(driverCall.tools, ['Read', 'Bash'])
+  assert.deepEqual(driverCall.allowedTools, ['Read', 'Bash(workdesk browser *)'])
+  assert.equal(driverCall.permissionMode, 'default')
+  assert.equal(driverCall.maxTurns, 20)
+  assert.equal(driverCall.effort, 'medium')
+  assert.equal(driverCall.persistSession, false)
+  assert.equal(typeof driverCall.pricer, 'function')
+
+  assert.match(driverCall.systemPrompt, /workdesk browser start/)
+  assert.match(driverCall.systemPrompt, /workdesk browser open/)
+  assert.match(driverCall.systemPrompt, /workdesk browser snapshot/)
+  assert.match(driverCall.systemPrompt, /workdesk browser frames/)
+  assert.match(driverCall.systemPrompt, /--frame <fN>/)
+  assert.match(driverCall.systemPrompt, /workdesk browser logs --all/)
+  assert.match(driverCall.systemPrompt, /workdesk browser export-check/)
+  assert.match(driverCall.systemPrompt, /workdesk browser stop/)
+  assert.match(driverCall.systemPrompt, /ONE `workdesk browser \.\.\.` command per Bash call/)
+
+  assert.match(driverCall.prompt, /--headed/)
+  assert.match(driverCall.prompt, /--allow-origin http:\/\/127\.0\.0\.1:8787/)
+  assert.match(driverCall.prompt, /--viewport 390x844/)
+  assert.match(driverCall.prompt, /--theme dark/)
+
+  assert.equal(result.status, 'issues_found')
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.findings.parsedFromJson, true)
+  assert.deepEqual(result.findings.frames, ['main', 'f1 (iframe#preview)'])
+  assert.equal(result.findings.checks.length, 2)
+  assert.equal(result.trace, null)
+
+  assert.match(outputText, /Inspect: ISSUES FOUND/)
+  assert.match(outputText, /\[PASS\] Open login page/)
+  assert.match(outputText, /\[FAIL\] Click submit in preview/)
+  assert.match(outputText, /Console errors \(1\):/)
+  assert.match(outputText, /Network errors \(1\):/)
+  assert.match(outputText, /Cost: BROWSER_DRIVER \(Haiku 5\.5 · 2 tools · 0 MCP · turns=1 · \$/)
+})
+
+test('supports --sonnet and --model override inference and prose fallback when JSON is omitted', async t => {
+  const dir = makeTempDir(t)
+  const { calls, runner } = makeMockRunner([
+    { text: 'Checked the page and saw a broken layout on mobile.' },
+    { text: '```workdesk-result\n{"summary":"All good","status":"pass","frames":[],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":null,"suggestedNextStep":""}\n```' },
+  ])
+
+  const sonnetProse = await runInspect({
+    url: 'http://localhost:3000',
+    goal: 'Check mobile layout',
+    sonnet: true,
+    maxTurns: 0,
+    cwd: dir,
+    env: {},
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    write: () => {},
+  })
+
+  assert.equal(calls[0].modelFamily, 'sonnet')
+  assert.equal(calls[0].maxTurns, 1)
+  assert.equal(sonnetProse.findings.parsedFromJson, false)
+  assert.equal(sonnetProse.findings.status, 'issues_found')
+  assert.equal(sonnetProse.findings.summary, 'Checked the page and saw a broken layout on mobile.')
+
+  await runInspect({
+    url: 'http://localhost:3000',
+    goal: 'Verify page with explicit model',
+    modelOverride: 'claude-opus-5-5',
+    cwd: dir,
+    env: {},
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    write: () => {},
+  })
+
+  assert.equal(calls[1].modelFamily, 'opus')
+  assert.equal(calls[1].modelOverride, 'claude-opus-5-5')
+})
+
+test('guaranteed cleanup runs stopBrowser on driver crash, error result, and turn-cap exhaustion', async t => {
+  const dir = makeTempDir(t)
+
+  // 1. Driver throws
+  let stops1 = 0
+  const throwingRunner = makeMockRunner([{ throwError: new Error('spawn failed') }])
+  await assert.rejects(
+    () =>
+      runInspect({
+        url: 'http://127.0.0.1:3000',
+        goal: 'Check app',
+        cwd: dir,
+        env: {},
+        authConfig: makeDummyAuth(dir),
+        claudeRunner: throwingRunner.runner,
+        stopBrowser: async () => {
+          stops1 += 1
+        },
+        write: () => {},
+      }),
+    /spawn failed/,
+  )
+  assert.equal(stops1, 1)
+
+  // 2. Driver returns isError with empty text
+  let stops2 = 0
+  const errRunner = makeMockRunner([{ isError: true, exitCode: 1, errorText: 'auth error', text: '' }])
+  await assert.rejects(
+    () =>
+      runInspect({
+        url: 'http://127.0.0.1:3000',
+        goal: 'Check app',
+        cwd: dir,
+        env: {},
+        authConfig: makeDummyAuth(dir),
+        claudeRunner: errRunner.runner,
+        stopBrowser: async () => {
+          stops2 += 1
+        },
+        write: () => {},
+      }),
+    /Browser driver failed: auth error/,
+  )
+  assert.equal(stops2, 1)
+
+  // 3. Turn-cap exhaustion returns blocked status and still cleans up even if stopBrowser fails
+  let stops3 = 0
+  const capRunner = makeMockRunner([{ isTurnCapExhausted: true, subtype: 'error_max_turns', text: '' }])
+  const capRes = await runInspect({
+    url: 'http://127.0.0.1:3000',
+    goal: 'Check app',
+    cwd: dir,
+    env: {},
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: capRunner.runner,
+    stopBrowser: async () => {
+      stops3 += 1
+      throw new Error('stop failed harmlessly')
+    },
+    write: () => {},
+  })
+  assert.equal(stops3, 1)
+  assert.equal(capRes.status, 'blocked')
+  assert.equal(capRes.exitCode, 1)
+})
+
+test('Stage 2 CODE_TRACE runs 3-tool Haiku or Opus with bounded <= 8 KB prompt, saves 0600 spec, and outputs JSON', async t => {
+  const dir = makeTempDir(t)
+  const hugeBlob = 'x'.repeat(12_000)
+  const specPath = join(dir, 'nested', 'specs', 'login-check.json')
+
+  // Verify buildCodeTracePrompt strictly stays <= 8192 bytes and omits exportCheckSpec
+  const boundedPrompt = buildCodeTracePrompt({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Find failing submit handler',
+    findings: {
+      summary: hugeBlob,
+      status: 'issues_found',
+      frames: ['main'],
+      checks: [{ action: 'Submit', actual: '500', status: 'fail', error: 'TypeError' }],
+      consoleErrors: [hugeBlob],
+      networkErrors: ['500 /api/login'],
+      exportCheckSpec: { url: 'http://127.0.0.1:4173/', secretMarker: 'OMIT_ME' },
+      suggestedNextStep: 'Check handler',
+      parsedFromJson: true,
+    },
+  })
+  assert.ok(Buffer.byteLength(boundedPrompt, 'utf8') <= 8192)
+  assert.equal(boundedPrompt.includes('OMIT_ME'), false)
+
+  // Test --trace (Haiku, effort low) + --save-spec + --json
+  const { calls: traceCalls, runner: traceRunner } = makeMockRunner([
+    {
+      text: [
+        '```workdesk-result',
+        JSON.stringify({
+          summary: 'Submit failed with HTTP 500.',
+          status: 'issues_found',
+          frames: ['main'],
+          checks: [{ action: 'Submit form', expected: '200', actual: '500', status: 'fail' }],
+          consoleErrors: ['Unhandled rejection in submitHandler'],
+          networkErrors: ['500 POST http://127.0.0.1:4173/api/login'],
+          exportCheckSpec: {
+            url: 'http://127.0.0.1:4173/',
+            viewport: '1280x800',
+            theme: 'light',
+            steps: [{ action: 'click', target: '@e2' }],
+          },
+          suggestedNextStep: 'Inspect src/routes/login.ts',
+        }),
+        '```',
+      ].join('\n'),
+    },
+    {
+      text: 'Root cause: `src/routes/login.ts:42` dereferences `req.body.email` before validating payload.',
+      usage: { input: 2000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 4000, output: 180, webSearchRequests: 0 },
+    },
+  ])
+
+  let jsonOut = ''
+  const haikuTraceRes = await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Diagnose login submit 500',
+    trace: true,
+    saveSpec: specPath,
+    json: true,
+    cwd: dir,
+    env: {},
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: traceRunner,
+    stopBrowser: async () => {},
+    write: chunk => {
+      jsonOut += chunk
+    },
+  })
+
+  assert.equal(traceCalls.length, 2)
+  const stage2Call = traceCalls[1]
+  assert.equal(stage2Call.modelFamily, 'haiku')
+  assert.equal(stage2Call.isolation, 'bare')
+  assert.deepEqual(stage2Call.tools, ['Read', 'Glob', 'Grep'])
+  assert.deepEqual(stage2Call.allowedTools, ['Read', 'Glob', 'Grep'])
+  assert.equal(stage2Call.permissionMode, 'default')
+  assert.equal(stage2Call.maxTurns, 6)
+  assert.equal(stage2Call.effort, 'low')
+  assert.equal(stage2Call.persistSession, false)
+  assert.ok(Buffer.byteLength(stage2Call.prompt, 'utf8') <= 8192)
+
+  assert.equal(existsSync(specPath), true)
+  assert.equal(statSync(specPath).mode & 0o777, 0o600)
+  const savedSpec = JSON.parse(readFileSync(specPath, 'utf8'))
+  assert.equal(savedSpec.url, 'http://127.0.0.1:4173/')
+
+  const parsedJson = JSON.parse(jsonOut)
+  assert.equal(parsedJson.stages.length, 2)
+  assert.equal(parsedJson.stages[0].name, 'BROWSER_DRIVER')
+  assert.equal(parsedJson.stages[1].name, 'CODE_TRACE')
+  assert.equal(parsedJson.turns, 2)
+  assert.equal(parsedJson.savedSpecPath, specPath)
+  assert.match(parsedJson.trace.text, /src\/routes\/login\.ts:42/)
+  assert.ok(Math.abs(parsedJson.totalUsd - (haikuTraceRes.stages[0].totalUsd + haikuTraceRes.stages[1].totalUsd)) < 1e-12)
+
+  // Test --opus-trace (Opus, effort medium) + human-readable replay hint
+  const { calls: opusCalls, runner: opusRunner } = makeMockRunner([
+    {
+      text: '```workdesk-result\n{"summary":"Found auth bug","status":"issues_found","frames":[],"checks":[{"action":"Click","actual":"401","status":"fail"}],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":{"url":"http://127.0.0.1:4173/","steps":[]},"suggestedNextStep":""}\n```',
+    },
+    { text: 'Root cause at `src/auth.ts:18`.' },
+  ])
+
+  let humanOut = ''
+  await runInspect({
+    url: 'http://127.0.0.1:4173/',
+    goal: 'Trace auth bug',
+    opusTrace: true,
+    saveSpec: specPath,
+    cwd: dir,
+    env: {},
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: opusRunner,
+    stopBrowser: async () => {},
+    write: chunk => {
+      humanOut += chunk
+    },
+  })
+
+  assert.equal(opusCalls[1].modelFamily, 'opus')
+  assert.equal(opusCalls[1].effort, 'medium')
+  assert.match(humanOut, /Root Causes \(Opus 5\.5\):/)
+  assert.match(humanOut, /src\/auth\.ts:18/)
+  assert.match(humanOut, /Replay: workdesk browser verify http:\/\/127\.0\.0\.1:4173\/ --spec /)
+  assert.match(humanOut, /BROWSER_DRIVER \(Haiku 5\.5.*\) \+ CODE_TRACE \(Opus 5\.5.*\) \| Total: \$/)
+})
+
+test('saveSpec refuses overwriting symlinks', async t => {
+  const dir = makeTempDir(t)
+  const target = join(dir, 'real.json')
+  const link = join(dir, 'link.json')
+  writeFileSync(target, '{}')
+  symlinkSync(target, link)
+
+  const { runner } = makeMockRunner([
+    {
+      text: '```workdesk-result\n{"summary":"ok","status":"pass","frames":[],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":{"url":"http://127.0.0.1:3000/","steps":[]},"suggestedNextStep":""}\n```',
+    },
+  ])
+
+  await assert.rejects(
+    () =>
+      runInspect({
+        url: 'http://127.0.0.1:3000/',
+        goal: 'Test symlink guard',
+        saveSpec: link,
+        cwd: dir,
+        env: {},
+        authConfig: makeDummyAuth(dir),
+        claudeRunner: runner,
+        stopBrowser: async () => {},
+        write: () => {},
+      }),
+    /Refusing to overwrite non-regular file/,
+  )
+})
+
+test('inspectCommand validates CLI flags, help, missing arguments, and --max-turns range', async () => {
+  const helpOut = await captureConsoleStreams(() => inspectCommand('--help'))
+  assert.equal(helpOut.exitCode, 0)
+  assert.equal(helpOut.stdout, INSPECT_USAGE)
+
+  const missingGoal = await captureConsoleStreams(() => inspectCommand('http://127.0.0.1:3000'))
+  assert.equal(missingGoal.exitCode, 2)
+  assert.match(missingGoal.stderr, /inspect requires <url>/)
+
+  const badTurnsZero = await captureConsoleStreams(() =>
+    inspectCommand('http://127.0.0.1:3000', 'Check page', '--max-turns', '0'),
+  )
+  assert.equal(badTurnsZero.exitCode, 2)
+  assert.match(badTurnsZero.stderr, /--max-turns must be an integer between 1 and 20/)
+
+  const badTurnsOver = await captureConsoleStreams(() =>
+    inspectCommand('http://127.0.0.1:3000', 'Check page', '--max-turns', '21'),
+  )
+  assert.equal(badTurnsOver.exitCode, 2)
+  assert.match(badTurnsOver.stderr, /--max-turns must be an integer between 1 and 20/)
+
+  const badTurnsAlpha = await captureConsoleStreams(() =>
+    inspectCommand('http://127.0.0.1:3000', 'Check page', '--max-turns', 'abc'),
+  )
+  assert.equal(badTurnsAlpha.exitCode, 2)
+  assert.match(badTurnsAlpha.stderr, /--max-turns must be an integer between 1 and 20/)
+
+  const unknownFlag = await captureConsoleStreams(() =>
+    inspectCommand('http://127.0.0.1:3000', 'Check page', '--bogus'),
+  )
+  assert.equal(unknownFlag.exitCode, 2)
+  assert.match(unknownFlag.stderr, /Unknown option/)
+})

@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, test } from 'node:test'
 import {
   COMMAND_NAMES,
+  TOP_LEVEL_NAMESPACE_NAMES,
   DOCUMENT_ID_PATTERN,
   EARLIER_HANDOFF_ID,
   FOLDER_OF_KIND,
@@ -767,10 +768,17 @@ test('a hidden folder, or one named like a built-in kind, is not a kind, and an 
   assert.equal(index.kinds['release-notes'].command, undefined)
 })
 
-test('bash completes the commands, the kinds and the shells', () => {
+test('bash completes namespaces, subcommands, flat aliases, kinds, and shells', () => {
   save('plan', VALID_PLAN)
-  assert.deepEqual(completeInBash('workdesk', '').sort(), [...COMMAND_NAMES, 'help', 'version'].sort())
-  assert.deepEqual(completeInBash('workdesk', 'st').sort(), ['start', 'stop', 'stuck-packet'])
+  assert.deepEqual(completeInBash('workdesk', '').sort(), [...TOP_LEVEL_NAMESPACE_NAMES].sort())
+  assert.deepEqual(completeInBash('workdesk', 'ai', '').sort(), ['ask', 'inspect', 'plan', 'probe', 'prompt', 'run', 'spend', 'start', 'trim'])
+  assert.deepEqual(completeInBash('workdesk', 'doc', '').sort(), ['archive', 'assign', 'list', 'names', 'organise', 'park', 'raw', 'search', 'show', 'tidy'])
+  assert.deepEqual(completeInBash('workdesk', 'app', '').sort(), ['completions', 'install', 'open', 'serve', 'stop', 'uninstall', 'update', 'version'])
+  assert.ok(completeInBash('workdesk', 'dev', '').includes('build-packet'))
+  assert.deepEqual(completeInBash('workdesk', 'ai', 'inspect', '--theme', '').sort(), ['dark', 'light'])
+  assert.deepEqual(completeInBash('workdesk', 'doc', 'list', '').sort(), ['handoff', 'plan'])
+  assert.deepEqual(completeInBash('workdesk', 'doc', 'list', '--'), ['--all', '--fast', '--for', '--history', '--since'])
+  // Flat aliases continue to complete arguments and flags
   assert.deepEqual(completeInBash('workdesk', 'save', LAYOUT_FILES.plan.slice(0, -3)), [LAYOUT_FILES.plan])
   assert.deepEqual(completeInBash('workdesk', 'list', ''), ['handoff', 'plan'])
   assert.deepEqual(completeInBash('workdesk', 'show', ''), ['handoff', 'plan'])
@@ -786,6 +794,7 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.deepEqual(completeInBash('workdesk', 'tick', '--').sort(), ['--force', '--manual', '--require-receipt', '--screenshot', '--undo'])
   assert.ok(completeInBash('workdesk', 'browser', '').includes('verify'))
   assert.ok(completeInBash('workdesk', 'browser', '').includes('allow'))
+  assert.ok(completeInBash('workdesk', 'browser', '').includes('frames'))
   assert.deepEqual(completeInBash('workdesk', 'browser', 'allow', '').sort(), ['add', 'clear', 'list', 'remove'])
   assert.ok(completeInBash('workdesk', 'browser', 'verify', '--').includes('--check-contrast'))
   assert.deepEqual(completeInBash('workdesk', 'browser', 'verify', '--theme', '').sort(), ['dark', 'light'])
@@ -793,7 +802,7 @@ test('bash completes the commands, the kinds and the shells', () => {
   assert.ok(completeInBash('workdesk', 'spend', '--').includes('--top'))
 })
 
-test('fish completes the commands, the kinds and the shells', { skip: !hasShell('fish') }, () => {
+test('fish completes namespaces, subcommands, flat aliases, kinds, and shells', { skip: !hasShell('fish') }, () => {
   save('plan', VALID_PLAN)
   const completeInFish = typed =>
     spawnSync('fish', ['--no-config', '-c', 'source $argv[1]; complete -C $argv[2]', printCompletions('fish'), typed], {
@@ -804,8 +813,12 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
       .split('\n')
       .map(completion => completion.split('\t')[0])
 
-  assert.deepEqual(completeInFish('workdesk st').sort(), ['start', 'stop', 'stuck-packet'])
-  assert.deepEqual(completeInFish('workdesk ').sort(), [...COMMAND_NAMES, 'help', 'version'].sort())
+  assert.deepEqual(completeInFish('workdesk ').sort(), [...TOP_LEVEL_NAMESPACE_NAMES].sort())
+  assert.deepEqual(completeInFish('workdesk a').sort(), ['ai', 'app'])
+  assert.deepEqual(completeInFish('workdesk ai ').sort(), ['ask', 'inspect', 'plan', 'probe', 'prompt', 'run', 'spend', 'start', 'trim'])
+  assert.deepEqual(completeInFish('workdesk doc ').sort(), ['archive', 'assign', 'list', 'names', 'organise', 'park', 'raw', 'search', 'show', 'tidy'])
+  assert.deepEqual(completeInFish('workdesk doc list '), ['handoff', 'plan'])
+  assert.deepEqual(completeInFish('workdesk ai inspect --theme ').sort(), ['dark', 'light'])
   assert.deepEqual(completeInFish('workdesk list '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk show '), ['handoff', 'plan'])
   assert.deepEqual(completeInFish('workdesk completions z'), ['zsh'])
@@ -819,6 +832,7 @@ test('fish completes the commands, the kinds and the shells', { skip: !hasShell(
   assert.deepEqual(completeInFish('workdesk tick --').sort(), ['--force', '--manual', '--require-receipt', '--screenshot', '--undo'])
   assert.ok(completeInFish('workdesk browser ').includes('allow'))
   assert.ok(completeInFish('workdesk browser ').includes('verify'))
+  assert.ok(completeInFish('workdesk browser ').includes('frames'))
   assert.deepEqual(completeInFish('workdesk browser allow ').sort(), ['add', 'clear', 'list', 'remove'])
   assert.deepEqual(completeInFish('workdesk browser verify --theme ').sort(), ['dark', 'light'])
   assert.deepEqual(completeInFish('workdesk trim ').sort(), ['allow', 'apply', 'off', 'on', 'reset', 'status'])

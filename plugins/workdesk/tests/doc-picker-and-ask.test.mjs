@@ -628,12 +628,14 @@ test('shell completions wire _complete for run, plan, start, ask, and show while
     tickOptions: [{ name: 'undo', type: 'boolean', purpose: 'undo' }],
   })
 
-  for (const cmd of ['run', 'plan', 'start', 'ask', 'show']) {
+  for (const cmd of ['run', 'plan', 'start', 'ask', 'prompt', 'show']) {
     assert.match(scripts.fish, new RegExp(`workdesk _complete fish ${cmd}\\b`))
+  }
+  for (const cmd of ['run', 'plan', 'start', 'show']) {
     assert.match(scripts.bash, new RegExp(`_workdesk_docs ${cmd}\\b`))
   }
+  assert.match(scripts.bash, /_workdesk_docs "\$\{COMP_WORDS\[1\]\}"/)
   assert.match(scripts.zsh, /workdesk _complete zsh "\$words\[2\]"/)
-  assert.match(scripts.zsh, /workdesk _complete zsh ask/)
   assert.match(scripts.zsh, /workdesk _complete zsh show "\$words\[3\]"/)
   assert.match(scripts.bash, /_complete bash "\$@"/)
 
@@ -707,12 +709,17 @@ exit 0
       .filter(Boolean)
 
   assert.deepEqual(completeBash('workdesk', 'run', ''), [planRef])
+  assert.deepEqual(completeBash('workdesk', 'ai', 'run', ''), [planRef])
   assert.deepEqual(completeBash('workdesk', 'plan', '').sort(), [docRef, handoffRef].sort())
+  assert.deepEqual(completeBash('workdesk', 'ai', 'plan', '').sort(), [docRef, handoffRef].sort())
   assert.deepEqual(completeBash('workdesk', 'start', '').sort(), [docRef, handoffRef, planRef].sort())
   assert.deepEqual(completeBash('workdesk', 'ask', '').sort(), [docRef, handoffRef, planRef].sort())
+  assert.deepEqual(completeBash('workdesk', 'ai', 'prompt', '').sort(), [docRef, handoffRef, planRef].sort())
   assert.deepEqual(completeBash('workdesk', 'ask', planRef, 'handoff:'), [handoffRef])
   assert.deepEqual(completeBash('workdesk', 'show', 'handoff', ''), [handoffIdOnly])
+  assert.deepEqual(completeBash('workdesk', 'doc', 'show', 'handoff', ''), [handoffIdOnly])
   assert.ok(completeBash('workdesk', 'ask', '--').includes('--opus'))
+  assert.ok(completeBash('workdesk', 'ai', 'prompt', '--').includes('--no-scan'))
 
   if (hasShell('fish')) {
     const fishFile = join(sandbox.dir, 'workdesk.fish')
@@ -729,10 +736,15 @@ exit 0
         .map(line => line.split('\t')[0])
 
     assert.deepEqual(completeFish('workdesk run '), [planRef])
+    assert.deepEqual(completeFish('workdesk ai run '), [planRef])
     assert.deepEqual(completeFish('workdesk plan ').sort(), [docRef, handoffRef].sort())
+    assert.deepEqual(completeFish('workdesk ai plan ').sort(), [docRef, handoffRef].sort())
     assert.deepEqual(completeFish('workdesk start ').sort(), [docRef, handoffRef, planRef].sort())
     assert.deepEqual(completeFish('workdesk ask ').sort(), [docRef, handoffRef, planRef].sort())
+    assert.deepEqual(completeFish('workdesk ai prompt ').sort(), [docRef, handoffRef, planRef].sort())
     assert.deepEqual(completeFish('workdesk show handoff '), [handoffIdOnly])
+    assert.deepEqual(completeFish('workdesk doc show handoff '), [handoffIdOnly])
     assert.ok(completeFish('workdesk ask --').includes('--opus'))
+    assert.ok(completeFish('workdesk ai prompt --').includes('--no-scan'))
   }
 })
