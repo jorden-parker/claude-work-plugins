@@ -112,6 +112,7 @@ const INSPECT_OPTIONS = {
   trace: { type: 'boolean' },
   'opus-trace': { type: 'boolean' },
   'no-context': { type: 'boolean' },
+  yes: { type: 'boolean', short: 'y' },
   'save-spec': { type: 'string' },
   json: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
@@ -137,6 +138,7 @@ Options:
   --trace                Run a separate 3-tool read-only Haiku code trace (Read, Glob, Grep)
   --opus-trace           Run the separate 3-tool read-only code trace on Opus 5.5 (effort: medium)
   --no-context           Skip the fast pre-flight Haiku repo context brief before opening Chromium
+  -y, --yes              Auto-run the pre-flight test plan without waiting for interactive confirmation
   --save-spec <path>     Save exported export-check JSON spec to this file (mode 0600)
   --json                 Print machine-readable JSON output
   -h, --help             Show this help message
@@ -220,6 +222,7 @@ export interface RunInspectOptions {
   trace?: boolean
   opusTrace?: boolean
   contextBrief?: boolean
+  yes?: boolean
   saveSpec?: string
   json?: boolean
   runId?: string
@@ -231,6 +234,7 @@ export interface RunInspectOptions {
   stopBrowser?: () => Promise<void>
   isTTY?: boolean
   readKey?: () => Promise<string>
+  readLine?: (prompt: string) => Promise<string>
   runPlanCommand?: (args: string[], cwd: string) => Promise<number>
   noPlanPrompt?: boolean
   write?: (text: string) => void
@@ -415,9 +419,11 @@ const BROWSER_DRIVER_SYSTEM_PROMPT = [
   '3. Inspect the DOM/accessibility tree with `workdesk browser snapshot`, and run `workdesk browser frames` when inspecting interactive apps.',
   '   If the page contains iframes, interact with them naturally using `--frame <fN>` (for click, fill, select, press, hover, scroll, wait, style, snapshot).',
   '   Refs are frame-scoped (`refsByFrame`), so snapshotting `f2` never clears `f1` refs — only re-snapshot frames whose state may have changed.',
-  '4. Exercise the interactions or checks needed for the user goal systematically (header/sync toggles, dropdowns/selects, modals, buttons/forms, navigation across views, scrolling). For dual-iframe pages, compare both frames after each interaction.',
-  '   - Do NOT stop after testing only the landing or picker screen: complete selections/submissions (e.g. pick a dropdown option, click Continue/Submit) to advance into downstream views and test interactions across the app.',
-  '   - NEVER assume a toggle or switch is off just because `aria-pressed` is missing — test default behavior FIRST before clicking toggles.',
+  '4. Strictly follow the Repo Context Brief / approved Test Plan step-by-step in order. NEVER click random unrelated controls or wander off the user goal.',
+  '   - Every action delta reports `Frame URLs:`, `Frame Scroll:`, and `[f1]`/`[f2]` DOM diffs automatically — inspect BOTH frames immediately after every click, select, fill, or scroll in `f1` and record `[ok]` if `f2` mirrored it or `[fail]` with exact `f1` vs `f2` observed differences if it did not.',
+  '   - Do NOT stop on a landing or picker screen: pick an option and click Continue/Submit to advance into downstream views and test interactions across the actual app.',
+  '   - If a click on a custom control produces no obvious AX delta, inspect `snapshot --frame f1` or try `press Enter` / clicking visible options rather than giving up on step 1.',
+  '   - NEVER assume a toggle or switch is off just because `aria-pressed` is missing — trust the Repo Context Brief default states and test default behavior FIRST before toggling switches.',
   '5. Always run `workdesk browser logs --all` to collect console errors, page errors, network errors, and blocked requests.',
   '6. Run `workdesk browser export-check` to produce a replayable verify spec when issues or key assertions are reproduced.',
   '7. Always finish with `workdesk browser stop` before writing your final response.',
@@ -1123,6 +1129,25 @@ const defaultRunPlanCommand = async (args: string[], cwd: string): Promise<numbe
     child.on('close', code => resolveExit(code ?? 0))
   })
 
+const readLineFromStdin = async (prompt: string, write: (text: string) => void): Promise<string> => {
+  write(prompt)
+  return await new Promise<string>(resolveLine => {
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+    let settled = false
+    rl.once('line', line => {
+      settled = true
+      rl.close()
+      resolveLine(line)
+    })
+    rl.once('close', () => {
+      if (!settled) {
+        settled = true
+        resolveLine('')
+      }
+    })
+  })
+}
+
 const readOneKeyFromStdin = async (): Promise<string> => {
   if (process.stdin.isTTY && typeof process.stdin.setRawMode === 'function') {
     return await new Promise<string>(resolveKey => {
@@ -1451,6 +1476,74 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
           durationMs: briefRes.durationMs,
           isTurnCapExhausted: briefRes.isTurnCapExhausted,
         })
+
+        if (contextBriefText && !options.json) {
+          const useColorBrief = shouldUseTerminalColor({ isTTY: options.write ? false : undefined, env })
+          const headingText = useColorBrief ? ansi.bold('Test Plan (from repo + your goal):') : 'Test Plan (from repo + your goal):'
+          write(`\n${headingText}\n${renderTerminalMarkdown(contextBriefText, { color: useColorBrief })}\n`)
+          const shouldConfirmPlan =
+            options.yes !== true &&
+            !options.noPlanPrompt &&
+            (options.isTTY ?? (typeof options.readKey === 'function' ? true : Boolean(process.stdin.isTTY)))
+          if (shouldConfirmPlan) {
+            write('\n[Enter] Run this plan · [e] Steer / edit · [q] Quit: ')
+            const readKeyFn = options.readKey ?? readOneKeyFromStdin
+            let rawKey = ''
+            try {
+              rawKey = await readKeyFn()
+            } catch {
+              rawKey = ''
+            }
+            const key = rawKey.replace(/[\r\n]+$/, '').toLowerCase()
+            write('\n')
+            if (key === 'q' || key === '\u0003') {
+              tracker.finish('aborted', 'Cancelled by user before launching browser')
+              const totalTurns = stages.reduce((sum, s) => sum + s.turns, 0)
+              const usage = stages.reduce((acc, s) => addUsage(acc, s.usage), emptyUsage())
+              const totalUsd = stages.reduce((sum, s) => sum + s.totalUsd, 0)
+              const durationMs = Date.now() - startedAt
+              const footer = formatInspectCostFooter(stages)
+              write(`Cancelled before opening browser.\n${footer}\n`)
+              return {
+                exitCode: 0,
+                runId,
+                status: 'blocked',
+                url: parsedTarget.url,
+                goal,
+                findings: {
+                  summary: 'Cancelled before opening browser.',
+                  status: 'blocked',
+                  frames: [],
+                  checks: [],
+                  consoleErrors: [],
+                  networkErrors: [],
+                  exportCheckSpec: null,
+                  suggestedNextStep: '',
+                  parsedFromJson: false,
+                },
+                trace: null,
+                savedSpecPath: null,
+                stages,
+                turns: totalTurns,
+                usage,
+                totalUsd,
+                durationMs,
+                footer,
+                output: `Cancelled before opening browser.\n${footer}\n`,
+              }
+            }
+            if (key === 'e') {
+              const readLineFn = options.readLine ?? ((prompt: string) => readLineFromStdin(prompt, write))
+              const steering = (await readLineFn('Steer plan: ')).trim()
+              if (steering !== '') {
+                contextBriefText = truncateUtf8Bytes(
+                  `${contextBriefText}\n\nUSER STEERING (HIGHEST PRIORITY — FOLLOW EXACTLY):\n- ${stripUnsafeTerminalControls(steering)}`,
+                  MAX_CONTEXT_BRIEF_BYTES + 600,
+                )
+              }
+            }
+          }
+        }
       } catch (err) {
         if (abortController.signal.aborted) throw err
         // Context brief is best-effort; proceed to browser inspection if pre-flight fails.
@@ -1946,6 +2039,7 @@ export const inspectCommand = async (...args: string[]): Promise<void> => {
     trace?: boolean
     'opus-trace'?: boolean
     'no-context'?: boolean
+    yes?: boolean
     'save-spec'?: string
     json?: boolean
     help?: boolean
@@ -2041,6 +2135,7 @@ export const inspectCommand = async (...args: string[]): Promise<void> => {
       trace: values.trace === true,
       opusTrace: values['opus-trace'] === true,
       contextBrief: values['no-context'] === true ? false : undefined,
+      yes: values.yes === true,
       saveSpec: values['save-spec'],
       json: values.json === true,
       cwd: process.cwd(),

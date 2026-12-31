@@ -1165,3 +1165,66 @@ test('runInspect runs fast 3-tool Haiku CONTEXT_BRIEF before BROWSER_DRIVER and 
   assert.match(calls[1].prompt, /Sync toggle starts ON/)
   assert.deepEqual(res.stages.map(s => s.name), ['CONTEXT_BRIEF', 'BROWSER_DRIVER'])
 })
+
+test('runInspect interactive test-plan checkpoint supports [e] steering and [q] early cancel before launching Chromium', async t => {
+  const dir = makeTempDir(t)
+  const briefText = '- Sync toggle starts ON.\n- Test dropdown in f1 vs f2.'
+  const driverPayload = JSON.stringify({
+    summary: 'Followed steering',
+    status: 'pass',
+    frames: ['main', 'f1', 'f2'],
+    checks: [],
+    consoleErrors: [],
+    networkErrors: [],
+    exportCheckSpec: null,
+    suggestedNextStep: '',
+  })
+
+  // 1. [e] lets user steer the plan before BROWSER_DRIVER runs
+  const { calls: steerCalls, runner: steerRunner } = makeMockRunner([
+    { text: briefText },
+    { text: `\`\`\`workdesk-result\n${driverPayload}\n\`\`\`` },
+  ])
+  const steerRes = await runInspect({
+    url: 'http://127.0.0.1:4173/compare',
+    goal: 'Test sync',
+    contextBrief: true,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: steerRunner,
+    stopBrowser: async () => {},
+    isTTY: true,
+    readKey: async () => 'e',
+    readLine: async () => 'Pick Shop A, click Continue, then test category dropdown',
+    write: () => {},
+    writeTicker: () => {},
+  })
+  assert.equal(steerRes.status, 'pass')
+  assert.equal(steerCalls.length, 2)
+  assert.match(steerCalls[1].prompt, /USER STEERING/)
+  assert.match(steerCalls[1].prompt, /Pick Shop A, click Continue/)
+
+  // 2. [q] cancels immediately without calling BROWSER_DRIVER or opening Chromium
+  const { calls: cancelCalls, runner: cancelRunner } = makeMockRunner([{ text: briefText }])
+  let cancelStopCalls = 0
+  const cancelRes = await runInspect({
+    url: 'http://127.0.0.1:4173/compare',
+    goal: 'Test sync',
+    contextBrief: true,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: cancelRunner,
+    stopBrowser: async () => {
+      cancelStopCalls += 1
+    },
+    isTTY: true,
+    readKey: async () => 'q',
+    write: () => {},
+    writeTicker: () => {},
+  })
+  assert.equal(cancelRes.exitCode, 0)
+  assert.equal(cancelCalls.length, 1)
+  assert.equal(cancelStopCalls, 0)
+})

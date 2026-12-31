@@ -11,6 +11,7 @@ import { deflateSync } from 'node:zlib'
 
 import {
   createPrivateShotsDir,
+  formatActionDelta,
   parseTheme,
   parseViewport,
   splitFrameChain,
@@ -1763,4 +1764,53 @@ test('removeDirWithRetry retries transient ENOTEMPTY/EBUSY cleanup races and nev
     },
   })
   assert.equal(persistentCalls, 3)
+})
+
+test('formatActionDelta reports per-frame URL navigation and scroll position deltas across sibling iframes', () => {
+  const health = {
+    overflowX: 0,
+    scrollWidth: 1280,
+    innerWidth: 1280,
+    textLength: 200,
+    nonBlank: true,
+    brokenImages: 0,
+    unlabeledControls: 0,
+    duplicateIds: 0,
+    contrastFailures: [],
+  }
+  const emptyLogs = {
+    consoleErrors: [],
+    consoleWarnings: [],
+    pageErrors: [],
+    failedRequests: [],
+    blockedRequests: [],
+    dialogs: [],
+  }
+  const prevSnap = {
+    url: 'https://main.localhost:1355/compare',
+    title: 'Compare',
+    viewport: { width: 1280, height: 800 },
+    theme: 'light',
+    nodes: [],
+    totalCandidates: 0,
+    truncated: false,
+    activeFrameAlias: 'main',
+    frames: [
+      { alias: 'main', frameId: 'm', url: 'https://main.localhost:1355/compare', name: '', title: '', isBlockedOrError: false, isOutOfProcess: false, nodeCount: 0, omittedCount: 0, scroll: { x: 0, y: 0, maxY: 0 } },
+      { alias: 'f1', frameId: 'id1', parentAlias: 'main', url: 'http://localhost:54403/shops', name: '', title: '', isBlockedOrError: false, isOutOfProcess: true, nodeCount: 0, omittedCount: 0, scroll: { x: 0, y: 0, maxY: 1200 } },
+      { alias: 'f2', frameId: 'id2', parentAlias: 'main', url: 'http://localhost:54404/shops', name: '', title: '', isBlockedOrError: false, isOutOfProcess: true, nodeCount: 0, omittedCount: 0, scroll: { x: 0, y: 0, maxY: 1200 } },
+    ],
+  }
+  const nextSnap = {
+    ...prevSnap,
+    frames: [
+      prevSnap.frames[0],
+      { ...prevSnap.frames[1], url: 'http://localhost:54403/menu', scroll: { x: 0, y: 400, maxY: 1200 } },
+      prevSnap.frames[2],
+    ],
+  }
+
+  const delta = formatActionDelta(prevSnap, nextSnap, health, emptyLogs, 'scroll down 400 [frame f1]')
+  assert.match(delta, /Frame URLs: \[f1\] http:\/\/localhost:54403\/shops -> http:\/\/localhost:54403\/menu \| \[f2\] http:\/\/localhost:54404\/shops \(unchanged\)/)
+  assert.match(delta, /Frame Scroll: \[f1\] y:0->400 \| \[f2\] y:0 \(unchanged\)/)
 })

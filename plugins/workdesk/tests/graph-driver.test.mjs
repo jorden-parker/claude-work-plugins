@@ -691,3 +691,71 @@ test('parseStreamJsonEvents emits redacted tool_result events from user blocks a
   assert.match(resEvt.summary, /GITHUB_TOKEN=\[REDACTED\]/)
   assert.doesNotMatch(resEvt.summary, /Untrusted page output|gh_secret_123/)
 })
+
+test('runClaudeHeadless kills entire POSIX child process group (including grandchildren) on abort', { skip: process.platform === 'win32' }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'workdesk-pgkill-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const pidFile = join(dir, 'grandchild.pid')
+  const mockClaude = join(dir, 'mock-claude.sh')
+  writeFileSync(
+    mockClaude,
+    `#!/bin/sh\nsleep 60 &\necho $! > "${pidFile}"\nwait\n`,
+    { mode: 0o700 },
+  )
+
+  const controller = new AbortController()
+  const runPromise = runClaudeHeadless({
+    prompt: 'hello',
+    cwd: dir,
+    authConfig: {
+      settingsPayload: {},
+      mergedEnv: { ...process.env },
+      modelByFamily: { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5' },
+      isBedrock: false,
+      isProxy: false,
+      hasApiKeyHelper: false,
+      hasAwsAuthRefresh: false,
+      sessionStartHooks: [],
+      preToolUseBashHooks: [],
+    },
+    modelFamily: 'haiku',
+    claudeBinary: mockClaude,
+    signal: controller.signal,
+    timeoutMs: 15_000,
+  })
+
+  // Wait until grandchild PID file is written
+  const deadline = Date.now() + 5000
+  let grandchildPid = 0
+  while (Date.now() < deadline) {
+    if (existsSync(pidFile)) {
+      const parsed = Number(readFileSync(pidFile, 'utf8').trim())
+      if (Number.isInteger(parsed) && parsed > 0) {
+        grandchildPid = parsed
+        break
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 30))
+  }
+  assert.ok(grandchildPid > 0, 'expected mock claude to record grandchild PID')
+
+  controller.abort()
+  const res = await runPromise
+  assert.equal(res.aborted, true)
+
+  // Confirm grandchild process in the killed process group is dead (ESRCH)
+  let alive = true
+  const checkDeadline = Date.now() + 2500
+  while (Date.now() < checkDeadline) {
+    try {
+      process.kill(grandchildPid, 0)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    } catch (err) {
+      if (err && err.code === 'ESRCH') {
+        alive = false
+        break
+      }
+    }
+  }
+  assert.equal(alive, false, `expected grandchild PID ${grandchildPid} to be killed with process group`)
+})

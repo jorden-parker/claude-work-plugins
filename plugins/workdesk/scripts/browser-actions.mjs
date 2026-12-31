@@ -418,11 +418,64 @@ const HELPER_SCROLL = `function(dx, dy) {
     target.scrollBy(dx, dy);
     return { x: Math.round(target.scrollLeft), y: Math.round(target.scrollTop) };
   }
+  const beforeX = Math.round(window.scrollX);
+  const beforeY = Math.round(window.scrollY);
   window.scrollBy(dx, dy);
-  return { x: Math.round(window.scrollX), y: Math.round(window.scrollY) };
+  const afterX = Math.round(window.scrollX);
+  const afterY = Math.round(window.scrollY);
+  if (afterX !== beforeX || afterY !== beforeY || (dx === 0 && dy === 0)) {
+    return { x: afterX, y: afterY };
+  }
+  // Fallback for app-shell layouts where body is overflow:hidden and an inner container scrolls.
+  let best = null;
+  let bestOverflow = 0;
+  for (const el of document.querySelectorAll('*')) {
+    if (el === document.documentElement || el === document.body) continue;
+    const overflowY = el.scrollHeight - el.clientHeight;
+    if (overflowY <= 4 || el.clientHeight < 100) continue;
+    const style = getComputedStyle(el);
+    if (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') {
+      if (overflowY > bestOverflow) {
+        bestOverflow = overflowY;
+        best = el;
+      }
+    }
+  }
+  if (best) {
+    best.scrollBy(dx, dy);
+    return { x: Math.round(best.scrollLeft), y: Math.round(best.scrollTop) };
+  }
+  return { x: afterX, y: afterY };
 }`;
 const HELPER_GET_SCROLL = `function() {
   return { x: Math.round(window.scrollX), y: Math.round(window.scrollY) };
+}`;
+const HELPER_FRAME_SCROLL_STATE = `function() {
+  const root = document.scrollingElement || document.documentElement;
+  const rootMaxY = root ? Math.max(0, Math.round(root.scrollHeight - root.clientHeight)) : 0;
+  const rootX = Math.round(window.scrollX || (root ? root.scrollLeft : 0));
+  const rootY = Math.round(window.scrollY || (root ? root.scrollTop : 0));
+  if (rootMaxY > 4 || rootY > 0) {
+    return { x: rootX, y: rootY, maxY: rootMaxY };
+  }
+  let best = null;
+  let bestOverflow = 0;
+  for (const el of document.querySelectorAll('*')) {
+    if (el === document.documentElement || el === document.body) continue;
+    const overflowY = el.scrollHeight - el.clientHeight;
+    if (overflowY <= 4 || el.clientHeight < 100) continue;
+    const style = getComputedStyle(el);
+    if (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') {
+      if (overflowY > bestOverflow) {
+        bestOverflow = overflowY;
+        best = el;
+      }
+    }
+  }
+  if (best) {
+    return { x: Math.round(best.scrollLeft), y: Math.round(best.scrollTop), maxY: Math.round(bestOverflow) };
+  }
+  return { x: rootX, y: rootY, maxY: rootMaxY };
 }`;
 const HELPER_LIST_IFRAME_ELEMENTS = `function() {
   const out = [];
@@ -714,7 +767,10 @@ const formatFrameHeader = (frame) => {
         ...(frame.isOutOfProcess && !frame.isBlockedOrError ? ['cross-origin'] : []),
     ];
     const flagStr = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
-    return `--- frame ${frame.alias}${parentNote}: ${locator}${label}${url}${flagStr} ---`;
+    const scrollStr = frame.scroll && (frame.scroll.maxY > 0 || frame.scroll.y > 0)
+        ? ` scroll=${frame.scroll.y}/${frame.scroll.maxY}`
+        : '';
+    return `--- frame ${frame.alias}${parentNote}: ${locator}${label}${url}${flagStr}${scrollStr} ---`;
 };
 export const formatFrames = (frames, activeFrameId) => {
     const lines = [
@@ -800,6 +856,40 @@ export const formatActionDelta = (prevSnap, nextSnap, health, newEvents, actionL
         lines.push(`${framePrefix}URL: ${sanitizeUrlForLog(nextSnap.url)}`);
     }
     lines.push(`Health: consoleErr=${newEvents.consoleErrors.length + newEvents.pageErrors.length}, netErr=${newEvents.failedRequests.length}, blockedExternal=${newEvents.blockedRequests.length}, overflowX=${health.overflowX > 0 ? `${health.overflowX}px` : 'none'}`);
+    if (comparablePrev?.frames && nextSnap.frames && nextSnap.frames.length > 0) {
+        const prevFrameByAlias = new Map(comparablePrev.frames.map(f => [f.alias, f]));
+        const childUrlParts = [];
+        let anyChildUrlChanged = false;
+        const scrollParts = [];
+        let anyScrollChanged = false;
+        for (const nf of nextSnap.frames) {
+            const pf = prevFrameByAlias.get(nf.alias);
+            if (nf.alias !== 'main' && !nf.isBlockedOrError) {
+                if (pf && pf.url !== nf.url) {
+                    anyChildUrlChanged = true;
+                    childUrlParts.push(`[${nf.alias}] ${sanitizeUrlForLog(pf.url, 80)} -> ${sanitizeUrlForLog(nf.url, 80)}`);
+                }
+                else {
+                    childUrlParts.push(`[${nf.alias}] ${sanitizeUrlForLog(nf.url, 80)} (unchanged)`);
+                }
+            }
+            if (nf.scroll !== undefined && pf?.scroll !== undefined) {
+                if (pf.scroll.y !== nf.scroll.y || pf.scroll.x !== nf.scroll.x) {
+                    anyScrollChanged = true;
+                    scrollParts.push(`[${nf.alias}] y:${pf.scroll.y}->${nf.scroll.y}`);
+                }
+                else if (nf.scroll.maxY > 0 || nf.scroll.y > 0) {
+                    scrollParts.push(`[${nf.alias}] y:${nf.scroll.y} (unchanged)`);
+                }
+            }
+        }
+        if (anyChildUrlChanged && childUrlParts.length > 0) {
+            lines.push(`Frame URLs: ${childUrlParts.join(' | ')}`);
+        }
+        if (anyScrollChanged && scrollParts.length > 0) {
+            lines.push(`Frame Scroll: ${scrollParts.join(' | ')}`);
+        }
+    }
     const multiFrame = (nextSnap.frames?.length ?? 0) > 1 || (comparablePrev?.frames?.length ?? 0) > 1;
     const formatDeltaNode = (node) => {
         const tag = multiFrame && node.frameAlias && node.frameAlias !== 'main' ? `[${node.frameAlias}] ` : '';
@@ -1647,6 +1737,15 @@ export class BrowserController {
                 }
             }
         }
+        const scrollByFrameId = new Map();
+        await Promise.all(framesToSnapshot
+            .filter(f => !f.isBlockedOrError)
+            .map(async (f) => {
+            const state = await this.callOnFrameDocument(f, HELPER_FRAME_SCROLL_STATE, []).catch(() => null);
+            if (state && typeof state.y === 'number') {
+                scrollByFrameId.set(f.frameId, state);
+            }
+        }));
         this.refMap.clear();
         let nextRef = 1;
         const kept = [];
@@ -1689,6 +1788,7 @@ export class BrowserController {
                 isOutOfProcess: f.isOutOfProcess,
                 nodeCount: slice.length,
                 omittedCount: Math.max(0, list.length - slice.length),
+                scroll: scrollByFrameId.get(f.frameId),
             });
         }
         const snap = {
