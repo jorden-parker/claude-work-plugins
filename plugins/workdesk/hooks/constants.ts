@@ -353,3 +353,9 @@ export const OTHER_LAYOUT_ARG_PATTERN = /\.json(?=['"\s]|$)/i
 export const HANDOFF_SHORTHAND_SAVE_ARG_PATTERN = /^\s+(?:--no-open\s+)*handoff(?:\s|$)/i
 export const LIST_FOREIGN_SECTION_PATTERN = /^(?:From other repositories\b[^\r\n]*:|For every project:)/m
 export const NO_DOCUMENTS_SAVED_PATTERN = /^No documents saved\b/m
+
+export const FOCUS_STYLE_NAME_PATTERN = /^(?:workdesk:)?focus$/i
+export const FOCUS_STYLE_PERIODIC_TURNS = 4
+export const FOCUS_STYLE_PERIODIC_TOKENS = 25_000
+export const FOCUS_STYLE_PARAGRAPH_CHARS = 420
+export const FOCUS_STYLE_TOTAL_CHARS = 2_400

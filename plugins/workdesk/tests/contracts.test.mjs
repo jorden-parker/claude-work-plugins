@@ -179,25 +179,28 @@ test('skills and subagents declare explicit model, effort, and turn limits', () 
   }
 })
 
-test('workdesk:terse output style is opt-in, compact, keeps coding instructions, and is documented', () => {
-  const stylePath = join(PLUGIN_DIR, 'output-styles', 'terse.md')
-  assert.ok(existsSync(stylePath), 'output-styles/terse.md must exist')
+test('workdesk:focus output style is opt-in, compact, ADHD-friendly, keeps coding instructions, and is documented', () => {
+  const stylePath = join(PLUGIN_DIR, 'output-styles', 'focus.md')
+  assert.ok(existsSync(stylePath), 'output-styles/focus.md must exist')
+  assert.ok(!existsSync(join(PLUGIN_DIR, 'output-styles', 'terse.md')), 'legacy output-styles/terse.md must be removed')
   const content = readFileSync(stylePath, 'utf8')
   const fm = /^---\n([\s\S]*?)\n---/.exec(content)?.[1] ?? ''
 
-  assert.match(fm, /^name:\s*terse$/m)
+  assert.match(fm, /^name:\s*focus$/m)
   assert.match(fm, /^description:\s*.+$/m)
   assert.match(fm, /^keep-coding-instructions:\s*true$/m)
   assert.doesNotMatch(fm, /^force-for-plugin:\s*true$/m, 'plugin output style must remain opt-in')
-  assert.ok(Buffer.byteLength(content, 'utf8') <= 2200, 'terse.md must stay compact in the system prompt')
-  assert.match(content, /between tool calls/i, 'must suppress inter-tool narration')
+  assert.ok(Buffer.byteLength(content, 'utf8') <= 2200, 'focus.md must stay compact in the system prompt')
+  assert.match(content, /before or between tool calls/i, 'must suppress inter-tool narration')
+  assert.match(content, /bold 1–3 word lead-ins/i, 'must enforce scannable bold lead-in anchors')
+  assert.match(content, /Recommended:/i, 'must bound choices with a recommendation')
   assert.match(content, /saved Workdesk documents/i, 'must carve out saved Workdesk documents')
   assert.match(content, /chat replies only/i, 'must scope compression to chat replies')
 
   const rootReadme = readFileSync(join(REPO_DIR, 'README.md'), 'utf8')
   const pluginReadme = readFileSync(join(PLUGIN_DIR, 'README.md'), 'utf8')
-  assert.ok(rootReadme.includes('workdesk:terse'), 'README.md must document workdesk:terse')
-  assert.ok(pluginReadme.includes('workdesk:terse'), 'plugins/workdesk/README.md must document workdesk:terse')
+  assert.ok(rootReadme.includes('workdesk:focus'), 'README.md must document workdesk:focus')
+  assert.ok(pluginReadme.includes('workdesk:focus'), 'plugins/workdesk/README.md must document workdesk:focus')
 })
 
 test('draft, ticket, and pickup skills avoid redundant chat echoes when the Workdesk app opens', () => {

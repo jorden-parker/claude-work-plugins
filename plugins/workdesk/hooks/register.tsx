@@ -1,5 +1,12 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type {
+  EngineInterface,
+  Register,
+  RenderElement,
+  SessionContextUsage,
+  SessionCost,
+  SessionPromptCache,
+} from 'claude-code'
 
 import type { BatonPassPrompt, OpenChecklist, PitStopPrompt, SessionActivity } from '../types'
 import {
@@ -62,6 +69,8 @@ import {
   EXPLORE_AGENT,
   FILE_CHANGING_TOOLS,
   FOCUSED_VERIFIER_AGENT,
+  FOCUS_STYLE_PERIODIC_TOKENS,
+  FOCUS_STYLE_PERIODIC_TURNS,
   HAIKU_4_5_WINDOW_GUARD_PCT,
   HAIKU_4_5_WINDOW_GUARD_TOKENS,
   HANDOFF_COMMAND,
@@ -154,11 +163,13 @@ import {
   buildResetTickThresholdFor,
   buildResetTickedNote,
   buildThrashAdvisoryNote,
+  buildWorkdeskStatusView,
   compactHandoffSkillPrompt,
   compactPlanSkillPrompt,
   compactToolOutput,
   continueAfterBatonClear,
   continueAfterReplanClear,
+  detectFocusStyleDrift,
   evaluateHaiku55Gate,
   evaluateVerifierOutcome,
   extractArchivedDocument,
@@ -180,6 +191,8 @@ import {
   extractShowChecksScreenshotIssues,
   extractTargetFilePath,
   findMissingExecutedCommands,
+  focusStyleReminderNote,
+  formatDocSlug,
   formatWorkdeskStatusLine,
   hasVerifierCodeInspectionStats,
   isBashRepoMutating,
@@ -206,9 +219,11 @@ import {
   isStuckPlanUpdatePrompt,
   isThrashNoiseBash,
   isTrimmedTool,
+  isWorkdeskFocusStyle,
   isWorkdeskStructuredOutput,
   manualHandoffUpdateHeader,
   modelFamily,
+  nextCacheStatusRefreshDelayMs,
   nextCommandForBatonPass,
   normalizePlanContract,
   parseTrimConfigJson,
@@ -219,9 +234,12 @@ import {
   readBuildResetThresholds,
   readModelEnv,
   resolveActiveHandoffId,
+  resolveEffectiveTokenBudget,
+  resolveModelId,
   rewriteHandoffSaveWithReplaces,
   scopedScoutCall,
   scoutRootsFor,
+  selectStatusDocument,
   shouldBypassAutoHandoffForPlan,
   shouldTriggerAutoHandoff,
   shouldTriggerBuildReset,
@@ -231,8 +249,12 @@ import {
   stepWorkerWatchdogStage,
   trimToWordLimit,
   utf8ByteLength,
+  type FocusStyleDrift,
+  type ModelEnv,
   type StepWorkerWatch,
   type TrimConfigState,
+  type WorkdeskStatusInput,
+  type WorkdeskStatusView,
 } from './guardrails'
 import {
   askToTick,
@@ -641,6 +663,305 @@ async function finalizeVerifierOutcome(
   return { outcome, reason, guardNotes }
 }
 
+type MeasuredUsageSnapshot = {
+  context: SessionContextUsage
+  cost?: SessionCost
+  promptCache?: SessionPromptCache
+}
+
+type StatusLineRuntime = {
+  activeMainTurnModel?: string
+  resolvedSessionModel?: { raw: string; resolved: string }
+  lastMeasuredUsage?: MeasuredUsageSnapshot
+  terminalStatusLineMounted: boolean
+  lastPinnedStatusText?: string
+  cacheTimer?: { cancel: () => void }
+  lastLoopModel: Map<string, string>
+  verifierAgentIds: Set<string>
+  planUpdaterAgentIds: Set<string>
+  stepWorkerAgentIds: Set<string>
+  planReaderAgentIds: Set<string>
+  planScoutAgentIds: Set<string>
+}
+
+function cancelStatusCacheTimer(runtime: StatusLineRuntime): void {
+  runtime.cacheTimer?.cancel()
+  runtime.cacheTimer = undefined
+}
+
+function activeWorkdeskSubagentLabel(runtime: StatusLineRuntime): string | undefined {
+  if (runtime.verifierAgentIds.size > 0) return 'verifying'
+  if (runtime.planUpdaterAgentIds.size > 0) return 'plan-updater'
+  if (runtime.stepWorkerAgentIds.size > 0) return 'worker'
+  if (runtime.planReaderAgentIds.size > 0) return 'teach-back'
+  if (runtime.planScoutAgentIds.size > 0) return 'scout'
+  return undefined
+}
+
+function invalidateStatusRender($: EngineInterface): void {
+  try {
+    $.ui.invalidate('ui.render')
+  } catch {
+    // Ignore if host surface does not support invalidation
+  }
+}
+
+function clearPinnedStatus($: EngineInterface, runtime: StatusLineRuntime): void {
+  if (runtime.lastPinnedStatusText !== undefined) {
+    try {
+      $.ui.status(undefined)
+    } catch {
+      // Ignore if host surface does not support ui.status
+    }
+    runtime.lastPinnedStatusText = undefined
+  }
+}
+
+async function resolveCurrentMainModel(
+  $: EngineInterface,
+  runtime: StatusLineRuntime,
+  activity: SessionActivity,
+  modelEnv: ModelEnv,
+): Promise<string> {
+  if (runtime.activeMainTurnModel !== undefined) {
+    return runtime.activeMainTurnModel
+  }
+  if (activity.isBuildActive && activity.buildPinnedModel !== undefined) {
+    return activity.buildPinnedModel
+  }
+  if (activity.isBuildActive && activity.awaitingBuildPin === true) {
+    return resolveModelId('haiku', modelEnv)
+  }
+  const sessionModel = (await $.session.model().catch(() => '')).trim()
+  if (sessionModel !== '') {
+    if (runtime.resolvedSessionModel !== undefined && runtime.resolvedSessionModel.raw === sessionModel) {
+      return runtime.resolvedSessionModel.resolved
+    }
+    return resolveModelId(sessionModel, modelEnv)
+  }
+  if (runtime.resolvedSessionModel !== undefined) {
+    return runtime.resolvedSessionModel.resolved
+  }
+  return runtime.lastLoopModel.get('main') ?? ''
+}
+
+async function collectStatusData(
+  $: EngineInterface,
+  runtime: StatusLineRuntime,
+  measureOverride?: MeasuredUsageSnapshot,
+): Promise<{
+  disabled: boolean
+  input: WorkdeskStatusInput
+  view: WorkdeskStatusView
+  promptCache?: SessionPromptCache
+  now: number
+}> {
+  const [activity, checklists, docs, statusEnv, useBedrockRaw, modelEnv, now, usageSnapshot] = await Promise.all([
+    read($, sessionActivity),
+    read($, openChecklists),
+    read($, savedDocuments),
+    $.env.get('WORKDESK_STATUSLINE').catch(() => undefined),
+    $.env.get('CLAUDE_CODE_USE_BEDROCK').catch(() => undefined),
+    readModelEnv($),
+    nowMs($),
+    measureOverride !== undefined
+      ? Promise.resolve(measureOverride)
+      : $.session
+          .usage()
+          .then(
+            usage =>
+              ({
+                context: usage.context,
+                ...(usage.cost !== undefined ? { cost: usage.cost } : {}),
+                ...(usage.promptCache !== undefined ? { promptCache: usage.promptCache } : {}),
+              }) satisfies MeasuredUsageSnapshot,
+          )
+          .catch(() => runtime.lastMeasuredUsage),
+  ])
+
+  if (statusEnv === '0' || activity.isNonInteractive === true) {
+    return { disabled: true, input: {}, view: {}, now }
+  }
+
+  const activeModel = await resolveCurrentMainModel($, runtime, activity, modelEnv)
+  const useBedrock =
+    useBedrockRaw === '1' ||
+    BEDROCK_ARN_PATTERN.test(activeModel) ||
+    /^(?:global|us|eu|apac|jp|us-gov)\.anthropic\./i.test(activeModel)
+  const guardrailsExempt = await isHardGuardrailExempt($)
+  const window =
+    typeof usageSnapshot?.context.window === 'number' &&
+    Number.isFinite(usageSnapshot.context.window) &&
+    usageSnapshot.context.window > 0
+      ? usageSnapshot.context.window
+      : 0
+  const tokens =
+    typeof usageSnapshot?.context.tokens === 'number' &&
+    Number.isFinite(usageSnapshot.context.tokens) &&
+    usageSnapshot.context.tokens > 0
+      ? usageSnapshot.context.tokens
+      : undefined
+
+  const buildResetThresholds =
+    activity.isBuildActive === true && !guardrailsExempt
+      ? await readBuildResetThresholds($, activity, activeModel, modelEnv)
+      : undefined
+  const buildTickThreshold =
+    activity.isBuildActive === true && !guardrailsExempt
+      ? Math.max(buildResetTickThresholdFor(activeModel, modelEnv), activity.buildResetNextTokens ?? 0)
+      : undefined
+  const autoHandoffThresholds =
+    activity.isBuildActive !== true && !guardrailsExempt && activity.autoHandoffSilenced !== true
+      ? await readAutoHandoffThresholds($, activity)
+      : undefined
+
+  const budget = resolveEffectiveTokenBudget({
+    isBuildActive: activity.isBuildActive,
+    isPlanActive: activity.isPlanActive,
+    autoHandoffSilenced: activity.autoHandoffSilenced,
+    guardrailsExempt,
+    window,
+    ...(buildResetThresholds !== undefined ? { buildResetThresholds } : {}),
+    ...(buildTickThreshold !== undefined ? { buildTickThreshold } : {}),
+    ...(autoHandoffThresholds !== undefined ? { autoHandoffThresholds } : {}),
+  })
+
+  const selectedDoc = selectStatusDocument({
+    planId: activity.activePlanId,
+    handoffId: activity.activeHandoffId,
+    pendingPlanBuildId: activity.pendingPlanBuildId,
+    isBuildActive: activity.isBuildActive,
+    buildTargetKind: activity.buildTargetKind,
+    isPlanActive: activity.isPlanActive,
+    fromPickup: activity.fromPickup,
+  })
+  const docProgress =
+    selectedDoc !== undefined
+      ? (checklists.find(c => c.id === selectedDoc.id)?.progress ?? docs.find(d => d.id === selectedDoc.id)?.progress)
+      : undefined
+
+  const promptCache = usageSnapshot?.promptCache
+  const activeSubagent = activeWorkdeskSubagentLabel(runtime)
+  const input: WorkdeskStatusInput = {
+    ...(activity.activePlanId !== undefined ? { planId: activity.activePlanId } : {}),
+    ...(activity.activeHandoffId !== undefined ? { handoffId: activity.activeHandoffId } : {}),
+    ...(activity.pendingPlanBuildId !== undefined ? { pendingPlanBuildId: activity.pendingPlanBuildId } : {}),
+    ...(activity.pendingReplanId !== undefined ? { pendingReplanId: activity.pendingReplanId } : {}),
+    isBuildActive: activity.isBuildActive,
+    ...(activity.buildTargetKind !== undefined ? { buildTargetKind: activity.buildTargetKind } : {}),
+    ...(activity.isPlanActive !== undefined ? { isPlanActive: activity.isPlanActive } : {}),
+    ...(activity.fromPickup !== undefined ? { fromPickup: activity.fromPickup } : {}),
+    ...(activity.autoHandoffPhase !== undefined ? { autoHandoffPhase: activity.autoHandoffPhase } : {}),
+    ...(activity.buildResetTriggered !== undefined ? { buildResetTriggered: activity.buildResetTriggered } : {}),
+    ...(activity.buildResetHard !== undefined ? { buildResetHard: activity.buildResetHard } : {}),
+    ...(activity.buildVerifierOutcome !== undefined ? { buildVerifierOutcome: activity.buildVerifierOutcome } : {}),
+    planReaderMissing: activity.pendingPlanBuildId !== undefined && activity.planReaderRan !== true,
+    ...(docProgress !== undefined ? { docProgress } : {}),
+    ...(activeModel !== '' ? { modelId: activeModel } : {}),
+    modelEnv,
+    useBedrock,
+    ...(activeSubagent !== undefined ? { activeSubagent } : {}),
+    ...(tokens !== undefined ? { tokens } : {}),
+    ...(window > 0 ? { window } : {}),
+    ...(budget.limitTokens !== undefined ? { limitTokens: budget.limitTokens } : {}),
+    ...(budget.warnTokens !== undefined ? { warnTokens: budget.warnTokens } : {}),
+    ...(promptCache !== undefined ? { promptCache } : {}),
+    ...(promptCache === undefined && activity.detectedCacheTtl !== undefined
+      ? { cacheTtl: activity.detectedCacheTtl }
+      : {}),
+    now,
+    ...(usageSnapshot?.cost?.usd !== undefined ? { costUsd: usageSnapshot.cost.usd } : {}),
+    ...(usageSnapshot?.cost?.hasUnknownPrice === true ? { costHasUnknownPrice: true } : {}),
+  }
+
+  return {
+    disabled: false,
+    input,
+    view: buildWorkdeskStatusView(input),
+    ...(promptCache !== undefined ? { promptCache } : {}),
+    now,
+  }
+}
+
+async function syncStatusLine(
+  $: EngineInterface,
+  runtime: StatusLineRuntime,
+  options?: { measure?: MeasuredUsageSnapshot; allowTerminalFallback?: boolean },
+): Promise<void> {
+  invalidateStatusRender($)
+  const [statusEnv, activity, surfaces] = await Promise.all([
+    $.env.get('WORKDESK_STATUSLINE').catch(() => undefined),
+    read($, sessionActivity),
+    $.session.surfaces().catch(() => [] as readonly string[]),
+  ])
+  if (statusEnv === '0' || activity.isNonInteractive === true) {
+    cancelStatusCacheTimer(runtime)
+    clearPinnedStatus($, runtime)
+    return
+  }
+  const hasTerminal = surfaces.includes('terminal')
+  const hasNonTerminal = surfaces.some(surface => surface !== 'terminal')
+  if (runtime.terminalStatusLineMounted && !hasNonTerminal) {
+    clearPinnedStatus($, runtime)
+    return
+  }
+  if (hasTerminal && !hasNonTerminal && !runtime.terminalStatusLineMounted && options?.allowTerminalFallback !== true) {
+    return
+  }
+  const collected = await collectStatusData($, runtime, options?.measure)
+  const nextText = collected.disabled ? undefined : formatWorkdeskStatusLine(collected.input)
+  if (nextText !== runtime.lastPinnedStatusText) {
+    try {
+      $.ui.status(nextText)
+    } catch {
+      // Ignore if host surface does not support ui.status
+    }
+    runtime.lastPinnedStatusText = nextText
+  }
+}
+
+function armStatusCacheTimer(
+  $: EngineInterface,
+  runtime: StatusLineRuntime,
+  promptCache: SessionPromptCache | undefined,
+  now: number,
+): void {
+  cancelStatusCacheTimer(runtime)
+  const delayMs = nextCacheStatusRefreshDelayMs(promptCache, now)
+  if (delayMs === undefined || promptCache?.expiresAt === undefined) {
+    return
+  }
+  const targetExpiresAt = promptCache.expiresAt
+  try {
+    runtime.cacheTimer = $.clock.after(delayMs, async () => {
+      runtime.cacheTimer = undefined
+      const [latestUsage, nowNow] = await Promise.all([
+        $.session.usage().catch(() => undefined),
+        nowMs($),
+      ])
+      if (latestUsage !== undefined) {
+        runtime.lastMeasuredUsage = {
+          context: latestUsage.context,
+          ...(latestUsage.cost !== undefined ? { cost: latestUsage.cost } : {}),
+          ...(latestUsage.promptCache !== undefined ? { promptCache: latestUsage.promptCache } : {}),
+        }
+      }
+      const latestCache = latestUsage?.promptCache ?? runtime.lastMeasuredUsage?.promptCache
+      await syncStatusLine($, runtime, { allowTerminalFallback: !runtime.terminalStatusLineMounted })
+      if (
+        latestCache?.isWarm === true &&
+        latestCache.expiresAt !== undefined &&
+        latestCache.expiresAt > nowNow &&
+        latestCache.expiresAt >= targetExpiresAt
+      ) {
+        armStatusCacheTimer($, runtime, latestCache, nowNow)
+      }
+    })
+  } catch {
+    runtime.cacheTimer = undefined
+  }
+}
+
 export { continueAfterBatonClear, nextCommandForBatonPass }
 
 export const register: Register = on => {
@@ -657,6 +978,15 @@ export const register: Register = on => {
   const planReaderAgentIds = new Set<string>()
   const planScoutAgentIds = new Set<string>()
   const verifierAgentIds = new Set<string>()
+  const statusRuntime: StatusLineRuntime = {
+    terminalStatusLineMounted: false,
+    lastLoopModel,
+    verifierAgentIds,
+    planUpdaterAgentIds,
+    stepWorkerAgentIds,
+    planReaderAgentIds,
+    planScoutAgentIds,
+  }
   const stepWorkerWatches = new Map<string, StepWorkerWatch>()
   const scoutStepIndices = new Map<string, number>()
   const verifierTelemetry = new Map<string, { inspectedCode: boolean; ranBashCommands: string[] }>()
@@ -702,10 +1032,29 @@ export const register: Register = on => {
   }
   const stepWorkerFailCommands = new Map<string, Map<string, number>>()
   const stepWorkerTurnWarned = new Set<string>()
+  let activeOutputStyle: { name: string; isKeepingCodingInstructions: boolean } | null = null
+  let focusStyleDrift: FocusStyleDrift = { narratedTools: false, denseWall: false }
+  let plainTurnsSinceStyleCue = 0
+  let lastTurnWasSlashCommand = false
+  const resetFocusStyleState = (clearActiveStyle = false) => {
+    if (clearActiveStyle) {
+      activeOutputStyle = null
+    }
+    focusStyleDrift = { narratedTools: false, denseWall: false }
+    plainTurnsSinceStyleCue = 0
+    lastTurnWasSlashCommand = false
+  }
   const cancelCacheExpiryTimer = () => {
     cacheExpiryState.timer?.cancel()
     cacheExpiryState.timer = undefined
   }
+
+  on('prompt.compose', async ($, e, next) => {
+    if (!e.traits.includes('teammate')) {
+      activeOutputStyle = e.outputStyle
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('session.start', async ($, e, next) => {
     const nonInteractive = e.isInteractive === false
@@ -715,7 +1064,20 @@ export const register: Register = on => {
     await snapshotLiveTools($)
     const started = await next(e)
     await maybeSuggestClearResume($)
+    await syncStatusLine($, statusRuntime)
     return started
+  }).catch(($, e, next) => next(e))
+
+  on('session.attach', async ($, e, next) => {
+    const attached = await next(e)
+    await syncStatusLine($, statusRuntime)
+    return attached
+  }).catch(($, e, next) => next(e))
+
+  on('session.detach', async ($, e, next) => {
+    const detached = await next(e)
+    await syncStatusLine($, statusRuntime)
+    return detached
   }).catch(($, e, next) => next(e))
 
   on('tool.call', async ($, e, next) => {
@@ -1210,6 +1572,7 @@ export const register: Register = on => {
         await update($, sessionActivity, current => ({ ...current, planReaderRan: true }), {
           lasts: 'transcript',
         })
+        await syncStatusLine($, statusRuntime)
       }
 
       if (
@@ -1492,6 +1855,16 @@ export const register: Register = on => {
             lasts: 'transcript',
           })
           afterActivity = { ...afterActivity, ...trackingUpdate }
+        }
+        if (
+          Object.keys(trackingUpdate).length > 0 ||
+          documentEdited ||
+          tickCommand ||
+          saveCommand ||
+          archivedDoc !== undefined ||
+          verifierSubagentType !== undefined
+        ) {
+          await syncStatusLine($, statusRuntime)
         }
 
         const afterHardExempt = await isHardGuardrailExempt($)
@@ -1847,8 +2220,12 @@ export const register: Register = on => {
     let effectiveEffort = e.effort
 
     if (e.agentId === undefined) {
+      let stepModelEnv: ModelEnv | undefined
+      let stepActivity: SessionActivity | undefined
       try {
         const [activity, modelEnv] = await Promise.all([read($, sessionActivity), readModelEnv($)])
+        stepActivity = activity
+        stepModelEnv = modelEnv
 
         if (e.index === 0) {
           if (activity.awaitingBuildPin === true) {
@@ -1928,6 +2305,27 @@ export const register: Register = on => {
         effectiveModel = e.model
         effectiveEffort = e.effort
       }
+
+      const prevActiveTurnModel = statusRuntime.activeMainTurnModel
+      statusRuntime.activeMainTurnModel = effectiveModel
+      if (e.index === 0 || prevActiveTurnModel !== effectiveModel) {
+        const currentSessionModel = (await $.session.model().catch(() => '')).trim()
+        const sessionFamily = modelFamily(resolveModelId(currentSessionModel, stepModelEnv), stepModelEnv)
+        const effectiveFamily = modelFamily(effectiveModel, stepModelEnv)
+        const isUnpinnedPlainTurn = !lastTurnWasSlashCommand && stepActivity?.isBuildActive !== true
+        const matchesExplicitSessionModel =
+          currentSessionModel !== '' &&
+          currentSessionModel.toLowerCase() !== 'default' &&
+          sessionFamily !== 'unknown' &&
+          sessionFamily === effectiveFamily
+        if (isUnpinnedPlainTurn || matchesExplicitSessionModel) {
+          statusRuntime.resolvedSessionModel = { raw: currentSessionModel, resolved: effectiveModel }
+        }
+        invalidateStatusRender($)
+        if (!statusRuntime.terminalStatusLineMounted) {
+          await syncStatusLine($, statusRuntime)
+        }
+      }
     }
 
     lastLoopModel.set(e.agentId ?? 'main', effectiveModel)
@@ -1935,15 +2333,27 @@ export const register: Register = on => {
       scoutStepIndices.set(e.agentId, e.index)
     }
 
-    if (effectiveModel !== e.model || effectiveEffort !== e.effort) {
-      return yield* next({
-        ...e,
-        model: effectiveModel,
-        ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
-      })
+    const stepResult =
+      effectiveModel !== e.model || effectiveEffort !== e.effort
+        ? yield* next({
+            ...e,
+            model: effectiveModel,
+            ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
+          })
+        : yield* next(e)
+
+    if (e.agentId === undefined && isWorkdeskFocusStyle(activeOutputStyle) && stepResult !== undefined) {
+      const nonAskToolCount = (stepResult.toolUses ?? []).filter(u => u.name !== 'AskUserQuestion').length
+      const drift = detectFocusStyleDrift(stepResult.answer ?? '', nonAskToolCount, lastTurnWasSlashCommand)
+      if (drift.narratedTools) {
+        focusStyleDrift.narratedTools = true
+      }
+      if (drift.denseWall) {
+        focusStyleDrift.denseWall = true
+      }
     }
 
-    return yield* next(e)
+    return stepResult
   })
 
   on('skill.prompt', async ($, e, next) => {
@@ -1978,6 +2388,10 @@ export const register: Register = on => {
     const activity = await read($, sessionActivity)
     if (e.agentId === undefined) {
       turnPinnedModel.delete(e.turnId)
+      statusRuntime.activeMainTurnModel = undefined
+      if (!activity.isBuildActive || activity.buildPinnedModel === undefined) {
+        lastLoopModel.delete('main')
+      }
       const cache1h = e.usage?.ephemeral_1h_input_tokens ?? 0
       const cache5m = e.usage?.ephemeral_5m_input_tokens ?? 0
       const turnCacheTtl: '5m' | '1h' | undefined =
@@ -1994,7 +2408,14 @@ export const register: Register = on => {
           { lasts: 'transcript' },
         )
       }
+      await syncStatusLine($, statusRuntime)
     } else {
+      const hadTrackedSubagent =
+        stepWorkerAgentIds.has(e.agentId) ||
+        planUpdaterAgentIds.has(e.agentId) ||
+        planReaderAgentIds.has(e.agentId) ||
+        planScoutAgentIds.has(e.agentId) ||
+        verifierAgentIds.has(e.agentId)
       if (e.agentId !== undefined) {
         stepWorkerWatches.delete(e.agentId)
         stepWorkerAgentIds.delete(e.agentId)
@@ -2010,6 +2431,9 @@ export const register: Register = on => {
         await update($, sessionActivity, current => ({ ...current, planScoutActive: false, planScoutRoots: [] }), {
           lasts: 'transcript',
         })
+      }
+      if (hadTrackedSubagent) {
+        await syncStatusLine($, statusRuntime)
       }
     }
     return next(e)
@@ -2245,6 +2669,7 @@ export const register: Register = on => {
     if (resetBuildActive) {
       builderRanCommands.length = 0
       pendingDirectBuildScreenshots.clear()
+      lastLoopModel.delete('main')
     }
 
     const now = await nowMs($)
@@ -2271,6 +2696,7 @@ export const register: Register = on => {
       }),
       { lasts: 'transcript' },
     )
+    await syncStatusLine($, statusRuntime)
 
     return answer
   }).catch(($, e, next) => next(e))
@@ -2304,6 +2730,27 @@ export const register: Register = on => {
       commandName !== undefined && !(BUILD_PRESERVING_COMMANDS as readonly string[]).includes(commandName)
     const clearsPlanActive = commandName !== undefined && !isPlanSubmission
     const notes: string[] = []
+    lastTurnWasSlashCommand = commandName !== undefined
+
+    if (commandName !== undefined) {
+      focusStyleDrift = { narratedTools: false, denseWall: false }
+    } else if (!e.isMeta && isWorkdeskFocusStyle(activeOutputStyle)) {
+      const styleReminderEnv = await $.env.get('WORKDESK_STYLE_REMINDER').catch(() => undefined)
+      if (styleReminderEnv !== '0') {
+        plainTurnsSinceStyleCue += 1
+        const hasDrift = focusStyleDrift.narratedTools || focusStyleDrift.denseWall
+        const periodicDue =
+          plainTurnsSinceStyleCue >= FOCUS_STYLE_PERIODIC_TURNS &&
+          (live?.tokens ?? 0) >= FOCUS_STYLE_PERIODIC_TOKENS
+        if (hasDrift || periodicDue) {
+          notes.push(focusStyleReminderNote(focusStyleDrift))
+          focusStyleDrift = { narratedTools: false, denseWall: false }
+          plainTurnsSinceStyleCue = 0
+        }
+      } else {
+        focusStyleDrift = { narratedTools: false, denseWall: false }
+      }
+    }
 
     if (
       BUILD_COMMAND_TEXT_PATTERN.test(trimmedText) &&
@@ -2617,6 +3064,19 @@ export const register: Register = on => {
       }),
       { lasts: 'transcript' },
     )
+    if (clearsBuildPin) {
+      lastLoopModel.delete('main')
+    }
+    if (
+      isBuildSubmission ||
+      isPlanSubmission ||
+      clearsBuildPin ||
+      clearsPlanActive ||
+      Object.keys(pitStopActivityUpdate).length > 0 ||
+      Object.keys(resetAutoHandoffFromDone).length > 0
+    ) {
+      await syncStatusLine($, statusRuntime)
+    }
 
     const extraContext = [...references, ...notes]
 
@@ -2730,6 +3190,7 @@ export const register: Register = on => {
 
     const pickupHandoffUpdate = extractPickupHandoffUpdate(e.args, picked)
 
+    lastLoopModel.delete('main')
     await update(
       $,
       sessionActivity,
@@ -2752,6 +3213,7 @@ export const register: Register = on => {
         lasts: 'transcript',
       },
     )
+    await syncStatusLine($, statusRuntime)
 
     return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${kind} ${picked.id}` })
   }).catch(($, e, next) => next(e))
@@ -2828,6 +3290,7 @@ export const register: Register = on => {
         ...current,
         fromPickup: true,
         isBuildActive: true,
+        awaitingBuildPin: true,
         buildTargetKind: 'handoff' as const,
         buildVerifierOutcome: undefined,
         buildVerifierReason: undefined,
@@ -2841,6 +3304,7 @@ export const register: Register = on => {
       }),
       { lasts: 'transcript' },
     )
+    await syncStatusLine($, statusRuntime)
 
     const rewrittenArgs =
       picked !== 'nothing to pick'
@@ -2852,6 +3316,8 @@ export const register: Register = on => {
   on('command.run', { command: 'model' }, async ($, e, next) => {
     const answer = await next(e)
     if (!/\bkept model\b/i.test(answer.text ?? '')) {
+      statusRuntime.activeMainTurnModel = undefined
+      statusRuntime.resolvedSessionModel = undefined
       lastLoopModel.delete('main')
       await update(
         $,
@@ -2869,13 +3335,26 @@ export const register: Register = on => {
         }),
         { lasts: 'transcript' },
       )
+      await syncStatusLine($, statusRuntime)
     }
     return answer
   }).catch(($, e, next) => next(e))
 
   on('classic.PostModelSwitch', async ($, e, next) => {
+    statusRuntime.activeMainTurnModel = undefined
+    const [rawSessionModelRaw, modelEnv] = await Promise.all([
+      $.session.model().catch(() => ''),
+      readModelEnv($),
+    ])
+    const rawSessionModel = rawSessionModelRaw.trim()
+    const rawMatchesTarget =
+      rawSessionModel === '' ||
+      rawSessionModel.toLowerCase() === 'default' ||
+      modelFamily(resolveModelId(rawSessionModel, modelEnv), modelEnv) === modelFamily(e.to_model, modelEnv)
+    const nextResolved = rawMatchesTarget ? { raw: rawSessionModel, resolved: e.to_model } : undefined
     if (e.source !== 'auto' && e.source !== 'resume') {
       lastLoopModel.set('main', e.to_model)
+      statusRuntime.resolvedSessionModel = nextResolved
       await update(
         $,
         sessionActivity,
@@ -2892,7 +3371,17 @@ export const register: Register = on => {
         }),
         { lasts: 'transcript' },
       )
+    } else {
+      const currentActivity = await read($, sessionActivity)
+      const isPinnedBuild = currentActivity.isBuildActive && currentActivity.buildPinnedModel !== undefined
+      if (!isPinnedBuild) {
+        lastLoopModel.set('main', e.to_model)
+        statusRuntime.resolvedSessionModel = nextResolved
+      } else if (e.source === 'resume') {
+        statusRuntime.resolvedSessionModel = nextResolved
+      }
     }
+    await syncStatusLine($, statusRuntime)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -2966,6 +3455,9 @@ export const register: Register = on => {
         builderRanCommands.length = 0
         pendingDirectBuildScreenshots.clear()
       }
+      if (command === 'workdesk:plan') {
+        lastLoopModel.delete('main')
+      }
       await update(
         $,
         sessionActivity,
@@ -2989,6 +3481,7 @@ export const register: Register = on => {
         }),
         { lasts: 'transcript' },
       )
+      await syncStatusLine($, statusRuntime)
 
       return picked === 'nothing to pick' ? next(e) : next({ ...e, args: `${typed} ${picked.id}`.trim() })
     }).catch(($, e, next) => next(e))
@@ -3063,6 +3556,7 @@ export const register: Register = on => {
           cacheTtl: live?.promptCache?.ttl ?? activity.detectedCacheTtl ?? '5m',
           stage: 0,
         })
+        invalidateStatusRender($)
       }
       return started
     }
@@ -3130,6 +3624,7 @@ export const register: Register = on => {
             wasWarmAtSpawn,
             stage: 0,
           })
+          invalidateStatusRender($)
         }
         if (
           started.model !== undefined &&
@@ -3187,6 +3682,7 @@ export const register: Register = on => {
           cacheTtl: live?.promptCache?.ttl ?? activityForParent?.detectedCacheTtl ?? '5m',
           stage: 0,
         })
+        invalidateStatusRender($)
       }
       return started
     }
@@ -3390,8 +3886,224 @@ export const register: Register = on => {
         )
       }
     }
+    if (started.deny === undefined && started.agentId !== undefined && (isVerifier || e.subagentType === PLAN_UPDATER_AGENT)) {
+      invalidateStatusRender($)
+    }
     return started
   }).catch(($, e, next) => (e.subagentType === PLAN_SCOUT_AGENT ? { deny: NO_PLAN_SCOUT } : next(e)))
+
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const beneath = await next(e)
+    if (e.props.maxRows <= 0) {
+      return beneath
+    }
+    const collected = await collectStatusData($, statusRuntime)
+    if (collected.disabled) {
+      return beneath
+    }
+    const { view } = collected
+    if (
+      view.mode === undefined &&
+      view.doc === undefined &&
+      view.model === undefined &&
+      view.context === undefined &&
+      view.alert === undefined
+    ) {
+      return beneath
+    }
+    const hasBeneathContent =
+      beneath.type !== 'engine' || (e.props.text !== null && e.props.text.trim() !== '')
+    if (hasBeneathContent && e.props.maxRows < 2) {
+      return beneath
+    }
+    statusRuntime.terminalStatusLineMounted = true
+
+    const { Box, Text } = $.ui.resolve(e)
+    const cols = e.props.columns
+    const isCompact = cols > 0 && cols < 75
+    const isMedium = cols >= 75 && cols < 105
+    const isWide = !isCompact && !isMedium
+    const divider = isCompact ? '·' : '│'
+
+    const modeColor =
+      view.mode?.tone === 'build'
+        ? ('autoAccept' as const)
+        : view.mode?.tone === 'plan'
+          ? ('planMode' as const)
+          : view.mode?.tone === 'pickup'
+            ? ('ide' as const)
+            : view.mode?.tone === 'error'
+              ? ('error' as const)
+              : ('warning' as const)
+
+    const contextColor =
+      view.context?.tone === 'error'
+        ? ('error' as const)
+        : view.context?.tone === 'warning'
+          ? ('warning' as const)
+          : view.context?.tone === 'success'
+            ? ('success' as const)
+            : undefined
+
+    const cacheColor =
+      view.cache?.tone === 'success'
+        ? ('success' as const)
+        : view.cache?.tone === 'warning'
+          ? ('warning' as const)
+          : undefined
+
+    const alertColor =
+      view.alert?.tone === 'error'
+        ? ('error' as const)
+        : view.alert?.tone === 'warning'
+          ? ('warning' as const)
+          : ('success' as const)
+
+    const docSlug =
+      view.doc !== undefined
+        ? formatDocSlug(view.doc.id, isCompact ? 10 : isMedium ? 14 : 22)
+        : undefined
+    const docLabel =
+      view.doc !== undefined && docSlug !== undefined
+        ? view.doc.showKindPrefix
+          ? `${view.doc.kind}:${docSlug}`
+          : docSlug
+        : undefined
+
+    const showBar = !isCompact && view.context?.bar !== undefined
+    const showSubagent = !isCompact && view.subagent !== undefined
+    const showCost = isWide && view.costText !== undefined && (view.alert === undefined || cols >= 120)
+
+    const brandText = isWide || (isMedium && view.doc === undefined) ? ' Workdesk' : isMedium ? ' WD' : ''
+    const leftItems: RenderElement[] = [
+      <Box flexDirection="row" flexWrap="nowrap">
+        <Text color="claude" weight="semibold">
+          ◆
+        </Text>
+        {brandText !== '' ? <Text weight="semibold">{brandText}</Text> : null}
+      </Box>,
+    ]
+    if (view.mode !== undefined) {
+      leftItems.push(
+        <Text color={modeColor} weight="semibold">
+          {view.mode.label}
+        </Text>,
+      )
+    }
+    if (docLabel !== undefined) {
+      leftItems.push(
+        <Box flexDirection="row" flexWrap="nowrap">
+          <Text color="text" wrap="truncate-end">
+            {docLabel}
+          </Text>
+          {view.doc?.progress !== undefined ? (
+            <Text
+              {...(view.doc.isComplete ? { color: 'success' as const, weight: 'medium' as const } : { dimColor: true })}
+            >
+              {` ${view.doc.progress}`}
+            </Text>
+          ) : null}
+        </Box>,
+      )
+    }
+
+    const segments: RenderElement[] = [
+      <Box flexDirection="row" flexWrap="nowrap" gap={1}>
+        {leftItems}
+      </Box>,
+    ]
+
+    if (view.model !== undefined) {
+      segments.push(
+        <Box flexDirection="row" flexWrap="nowrap">
+          <Text
+            color={view.model.isHaiku45Warning ? 'warning' : 'text'}
+            weight={view.model.isHaiku45Warning ? 'semibold' : 'medium'}
+          >
+            {view.model.isHaiku45Warning ? `${view.model.label}!` : view.model.label}
+          </Text>
+          {showSubagent ? <Text color="claude">{` ▸ ${view.subagent}`}</Text> : null}
+        </Box>,
+      )
+    } else if (showSubagent) {
+      segments.push(<Text color="claude">{`▸ ${view.subagent}`}</Text>)
+    }
+
+    if (view.context !== undefined) {
+      const ctxParts: RenderElement[] = []
+      if (showBar && view.context.bar !== undefined) {
+        if (view.context.bar.filled !== '') {
+          ctxParts.push(
+            <Text {...(contextColor !== undefined ? { color: contextColor } : { dimColor: true })}>
+              {view.context.bar.filled}
+            </Text>,
+          )
+        }
+        if (view.context.bar.empty !== '') {
+          ctxParts.push(<Text dimColor>{view.context.bar.empty}</Text>)
+        }
+        ctxParts.push(<Text> </Text>)
+      }
+      ctxParts.push(
+        <Text
+          {...(view.context.tone === 'error' || view.context.tone === 'warning'
+            ? { color: contextColor, weight: 'medium' as const }
+            : view.context.tone === 'muted'
+              ? { dimColor: true }
+              : { color: 'text' as const })}
+        >
+          {view.context.text}
+        </Text>,
+      )
+      segments.push(
+        <Box flexDirection="row" flexWrap="nowrap">
+          {ctxParts}
+        </Box>,
+      )
+    }
+
+    if (view.cache !== undefined) {
+      segments.push(
+        <Text {...(cacheColor !== undefined ? { color: cacheColor } : { dimColor: true })}>{view.cache.text}</Text>,
+      )
+    }
+
+    if (view.alert !== undefined) {
+      segments.push(
+        <Text
+          color={alertColor}
+          {...(view.alert.tone === 'error' ? { weight: 'semibold' as const } : { weight: 'medium' as const })}
+        >
+          {view.alert.text}
+        </Text>,
+      )
+    }
+
+    if (showCost && view.costText !== undefined) {
+      segments.push(<Text dimColor>{view.costText}</Text>)
+    }
+
+    const rowChildren: RenderElement[] = []
+    for (let i = 0; i < segments.length; i += 1) {
+      if (i > 0) {
+        rowChildren.push(<Text dimColor>{divider}</Text>)
+      }
+      rowChildren.push(segments[i]!)
+    }
+
+    const workdeskRow = (
+      <Box flexDirection="row" flexWrap="nowrap" gap={1}>
+        {rowChildren}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column">
+        {beneath}
+        {workdeskRow}
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PICKER_PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -3509,8 +4221,12 @@ export const register: Register = on => {
     spendUsageCache.current = undefined
     trimConfigCache.current = undefined
     cancelCacheExpiryTimer()
+    cancelStatusCacheTimer(statusRuntime)
     cacheExpiryState.alertedFor = undefined
     isBatonPassOpen = false
+    statusRuntime.activeMainTurnModel = undefined
+    statusRuntime.resolvedSessionModel = undefined
+    statusRuntime.lastMeasuredUsage = undefined
     lastLoopModel.clear()
     turnPinnedModel.clear()
     stepWorkerAgentIds.clear()
@@ -3528,9 +4244,11 @@ export const register: Register = on => {
     builderRanCommands.length = 0
     pendingDirectBuildScreenshots.clear()
     resetBuildThrash()
+    resetFocusStyleState(true)
     const loaded = await next(e)
     if (loaded.skip === undefined) {
       await maybeSuggestClearResume($)
+      await syncStatusLine($, statusRuntime)
     }
     return loaded
   }).catch(($, e, next) => next(e))
@@ -3569,6 +4287,8 @@ export const register: Register = on => {
       const instructions = [e.instructions ?? '', ...preserveParts].filter(Boolean).join('\n')
       const compacted = await next({ ...e, instructions })
       if (compacted.skip === undefined) {
+        statusRuntime.lastMeasuredUsage = undefined
+        cancelStatusCacheTimer(statusRuntime)
         await update(
           $,
           sessionActivity,
@@ -3581,6 +4301,7 @@ export const register: Register = on => {
           }),
           { lasts: 'transcript' },
         )
+        await syncStatusLine($, statusRuntime)
       }
       return compacted
     }
@@ -3789,37 +4510,30 @@ export const register: Register = on => {
     } else if (e.subagentType === PLAN_SCOUT_AGENT) {
       reportText = trimToWordLimit(reportText, 750)
     }
+    const clearedSubagent =
+      stepWorkerAgentIds.delete(e.agentId) ||
+      planUpdaterAgentIds.delete(e.agentId) ||
+      planReaderAgentIds.delete(e.agentId) ||
+      planScoutAgentIds.delete(e.agentId) ||
+      verifierAgentIds.delete(e.agentId)
+    if (clearedSubagent) {
+      await syncStatusLine($, statusRuntime)
+    }
     return reportText === e.text ? next(e) : next({ ...e, text: reportText })
   }).catch(($, e, next) => next(e))
 
   on('session.measure', async ($, e, next) => {
-    const activity = await read($, sessionActivity)
-    const [modelEnv, sessionModel] = await Promise.all([readModelEnv($), $.session.model().catch(() => '')])
-    const activeModel = lastLoopModel.get('main') ?? activity.buildPinnedModel ?? sessionModel
-    const family = modelFamily(activeModel, modelEnv)
-    const modelLabel =
-      family === 'haiku' ? 'Haiku' : family === 'sonnet' ? 'Sonnet' : family === 'opus' ? 'Opus' : undefined
-    const tokens = e.context.tokens
-    const limitTokens =
-      activity.isBuildActive && family === 'haiku'
-        ? buildResetTickThresholdFor(activeModel, modelEnv)
-        : undefined
-    const statusLine = formatWorkdeskStatusLine({
-      planId: activity.activePlanId,
-      handoffId: activity.activeHandoffId,
-      isBuildActive: activity.isBuildActive,
-      modelLabel,
-      tokens,
-      limitTokens,
-      cacheTtl: e.promptCache?.ttl ?? activity.detectedCacheTtl,
-      planReaderMissing: activity.pendingPlanBuildId !== undefined && activity.planReaderRan !== true,
-    })
-    if (statusLine !== undefined) {
-      $.ui.status(statusLine)
+    const measured: MeasuredUsageSnapshot = {
+      context: e.context,
+      ...(e.cost !== undefined ? { cost: e.cost } : {}),
+      ...(e.promptCache !== undefined ? { promptCache: e.promptCache } : {}),
     }
+    statusRuntime.lastMeasuredUsage = measured
+    await syncStatusLine($, statusRuntime, { measure: measured, allowTerminalFallback: true })
     if (e.promptCache?.lastMissCauses && e.promptCache.lastMissCauses.length > 0) {
       $.ui.log(`Workdesk cache miss causes: ${e.promptCache.lastMissCauses.join(', ')}`, { to: 'debug' })
     }
+    const tokens = e.context.tokens
     if (
       e.changed.includes('promptCache') &&
       e.promptCache?.isWarm === true &&
@@ -3828,6 +4542,11 @@ export const register: Register = on => {
       (tokens ?? 0) >= CACHE_EXPIRY_MIN_TOKENS
     ) {
       armCacheExpiryTimer($, e.promptCache.expiresAt, tokens ?? 0, cacheExpiryState)
+    }
+    if (e.promptCache?.isWarm === true && e.promptCache.expiresAt !== undefined) {
+      armStatusCacheTimer($, statusRuntime, e.promptCache, await nowMs($))
+    } else if (e.promptCache !== undefined && e.promptCache.isWarm === false) {
+      cancelStatusCacheTimer(statusRuntime)
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -3861,6 +4580,12 @@ export const register: Register = on => {
 
   on('session.end', { reason: 'clear' }, async ($, e, next) => {
     cancelCacheExpiryTimer()
+    cancelStatusCacheTimer(statusRuntime)
+    statusRuntime.activeMainTurnModel = undefined
+    statusRuntime.resolvedSessionModel = undefined
+    statusRuntime.lastMeasuredUsage = undefined
+    clearPinnedStatus($, statusRuntime)
+    resetFocusStyleState(true)
     const activity = await read($, sessionActivity)
     const targetCmd =
       activity.activePlanId !== undefined
@@ -3877,6 +4602,15 @@ export const register: Register = on => {
 
   on('session.state', async ($, e, next) => {
     const answer = await next(e)
+
+    if (e.status === 'idle' && statusRuntime.activeMainTurnModel !== undefined) {
+      statusRuntime.activeMainTurnModel = undefined
+      const currentAct = await read($, sessionActivity)
+      if (!currentAct.isBuildActive || currentAct.buildPinnedModel === undefined) {
+        lastLoopModel.delete('main')
+      }
+      await syncStatusLine($, statusRuntime)
+    }
 
     if (e.status !== 'idle' || isBatonPassOpen) {
       return answer
@@ -4095,6 +4829,7 @@ export const register: Register = on => {
         )
       } finally {
         isBatonPassOpen = false
+        await syncStatusLine($, statusRuntime)
       }
     } else if (activity.pendingReplanId !== undefined) {
       const replanId = activity.pendingReplanId
@@ -4243,6 +4978,7 @@ export const register: Register = on => {
         }
       } finally {
         isBatonPassOpen = false
+        await syncStatusLine($, statusRuntime)
       }
     }
 

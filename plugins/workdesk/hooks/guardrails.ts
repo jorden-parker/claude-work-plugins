@@ -1,4 +1,4 @@
-import type { EngineInterface, ToolCallInput } from 'claude-code'
+import type { EngineInterface, SessionPromptCache, ToolCallInput } from 'claude-code'
 
 import type { SessionActivity } from '../types'
 import { parseListedDocuments, parsePositiveNumber, type LiveUsage } from './atoms'
@@ -24,12 +24,16 @@ import {
   BUILD_RESET_TICK_DEFAULT_TOKENS,
   BUILD_RESET_TICK_HAIKU_5_5_TOKENS,
   BUILD_VERIFIER_AGENT,
+  CACHE_COOLING_MIN_RECACHE_TOKENS,
   DEFAULT_AUTO_HANDOFF_PCT,
   DEFAULT_AUTO_HANDOFF_TOKENS,
   DOCUMENT_FILE_ID_PATTERN,
   DOCUMENT_PATH_PATTERN,
   FILE_CHANGING_TOOLS,
   FOCUSED_VERIFIER_AGENT,
+  FOCUS_STYLE_NAME_PATTERN,
+  FOCUS_STYLE_PARAGRAPH_CHARS,
+  FOCUS_STYLE_TOTAL_CHARS,
   HAIKU_READY_LINE_PATTERN,
   HANDOFF_DIR_PATTERN,
   HANDOFF_FRONT_MATTER_KIND_PATTERN,
@@ -66,6 +70,7 @@ import {
   SHOW_PLAN_COMMAND_PATTERN,
   SHOWN_FILE_LINE_PATTERN,
   SHOWN_INACTIVE_OR_FOREIGN_PATTERN,
+  SILENCED_AUTO_HANDOFF_CEILING_PCT,
   STEP_WORKER_URGENT_ELAPSED_MS,
   STEP_WORKER_URGENT_REMAINING_MS,
   STEP_WORKER_WARN_ELAPSED_MS,
@@ -76,7 +81,31 @@ import {
 import { hasItemsLeft, idsNamedIn, isDocumentEdited, isSaveCommand, type Picked } from './picker'
 
 export type ModelFamily = 'opus' | 'sonnet' | 'haiku' | 'unknown'
-export type ModelEnv = { opus?: string; sonnet?: string; haiku?: string }
+export type ModelEnv = { opus?: string; sonnet?: string; haiku?: string; defaultModel?: string }
+
+export const resolveModelId = (modelId: string | undefined, env?: ModelEnv): string => {
+  if (typeof modelId !== 'string') {
+    return ''
+  }
+  const trimmed = modelId.trim()
+  if (trimmed === '') {
+    return ''
+  }
+  const suffixMatch = /(\[1m\])$/i.exec(trimmed)
+  const suffix = suffixMatch?.[1] ?? ''
+  const base = suffix !== '' ? trimmed.slice(0, -suffix.length).trim() : trimmed
+  const lower = base.toLowerCase()
+  const applyPin = (pin: string | undefined): string | undefined => {
+    const clean = pin?.trim()
+    if (!clean) return undefined
+    return suffix !== '' && !/\[1m\]$/i.test(clean) ? `${clean}${suffix}` : clean
+  }
+  if (lower === 'opus') return applyPin(env?.opus) ?? trimmed
+  if (lower === 'sonnet') return applyPin(env?.sonnet) ?? trimmed
+  if (lower === 'haiku') return applyPin(env?.haiku) ?? trimmed
+  if (lower === 'default') return applyPin(env?.defaultModel) ?? trimmed
+  return trimmed
+}
 
 export const normalizeModelId = (modelId: string): string => {
   let normalized = modelId.trim().toLowerCase()
@@ -148,21 +177,89 @@ export const isHaiku55OrNewer = (modelId: string | undefined): boolean => {
 }
 
 export const isHaiku45OrOlder = (modelId: string | undefined, env?: ModelEnv): boolean => {
-  if (modelFamily(modelId, env) !== 'haiku') {
+  const resolved = resolveModelId(modelId, env)
+  if (modelFamily(resolved, env) !== 'haiku') {
     return false
   }
-  return !isHaiku55OrNewer(modelId)
+  return !isHaiku55OrNewer(resolved)
 }
 
-export const buildResetThresholdFor = (modelId: string | undefined, env?: ModelEnv): number =>
-  modelFamily(modelId, env) === 'haiku' && isHaiku55OrNewer(modelId)
+export const buildResetThresholdFor = (modelId: string | undefined, env?: ModelEnv): number => {
+  const resolved = resolveModelId(modelId, env)
+  return modelFamily(resolved, env) === 'haiku' && isHaiku55OrNewer(resolved)
     ? BUILD_RESET_HAIKU_5_5_TOKENS
     : BUILD_RESET_DEFAULT_TOKENS
+}
 
-export const buildResetTickThresholdFor = (modelId: string | undefined, env?: ModelEnv): number =>
-  modelFamily(modelId, env) === 'haiku' && isHaiku55OrNewer(modelId)
+export const buildResetTickThresholdFor = (modelId: string | undefined, env?: ModelEnv): number => {
+  const resolved = resolveModelId(modelId, env)
+  return modelFamily(resolved, env) === 'haiku' && isHaiku55OrNewer(resolved)
     ? BUILD_RESET_TICK_HAIKU_5_5_TOKENS
     : BUILD_RESET_TICK_DEFAULT_TOKENS
+}
+
+export type ModelDisplay = {
+  label: string
+  family: ModelFamily
+  isHaiku45Warning: boolean
+}
+
+export const formatModelDisplay = (
+  modelId: string | undefined,
+  env?: ModelEnv,
+  options?: { useBedrock?: boolean },
+): ModelDisplay | undefined => {
+  const resolved = resolveModelId(modelId, env)
+  if (resolved === '') {
+    return undefined
+  }
+  const lower = resolved.toLowerCase().replace(/\[1m\]$/i, '').trim()
+  if (lower === 'opusplan') {
+    return { label: 'OpusPlan', family: 'opus', isHaiku45Warning: false }
+  }
+  if (lower === 'default') {
+    return { label: 'Default', family: 'unknown', isHaiku45Warning: false }
+  }
+  let family = modelFamily(resolved, env)
+  if (family === 'unknown' && !LOCAL_MODEL_PATTERN.test(resolved)) {
+    const displayFamily = /^(?:claude\s+)?(opus|sonnet|haiku)\b/i.exec(resolved)?.[1]?.toLowerCase()
+    if (displayFamily === 'opus' || displayFamily === 'sonnet' || displayFamily === 'haiku') {
+      family = displayFamily
+    }
+  }
+  if (family !== 'unknown') {
+    const normalized = normalizeModelId(resolved)
+    const modernVersion = /^claude-(?:opus|fable|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-|$)/.exec(normalized)
+    const legacyVersion = /^claude-(\d+)(?:-(\d+))?-(?:opus|sonnet|haiku)(?:-|$)/.exec(normalized)
+    const displayVersion = /\b(?:opus|sonnet|haiku)\s+(\d+(?:\.\d+)?)\b/i.exec(resolved)
+    const version =
+      modernVersion !== null
+        ? `${modernVersion[1]}${modernVersion[2] !== undefined ? `.${modernVersion[2]}` : ''}`
+        : legacyVersion !== null
+          ? `${legacyVersion[1]}${legacyVersion[2] !== undefined ? `.${legacyVersion[2]}` : ''}`
+          : displayVersion?.[1]
+    const baseName = family === 'opus' ? 'Opus' : family === 'sonnet' ? 'Sonnet' : 'Haiku'
+    const isHaiku45Warning =
+      options?.useBedrock === true &&
+      family === 'haiku' &&
+      !isHaiku55OrNewer(resolved) &&
+      !(version !== undefined && Number.parseFloat(version) >= 5.5)
+    return {
+      label: version !== undefined ? `${baseName} ${version}` : baseName,
+      family,
+      isHaiku45Warning,
+    }
+  }
+  const stripped = resolved
+    .replace(/\[1m\]$/i, '')
+    .replace(/^[^/]+\//, '')
+    .trim()
+  if (stripped === '') {
+    return undefined
+  }
+  const shortLabel = stripped.length > 16 ? `${stripped.slice(0, 15)}…` : stripped
+  return { label: shortLabel, family: 'unknown', isHaiku45Warning: false }
+}
 
 export const evaluateHaiku55Gate = (params: {
   workerEnv?: string
@@ -320,15 +417,17 @@ export const isEngineVersionAtLeast = (
 }
 
 export async function readModelEnv($: EngineInterface): Promise<ModelEnv> {
-  const [opus, sonnet, haiku] = await Promise.all([
+  const [opus, sonnet, haiku, defaultModel] = await Promise.all([
     $.env.get('ANTHROPIC_DEFAULT_OPUS_MODEL').catch(() => undefined),
     $.env.get('ANTHROPIC_DEFAULT_SONNET_MODEL').catch(() => undefined),
     $.env.get('ANTHROPIC_DEFAULT_HAIKU_MODEL').catch(() => undefined),
+    $.env.get('ANTHROPIC_MODEL').catch(() => undefined),
   ])
   return {
     ...(opus !== undefined ? { opus } : {}),
     ...(sonnet !== undefined ? { sonnet } : {}),
     ...(haiku !== undefined ? { haiku } : {}),
+    ...(defaultModel !== undefined ? { defaultModel } : {}),
   }
 }
 
@@ -2792,44 +2891,440 @@ export const trimToWordLimit = (text: string, maxWords: number): string => {
   return `${words.slice(0, maxWords).join(' ')}\n\n[trimmed to ${maxWords}-word scout budget]`
 }
 
-export const formatWorkdeskStatusLine = (params: {
-  planId?: string
-  handoffId?: string
-  isBuildActive?: boolean
-  modelLabel?: string
-  tokens?: number
-  limitTokens?: number
-  cacheTtl?: '5m' | '1h'
-  planReaderMissing?: boolean
-}): string | undefined => {
-  const docTag =
-    params.planId !== undefined
-      ? `#plan:${params.planId.slice(-18)}`
-      : params.handoffId !== undefined
-        ? `#handoff:${params.handoffId.slice(-18)}`
-        : undefined
-  if (docTag === undefined && !params.isBuildActive) {
+export const formatTokenCount = (tokens: number): string => {
+  if (!Number.isFinite(tokens) || tokens <= 0) {
+    return '0k'
+  }
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000
+    return `${Number.isInteger(m) ? m.toFixed(0) : m.toFixed(1).replace(/\.0$/, '')}M`
+  }
+  if (tokens >= 1_000) {
+    return `${Math.round(tokens / 1000)}k`
+  }
+  return '<1k'
+}
+
+export const formatDocSlug = (id: string, maxLen = 22): string => {
+  const slug = id.replace(/^\d{4}-\d{2}-\d{2}-\d{6}-/, '') || id
+  if (slug.length <= maxLen) {
+    return slug
+  }
+  const trimmed = slug.slice(0, Math.max(1, maxLen - 1)).replace(/-+$/, '')
+  return `${trimmed || slug.slice(0, 1)}…`
+}
+
+export const formatContextBar = (tokens: number, limitTokens: number, width = 5): { filled: string; empty: string } => {
+  if (width <= 0 || !Number.isFinite(limitTokens) || limitTokens <= 0 || !Number.isFinite(tokens) || tokens <= 0) {
+    return { filled: '', empty: '─'.repeat(Math.max(0, width)) }
+  }
+  const ratio = Math.max(0, Math.min(1, tokens / limitTokens))
+  const filledCount = Math.max(1, Math.min(width, Math.round(ratio * width)))
+  return {
+    filled: '━'.repeat(filledCount),
+    empty: '─'.repeat(width - filledCount),
+  }
+}
+
+export type StatusCacheInfo = {
+  text: string
+  tone: 'success' | 'warning' | 'muted'
+  state: 'warm' | 'expiring' | 'cold'
+}
+
+export const formatCacheStatus = (
+  promptCache: SessionPromptCache | undefined,
+  now: number,
+): StatusCacheInfo | undefined => {
+  if (promptCache === undefined) {
     return undefined
   }
-  const parts = ['Workdesk']
-  if (docTag !== undefined) parts.push(docTag)
-  if (params.tokens !== undefined && params.tokens > 0) {
-    const k = Math.round(params.tokens / 1000)
-    const tok =
-      params.limitTokens !== undefined && params.limitTokens > 0
-        ? `${k}k/${Math.round(params.limitTokens / 1000)}k`
-        : `${k}k`
-    parts.push(params.modelLabel ? `${params.modelLabel} ${tok}` : tok)
-  } else if (params.modelLabel) {
-    parts.push(params.modelLabel)
+  const coldTone =
+    (promptCache.recacheTokens ?? 0) >= CACHE_COOLING_MIN_RECACHE_TOKENS ? ('warning' as const) : ('muted' as const)
+  if (promptCache.isWarm !== true) {
+    return { text: '○ cold', tone: coldTone, state: 'cold' }
   }
-  if (params.cacheTtl !== undefined) {
-    parts.push(`${params.cacheTtl} cache`)
+  if (promptCache.expiresAt !== undefined && Number.isFinite(promptCache.expiresAt)) {
+    const remainingMs = promptCache.expiresAt - now
+    if (remainingMs <= 0) {
+      return { text: '○ cold', tone: coldTone, state: 'cold' }
+    }
+    if (remainingMs < 60_000) {
+      return { text: `◐ ${promptCache.ttl} <1m`, tone: 'warning', state: 'expiring' }
+    }
+    const mins = Math.ceil(remainingMs / 60_000)
+    return { text: `● ${promptCache.ttl} ${mins}m`, tone: 'success', state: 'warm' }
   }
-  if (params.planReaderMissing) {
-    parts.push('Teach-Back pending')
+  return { text: `● ${promptCache.ttl}`, tone: 'success', state: 'warm' }
+}
+
+export const nextCacheStatusRefreshDelayMs = (
+  promptCache: SessionPromptCache | undefined,
+  now: number,
+): number | undefined => {
+  if (
+    promptCache === undefined ||
+    promptCache.isWarm !== true ||
+    promptCache.expiresAt === undefined ||
+    !Number.isFinite(promptCache.expiresAt)
+  ) {
+    return undefined
   }
-  return parts.join(' · ')
+  const remainingMs = promptCache.expiresAt - now
+  if (remainingMs <= 0 || remainingMs > 3_700_000) {
+    return undefined
+  }
+  if (remainingMs <= 60_000) {
+    return Math.max(250, remainingMs + 100)
+  }
+  if (promptCache.ttl === '1h' && remainingMs > 5 * 60_000) {
+    const fiveMinBlocks = Math.ceil(remainingMs / (5 * 60_000))
+    const targetRemaining = Math.max(5 * 60_000, (fiveMinBlocks - 1) * 5 * 60_000)
+    return Math.max(1_000, remainingMs - targetRemaining + 100)
+  }
+  const mins = Math.ceil(remainingMs / 60_000)
+  const targetRemaining = (mins - 1) * 60_000
+  return Math.max(1_000, remainingMs - targetRemaining + 100)
+}
+
+export const resolveEffectiveTokenBudget = (params: {
+  isBuildActive?: boolean
+  isPlanActive?: boolean
+  autoHandoffSilenced?: boolean
+  guardrailsExempt?: boolean
+  window?: number
+  buildResetThresholds?: BuildResetThresholds
+  buildTickThreshold?: number
+  autoHandoffThresholds?: AutoHandoffThresholds
+}): { limitTokens?: number; warnTokens?: number } => {
+  const window = typeof params.window === 'number' && Number.isFinite(params.window) && params.window > 0 ? params.window : 0
+  const smallestPositive = (values: number[]): number | undefined => {
+    const positives = values.filter(v => Number.isFinite(v) && v > 0)
+    return positives.length > 0 ? Math.min(...positives) : undefined
+  }
+
+  if (params.guardrailsExempt === true) {
+    return window > 0 ? { limitTokens: window } : {}
+  }
+
+  if (params.isBuildActive === true && params.buildResetThresholds !== undefined) {
+    const pctTokens =
+      params.buildResetThresholds.pctLimit > 0 && window > 0
+        ? Math.round((window * params.buildResetThresholds.pctLimit) / 100)
+        : 0
+    const limitTokens = smallestPositive([params.buildResetThresholds.tokenLimit, pctTokens]) ?? (window > 0 ? window : undefined)
+    const warnTokens =
+      params.buildTickThreshold !== undefined && params.buildTickThreshold > 0
+        ? limitTokens !== undefined
+          ? Math.min(params.buildTickThreshold, limitTokens)
+          : params.buildTickThreshold
+        : undefined
+    return {
+      ...(limitTokens !== undefined ? { limitTokens } : {}),
+      ...(warnTokens !== undefined ? { warnTokens } : {}),
+    }
+  }
+
+  if (params.autoHandoffSilenced === true) {
+    const emergency = window > 0 ? Math.round((window * SILENCED_AUTO_HANDOFF_CEILING_PCT) / 100) : undefined
+    return emergency !== undefined ? { limitTokens: emergency } : {}
+  }
+
+  if (params.autoHandoffThresholds !== undefined) {
+    if (params.autoHandoffThresholds.pctThreshold <= 0) {
+      return window > 0 ? { limitTokens: window } : {}
+    }
+    const effPct =
+      params.isPlanActive === true
+        ? Math.max(PLAN_AUTO_HANDOFF_CEILING_PCT, params.autoHandoffThresholds.pctThreshold)
+        : params.autoHandoffThresholds.pctThreshold
+    const effTokens =
+      params.autoHandoffThresholds.tokenThreshold > 0
+        ? params.isPlanActive === true
+          ? Math.max(PLAN_AUTO_HANDOFF_CEILING_TOKENS, params.autoHandoffThresholds.tokenThreshold)
+          : params.autoHandoffThresholds.tokenThreshold
+        : 0
+    const pctTokens = effPct > 0 && window > 0 ? Math.round((window * effPct) / 100) : 0
+    const limitTokens = smallestPositive([effTokens, pctTokens]) ?? (window > 0 ? window : undefined)
+    return limitTokens !== undefined ? { limitTokens } : {}
+  }
+
+  return window > 0 ? { limitTokens: window } : {}
+}
+
+export type WorkdeskStatusMode = 'BUILD' | 'PLAN' | 'PICKUP' | 'HANDOFF'
+
+export type WorkdeskStatusView = {
+  mode?: { label: WorkdeskStatusMode; tone: 'build' | 'plan' | 'pickup' | 'warning' | 'error' }
+  doc?: {
+    kind: 'plan' | 'handoff'
+    id: string
+    slug: string
+    progress?: string
+    isComplete?: boolean
+    showKindPrefix: boolean
+  }
+  model?: ModelDisplay
+  subagent?: string
+  context?: {
+    tokens?: number
+    limitTokens?: number
+    text: string
+    bar?: { filled: string; empty: string }
+    tone: 'muted' | 'success' | 'warning' | 'error'
+  }
+  cache?: StatusCacheInfo
+  alert?: { text: string; tone: 'success' | 'warning' | 'error' }
+  costText?: string
+}
+
+export type WorkdeskStatusInput = {
+  planId?: string
+  handoffId?: string
+  pendingPlanBuildId?: string
+  pendingReplanId?: string
+  isBuildActive?: boolean
+  buildTargetKind?: 'plan' | 'handoff'
+  isPlanActive?: boolean
+  fromPickup?: boolean
+  autoHandoffPhase?: SessionActivity['autoHandoffPhase']
+  buildResetTriggered?: boolean
+  buildResetHard?: boolean
+  buildVerifierOutcome?: SessionActivity['buildVerifierOutcome']
+  planReaderMissing?: boolean
+  docProgress?: string
+  modelId?: string
+  modelLabel?: string
+  modelEnv?: ModelEnv
+  useBedrock?: boolean
+  activeSubagent?: string
+  tokens?: number
+  window?: number
+  limitTokens?: number
+  warnTokens?: number
+  promptCache?: SessionPromptCache
+  cacheTtl?: '5m' | '1h'
+  now?: number
+  costUsd?: number
+  costHasUnknownPrice?: boolean
+}
+
+export const selectStatusDocument = (params: {
+  planId?: string
+  handoffId?: string
+  pendingPlanBuildId?: string
+  isBuildActive?: boolean
+  buildTargetKind?: 'plan' | 'handoff'
+  isPlanActive?: boolean
+  fromPickup?: boolean
+}): { kind: 'plan' | 'handoff'; id: string; showKindPrefix: boolean } | undefined => {
+  if (params.isBuildActive === true) {
+    if (params.buildTargetKind === 'handoff' && params.handoffId !== undefined) {
+      return { kind: 'handoff', id: params.handoffId, showKindPrefix: true }
+    }
+    if (params.planId !== undefined) {
+      return { kind: 'plan', id: params.planId, showKindPrefix: false }
+    }
+    if (params.handoffId !== undefined) {
+      return { kind: 'handoff', id: params.handoffId, showKindPrefix: true }
+    }
+    return undefined
+  }
+  if (params.pendingPlanBuildId !== undefined) {
+    return { kind: 'plan', id: params.pendingPlanBuildId, showKindPrefix: false }
+  }
+  if (params.isPlanActive === true) {
+    if (params.planId !== undefined) {
+      return { kind: 'plan', id: params.planId, showKindPrefix: false }
+    }
+    if (params.handoffId !== undefined) {
+      return { kind: 'handoff', id: params.handoffId, showKindPrefix: true }
+    }
+    return undefined
+  }
+  if (params.fromPickup === true && params.handoffId !== undefined) {
+    return { kind: 'handoff', id: params.handoffId, showKindPrefix: false }
+  }
+  if (params.planId !== undefined) {
+    return { kind: 'plan', id: params.planId, showKindPrefix: true }
+  }
+  if (params.handoffId !== undefined) {
+    return { kind: 'handoff', id: params.handoffId, showKindPrefix: true }
+  }
+  return undefined
+}
+
+export const buildWorkdeskStatusView = (params: WorkdeskStatusInput): WorkdeskStatusView => {
+  const mode: WorkdeskStatusView['mode'] =
+    params.autoHandoffPhase === 'required'
+      ? { label: 'HANDOFF', tone: 'error' }
+      : params.autoHandoffPhase === 'winding_down'
+        ? { label: 'HANDOFF', tone: 'warning' }
+        : params.isBuildActive === true
+          ? { label: 'BUILD', tone: 'build' }
+          : params.isPlanActive === true || params.pendingPlanBuildId !== undefined
+            ? { label: 'PLAN', tone: 'plan' }
+            : params.fromPickup === true && params.handoffId !== undefined
+              ? { label: 'PICKUP', tone: 'pickup' }
+              : undefined
+
+  const selectedDoc = selectStatusDocument(params)
+  const docProgress = params.docProgress?.trim() || undefined
+  const progressMatch = docProgress !== undefined ? /^(\d+)\/(\d+)$/.exec(docProgress) : null
+  const isDocComplete =
+    progressMatch !== null && Number(progressMatch[2]) > 0 && Number(progressMatch[1]) >= Number(progressMatch[2])
+  const doc: WorkdeskStatusView['doc'] =
+    selectedDoc !== undefined
+      ? {
+          kind: selectedDoc.kind,
+          id: selectedDoc.id,
+          slug: formatDocSlug(selectedDoc.id),
+          ...(docProgress !== undefined ? { progress: docProgress } : {}),
+          ...(isDocComplete ? { isComplete: true } : {}),
+          showKindPrefix: selectedDoc.showKindPrefix,
+        }
+      : undefined
+
+  const model: ModelDisplay | undefined =
+    params.modelId !== undefined && params.modelId.trim() !== ''
+      ? formatModelDisplay(params.modelId, params.modelEnv, { useBedrock: params.useBedrock })
+      : params.modelLabel !== undefined && params.modelLabel.trim() !== ''
+        ? {
+            label: params.modelLabel.trim(),
+            family: modelFamily(params.modelLabel, params.modelEnv),
+            isHaiku45Warning: false,
+          }
+        : undefined
+
+  const tokens = typeof params.tokens === 'number' && Number.isFinite(params.tokens) && params.tokens > 0 ? params.tokens : 0
+  const limitTokens =
+    typeof params.limitTokens === 'number' && Number.isFinite(params.limitTokens) && params.limitTokens > 0
+      ? params.limitTokens
+      : typeof params.window === 'number' && Number.isFinite(params.window) && params.window > 0
+        ? params.window
+        : undefined
+  const warnTokens =
+    typeof params.warnTokens === 'number' && Number.isFinite(params.warnTokens) && params.warnTokens > 0
+      ? params.warnTokens
+      : undefined
+
+  let context: WorkdeskStatusView['context']
+  if (tokens > 0 || limitTokens !== undefined) {
+    const text =
+      limitTokens !== undefined
+        ? `${formatTokenCount(tokens)}/${formatTokenCount(limitTokens)}`
+        : formatTokenCount(tokens)
+    const bar = limitTokens !== undefined ? formatContextBar(tokens, limitTokens, 5) : undefined
+    const ratio = limitTokens !== undefined && limitTokens > 0 ? tokens / limitTokens : 0
+    const tone: 'muted' | 'success' | 'warning' | 'error' =
+      params.buildResetHard === true || params.autoHandoffPhase === 'required' || ratio >= 0.9
+        ? 'error'
+        : params.buildResetTriggered === true ||
+            params.autoHandoffPhase === 'winding_down' ||
+            (warnTokens !== undefined && tokens >= warnTokens) ||
+            ratio >= 0.7
+          ? 'warning'
+          : tokens > 0
+            ? 'success'
+            : 'muted'
+    context = {
+      ...(tokens > 0 ? { tokens } : {}),
+      ...(limitTokens !== undefined ? { limitTokens } : {}),
+      text,
+      ...(bar !== undefined ? { bar } : {}),
+      tone,
+    }
+  }
+
+  const now = params.now ?? Date.now()
+  const cache: StatusCacheInfo | undefined =
+    params.promptCache !== undefined
+      ? formatCacheStatus(params.promptCache, now)
+      : params.cacheTtl !== undefined && tokens > 0
+        ? { text: `${params.cacheTtl} cache`, tone: 'muted', state: 'warm' }
+        : undefined
+
+  let alert: WorkdeskStatusView['alert']
+  if (params.buildResetTriggered === true && params.buildResetHard === true) {
+    alert = { text: 'Reset required', tone: 'error' }
+  } else if (params.autoHandoffPhase === 'required') {
+    alert = { text: 'Handoff due', tone: 'error' }
+  } else if (params.buildResetTriggered === true) {
+    alert = { text: 'Reset soon', tone: 'warning' }
+  } else if (params.autoHandoffPhase === 'winding_down') {
+    alert = { text: 'Handoff soon', tone: 'warning' }
+  } else if (params.autoHandoffPhase === 'saved') {
+    alert = { text: 'Handoff saved · /clear', tone: 'success' }
+  } else if (params.pendingReplanId !== undefined) {
+    alert = { text: 'Replan needed', tone: 'warning' }
+  } else if (params.planReaderMissing === true) {
+    alert = { text: 'Teach-Back pending', tone: 'warning' }
+  } else if (params.isBuildActive === true && params.buildVerifierOutcome === 'passed') {
+    alert = { text: 'Verified ✓', tone: 'success' }
+  } else if (model?.isHaiku45Warning === true) {
+    alert = { text: 'Pin Haiku 5.5', tone: 'warning' }
+  }
+
+  const costText =
+    typeof params.costUsd === 'number' &&
+    Number.isFinite(params.costUsd) &&
+    params.costUsd >= 0.01 &&
+    params.costHasUnknownPrice !== true
+      ? `~$${params.costUsd.toFixed(2)}`
+      : undefined
+
+  return {
+    ...(mode !== undefined ? { mode } : {}),
+    ...(doc !== undefined ? { doc } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(params.activeSubagent !== undefined ? { subagent: params.activeSubagent } : {}),
+    ...(context !== undefined ? { context } : {}),
+    ...(cache !== undefined ? { cache } : {}),
+    ...(alert !== undefined ? { alert } : {}),
+    ...(costText !== undefined ? { costText } : {}),
+  }
+}
+
+export const formatWorkdeskStatusLine = (params: WorkdeskStatusInput): string | undefined => {
+  const view = buildWorkdeskStatusView(params)
+  if (
+    view.mode === undefined &&
+    view.doc === undefined &&
+    view.model === undefined &&
+    view.context === undefined &&
+    view.alert === undefined
+  ) {
+    return undefined
+  }
+  const leftParts = ['◆ Workdesk']
+  if (view.mode !== undefined) {
+    leftParts.push(view.mode.label)
+  }
+  if (view.doc !== undefined) {
+    const label = view.doc.showKindPrefix ? `${view.doc.kind}:${view.doc.slug}` : view.doc.slug
+    leftParts.push(view.doc.progress !== undefined ? `${label} [${view.doc.progress}]` : label)
+  }
+
+  const segments = [leftParts.join(' ')]
+  if (view.model !== undefined) {
+    const modelText = view.model.isHaiku45Warning ? `${view.model.label}!` : view.model.label
+    segments.push(view.subagent !== undefined ? `${modelText} ▸ ${view.subagent}` : modelText)
+  } else if (view.subagent !== undefined) {
+    segments.push(`▸ ${view.subagent}`)
+  }
+  if (view.context !== undefined) {
+    segments.push(view.context.text)
+  }
+  if (view.cache !== undefined) {
+    segments.push(view.cache.text)
+  }
+  if (view.alert !== undefined) {
+    segments.push(view.alert.text)
+  }
+  if (view.costText !== undefined) {
+    segments.push(view.costText)
+  }
+  return segments.join(' · ')
 }
 
 export type StepWorkerWatch = {
@@ -3191,3 +3686,65 @@ export const findMissingExecutedCommands = (
     })
   })
 }
+
+export type FocusStyleDrift = {
+  narratedTools: boolean
+  denseWall: boolean
+}
+
+export const isWorkdeskFocusStyle = (
+  style: { name: string; isKeepingCodingInstructions?: boolean } | null | undefined,
+): boolean => {
+  if (style === null || style === undefined) {
+    return false
+  }
+  if (!FOCUS_STYLE_NAME_PATTERN.test(style.name.trim())) {
+    return false
+  }
+  return style.isKeepingCodingInstructions !== false
+}
+
+const stripFencedCodeBlocks = (text: string): string => text.replace(/```[\s\S]*?```/g, '')
+
+const isStructuredBlockLine = (line: string): boolean => /^\s*(?:[-*+]|\d+\.|#|>|\||```)/.test(line)
+
+export const detectFocusStyleDrift = (
+  answer: string,
+  nonAskToolCount: number,
+  isSlashCommandTurn = false,
+): FocusStyleDrift => {
+  if (isSlashCommandTurn) {
+    return { narratedTools: false, denseWall: false }
+  }
+  const trimmed = answer.trim()
+  if (trimmed.length === 0) {
+    return { narratedTools: false, denseWall: false }
+  }
+  if (nonAskToolCount > 0) {
+    return { narratedTools: true, denseWall: false }
+  }
+  const nonCode = stripFencedCodeBlocks(trimmed).trim()
+  if (nonCode.length === 0) {
+    return { narratedTools: false, denseWall: false }
+  }
+  if (nonCode.length > FOCUS_STYLE_TOTAL_CHARS) {
+    return { narratedTools: false, denseWall: true }
+  }
+  const hasDenseParagraph = nonCode.split(/\n\s*\n/).some(block => {
+    const lines = block
+      .split('\n')
+      .map(line => line.trim())
+      .filter(Boolean)
+    if (lines.every(isStructuredBlockLine)) {
+      return false
+    }
+    const plainChars = lines.filter(line => !isStructuredBlockLine(line)).join(' ').length
+    return plainChars > FOCUS_STYLE_PARAGRAPH_CHARS
+  })
+  return { narratedTools: false, denseWall: hasDenseParagraph }
+}
+
+export const focusStyleReminderNote = (drift: FocusStyleDrift): string =>
+  drift.narratedTools
+    ? 'Focus style reminder: emit 0 text before or between tool calls; lead with a 1-line outcome; use short bold-lead bullets (<=5, no prose walls); cite path:line; end with Done or one Next step. Full detail in Workdesk docs and errors.'
+    : 'Focus style reminder: lead with a 1-line answer or status; use short bold-lead bullets (<=5, 1-2 lines, no prose walls); summary before depth; cite path:line; end with Done or one Next step. Full detail in Workdesk docs and errors.'

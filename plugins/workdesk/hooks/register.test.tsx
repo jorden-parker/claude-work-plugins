@@ -3,16 +3,27 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import {
+  buildResetThresholdFor,
+  buildResetTickThresholdFor,
   buildThrashAdvisoryNote,
+  buildWorkdeskStatusView,
   classifyVerifierOutcome,
   compactHandoffSkillPrompt,
   compactPlanSkillPrompt,
   compactToolOutput,
+  detectFocusStyleDrift,
   evaluateVerifierOutcome,
   extractDirectBrowserScreenshots,
   extractRunCheckUnderlyingCommands,
   extractShowChecksScreenshotIssues,
   findMissingExecutedCommands,
+  focusStyleReminderNote,
+  formatCacheStatus,
+  formatContextBar,
+  formatDocSlug,
+  formatModelDisplay,
+  formatTokenCount,
+  formatWorkdeskStatusLine,
   isBashRepoMutating,
   isBashVerificationInvalidating,
   isBrowserAllowlistTamperBash,
@@ -22,8 +33,11 @@ import {
   isBuildVerifierPassText,
   isCheckCommandExecutionSuccessful,
   isFocusedVerifierPassText,
+  isHaiku45OrOlder,
   isPlanUpdaterWrapupAllowedBash,
   isStuckPlanUpdatePrompt,
+  isWorkdeskFocusStyle,
+  nextCacheStatusRefreshDelayMs,
   normalizePlanContract,
   continueAfterReplanClear,
   extractLinkedPlanId,
@@ -36,6 +50,8 @@ import {
   isPlanUpdaterNeedsUser,
   modelFamily,
   normalizeModelId,
+  resolveEffectiveTokenBudget,
+  resolveModelId,
   rewriteHandoffSaveWithReplaces,
 } from './guardrails'
 import { isWork } from './picker'
@@ -8303,4 +8319,607 @@ test('prompt.submit injects build-lesson reminder when asked to update a plan be
   // Unrelated prompt does not get the reminder
   await $.prompt.submit(typedPrompt('Add dark mode toggle to settings'))
   expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('workdesk build-lessons record')
+})
+
+test('workdesk:focus adaptive anti-drift hook observes prompt.compose without mutating sections and reminds only on drift or long sessions', async ($, on) => {
+  const seenContexts: Array<readonly string[]> = []
+  let nextStepAnswer = ''
+  let nextStepToolUses: Array<{ name: string; input: unknown }> = []
+  let liveTokens = 10_000
+  let reminderEnv: string | undefined
+
+  on('prompt.compose', () => ({
+    sections: [{ id: 'intro', text: 'core intro', scope: 'shared' as const }],
+  }))
+  on('prompt.submit', (_, e) => {
+    seenContexts.push(e.context ?? [])
+    return { text: e.text }
+  })
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'text', index: 0, text: nextStepAnswer, ref: 0 }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: nextStepAnswer,
+      toolUses: nextStepToolUses,
+      stopReason: 'end_turn',
+      usage: null,
+    }
+  })
+  on('session.usage', () => liveUsage(Math.round((liveTokens / 200_000) * 100), liveTokens, 200_000))
+  on('session.load', () => ({ skip: 'test harness has no core session.load' }))
+  on('env.get', (_, e) => ({ value: e.name === 'WORKDESK_STYLE_REMINDER' ? reminderEnv : undefined }))
+
+  // Unit helper checks
+  expect(isWorkdeskFocusStyle({ name: 'workdesk:focus', isKeepingCodingInstructions: true })).toBe(true)
+  expect(isWorkdeskFocusStyle({ name: 'focus', isKeepingCodingInstructions: true })).toBe(true)
+  expect(isWorkdeskFocusStyle({ name: 'workdesk:focus', isKeepingCodingInstructions: false })).toBe(false)
+  expect(isWorkdeskFocusStyle({ name: 'Concise', isKeepingCodingInstructions: true })).toBe(false)
+  expect(isWorkdeskFocusStyle(null)).toBe(false)
+
+  expect(detectFocusStyleDrift('Let me inspect the file.', 1)).toEqual({ narratedTools: true, denseWall: false })
+  expect(detectFocusStyleDrift('', 2)).toEqual({ narratedTools: false, denseWall: false })
+  expect(detectFocusStyleDrift('Let me inspect the file.', 1, true)).toEqual({ narratedTools: false, denseWall: false })
+  expect(
+    detectFocusStyleDrift(
+      '**Done:** Updated `a.ts:10`.\n\n- **Checks:** `npm test` (12 pass)\n- **Risk:** None.',
+      0,
+    ),
+  ).toEqual({ narratedTools: false, denseWall: false })
+  expect(detectFocusStyleDrift(`Here is the code:\n\n\`\`\`ts\n${'x'.repeat(3000)}\n\`\`\``, 0)).toEqual({
+    narratedTools: false,
+    denseWall: false,
+  })
+  expect(detectFocusStyleDrift('word '.repeat(110), 0)).toEqual({ narratedTools: false, denseWall: true })
+  expect(focusStyleReminderNote({ narratedTools: true, denseWall: false })).toContain('0 text before or between tool calls')
+  expect(focusStyleReminderNote({ narratedTools: false, denseWall: true })).toContain('no prose walls')
+
+  const runStep = async (turnId: string, answer: string, toolUses: Array<{ name: string; input: unknown }> = []) => {
+    nextStepAnswer = answer
+    nextStepToolUses = toolUses
+    const turn = $.turn as unknown as { step: (input: Record<string, unknown>) => AsyncGenerator<unknown, unknown> }
+    for await (const _chunk of turn.step({ turnId, index: 0, model: 'global.anthropic.claude-opus-5-5', messageCount: 4 })) {
+      // drain
+    }
+  }
+
+  const composeWith = (
+    outputStyle: { name: string; isKeepingCodingInstructions: boolean } | null,
+    traits: Array<'teammate'> = [],
+  ) =>
+    $.prompt.compose({
+      model: 'global.anthropic.claude-opus-5-5',
+      promptModel: 'global.anthropic.claude-opus-5-5',
+      surfaces: ['terminal'],
+      tools: ['Read', 'Bash'],
+      outputStyle,
+      traits,
+    })
+
+  // Inactive style -> zero reminders even after narration
+  await composeWith(null)
+  await runStep('t0', 'Let me read the file now.', [{ name: 'Read', input: { file_path: 'a.ts' } }])
+  await $.prompt.submit(typedPrompt('next question'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+
+  // Activate workdesk:focus; prompt.compose returns core sections untouched
+  const composed = await composeWith({ name: 'workdesk:focus', isKeepingCodingInstructions: true })
+  expect(composed.sections).toEqual([{ id: 'intro', text: 'core intro', scope: 'shared' }])
+
+  // Teammate compose with null outputStyle must not clear main session's active style
+  await composeWith(null, ['teammate'])
+
+  // AskUserQuestion-only step with short text does not trigger narration drift
+  await runStep('t1', 'Which option?', [{ name: 'AskUserQuestion', input: {} }])
+  await $.prompt.submit(typedPrompt('Option A'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+
+  // Inter-tool narration triggers a targeted reminder on next plain prompt, then clears
+  await runStep('t2', 'Let me check the tests first.', [{ name: 'Bash', input: { command: 'npm test' } }])
+  await $.prompt.submit(typedPrompt('status?'))
+  expect(seenContexts.at(-1)?.join('\n')).toContain('0 text before or between tool calls')
+
+  await runStep('t3', '', [{ name: 'Read', input: { file_path: 'b.ts' } }])
+  await $.prompt.submit(typedPrompt('still good?'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+
+  // Dense prose wall triggers prose-wall reminder on next plain prompt
+  await runStep('t4', 'sentence '.repeat(70), [])
+  await $.prompt.submit(typedPrompt('continue'))
+  expect(seenContexts.at(-1)?.join('\n')).toContain('no prose walls')
+
+  // Slash command clears stale drift and does not inject reminder
+  await runStep('t5', 'Let me run this.', [{ name: 'Read', input: { file_path: 'c.ts' } }])
+  await $.prompt.submit({
+    ...typedPrompt('/workdesk:plan add logging'),
+    command: { name: 'workdesk:plan', args: 'add logging' },
+  })
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+
+  // Output from a slash-command turn does not record drift for the following plain turn
+  await runStep('t6', 'Starting plan work.', [{ name: 'Read', input: { file_path: 'd.ts' } }])
+  await $.prompt.submit(typedPrompt('looks good'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+
+  // Periodic reminder fires on 4th plain turn once context >= 25k tokens
+  liveTokens = 30_000
+  await $.prompt.submit(typedPrompt('turn 2'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+  await $.prompt.submit(typedPrompt('turn 3'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+  await $.prompt.submit(typedPrompt('turn 4'))
+  expect(seenContexts.at(-1)?.join('\n')).toContain('Focus style reminder:')
+
+  // WORKDESK_STYLE_REMINDER=0 disables reminders
+  reminderEnv = '0'
+  await runStep('t7', 'Let me check again.', [{ name: 'Read', input: { file_path: 'e.ts' } }])
+  await $.prompt.submit(typedPrompt('hello'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+  reminderEnv = undefined
+
+  // session.load resets active style and drift state
+  await $.session.load({})
+  await runStep('t8', 'Let me check.', [{ name: 'Read', input: { file_path: 'f.ts' } }])
+  await $.prompt.submit(typedPrompt('after load'))
+  expect(seenContexts.at(-1)?.join('\n') ?? '').not.toContain('Focus style reminder')
+})
+
+test('statusline helpers resolve Bedrock aliases, Haiku 5.5 limits, clean slugs, live cache expiry, and alert priority', () => {
+  const bedrockEnv = {
+    opus: 'global.anthropic.claude-opus-5-5',
+    sonnet: 'global.anthropic.claude-sonnet-5-5',
+    haiku: 'global.anthropic.claude-haiku-5-5',
+    defaultModel: 'global.anthropic.claude-opus-5-5',
+  }
+
+  // Alias resolution fixes Haiku 5.5 vs 4.5 detection and reset thresholds
+  expect(resolveModelId('haiku', bedrockEnv)).toBe('global.anthropic.claude-haiku-5-5')
+  expect(resolveModelId('opus[1m]', bedrockEnv)).toBe('global.anthropic.claude-opus-5-5[1m]')
+  expect(resolveModelId('default', bedrockEnv)).toBe('global.anthropic.claude-opus-5-5')
+  expect(isHaiku45OrOlder('haiku', bedrockEnv)).toBe(false)
+  expect(isHaiku45OrOlder('haiku', {})).toBe(true)
+  expect(buildResetThresholdFor('haiku', bedrockEnv)).toBe(90_000)
+  expect(buildResetTickThresholdFor('haiku', bedrockEnv)).toBe(70_000)
+
+  // Model display formatting
+  expect(formatModelDisplay('global.anthropic.claude-opus-5-5', bedrockEnv, { useBedrock: true })).toEqual({
+    label: 'Opus 5.5',
+    family: 'opus',
+    isHaiku45Warning: false,
+  })
+  expect(formatModelDisplay('haiku', bedrockEnv, { useBedrock: true })).toEqual({
+    label: 'Haiku 5.5',
+    family: 'haiku',
+    isHaiku45Warning: false,
+  })
+  expect(formatModelDisplay('us.anthropic.claude-haiku-4-5-20251001-v1:0', {}, { useBedrock: true })).toEqual({
+    label: 'Haiku 4.5',
+    family: 'haiku',
+    isHaiku45Warning: true,
+  })
+  expect(formatModelDisplay('haiku', {}, { useBedrock: true })).toEqual({
+    label: 'Haiku',
+    family: 'haiku',
+    isHaiku45Warning: true,
+  })
+  expect(formatModelDisplay('opusplan')).toEqual({ label: 'OpusPlan', family: 'opus', isHaiku45Warning: false })
+  expect(formatModelDisplay('ollama/qwen3-coder:32b')).toEqual({
+    label: 'qwen3-coder:32b',
+    family: 'unknown',
+    isHaiku45Warning: false,
+  })
+
+  // Slug & token formatting never chop mid-word from the end
+  expect(formatDocSlug('2026-12-31-120530-fix-statusline-model-tracking', 22)).toBe('fix-statusline-model…')
+  expect(formatDocSlug('2026-12-31-120530-auth', 22)).toBe('auth')
+  expect(formatTokenCount(0)).toBe('0k')
+  expect(formatTokenCount(450)).toBe('<1k')
+  expect(formatTokenCount(42_400)).toBe('42k')
+  expect(formatTokenCount(1_000_000)).toBe('1M')
+  expect(formatContextBar(45_000, 90_000, 5)).toEqual({ filled: '━━━', empty: '──' })
+  expect(formatContextBar(0, 150_000, 5)).toEqual({ filled: '', empty: '─────' })
+
+  // Live cache status reflects real expiration instead of static TTL text
+  const now = 1_000_000
+  expect(formatCacheStatus(undefined, now)).toBeUndefined()
+  expect(formatCacheStatus({ isWarm: true, ttl: '5m', expiresAt: now + 210_000 }, now)).toEqual({
+    text: '● 5m 4m',
+    tone: 'success',
+    state: 'warm',
+  })
+  expect(formatCacheStatus({ isWarm: true, ttl: '5m', expiresAt: now + 40_000 }, now)).toEqual({
+    text: '◐ 5m <1m',
+    tone: 'warning',
+    state: 'expiring',
+  })
+  expect(formatCacheStatus({ isWarm: true, ttl: '5m', expiresAt: now - 1_000, recacheTokens: 60_000 }, now)).toEqual({
+    text: '○ cold',
+    tone: 'warning',
+    state: 'cold',
+  })
+  expect(formatCacheStatus({ isWarm: false, ttl: '5m', recacheTokens: 10_000 }, now)).toEqual({
+    text: '○ cold',
+    tone: 'muted',
+    state: 'cold',
+  })
+  expect(nextCacheStatusRefreshDelayMs({ isWarm: true, ttl: '5m', expiresAt: now + 210_000 }, now)).toBe(30_100)
+  expect(nextCacheStatusRefreshDelayMs({ isWarm: true, ttl: '5m', expiresAt: now + 40_000 }, now)).toBe(40_100)
+  expect(nextCacheStatusRefreshDelayMs({ isWarm: true, ttl: '5m', expiresAt: now - 10 }, now)).toBeUndefined()
+
+  // Effective token budget matches actual guardrails
+  expect(
+    resolveEffectiveTokenBudget({
+      isBuildActive: true,
+      window: 200_000,
+      buildResetThresholds: { tokenLimit: 90_000, pctLimit: 50 },
+      buildTickThreshold: 70_000,
+    }),
+  ).toEqual({ limitTokens: 90_000, warnTokens: 70_000 })
+  expect(
+    resolveEffectiveTokenBudget({
+      isBuildActive: false,
+      window: 1_000_000,
+      autoHandoffThresholds: { tokenThreshold: 150_000, pctThreshold: 50 },
+    }),
+  ).toEqual({ limitTokens: 150_000 })
+  expect(
+    resolveEffectiveTokenBudget({
+      isBuildActive: false,
+      isPlanActive: true,
+      window: 1_000_000,
+      autoHandoffThresholds: { tokenThreshold: 150_000, pctThreshold: 50 },
+    }),
+  ).toEqual({ limitTokens: 165_000 })
+  expect(
+    resolveEffectiveTokenBudget({
+      isBuildActive: false,
+      window: 200_000,
+      autoHandoffThresholds: { tokenThreshold: 150_000, pctThreshold: 50 },
+    }),
+  ).toEqual({ limitTokens: 100_000 })
+  expect(
+    resolveEffectiveTokenBudget({
+      isBuildActive: false,
+      autoHandoffSilenced: true,
+      window: 200_000,
+    }),
+  ).toEqual({ limitTokens: 170_000 })
+
+  // View & plain-text line omit unknown-price cost and surface highest-priority alert
+  const view = buildWorkdeskStatusView({
+    planId: '2026-12-31-120530-fix-statusline',
+    isBuildActive: true,
+    docProgress: '3/5',
+    modelId: 'haiku',
+    modelEnv: bedrockEnv,
+    useBedrock: true,
+    tokens: 72_000,
+    limitTokens: 90_000,
+    warnTokens: 70_000,
+    promptCache: { isWarm: true, ttl: '5m', expiresAt: now + 180_000 },
+    now,
+    costUsd: 0.12,
+    costHasUnknownPrice: true,
+  })
+  expect(view.mode).toEqual({ label: 'BUILD', tone: 'build' })
+  expect(view.doc?.slug).toBe('fix-statusline')
+  expect(view.context?.tone).toBe('warning')
+  expect(view.costText).toBeUndefined()
+  expect(
+    formatWorkdeskStatusLine({
+      planId: '2026-12-31-120530-fix-statusline',
+      isBuildActive: true,
+      docProgress: '3/5',
+      modelId: 'haiku',
+      modelEnv: bedrockEnv,
+      useBedrock: true,
+      tokens: 72_000,
+      limitTokens: 90_000,
+      warnTokens: 70_000,
+      promptCache: { isWarm: true, ttl: '5m', expiresAt: now + 180_000 },
+      now,
+      costUsd: 0.12,
+    }),
+  ).toBe('◆ Workdesk BUILD fix-statusline [3/5] · Haiku 5.5 · 72k/90k · ● 5m 3m · ~$0.12')
+})
+
+test('statusline updates across session start, unforked skill overrides, model switches, builds, clear, and opt-out', async ($, on) => {
+  const statusUpdates: Array<string | undefined> = []
+  let sessionModel = 'global.anthropic.claude-opus-5-5'
+  let statuslineEnv: string | undefined
+  let now = 1_000_000
+  let currentUsage: {
+    startedAt: number
+    context: { tokens?: number; window: number; percent?: number }
+    rateLimits: never[]
+    cost?: { usd: number }
+    promptCache?: { isWarm: boolean; ttl: '5m' | '1h'; expiresAt?: number; recacheTokens?: number }
+  } = {
+    startedAt: now,
+    context: { window: 1_000_000 },
+    rateLimits: [],
+  }
+  const PLAN_LIST_LINE = `plan  /store/Plans/acme-api/${PLAN_ID}.md  Auth plan  [1/3]\n`
+
+  on('ui.status', (_, e) => {
+    statusUpdates.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('env.get', (_, e) => ({
+    value:
+      e.name === 'CLAUDE_CODE_USE_BEDROCK'
+        ? '1'
+        : e.name === 'ANTHROPIC_DEFAULT_OPUS_MODEL'
+          ? 'global.anthropic.claude-opus-5-5'
+          : e.name === 'ANTHROPIC_DEFAULT_SONNET_MODEL'
+            ? 'global.anthropic.claude-sonnet-5-5'
+            : e.name === 'ANTHROPIC_DEFAULT_HAIKU_MODEL'
+              ? 'global.anthropic.claude-haiku-5-5'
+              : e.name === 'WORKDESK_STATUSLINE'
+                ? statuslineEnv
+                : undefined,
+  }))
+  on('session.model', () => ({ value: sessionModel }))
+  on('session.usage', () => ({ value: currentUsage }))
+  on('clock.now', () => ({ value: now }))
+  on('command.run', (_, e) => ({ text: e.command === 'model' ? `Set model to ${e.args}` : 'ok' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', () => ({ text: 'ok' }))
+  on('classic.PostModelSwitch', () => ({}))
+  const compactedSummary = [{ role: 'user' as const, text: 'summary', toolUses: [] }]
+  on('session.load', () => ({ skip: 'test harness has no core session.load' }))
+  on('session.compact', () => ({ messages: compactedSummary }))
+  on('process.run', (_, e) => {
+    if (e.argv.includes('list')) return exitedWith(0, PLAN_LIST_LINE)
+    return exitedWith(0, `File: /store/Plans/acme-api/${PLAN_ID}.md\nProgress: 1/3\n`)
+  })
+  on('tool.call', () => ({ result: 'ok', text: `File: /store/Plans/acme-api/${PLAN_ID}.md\nProgress: 1/3\n` }) as never)
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'text', index: 0, text: 'ok', ref: 0 }
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+
+  const runStep = async (turnId: string, model: string) => {
+    const turn = $.turn as unknown as { step: (input: Record<string, unknown>) => AsyncGenerator<unknown, unknown> }
+    for await (const _chunk of turn.step({ turnId, index: 0, model, messageCount: 2 })) {
+      // drain
+    }
+  }
+
+  // 1. Shows immediately on session.start without waiting for session.measure
+  await $.session.start({ cwd: '/repo', isInteractive: true, surface: 'terminal' })
+  expect(statusUpdates.at(-1)).toBe('◆ Workdesk · Opus 5.5 · 0k/150k')
+
+  // 2. Unforked skill override (e.g. /workdesk:doc on Sonnet 5.5) shows Sonnet during the turn,
+  //    then immediately restores Opus 5.5 on turn.complete and subsequent session.measure!
+  await $.prompt.submit({
+    ...typedPrompt('/workdesk:doc api'),
+    command: { name: 'workdesk:doc', source: 'plugin' } as never,
+  })
+  await runStep('t-doc', 'global.anthropic.claude-sonnet-5-5')
+  expect(statusUpdates.at(-1)).toContain('Sonnet 5.5')
+  await $.turn.complete({
+    turnId: 't-doc',
+    reason: 'answer',
+    answer: 'ok',
+    durationMs: 200,
+    isAborted: false,
+  } as never)
+  expect(statusUpdates.at(-1)).toContain('Opus 5.5')
+  currentUsage = {
+    startedAt: now,
+    context: { tokens: 24_000, window: 1_000_000, percent: 2 },
+    rateLimits: [],
+    promptCache: { isWarm: true, ttl: '5m', expiresAt: now + 240_000 },
+  }
+  await $.session.measure({
+    context: currentUsage.context,
+    rateLimits: [],
+    promptCache: currentUsage.promptCache,
+    changed: ['context', 'promptCache'],
+  })
+  expect(statusUpdates.at(-1)).toBe('◆ Workdesk · Opus 5.5 · 24k/150k · ● 5m 4m')
+
+  // 3. /model switch via PostModelSwitch updates immediately without waiting for a turn
+  sessionModel = 'global.anthropic.claude-sonnet-5-5'
+  await ($.classic as unknown as { PostModelSwitch: (e: Record<string, unknown>) => Promise<unknown> }).PostModelSwitch({
+    hook_event_name: 'PostModelSwitch',
+    session_id: 's1',
+    transcript_path: '/tmp/t.jsonl',
+    cwd: '/repo',
+    from_model: 'global.anthropic.claude-opus-5-5',
+    to_model: 'global.anthropic.claude-sonnet-5-5',
+    requested_model: 'sonnet',
+    source: 'picker',
+    context_tokens: 24_000,
+    prompt_cache_warm: true,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0.05,
+    pricing: 'catalog',
+  })
+  expect(statusUpdates.at(-1)).toContain('Sonnet 5.5')
+
+  // 4. Starting /workdesk:build pins Haiku 5.5, switches budget to 90k, and shows checklist progress [1/3]
+  sessionModel = 'global.anthropic.claude-opus-5-5'
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.prompt.submit({
+    ...typedPrompt(`/workdesk:build ${PLAN_ID}`),
+    command: { name: 'workdesk:build', source: 'plugin' } as never,
+  })
+  await runStep('t-build', 'global.anthropic.claude-haiku-5-5')
+  await $.tool.call({ tool: 'Bash', command: `workdesk tick "${PLAN_PATH}" 1` })
+  currentUsage = {
+    startedAt: now,
+    context: { tokens: 42_000, window: 200_000, percent: 21 },
+    rateLimits: [],
+    cost: { usd: 0.04 },
+    promptCache: { isWarm: true, ttl: '5m', expiresAt: now + 180_000 },
+  }
+  await $.session.measure({
+    context: currentUsage.context,
+    rateLimits: [],
+    cost: currentUsage.cost,
+    promptCache: currentUsage.promptCache,
+    changed: ['context', 'cost', 'promptCache'],
+  })
+  expect(statusUpdates.at(-1)).toBe('◆ Workdesk BUILD gateway-plan [1/3] · Haiku 5.5 · 42k/90k · ● 5m 3m · ~$0.04')
+
+  // 5. Manual /compact clears stale tokens immediately without waiting for next turn
+  currentUsage = { startedAt: now, context: { window: 1_000_000 }, rateLimits: [] }
+  await $.session.compact({ trigger: 'manual', messages: compactedSummary } as never)
+  expect(statusUpdates.at(-1)).toBe('◆ Workdesk BUILD gateway-plan [1/3] · Haiku 5.5 · 0k/90k')
+
+  // 6. /clear (session.end clear) immediately clears stale pinned status; /model + session.start repopulates on Opus 5.5
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
+  expect(statusUpdates.at(-1)).toBeUndefined()
+  await $.command.run(typedCommand('model', 'opus'))
+  await $.session.start({ cwd: '/repo', isInteractive: true, surface: 'terminal' })
+  expect(statusUpdates.at(-1)).toContain('Opus 5.5 · 0k/150k')
+  expect(statusUpdates.at(-1)).not.toContain('BUILD')
+  expect(statusUpdates.at(-1)).not.toContain('Haiku')
+
+  // 7. WORKDESK_STATUSLINE=0 clears pinned status
+  statuslineEnv = '0'
+  await $.session.measure({
+    context: { tokens: 5_000, window: 1_000_000, percent: 1 },
+    rateLimits: [],
+    changed: ['context'],
+  })
+  expect(statusUpdates.at(-1)).toBeUndefined()
+})
+
+test('terminal StatusLine ui.render draws styled row, preserves custom user statusLine, adapts to narrow widths, and suppresses duplicate ui.status', async ($, on) => {
+  const statusUpdates: Array<string | undefined> = []
+  let statuslineEnv: string | undefined
+  let now = 2_000_000
+  const surfaces: string[] = ['terminal']
+  let currentUsage: {
+    startedAt: number
+    context: { tokens?: number; window: number; percent?: number }
+    rateLimits: never[]
+    cost?: { usd: number }
+    promptCache?: { isWarm: boolean; ttl: '5m' | '1h'; expiresAt?: number }
+  } = {
+    startedAt: now,
+    context: { tokens: 45_000, window: 200_000, percent: 23 },
+    rateLimits: [],
+    cost: { usd: 0.08 },
+    promptCache: { isWarm: true, ttl: '5m', expiresAt: now + 210_000 },
+  }
+
+  on('ui.status', (_, e) => {
+    statusUpdates.push(e.text)
+    return { value: undefined }
+  })
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('session.surfaces', () => ({ value: surfaces as never }))
+  on('session.model', () => ({ value: 'global.anthropic.claude-opus-5-5' }))
+  on('session.usage', () => ({ value: currentUsage }))
+  on('clock.now', () => ({ value: now }))
+  on('env.get', (_, e) => ({
+    value:
+      e.name === 'CLAUDE_CODE_USE_BEDROCK'
+        ? '1'
+        : e.name === 'ANTHROPIC_DEFAULT_HAIKU_MODEL'
+          ? 'global.anthropic.claude-haiku-5-5'
+          : e.name === 'WORKDESK_STATUSLINE'
+            ? statuslineEnv
+            : undefined,
+  }))
+  on('command.run', () => ({ text: 'ok' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'text', index: 0, text: 'ok', ref: 0 }
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.prompt.submit({
+    ...typedPrompt(`/workdesk:build ${PLAN_ID}`),
+    command: { name: 'workdesk:build', source: 'plugin' } as never,
+  })
+  const turn = $.turn as unknown as { step: (input: Record<string, unknown>) => AsyncGenerator<unknown, unknown> }
+  for await (const _chunk of turn.step({
+    turnId: 't-ui',
+    index: 0,
+    model: 'global.anthropic.claude-haiku-5-5',
+    messageCount: 2,
+  })) {
+    // drain
+  }
+
+  const baseProps = {
+    text: null as string | null,
+    isManaged: false,
+    isWorking: false,
+    maxRows: 5,
+    columns: 120,
+  }
+
+  // 1. Wide standalone terminal StatusLine draws rich styled segments
+  const ui = await $.ui.mount({
+    plugin: 'workdesk',
+    component: 'StatusLine',
+    surface: 'terminal',
+    requestId: 'site:statusline',
+    props: baseProps,
+  })
+  const wideTexts = (await ui.findAll({ type: 'Text' })).map(node => node.text).join('')
+  expect(await ui.keepsBeneath()).toBe(true)
+  expect(wideTexts).toContain('◆')
+  expect(wideTexts).toContain('Workdesk')
+  expect(wideTexts).toContain('BUILD')
+  expect(wideTexts).toContain('gateway-plan')
+  expect(wideTexts).toContain('Haiku 5.5')
+  expect(wideTexts).toContain('━━━──')
+  expect(wideTexts).toContain('45k/90k')
+  expect(wideTexts).toContain('● 5m 4m')
+  expect(wideTexts).toContain('~$0.08')
+
+  // 2. Once terminal StatusLine is mounted on terminal-only session, session.measure does NOT duplicate via ui.status
+  statusUpdates.length = 0
+  await $.session.measure({
+    context: currentUsage.context,
+    rateLimits: [],
+    cost: currentUsage.cost,
+    promptCache: currentUsage.promptCache,
+    changed: ['context', 'promptCache'],
+  })
+  expect(statusUpdates).toEqual([])
+
+  // 3. When user has their own statusLine command (props.text non-empty) and maxRows >= 2, keeps beneath and stacks Workdesk row
+  await ui.redraw({ ...baseProps, text: 'main · 23%' })
+  expect(await ui.keepsBeneath()).toBe(true)
+  const stackedTexts = (await ui.findAll({ type: 'Text' })).map(node => node.text).join('')
+  expect(stackedTexts).toContain('Workdesk')
+
+  // 4. Compact width (< 75 cols) drops meter bar and cost to fit cleanly on 1 line
+  await ui.redraw({ ...baseProps, columns: 60 })
+  const compactTexts = (await ui.findAll({ type: 'Text' })).map(node => node.text).join('')
+  expect(compactTexts).toContain('◆')
+  expect(compactTexts).not.toContain('Workdesk')
+  expect(compactTexts).not.toContain('━━━')
+  expect(compactTexts).not.toContain('~$0.08')
+  expect(compactTexts).toContain('Haiku 5.5')
+  expect(compactTexts).toContain('45k/90k')
+
+  // 5. Expired cache flips to ○ cold on redraw
+  now += 220_000
+  await ui.redraw({ ...baseProps, columns: 120 })
+  const coldTexts = (await ui.findAll({ type: 'Text' })).map(node => node.text).join('')
+  expect(coldTexts).toContain('○ cold')
+  expect(coldTexts).not.toContain('● 5m')
+
+  // 6. maxRows === 0 or WORKDESK_STATUSLINE=0 passes straight through to beneath
+  await ui.redraw({ ...baseProps, maxRows: 0 })
+  expect(await ui.keepsBeneath()).toBe(true)
+  statuslineEnv = '0'
+  await ui.redraw({ ...baseProps, text: 'user-status' })
+  expect(await ui.keepsBeneath()).toBe(true)
+  expect(await ui.findAll({ type: 'Text' })).toEqual([])
+
+  await ui.unmount()
 })
