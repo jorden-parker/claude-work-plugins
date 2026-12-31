@@ -1,16 +1,39 @@
 #!/bin/sh
 set -eu
 
-npm run lint &
-lint_pid=$!
-npm run typecheck &
-typecheck_pid=$!
-wait "$lint_pid"
-wait "$typecheck_pid"
-
 staged=$(git diff --cached --name-only)
+[ -n "$staged" ] || exit 0
 
-if printf '%s\n' "$staged" | grep -q '^plugins/workdesk/src/'; then
+plan_json=$(printf '%s\n' "$staged" | node .githooks/select-tests.mjs)
+
+run_lint=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(p.runLint ? "1" : "0")')
+run_typecheck=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(p.runTypecheck ? "1" : "0")')
+build_scripts=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(p.buildScripts ? "1" : "0")')
+build_web=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(p.buildWeb ? "1" : "0")')
+run_app=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(p.runApp ? "1" : "0")')
+run_hooks=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(p.runHooks ? "1" : "0")')
+run_install=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(p.runInstall ? "1" : "0")')
+script_tests=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(p.scriptTests.join("\n"))')
+
+summary=$(printf '%s' "$plan_json" | node -e 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); const names = p.scriptTests.map(f => f.split("/").pop()); const parts = []; if (p.runLint) parts.push("lint"); if (p.runTypecheck) parts.push("typecheck"); if (p.runApp) parts.push("test:app"); if (p.runHooks) parts.push("test:hooks"); if (p.runInstall) parts.push("test:install"); if (names.length > 0) parts.push(`scripts(${names.length}): ${names.slice(0, 5).join(", ")}${names.length > 5 ? ", ..." : ""}`); process.stdout.write(parts.join(" · ") || "no code/test checks needed");')
+echo "pre-commit: $summary"
+
+# 1. Lint + typecheck in parallel (only when code files are staged)
+lint_pid=""
+typecheck_pid=""
+if [ "$run_lint" -eq 1 ]; then
+  npm run lint &
+  lint_pid=$!
+fi
+if [ "$run_typecheck" -eq 1 ]; then
+  npm run typecheck &
+  typecheck_pid=$!
+fi
+if [ -n "$lint_pid" ]; then wait "$lint_pid"; fi
+if [ -n "$typecheck_pid" ]; then wait "$typecheck_pid"; fi
+
+# 2. Freshness builds (only when src/ or app/ is staged)
+if [ "$build_scripts" -eq 1 ]; then
   npm run build:scripts
   git diff --exit-code plugins/workdesk/scripts || {
     echo "plugins/workdesk/scripts/ is out of date with src/. Run 'npm run build:scripts' and stage the generated files." >&2
@@ -18,7 +41,7 @@ if printf '%s\n' "$staged" | grep -q '^plugins/workdesk/src/'; then
   }
 fi
 
-if printf '%s\n' "$staged" | grep -q '^plugins/workdesk/app/'; then
+if [ "$build_web" -eq 1 ]; then
   npm run build:web
   git diff --exit-code plugins/workdesk/web || {
     echo "plugins/workdesk/web/ is out of date with app/. Run 'npm run build:web' and stage the generated files." >&2
@@ -31,34 +54,43 @@ for var in $(git rev-parse --local-env-vars); do
   unset "$var"
 done
 
-run_browser=0
-if printf '%s\n' "$staged" | grep -Eq '^plugins/workdesk/(src/browser|app/|web/|tests/browser\.test\.mjs)'; then
-  run_browser=1
+# 3. Run only the affected test suites in parallel
+app_pid=""
+hooks_pid=""
+install_pid=""
+if [ "$run_app" -eq 1 ]; then
+  npm run test:app &
+  app_pid=$!
+fi
+if [ "$run_hooks" -eq 1 ] && command -v claude >/dev/null 2>&1; then
+  npm run test:hooks &
+  hooks_pid=$!
+fi
+if [ "$run_install" -eq 1 ]; then
+  npm run test:install &
+  install_pid=$!
 fi
 
-set --
-for test_file in plugins/workdesk/tests/*.test.mjs; do
-  case "$test_file" in
-    plugins/workdesk/tests/browser.test.mjs)
-      if [ "$run_browser" -eq 1 ]; then
-        set -- "$@" "$test_file"
-      fi
-      ;;
-    *) set -- "$@" "$test_file" ;;
-  esac
-done
-
-npm run test:app &
-app_pid=$!
-
 scripts_status=0
-if [ "$#" -gt 0 ]; then
-  node --test "$@" || scripts_status=$?
+if [ -n "$script_tests" ]; then
+  set --
+  while IFS= read -r t; do
+    [ -n "$t" ] && set -- "$@" "$t"
+  done <<EOF
+$script_tests
+EOF
+  if [ "$#" -gt 0 ]; then
+    node --test "$@" || scripts_status=$?
+  fi
 fi
 
 app_status=0
-wait "$app_pid" || app_status=$?
+hooks_status=0
+install_status=0
+if [ -n "$app_pid" ]; then wait "$app_pid" || app_status=$?; fi
+if [ -n "$hooks_pid" ]; then wait "$hooks_pid" || hooks_status=$?; fi
+if [ -n "$install_pid" ]; then wait "$install_pid" || install_status=$?; fi
 
-if [ "$scripts_status" -ne 0 ] || [ "$app_status" -ne 0 ]; then
+if [ "$scripts_status" -ne 0 ] || [ "$app_status" -ne 0 ] || [ "$hooks_status" -ne 0 ] || [ "$install_status" -ne 0 ]; then
   exit 1
 fi
