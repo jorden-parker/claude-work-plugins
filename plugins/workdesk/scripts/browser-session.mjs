@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserController, formatActionDelta, formatFrames, formatSnapshot, parseTheme, parseViewport, shortTmpRoot, } from './browser-actions.mjs';
 import { launchCdpBrowser, loadConfiguredAllowedUrlRules, parseAllowedExtraOrigin, parseLoopbackUrl, removeDirWithRetry, sanitizePageText, sanitizeUrlForLog, } from './browser-cdp.mjs';
+import { launchPlaywrightBrowser, } from './browser-playwright.mjs';
 const SESSION_PREFIX = 'wd-b-';
 const SESSION_DIR_PATTERN = /^wd-b-[A-Za-z0-9]{6}$/;
 const SOCKET_NAME = 's';
@@ -156,7 +157,7 @@ const sendRpc = (socketPath, payload, timeoutMs = 20_000) => new Promise((resolv
             finish(new Error('Browser session closed unexpectedly.'));
     });
 });
-const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) => {
+const handleBrokerCommand = async ({ controller, browser, engine, request, shutdown, }) => {
     const { cmd, params = {} } = request;
     if (cmd === 'ping')
         return { ok: true, output: 'pong' };
@@ -171,7 +172,7 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
         }
         return {
             ok: true,
-            output: `Session active | URL: ${sanitizeUrlForLog(url)}${frameNote} | ${controller.currentViewport.width}x${controller.currentViewport.height} ${controller.currentTheme} | origins: ${browser.originPolicy.listOrigins().join(', ') || '(unlocked)'}`,
+            output: `Session active (${engine}) | URL: ${sanitizeUrlForLog(url)}${frameNote} | ${controller.currentViewport.width}x${controller.currentViewport.height} ${controller.currentTheme} | origins: ${browser.originPolicy.listOrigins().join(', ') || '(unlocked)'}`,
         };
     }
     if (cmd === 'stop') {
@@ -237,6 +238,7 @@ const handleBrokerCommand = async ({ controller, browser, request, shutdown, }) 
             fullPage: Boolean(params.fullPage),
             target: asString(params.ref),
             frame: asString(params.frame),
+            annotated: Boolean(params.annotated),
             name: asString(params.name),
             before: asString(params.before),
             expectChange: Boolean(params.expectChange),
@@ -378,17 +380,50 @@ export const runBroker = async (sessionDir) => {
     process.on('SIGINT', () => { void shutdown(); });
     try {
         const allowOrigins = (meta.allowOrigins ?? []).map(origin => parseLoopbackUrl(origin, { originOnly: true }).origin);
-        browser = await launchCdpBrowser({
-            headed: Boolean(meta.headed),
-            allowOrigins,
-            extraOrigins: loadConfiguredAllowedUrlRules().all,
-        });
-        const activeBrowser = browser;
+        const extraOrigins = loadConfiguredAllowedUrlRules().all;
         const viewport = meta.viewport ? parseViewport(meta.viewport) : { width: 1280, height: 800 };
         const theme = meta.theme ? parseTheme(meta.theme) : 'light';
-        const controller = new BrowserController(activeBrowser, { viewport, theme });
-        await controller.init();
-        writePrivateJson(metaPath, { ...meta, pid: process.pid, chromePid: activeBrowser.chromePid, ready: true });
+        const preferCdp = meta.engine === 'cdp' || (process.env.WORKDESK_BROWSER_ENGINE ?? '').trim().toLowerCase() === 'cdp';
+        let activeBrowser;
+        let controller;
+        let activeEngine;
+        const pwLaunched = preferCdp
+            ? null
+            : await launchPlaywrightBrowser({
+                headed: Boolean(meta.headed),
+                allowOrigins,
+                extraOrigins,
+                viewport,
+                theme,
+                cwd: meta.cwd || process.cwd(),
+                env: process.env,
+                autoInstall: true,
+            }).catch(() => null);
+        if (pwLaunched !== null) {
+            activeBrowser = pwLaunched.browser;
+            controller = pwLaunched.controller;
+            activeEngine = 'playwright';
+        }
+        else {
+            const cdpBrowser = await launchCdpBrowser({
+                headed: Boolean(meta.headed),
+                allowOrigins,
+                extraOrigins,
+            });
+            const cdpController = new BrowserController(cdpBrowser, { viewport, theme });
+            await cdpController.init();
+            activeBrowser = cdpBrowser;
+            controller = cdpController;
+            activeEngine = 'cdp';
+        }
+        browser = activeBrowser;
+        writePrivateJson(metaPath, {
+            ...meta,
+            engine: activeEngine,
+            pid: process.pid,
+            chromePid: activeBrowser.chromePid,
+            ready: true,
+        });
         server = createServer(socket => {
             let buf = Buffer.alloc(0);
             socket.on('data', (chunk) => {
@@ -427,7 +462,13 @@ export const runBroker = async (sessionDir) => {
                         params: isRecord(parsed.params) ? parsed.params : undefined,
                     };
                     try {
-                        const response = await handleBrokerCommand({ controller, browser: activeBrowser, request, shutdown });
+                        const response = await handleBrokerCommand({
+                            controller,
+                            browser: activeBrowser,
+                            engine: activeEngine,
+                            request,
+                            shutdown,
+                        });
                         socket.end(`${JSON.stringify(response)}\n`);
                     }
                     catch (err) {
@@ -462,7 +503,7 @@ export const runBroker = async (sessionDir) => {
         await shutdown();
     }
 };
-export const startSession = async ({ headed = false, allowOrigins = [], idleSeconds = 180, viewport = '1280x800', theme = 'light', } = {}) => {
+export const startSession = async ({ headed = false, allowOrigins = [], idleSeconds = 180, viewport = '1280x800', theme = 'light', engine, cwd = process.cwd(), } = {}) => {
     const allowedRules = loadConfiguredAllowedUrlRules().all;
     const normalizedOrigins = allowOrigins
         .map(origin => parseAllowedExtraOrigin(origin, allowedRules))
@@ -485,6 +526,8 @@ export const startSession = async ({ headed = false, allowOrigins = [], idleSeco
         idleMs,
         viewport,
         theme,
+        ...(engine ? { engine } : {}),
+        cwd,
         createdAt: Date.now(),
         ready: false,
     });
@@ -506,9 +549,10 @@ export const startSession = async ({ headed = false, allowOrigins = [], idleSeco
             const pong = await sendRpc(socketPath, { token, cmd: 'ping' }, 2000).catch(() => null);
             if (pong?.ok) {
                 writePrivateJson(activePointerPath(), { id });
+                const engineTag = meta.engine ? `, ${meta.engine}` : '';
                 return {
                     id,
-                    output: `Browser session started: ${id} (${headed ? 'headed' : 'headless'}, ${viewport} ${theme}, idle timeout ${Math.round(idleMs / 1000)}s)`,
+                    output: `Browser session started: ${id} (${headed ? 'headed' : 'headless'}${engineTag}, ${viewport} ${theme}, idle timeout ${Math.round(idleMs / 1000)}s)`,
                 };
             }
         }

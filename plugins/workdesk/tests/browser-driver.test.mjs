@@ -314,8 +314,15 @@ test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt an
   const driverCall = calls[0]
   assert.equal(driverCall.modelFamily, 'sonnet')
   assert.equal(driverCall.isolation, 'bare')
-  assert.deepEqual(driverCall.tools, ['Bash'])
-  assert.deepEqual(driverCall.allowedTools, [...BROWSER_DRIVER_ALLOWED_TOOLS])
+  assert.deepEqual(driverCall.tools, ['Bash', 'Read'])
+  const shotDir = driverCall.extraEnv?.WORKDESK_BROWSER_SHOTS_DIR
+  assert.ok(shotDir && shotDir.includes('workdesk-browser-shots-'))
+  assert.equal(existsSync(shotDir), false)
+  assert.deepEqual(driverCall.allowedTools, [
+    ...BROWSER_DRIVER_ALLOWED_TOOLS,
+    `Read(//${shotDir.replace(/^\/+/, '')}/**)`,
+  ])
+  assert.equal(driverCall.allowedTools.includes('Read'), false)
   assert.equal(driverCall.permissionMode, 'default')
   assert.equal(driverCall.maxTurns, 120)
   assert.equal(driverCall.effort, 'medium')

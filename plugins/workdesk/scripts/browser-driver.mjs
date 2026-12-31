@@ -10,8 +10,9 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { parseTheme, parseViewport } from './browser-actions.mjs';
+import { createPrivateShotsDir, parseTheme, parseViewport } from './browser-actions.mjs';
 import { loadConfiguredAllowedUrlRules, parseAllowedExtraOrigin, parseBrowserTargetUrl, } from './browser-cdp.mjs';
+import { findInstalledPlaywrightPackage, installPlaywrightCore } from './browser-playwright.mjs';
 import { extractFencedWorkdeskResult, killAllActiveClaudeProcesses, loadClaudeAuthConfig, runClaudeHeadless, } from './claude-driver.mjs';
 import { createLiveRunTracker, formatLiveTickerLine } from './run-ledger.mjs';
 import { normalizeModelId, priceUsage } from './spend.mjs';
@@ -263,11 +264,12 @@ const BROWSER_DRIVER_SYSTEM_PROMPT = [
     'You are BROWSER_DRIVER, a general-purpose, read-only interactive browser tester and diagnostician using `workdesk browser`.',
     '',
     'WORKFLOW:',
-    '1. Start a browser session with `workdesk browser start` using the exact start command provided in the user prompt (includes `--headed` when visible, omits `--headed` when headless, plus `--allow-origin`, `--viewport`, `--theme`).',
+    '1. Start a Playwright-backed browser session with `workdesk browser start` using the exact start command provided in the user prompt (includes `--headed` when visible, omits `--headed` when headless, plus `--allow-origin`, `--viewport`, `--theme`).',
     '2. Open the target URL with `workdesk browser open <url>`.',
     '3. Inspect the DOM/accessibility tree with `workdesk browser snapshot`, and run `workdesk browser frames` when inspecting interactive apps.',
     '   If the page contains iframes, interact with them naturally using `--frame <fN>` (for click, fill, select, press, hover, scroll, wait, style, snapshot).',
     '   Refs are frame-scoped (`refsByFrame`), so snapshotting `f2` never clears `f1` refs — only re-snapshot frames whose state may have changed.',
+    '   You can also run `workdesk browser screenshot --annotated` (which draws `[e1]`, `[e2]` tags on screen and returns a PNG path) and call `Read` on that returned PNG path whenever you want to visually inspect the layout, open dropdowns, or side-by-side frames.',
     '4. Strictly follow the Repo Context Brief / approved Test Plan step-by-step in order. NEVER click random unrelated controls or wander off the user goal.',
     '   - Every action delta reports `Frame URLs:`, `Frame Scroll:`, and `[f1]`/`[f2]` DOM diffs automatically — inspect BOTH frames immediately after every click, select, fill, or scroll in `f1` and record `[ok]` if `f2` mirrored it or `[fail]` with exact `f1` vs `f2` observed differences if it did not.',
     '   - Do NOT stop on a landing or picker screen: pick an option and click Continue/Submit to advance into downstream views and test interactions across the actual app.',
@@ -1154,6 +1156,12 @@ export const runInspect = async (options) => {
         }
         return res;
     };
+    const shotsDir = createPrivateShotsDir();
+    const scopedShotReadRule = `Read(//${shotsDir.replace(/^\/+/, '')}/**)`;
+    const browserRuntimeTools = [...BROWSER_DRIVER_TOOLS, 'Read'];
+    const browserDriverAllowed = [...BROWSER_DRIVER_ALLOWED_TOOLS, scopedShotReadRule];
+    const browserSweepAllowed = [...BROWSER_SWEEP_ALLOWED_TOOLS, scopedShotReadRule];
+    const browserExtraEnv = { WORKDESK_BROWSER_SHOTS_DIR: shotsDir };
     try {
         let findings;
         const stages = [];
@@ -1373,6 +1381,18 @@ export const runInspect = async (options) => {
                 // Context brief is best-effort; proceed to browser inspection if pre-flight fails.
             }
         }
+        if (options.claudeRunner === undefined &&
+            (env.WORKDESK_BROWSER_ENGINE ?? '').trim().toLowerCase() !== 'cdp' &&
+            env.WORKDESK_NO_AUTO_PLAYWRIGHT !== '1' &&
+            findInstalledPlaywrightPackage(cwd, env) === null) {
+            if (!options.json) {
+                writeTicker('  ▸ [PLAYWRIGHT] Installing playwright-core once (uses existing Chrome, no browser download)...\n');
+            }
+            const pwRes = installPlaywrightCore(env);
+            if (!pwRes.ok && !options.json) {
+                writeTicker(`  · [PLAYWRIGHT] Auto-install skipped (${pwRes.error ?? 'unavailable'}); using CDP fallback.\n`);
+            }
+        }
         if (isFullSweep) {
             const startCommand = buildStartCommand({ headed, allowOrigins, viewport, theme });
             try {
@@ -1401,14 +1421,15 @@ export const runInspect = async (options) => {
                     modelFamily: driverModelFamily,
                     modelOverride: options.modelOverride,
                     isolation: 'bare',
-                    tools: [...BROWSER_DRIVER_TOOLS],
-                    allowedTools: [...BROWSER_SWEEP_ALLOWED_TOOLS],
+                    tools: browserRuntimeTools,
+                    allowedTools: browserSweepAllowed,
                     permissionMode: 'default',
                     maxTurns: SWEEP_SCOUT_MAX_TURNS,
                     effort: 'medium',
                     systemPrompt: BROWSER_SCOUT_SYSTEM_PROMPT,
                     keepWarm: true,
                     persistSession: true,
+                    extraEnv: browserExtraEnv,
                     pricer: spendPricer,
                     onEvent: evt => emitTicker('BROWSER_SCOUT', evt),
                 }, 'Turn cap reached. Do not call any tools. Output ONLY the final fenced ```workdesk-result JSON block listing the discovered frames and flows now.');
@@ -1464,14 +1485,15 @@ export const runInspect = async (options) => {
                         modelFamily: driverModelFamily,
                         modelOverride: options.modelOverride,
                         isolation: 'bare',
-                        tools: [...BROWSER_DRIVER_TOOLS],
-                        allowedTools: [...BROWSER_SWEEP_ALLOWED_TOOLS],
+                        tools: browserRuntimeTools,
+                        allowedTools: browserSweepAllowed,
                         permissionMode: 'default',
                         maxTurns: flowMaxTurns,
                         effort: 'medium',
                         systemPrompt: BROWSER_FLOW_SYSTEM_PROMPT,
                         keepWarm: true,
                         persistSession: true,
+                        extraEnv: browserExtraEnv,
                         pricer: spendPricer,
                         onEvent: evt => emitTicker(stageName, evt),
                     }, 'Turn cap reached. Do not call any tools. Using everything you already observed in this flow, output ONLY the final fenced ```workdesk-result JSON block now.');
@@ -1526,14 +1548,15 @@ export const runInspect = async (options) => {
                     modelFamily: driverModelFamily,
                     modelOverride: options.modelOverride,
                     isolation: 'bare',
-                    tools: [...BROWSER_DRIVER_TOOLS],
-                    allowedTools: [...BROWSER_DRIVER_ALLOWED_TOOLS],
+                    tools: browserRuntimeTools,
+                    allowedTools: browserDriverAllowed,
                     permissionMode: 'default',
                     maxTurns,
                     effort: 'medium',
                     systemPrompt: BROWSER_DRIVER_SYSTEM_PROMPT,
                     keepWarm: true,
                     persistSession: true,
+                    extraEnv: browserExtraEnv,
                     pricer: spendPricer,
                     onEvent: evt => emitTicker('BROWSER_DRIVER', evt),
                     signal: abortController.signal,
@@ -1800,6 +1823,7 @@ export const runInspect = async (options) => {
         throw error;
     }
     finally {
+        rmSync(shotsDir, { recursive: true, force: true });
         if (heartbeatTimer !== undefined) {
             clearInterval(heartbeatTimer);
         }

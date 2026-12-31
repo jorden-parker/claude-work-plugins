@@ -18,6 +18,11 @@ import {
   parseAllowedExtraOrigin,
   parseBrowserTargetUrl,
 } from './browser-cdp.mjs'
+import {
+  findInstalledPlaywrightPackage,
+  installPlaywrightCore,
+  playwrightInstallDir,
+} from './browser-playwright.mjs'
 import { callSession, runBroker, startSession, stopSessions } from './browser-session.mjs'
 
 const MAX_SPEC_BYTES = 64 * 1024
@@ -53,8 +58,9 @@ Manage allowed URLs (persistent user allowlist; loopback is always allowed):
   allow remove <url...> [--json]  Remove saved allowed URL(s) (aliases: rm, delete)
   allow clear [--json]            Remove all saved allowed URLs (alias: reset)
 
-Interactive session (loopback + allowed URLs, no TCP debug port):
-  start [--headed|--headless] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
+Interactive session (Playwright engine over installed Chrome, with automatic CDP fallback):
+  setup-playwright                Install playwright-core once into ~/.local/share/workdesk/playwright (no browser download)
+  start [--headed|--headless] [--engine <playwright|cdp>] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
   open <url>
   frames
   frame [main|top|parent|fN|<selector>]
@@ -70,7 +76,7 @@ Interactive session (loopback + allowed URLs, no TCP debug port):
   wait [--text <s> | --selector <s> | --hidden <s> | --network-idle | --ms <n>] [--frame <frame>]
   style <target> <css-prop...> [--frame <frame>]
   logs [--all]
-  screenshot [--full-page] [--ref <target>] [--frame <frame>] [--name <slug>] [--before <file.png>] [--expect-change]
+  screenshot [--full-page] [--annotated] [--ref <target>] [--frame <frame>] [--name <slug>] [--before <file.png>] [--expect-change]
   export-check
   status
   stop [--all]
@@ -418,10 +424,29 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
     exitWith(2, `Unknown browser allow subcommand "${action}". Use list, add <url...>, remove <url...>, or clear.`)
   }
 
+  if (sub === 'setup-playwright') {
+    if (process.env.WORKDESK_GRAPH_RUNNER === '1') {
+      exitWith(1, 'Refusing to install playwright-core from an automated graph runner.')
+    }
+    const existing = findInstalledPlaywrightPackage(process.cwd(), process.env)
+    if (existing !== null) {
+      process.stdout.write(`Playwright ready: ${existing}\n`)
+      return
+    }
+    process.stdout.write(`Installing playwright-core into ${playwrightInstallDir(process.env)} (using existing Chrome, no browser download)...\n`)
+    const res = installPlaywrightCore(process.env)
+    if (!res.ok || !res.path) {
+      exitWith(1, `Failed to install playwright-core: ${res.error ?? 'unknown error'}`)
+    }
+    process.stdout.write(`Playwright ready: ${res.path}\n`)
+    return
+  }
+
   if (sub === 'start') {
     const { values, positionals } = parseOrExit(rest, {
       headed: { type: 'boolean' },
       headless: { type: 'boolean' },
+      engine: { type: 'string' },
       'allow-origin': { type: 'string', multiple: true },
       'idle-seconds': { type: 'string' },
       viewport: { type: 'string' },
@@ -431,6 +456,11 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
     if (values.headed && values.headless) {
       exitWith(2, `Cannot combine --headed and --headless.\n\n${BROWSER_USAGE}`)
     }
+    const rawEngine = values.engine?.trim().toLowerCase()
+    if (rawEngine !== undefined && rawEngine !== '' && rawEngine !== 'playwright' && rawEngine !== 'cdp') {
+      exitWith(2, '--engine must be "playwright" or "cdp".')
+    }
+    const engine = rawEngine === 'playwright' || rawEngine === 'cdp' ? rawEngine : undefined
     const idleSeconds = values['idle-seconds'] !== undefined ? Number(values['idle-seconds']) : 180
     if (!Number.isFinite(idleSeconds) || idleSeconds < 30 || idleSeconds > 600) {
       exitWith(2, '--idle-seconds must be between 30 and 600.')
@@ -447,6 +477,8 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
         idleSeconds,
         viewport: values.viewport ?? '1280x800',
         theme: values.theme ?? 'light',
+        engine,
+        cwd: process.cwd(),
       })
       process.stdout.write(`${started.output}\n`)
     } catch (error) {
@@ -646,6 +678,7 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
     const { values, positionals } = parseOrExit(rest, {
       session: { type: 'string' },
       'full-page': { type: 'boolean' },
+      annotated: { type: 'boolean' },
       ref: { type: 'string' },
       frame: { type: 'string' },
       name: { type: 'string' },
@@ -657,6 +690,7 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
       'screenshot',
       {
         fullPage: Boolean(values['full-page']),
+        annotated: Boolean(values.annotated),
         ref: values.ref,
         frame: values.frame,
         name: values.name,

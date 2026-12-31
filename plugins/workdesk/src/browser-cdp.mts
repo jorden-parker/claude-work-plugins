@@ -876,29 +876,12 @@ const defaultResolveHost = async (hostname: string): Promise<string[]> => {
   }
 }
 
-export const attachSecurityAndLogging = ({
-  cdp,
-  originPolicy,
-  events,
-  allowedTargetIds,
-  mainSessionId,
-  mainFrameId,
-  iframeSessions = new Map<string, IframeSessionInfo>(),
-  pendingSessionInits = new Set<Promise<void>>(),
-  frameOrigins = new Map<string, string>(),
-  embeddedFrameOrigins = new Set<string>(),
-  resolveHost = defaultResolveHost,
-}: AttachSecurityAndLoggingOptions): void => {
-  const blockedRequestIds = new Set<string>()
-  const inflightRequestIds = new Set<string>()
-  const requestMeta = new Map<string, { url: string; method: string }>()
-  const knownSessions = new Set<string>([mainSessionId])
-  const pageSessions = new Set<string>([mainSessionId])
-  const trackedFrameSessions = new Set<string>([mainSessionId])
-  const iframeWorkerOrigins = new Map<string, string>()
+export const createPublicHostDnsChecker = (
+  resolveHost: (hostname: string) => Promise<string[]> = defaultResolveHost,
+): ((rawUrl: string) => Promise<boolean>) => {
   const passiveDnsCache = new Map<string, { safe: boolean; expiresAt: number }>()
 
-  const isSafeResolvedPublicHost = async (rawUrl: string): Promise<boolean> => {
+  return async (rawUrl: string): Promise<boolean> => {
     if (ALLOWED_DATA_URL_PATTERN.test(rawUrl)) return true
     const candidate = rawUrl.startsWith('blob:') ? rawUrl.slice(5) : rawUrl
     const parsed = isSafeExternalHttpUrl(candidate, { allowWs: false })
@@ -951,6 +934,29 @@ export const attachSecurityAndLogging = ({
     passiveDnsCache.set(hostname, { safe, expiresAt: now + PASSIVE_DNS_CACHE_TTL_MS })
     return safe
   }
+}
+
+export const attachSecurityAndLogging = ({
+  cdp,
+  originPolicy,
+  events,
+  allowedTargetIds,
+  mainSessionId,
+  mainFrameId,
+  iframeSessions = new Map<string, IframeSessionInfo>(),
+  pendingSessionInits = new Set<Promise<void>>(),
+  frameOrigins = new Map<string, string>(),
+  embeddedFrameOrigins = new Set<string>(),
+  resolveHost = defaultResolveHost,
+}: AttachSecurityAndLoggingOptions): void => {
+  const blockedRequestIds = new Set<string>()
+  const inflightRequestIds = new Set<string>()
+  const requestMeta = new Map<string, { url: string; method: string }>()
+  const knownSessions = new Set<string>([mainSessionId])
+  const pageSessions = new Set<string>([mainSessionId])
+  const trackedFrameSessions = new Set<string>([mainSessionId])
+  const iframeWorkerOrigins = new Map<string, string>()
+  const isSafeResolvedPublicHost = createPublicHostDnsChecker(resolveHost)
 
   const reqKey = (sid: string | undefined, requestId: string): string => `${sid ?? mainSessionId}:${requestId}`
   const isTrackedSession = (sid: string | undefined): boolean => sid === undefined || trackedFrameSessions.has(sid)

@@ -10,7 +10,7 @@ const MAX_ACTION_JOURNAL = 50;
 const MAX_BASELINE_BYTES = 16 * 1024 * 1024;
 const SHOT_NAME_PATTERN = /^[A-Za-z0-9._-]{1,60}$/;
 const VIEWPORT_PATTERN = /^(\d{3,4})x(\d{3,4})$/i;
-const STYLE_PROP_PATTERN = /^[a-z][a-z0-9-]{0,48}$/i;
+export const STYLE_PROP_PATTERN = /^[a-z][a-z0-9-]{0,48}$/i;
 const INTERACTIVE_ROLES = new Set([
     'button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option',
     'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem',
@@ -73,7 +73,8 @@ const normalizeShotName = (rawName) => {
     return `${base}.png`;
 };
 export const writePrivateScreenshot = (pngBuffer, { shotsDir, name } = {}) => {
-    const dir = shotsDir ?? createPrivateShotsDir();
+    const envShotsDir = (process.env.WORKDESK_BROWSER_SHOTS_DIR ?? '').trim();
+    const dir = shotsDir ?? (envShotsDir !== '' ? envShotsDir : createPrivateShotsDir());
     const realDir = realpathSync(dir);
     const dirStats = lstatSync(realDir);
     if (!dirStats.isDirectory() || (dirStats.mode & 0o077) !== 0 ||

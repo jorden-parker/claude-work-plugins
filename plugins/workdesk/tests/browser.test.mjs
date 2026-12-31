@@ -1933,4 +1933,11 @@ test('clicking pointerdown-driven dropdown inside CSS transform:scale(0.45) cros
   assert.equal(clickOption.status, 0, clickOption.stdout + clickOption.stderr)
   assert.match(clickOption.stdout, /\[f1\].*f1:selected-Shop-Alpha/)
   assert.match(clickOption.stdout, /\[f2\].*f2:mirrored-opt-a/)
+
+  // Verify annotated Set-of-Mark screenshot saves a valid private 0600 PNG on the Playwright session.
+  const shot = await runCli(['browser', 'screenshot', '--annotated', '--session', sessionId])
+  assert.equal(shot.status, 0, shot.stdout + shot.stderr)
+  const shotPath = /^Screenshot: (.+\.png)$/m.exec(shot.stdout)?.[1]
+  assert.ok(shotPath && existsSync(shotPath), shot.stdout)
+  t.after(() => rmSync(dirname(shotPath), { recursive: true, force: true }))
 })

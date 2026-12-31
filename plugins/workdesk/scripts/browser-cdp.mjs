@@ -666,16 +666,9 @@ const defaultResolveHost = async (hostname) => {
             clearTimeout(timer);
     }
 };
-export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTargetIds, mainSessionId, mainFrameId, iframeSessions = new Map(), pendingSessionInits = new Set(), frameOrigins = new Map(), embeddedFrameOrigins = new Set(), resolveHost = defaultResolveHost, }) => {
-    const blockedRequestIds = new Set();
-    const inflightRequestIds = new Set();
-    const requestMeta = new Map();
-    const knownSessions = new Set([mainSessionId]);
-    const pageSessions = new Set([mainSessionId]);
-    const trackedFrameSessions = new Set([mainSessionId]);
-    const iframeWorkerOrigins = new Map();
+export const createPublicHostDnsChecker = (resolveHost = defaultResolveHost) => {
     const passiveDnsCache = new Map();
-    const isSafeResolvedPublicHost = async (rawUrl) => {
+    return async (rawUrl) => {
         if (ALLOWED_DATA_URL_PATTERN.test(rawUrl))
             return true;
         const candidate = rawUrl.startsWith('blob:') ? rawUrl.slice(5) : rawUrl;
@@ -732,6 +725,16 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
         passiveDnsCache.set(hostname, { safe, expiresAt: now + PASSIVE_DNS_CACHE_TTL_MS });
         return safe;
     };
+};
+export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTargetIds, mainSessionId, mainFrameId, iframeSessions = new Map(), pendingSessionInits = new Set(), frameOrigins = new Map(), embeddedFrameOrigins = new Set(), resolveHost = defaultResolveHost, }) => {
+    const blockedRequestIds = new Set();
+    const inflightRequestIds = new Set();
+    const requestMeta = new Map();
+    const knownSessions = new Set([mainSessionId]);
+    const pageSessions = new Set([mainSessionId]);
+    const trackedFrameSessions = new Set([mainSessionId]);
+    const iframeWorkerOrigins = new Map();
+    const isSafeResolvedPublicHost = createPublicHostDnsChecker(resolveHost);
     const reqKey = (sid, requestId) => `${sid ?? mainSessionId}:${requestId}`;
     const isTrackedSession = (sid) => sid === undefined || trackedFrameSessions.has(sid);
     const recordFrameOrigin = (frameId, rawUrl) => {

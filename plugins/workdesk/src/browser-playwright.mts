@@ -1,0 +1,1851 @@
+// Real Microsoft Playwright (`playwright-core`) browser engine for `workdesk browser`.
+// Connects to the user's already-installed Chrome/Chromium/Brave/Edge (zero 300MB browser download),
+// preserves Workdesk's strict URL allowlist + DNS-rebinding guard + secret redaction,
+// and lets Playwright natively handle CSS-scaled iframes, OOPIFs, Radix/Base UI pointerdown widgets,
+// shadow DOM, auto-scrolling, and Set-of-Mark annotated screenshots.
+
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+
+import {
+  type ActionJournalEntry,
+  type BrowserSnapshot,
+  type ExportCheckRecipe,
+  type FrameInfo,
+  type FrameScrollState,
+  type HealthAuditResult,
+  type ScreenshotOptions,
+  type ScreenshotResult,
+  type SnapshotFrameSummary,
+  type SnapshotNode,
+  STYLE_PROP_PATTERN,
+  type ThemeMode,
+  type ViewportSize,
+  parseTheme,
+  readBaselinePng,
+  splitPiercedTarget,
+  writePrivateScreenshot,
+} from './browser-actions.mjs'
+import {
+  type BrowserEventLogs,
+  type BrowserEvents,
+  type ExtraOriginInput,
+  type LogCursor,
+  type OriginPolicy,
+  createOriginPolicy,
+  createPublicHostDnsChecker,
+  findBrowserBinary,
+  loadConfiguredAllowedUrlRules,
+  normalizeExtraOriginsInput,
+  parseBrowserTargetUrl,
+  parseLoopbackUrl,
+  redactSecrets,
+  sanitizePageText,
+  sanitizeUrlForLog,
+} from './browser-cdp.mjs'
+import { diffPngBuffers, type PngDiffResult } from './browser-png.mjs'
+
+const MAX_EVENT_LOG_ITEMS = 200
+const MAX_ACTION_JOURNAL = 200
+const MAX_SNAPSHOT_NODES = 160
+const ACTION_TIMEOUT_MS = 10_000
+const INSTALL_TIMEOUT_MS = 60_000
+
+// Browser-context globals used strictly inside Playwright `evaluate(...)` callbacks (serialized into Chromium).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+declare const document: any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+declare const window: any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+declare const location: any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+declare const CSS: any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+declare function getComputedStyle(el: any): any
+declare function requestAnimationFrame(cb: () => void): number
+
+// Minimal structural interfaces for `playwright-core` so TypeScript compiles cleanly with zero external @types.
+interface PwLocator {
+  count(): Promise<number>
+  first(): PwLocator
+  click(options?: { button?: 'left' | 'right' | 'middle'; timeout?: number }): Promise<void>
+  dblclick(options?: { button?: 'left' | 'right' | 'middle'; timeout?: number }): Promise<void>
+  hover(options?: { timeout?: number }): Promise<void>
+  fill(value: string, options?: { timeout?: number }): Promise<void>
+  pressSequentially(text: string, options?: { timeout?: number }): Promise<void>
+  selectOption(
+    values: string | { value?: string; label?: string },
+    options?: { timeout?: number },
+  ): Promise<string[]>
+  scrollIntoViewIfNeeded(options?: { timeout?: number }): Promise<void>
+  waitFor(options?: { state?: 'attached' | 'detached' | 'visible' | 'hidden'; timeout?: number }): Promise<void>
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  evaluate<R, A = unknown>(fn: (el: any, arg: A) => R, arg?: A): Promise<R>
+  screenshot(options?: { type?: 'png' }): Promise<Buffer>
+}
+
+interface PwFrame {
+  url(): string
+  name(): string
+  isDetached(): boolean
+  parentFrame(): PwFrame | null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  frameElement(): Promise<{ evaluate<R>(fn: (el: any) => R): Promise<R>; dispose(): Promise<void> }>
+  locator(selector: string): PwLocator
+  getByTestId(testId: string): PwLocator
+  getByLabel(text: string): PwLocator
+  getByText(text: string): PwLocator
+  getByRole(role: string, options?: { name?: string }): PwLocator
+  evaluate<R, A = unknown>(fn: (arg: A) => R, arg?: A): Promise<R>
+}
+
+interface PwRequest {
+  url(): string
+  method(): string
+  resourceType(): string
+  isNavigationRequest(): boolean
+  frame(): PwFrame
+  failure(): { errorText?: string } | null
+}
+
+interface PwResponse {
+  url(): string
+  status(): number
+  request(): PwRequest
+}
+
+interface PwRoute {
+  request(): PwRequest
+  continue(): Promise<void>
+  abort(errorCode?: string): Promise<void>
+}
+
+interface PwConsoleMessage {
+  type(): string
+  text(): string
+}
+
+interface PwDialog {
+  type(): string
+  message(): string
+  dismiss(): Promise<void>
+}
+
+interface PwPage {
+  mainFrame(): PwFrame
+  frames(): PwFrame[]
+  url(): string
+  title(): Promise<string>
+  goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded' | 'networkidle'; timeout?: number }): Promise<unknown>
+  setViewportSize(size: { width: number; height: number }): Promise<void>
+  emulateMedia(options: { colorScheme?: 'light' | 'dark' | null }): Promise<void>
+  screenshot(options?: { fullPage?: boolean; type?: 'png' }): Promise<Buffer>
+  waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: { timeout?: number }): Promise<void>
+  waitForTimeout(timeout: number): Promise<void>
+  keyboard: {
+    press(key: string): Promise<void>
+  }
+  mouse: {
+    move(x: number, y: number): Promise<void>
+    down(options?: { button?: 'left' | 'right' | 'middle'; clickCount?: number }): Promise<void>
+    up(options?: { button?: 'left' | 'right' | 'middle'; clickCount?: number }): Promise<void>
+  }
+  on(event: 'console', handler: (msg: PwConsoleMessage) => void): void
+  on(event: 'pageerror', handler: (err: Error) => void): void
+  on(event: 'request', handler: (req: PwRequest) => void): void
+  on(event: 'requestfinished', handler: (req: PwRequest) => void): void
+  on(event: 'requestfailed', handler: (req: PwRequest) => void): void
+  on(event: 'response', handler: (res: PwResponse) => void): void
+  on(event: 'dialog', handler: (dlg: PwDialog) => void): void
+}
+
+interface PwBrowserContext {
+  route(url: string, handler: (route: PwRoute) => Promise<void> | void): Promise<void>
+  newPage(): Promise<PwPage>
+  close(): Promise<void>
+}
+
+interface PwBrowser {
+  newContext(options?: {
+    viewport?: { width: number; height: number }
+    colorScheme?: 'light' | 'dark'
+  }): Promise<PwBrowserContext>
+  close(): Promise<void>
+}
+
+interface PwModule {
+  chromium: {
+    launch(options?: {
+      executablePath?: string
+      headless?: boolean
+      args?: string[]
+    }): Promise<PwBrowser>
+  }
+}
+
+export interface PlaywrightBrowserHandle {
+  engine: 'playwright'
+  chromePid: undefined
+  originPolicy: OriginPolicy
+  events: BrowserEvents
+  markLogCursor: () => LogCursor
+  logsSince: (cursor: LogCursor) => BrowserEventLogs
+  close: () => Promise<void>
+}
+
+export interface LaunchPlaywrightOptions {
+  headed?: boolean
+  allowOrigins?: string[]
+  extraOrigins?: ExtraOriginInput[]
+  viewport?: ViewportSize
+  theme?: ThemeMode
+  cwd?: string
+  env?: NodeJS.ProcessEnv
+  autoInstall?: boolean
+}
+
+export const playwrightInstallDir = (env: NodeJS.ProcessEnv = process.env): string => {
+  const override = (env.WORKDESK_PLAYWRIGHT_DIR ?? '').trim()
+  if (override !== '') return resolve(override)
+  const xdgData = (env.XDG_DATA_HOME ?? '').trim() || join(homedir(), '.local', 'share')
+  return join(xdgData, 'workdesk', 'playwright')
+}
+
+export const findInstalledPlaywrightPackage = (
+  cwd: string = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env,
+): string | null => {
+  const candidateRoots: string[] = [playwrightInstallDir(env)]
+  let cur = resolve(cwd)
+  for (let depth = 0; depth < 8; depth += 1) {
+    candidateRoots.push(cur)
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+
+  for (const root of candidateRoots) {
+    for (const pkg of ['playwright-core', 'playwright']) {
+      const pkgJson = join(root, 'node_modules', pkg, 'package.json')
+      if (existsSync(pkgJson)) {
+        return join(root, 'node_modules', pkg)
+      }
+    }
+  }
+  return null
+}
+
+export const installPlaywrightCore = (
+  env: NodeJS.ProcessEnv = process.env,
+): { ok: boolean; path: string | null; error?: string } => {
+  const dir = playwrightInstallDir(env)
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+  } catch (err) {
+    return {
+      ok: false,
+      path: null,
+      error: `Failed to create Playwright runtime directory ${dir}: ${err instanceof Error ? err.message : String(err)}`,
+    }
+  }
+
+  const res = spawnSync(
+    'npm',
+    ['install', '--no-save', '--no-audit', '--no-fund', '--prefix', dir, 'playwright-core'],
+    {
+      env: {
+        ...env,
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1',
+        PLAYWRIGHT_SKIP_BROWSER_GC: '1',
+      },
+      encoding: 'utf8',
+      timeout: INSTALL_TIMEOUT_MS,
+    },
+  )
+  if (res.status !== 0) {
+    const detail = (res.stderr || res.stdout || res.error?.message || `exit ${res.status ?? 'unknown'}`).trim()
+    return { ok: false, path: null, error: detail.slice(0, 400) }
+  }
+  const pkgPath = join(dir, 'node_modules', 'playwright-core')
+  if (!existsSync(join(pkgPath, 'package.json'))) {
+    return { ok: false, path: null, error: 'npm install succeeded but playwright-core was not found.' }
+  }
+  return { ok: true, path: pkgPath }
+}
+
+export const loadPlaywrightModule = ({
+  cwd = process.cwd(),
+  env = process.env,
+  autoInstall = false,
+}: {
+  cwd?: string
+  env?: NodeJS.ProcessEnv
+  autoInstall?: boolean
+} = {}): { mod: PwModule; packagePath: string } | null => {
+  if ((env.WORKDESK_BROWSER_ENGINE ?? '').trim().toLowerCase() === 'cdp') {
+    return null
+  }
+  let pkgPath = findInstalledPlaywrightPackage(cwd, env)
+  if (pkgPath === null && autoInstall && env.WORKDESK_NO_AUTO_PLAYWRIGHT !== '1') {
+    const installed = installPlaywrightCore(env)
+    if (installed.ok && installed.path) {
+      pkgPath = installed.path
+    }
+  }
+  if (pkgPath === null) return null
+
+  try {
+    const req = createRequire(import.meta.url)
+    const loaded = req(pkgPath) as Partial<PwModule>
+    if (loaded && typeof loaded.chromium?.launch === 'function') {
+      return { mod: loaded as PwModule, packagePath: pkgPath }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+const pushBounded = <T,>(arr: T[], item: T): void => {
+  if (arr.length >= MAX_EVENT_LOG_ITEMS) arr.shift()
+  arr.push(item)
+}
+
+const mapPlaywrightResourceTypeToCdp = (type: string): string => {
+  switch (type.toLowerCase()) {
+    case 'font':
+      return 'Font'
+    case 'stylesheet':
+      return 'Stylesheet'
+    case 'image':
+      return 'Image'
+    case 'media':
+      return 'Media'
+    case 'texttrack':
+      return 'TextTrack'
+    case 'document':
+      return 'Document'
+    case 'script':
+      return 'Script'
+    case 'xhr':
+      return 'XHR'
+    case 'fetch':
+      return 'Fetch'
+    case 'websocket':
+      return 'WebSocket'
+    default:
+      return 'Other'
+  }
+}
+
+const originOfUrl = (rawUrl: string): string | null => {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return `${parsed.protocol}//${parsed.host}`.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+const normalizePlaywrightKey = (keyName: string, modifiers: readonly string[]): string => {
+  const modMap: Record<string, string> = {
+    alt: 'Alt',
+    ctrl: 'Control',
+    control: 'Control',
+    meta: 'Meta',
+    cmd: 'Meta',
+    command: 'Meta',
+    shift: 'Shift',
+  }
+  const mods = modifiers
+    .map(m => modMap[String(m).toLowerCase()])
+    .filter((m): m is string => Boolean(m))
+  const trimmed = keyName.trim()
+  const keyAlias: Record<string, string> = {
+    esc: 'Escape',
+    return: 'Enter',
+    space: 'Space',
+    up: 'ArrowUp',
+    down: 'ArrowDown',
+    left: 'ArrowLeft',
+    right: 'ArrowRight',
+  }
+  const normalizedKey = keyAlias[trimmed.toLowerCase()] ?? trimmed
+  return mods.length > 0 ? `${mods.join('+')}+${normalizedKey}` : normalizedKey
+}
+
+const pwSnapshotInPage = ({
+  rootSelector,
+  maxNodes,
+  startRef = 0,
+}: {
+  rootSelector?: string
+  maxNodes: number
+  startRef?: number
+}) => {
+  const INTERACTIVE_ROLES = new Set([
+    'button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option',
+    'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox',
+    'menuitemradio', 'slider', 'spinbutton', 'treeitem',
+  ])
+  const SEMANTIC_ROLES = new Set([
+    'heading', 'status', 'alert', 'dialog', 'alertdialog', 'navigation', 'main', 'region',
+  ])
+  const INTERACTIVE_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY'])
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const clearRefs = (root: any): void => {
+    const all = root.querySelectorAll ? root.querySelectorAll('[data-wd-ref]') : []
+    for (const el of all) el.removeAttribute('data-wd-ref')
+    const hosts = root.querySelectorAll ? root.querySelectorAll('*') : []
+    for (const el of hosts) {
+      if (el.shadowRoot) clearRefs(el.shadowRoot)
+    }
+  }
+  clearRefs(document)
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const isVisible = (el: any): boolean => {
+    if (!el || el.nodeType !== 1) return false
+    const style = getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+    if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false
+    const r = el.getBoundingClientRect()
+    return r.width > 0 || r.height > 0
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const inferRole = (el: any): string => {
+    const explicit = String(el.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0]
+    if (explicit) return explicit
+    const tag = String(el.tagName || '')
+    if (tag === 'A' && el.hasAttribute('href')) return 'link'
+    if (tag === 'BUTTON' || tag === 'SUMMARY') return 'button'
+    if (tag === 'SELECT') return 'combobox'
+    if (tag === 'TEXTAREA') return 'textbox'
+    if (tag === 'INPUT') {
+      const t = String(el.getAttribute('type') || 'text').toLowerCase()
+      if (t === 'checkbox') return 'checkbox'
+      if (t === 'radio') return 'radio'
+      if (t === 'button' || t === 'submit' || t === 'reset') return 'button'
+      if (t === 'range') return 'slider'
+      if (t === 'search') return 'searchbox'
+      if (t === 'hidden') return ''
+      return 'textbox'
+    }
+    if (/^H[1-6]$/.test(tag)) return 'heading'
+    if (tag === 'DIALOG') return 'dialog'
+    if (tag === 'NAV') return 'navigation'
+    if (tag === 'MAIN') return 'main'
+    if (el.isContentEditable) return 'textbox'
+    return ''
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const accessibleName = (el: any): string => {
+    const aria = el.getAttribute('aria-label')
+    if (aria && String(aria).trim()) return String(aria).trim().slice(0, 120)
+    const labelledBy = el.getAttribute('aria-labelledby')
+    if (labelledBy) {
+      const parts = String(labelledBy)
+        .trim()
+        .split(/\s+/)
+        .map(id => {
+          const ref = document.getElementById(id)
+          return ref ? String(ref.innerText || ref.textContent || '').trim() : ''
+        })
+        .filter(Boolean)
+      if (parts.length > 0) return parts.join(' ').replace(/\s+/g, ' ').slice(0, 120)
+    }
+    if (el.id) {
+      try {
+        const lbl = document.querySelector(`label[for=${JSON.stringify(el.id)}]`)
+        if (lbl) {
+          const t = String(lbl.innerText || lbl.textContent || '').replace(/\s+/g, ' ').trim()
+          if (t) return t.slice(0, 120)
+        }
+      } catch {
+        // Ignore invalid selector id.
+      }
+    }
+    const parentLabel = el.closest && el.closest('label')
+    if (parentLabel && parentLabel !== el) {
+      const t = String(parentLabel.innerText || parentLabel.textContent || '').replace(/\s+/g, ' ').trim()
+      if (t) return t.slice(0, 120)
+    }
+    const title = el.getAttribute('title')
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      const ph = el.getAttribute('placeholder')
+      if (ph && String(ph).trim()) return String(ph).trim().slice(0, 120)
+      if (el.type === 'button' || el.type === 'submit' || el.type === 'reset') {
+        const v = String(el.value || '').trim()
+        if (v) return v.slice(0, 120)
+      }
+      if (title && String(title).trim()) return String(title).trim().slice(0, 120)
+      return ''
+    }
+    const text = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+    if (text) return text.slice(0, 120)
+    if (title && String(title).trim()) return String(title).trim().slice(0, 120)
+    const alt = el.getAttribute('alt')
+    if (alt && String(alt).trim()) return String(alt).trim().slice(0, 120)
+    return ''
+  }
+
+  const root = rootSelector ? document.querySelector(rootSelector) : document.body || document.documentElement
+  const nodes: Array<Omit<SnapshotNode, 'frameAlias' | 'frameId'>> = []
+  const stableLocators: Record<string, string> = {}
+  let refNum = startRef
+  let totalCandidates = 0
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const computeStableLocator = (el: any, role: string, name: string): string | undefined => {
+    const tid = el.getAttribute('data-testid')
+    if (tid && document.querySelectorAll(`[data-testid=${JSON.stringify(tid)}]`).length === 1) {
+      return `testid=${tid}`
+    }
+    if (el.id && document.querySelectorAll(`#${CSS.escape ? CSS.escape(el.id) : el.id}`).length === 1) {
+      return `#${el.id}`
+    }
+    if (role && name) {
+      return `role=${role} name=${JSON.stringify(name)}`
+    }
+    return undefined
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const walk = (container: any): void => {
+    if (!container) return
+    const children = container.children || []
+    for (const el of children) {
+      if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'NOSCRIPT' || el.tagName === 'IFRAME') {
+        continue
+      }
+      if (isVisible(el)) {
+        const role = inferRole(el)
+        const isInteractive =
+          INTERACTIVE_ROLES.has(role) ||
+          INTERACTIVE_TAGS.has(el.tagName) ||
+          (el.tagName === 'A' && el.hasAttribute('href')) ||
+          Boolean(el.isContentEditable) ||
+          (el.hasAttribute('tabindex') && Number(el.getAttribute('tabindex')) >= 0 && typeof el.onclick === 'function')
+        const isSemantic = SEMANTIC_ROLES.has(role)
+
+        if (isInteractive || isSemantic) {
+          totalCandidates += 1
+          if (nodes.length < maxNodes) {
+            const name = accessibleName(el)
+            let ref: string | undefined
+            if (isInteractive) {
+              refNum += 1
+              ref = `e${refNum}`
+              el.setAttribute('data-wd-ref', ref)
+              const stable = computeStableLocator(el, role, name)
+              if (stable) stableLocators[ref] = stable
+            }
+            let value: string | undefined
+            if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio' && el.type !== 'button' && el.type !== 'submit') {
+              value = el.type === 'password' ? (el.value ? '[REDACTED]' : '') : String(el.value || '').slice(0, 120)
+            } else if (el.tagName === 'TEXTAREA') {
+              value = String(el.value || '').slice(0, 120)
+            } else if (el.tagName === 'SELECT') {
+              const opt = el.selectedOptions && el.selectedOptions[0]
+              value = opt ? String(opt.textContent || opt.value || '').trim().slice(0, 120) : ''
+            }
+            const ariaExpanded = el.getAttribute('aria-expanded')
+            const expanded = ariaExpanded === 'true' ? true : ariaExpanded === 'false' ? false : undefined
+            const ariaChecked = el.getAttribute('aria-checked')
+            let checked: string | boolean | undefined
+            if (ariaChecked === 'true' || ariaChecked === 'false' || ariaChecked === 'mixed') {
+              checked = ariaChecked
+            } else if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+              checked = Boolean(el.checked)
+            }
+            const ariaPressed = el.getAttribute('aria-pressed')
+            if (checked === undefined && (ariaPressed === 'true' || ariaPressed === 'false')) {
+              checked = ariaPressed
+            }
+            const selected = el.getAttribute('aria-selected') === 'true'
+            const disabled = el.disabled === true || el.getAttribute('aria-disabled') === 'true'
+            const level = /^H([1-6])$/.test(el.tagName) ? Number(el.tagName[1]) : undefined
+            if (ref || name) {
+              nodes.push({
+                ref,
+                role: role || 'generic',
+                name,
+                backendDOMNodeId: refNum,
+                isInteractive: Boolean(isInteractive),
+                value: value !== undefined && value !== '' ? value : undefined,
+                checked,
+                disabled,
+                selected,
+                expanded,
+                level,
+              })
+            }
+          }
+        }
+      }
+      if (el.shadowRoot) walk(el.shadowRoot)
+      walk(el)
+    }
+  }
+  if (root) walk(root)
+
+  const scrollingEl = document.scrollingElement || document.documentElement
+  let scroll: FrameScrollState = {
+    x: Math.round(window.scrollX || (scrollingEl ? scrollingEl.scrollLeft : 0)),
+    y: Math.round(window.scrollY || (scrollingEl ? scrollingEl.scrollTop : 0)),
+    maxY: scrollingEl ? Math.max(0, Math.round(scrollingEl.scrollHeight - scrollingEl.clientHeight)) : 0,
+  }
+  if (scroll.maxY <= 4 && scroll.y === 0) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let best: any = null
+    let bestOverflow = 0
+    for (const el of document.querySelectorAll('*')) {
+      if (el === document.documentElement || el === document.body) continue
+      const overflowY = el.scrollHeight - el.clientHeight
+      if (overflowY <= 4 || el.clientHeight < 100) continue
+      const st = getComputedStyle(el)
+      if (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') {
+        if (overflowY > bestOverflow) {
+          bestOverflow = overflowY
+          best = el
+        }
+      }
+    }
+    if (best) {
+      scroll = { x: Math.round(best.scrollLeft), y: Math.round(best.scrollTop), maxY: Math.round(bestOverflow) }
+    }
+  }
+
+  return {
+    url: String(location.href || ''),
+    title: String(document.title || ''),
+    nodes,
+    stableLocators,
+    lastRefNum: refNum,
+    totalCandidates,
+    scroll,
+  }
+}
+
+const pwScrollInPage = ({
+  dx,
+  dy,
+  targetSelector,
+}: {
+  dx: number
+  dy: number
+  targetSelector?: string
+}): { x: number; y: number } => {
+  if (targetSelector) {
+    const el = document.querySelector(targetSelector)
+    if (el) {
+      el.scrollBy(dx, dy)
+      return { x: Math.round(el.scrollLeft), y: Math.round(el.scrollTop) }
+    }
+  }
+  const beforeX = Math.round(window.scrollX)
+  const beforeY = Math.round(window.scrollY)
+  window.scrollBy(dx, dy)
+  const afterX = Math.round(window.scrollX)
+  const afterY = Math.round(window.scrollY)
+  if (afterX !== beforeX || afterY !== beforeY || (dx === 0 && dy === 0)) {
+    return { x: afterX, y: afterY }
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let best: any = null
+  let bestOverflow = 0
+  for (const el of document.querySelectorAll('*')) {
+    if (el === document.documentElement || el === document.body) continue
+    const overflowY = el.scrollHeight - el.clientHeight
+    if (overflowY <= 4 || el.clientHeight < 100) continue
+    const st = getComputedStyle(el)
+    if (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') {
+      if (overflowY > bestOverflow) {
+        bestOverflow = overflowY
+        best = el
+      }
+    }
+  }
+  if (best) {
+    best.scrollBy(dx, dy)
+    return { x: Math.round(best.scrollLeft), y: Math.round(best.scrollTop) }
+  }
+  return { x: afterX, y: afterY }
+}
+
+const pwHealthInPage = (): HealthAuditResult => {
+  const docEl = document.documentElement
+  const scrollWidth = docEl ? docEl.scrollWidth : 0
+  const innerWidth = window.innerWidth || 0
+  const overflowX = Math.max(0, Math.round(scrollWidth - innerWidth))
+  const bodyText = String(document.body && document.body.innerText ? document.body.innerText : '').trim()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const brokenImages = Array.from(document.querySelectorAll('img')).filter((img: any) =>
+    Boolean(img.complete && img.naturalWidth === 0 && img.getAttribute('src')),
+  ).length
+  return {
+    overflowX,
+    scrollWidth: Math.round(scrollWidth),
+    innerWidth: Math.round(innerWidth),
+    textLength: bodyText.length,
+    nonBlank: bodyText.length > 0,
+    brokenImages,
+    unlabeledControls: 0,
+    duplicateIds: 0,
+    contrastFailures: [],
+  }
+}
+
+const pwInjectAnnotationsInPage = ({ prefix }: { prefix: string }): void => {
+  const existing = document.getElementById('__wd_som_overlay__')
+  if (existing) existing.remove()
+  const root = document.createElement('div')
+  root.id = '__wd_som_overlay__'
+  root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;'
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const collect = (container: any): any[] => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const els: any[] = []
+    for (const el of container.querySelectorAll('[data-wd-ref]')) els.push(el)
+    for (const el of container.querySelectorAll('*')) {
+      if (el.shadowRoot) els.push(...collect(el.shadowRoot))
+    }
+    return els
+  }
+  for (const el of collect(document)) {
+    const ref = el.getAttribute('data-wd-ref')
+    if (!ref) continue
+    const r = el.getBoundingClientRect()
+    if (r.width <= 0 && r.height <= 0) continue
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) continue
+    const box = document.createElement('div')
+    box.style.cssText =
+      'position:fixed;border:1.5px solid #e11d48;box-sizing:border-box;pointer-events:none;' +
+      `left:${Math.max(0, r.left)}px;top:${Math.max(0, r.top)}px;` +
+      `width:${Math.max(2, r.width)}px;height:${Math.max(2, r.height)}px;`
+    const tag = document.createElement('span')
+    tag.textContent = prefix ? `${prefix}:${ref}` : String(ref)
+    tag.style.cssText =
+      'position:absolute;top:-1px;left:-1px;background:#e11d48;color:#fff;' +
+      'font:700 10px/1 monospace;padding:2px 3px;border-radius:2px;white-space:nowrap;'
+    box.appendChild(tag)
+    root.appendChild(box)
+  }
+  ;(document.documentElement || document.body).appendChild(root)
+}
+
+const pwRemoveAnnotationsInPage = (): void => {
+  const el = document.getElementById('__wd_som_overlay__')
+  if (el) el.remove()
+}
+
+interface PwFrameEntry {
+  alias: string
+  frameId: string
+  pwFrame: PwFrame
+  info: FrameInfo
+}
+
+export class PlaywrightBrowserController {
+  readonly engine = 'playwright' as const
+  private readonly page: PwPage
+  private readonly browserHandle: PlaywrightBrowserHandle
+  currentViewport: ViewportSize
+  currentTheme: ThemeMode
+  activeFrameId: string | null = null
+  private lastUrl = ''
+  private lastSnapshot: BrowserSnapshot | null = null
+  private readonly lastSnapshotByScope = new Map<string, BrowserSnapshot>()
+  private readonly frameIds = new WeakMap<PwFrame, string>()
+  private nextFrameSeq = 1
+  private lastEntries: PwFrameEntry[] = []
+  private readonly lastRefFrame = new Map<string, string>()
+  private readonly stableLocatorByFrameRef = new Map<string, string>()
+  private readonly actionJournal: ActionJournalEntry[] = []
+
+  constructor(
+    page: PwPage,
+    browserHandle: PlaywrightBrowserHandle,
+    { viewport = { width: 1280, height: 800 }, theme = 'light' }: { viewport?: ViewportSize; theme?: ThemeMode } = {},
+  ) {
+    this.page = page
+    this.browserHandle = browserHandle
+    this.currentViewport = viewport
+    this.currentTheme = theme
+  }
+
+  private idOfFrame(pwFrame: PwFrame): string {
+    let id = this.frameIds.get(pwFrame)
+    if (!id) {
+      id = `pw-f-${this.nextFrameSeq++}`
+      this.frameIds.set(pwFrame, id)
+    }
+    return id
+  }
+
+  private recordAction(entry: ActionJournalEntry): void {
+    if (this.actionJournal.length >= MAX_ACTION_JOURNAL) return
+    this.actionJournal.push(entry)
+  }
+
+  private async listFrameEntries(): Promise<PwFrameEntry[]> {
+    const main = this.page.mainFrame()
+    const mainOrigin = originOfUrl(main.url())
+    const liveFrames = this.page.frames().filter(f => !f.isDetached())
+    const entries: PwFrameEntry[] = []
+    const aliasByFrame = new Map<PwFrame, string>()
+    let childSeq = 1
+
+    for (const pwFrame of liveFrames) {
+      const isMain = pwFrame === main
+      const alias = isMain ? 'main' : `f${childSeq++}`
+      aliasByFrame.set(pwFrame, alias)
+    }
+
+    for (const pwFrame of liveFrames) {
+      const isMain = pwFrame === main
+      const alias = aliasByFrame.get(pwFrame) ?? 'main'
+      const parent = pwFrame.parentFrame()
+      const parentAlias = parent ? aliasByFrame.get(parent) ?? 'main' : undefined
+      const url = pwFrame.url()
+      const frameOrigin = originOfUrl(url)
+      const isOutOfProcess = !isMain && mainOrigin !== null && frameOrigin !== null && frameOrigin !== mainOrigin
+      const isBlockedOrError = url.startsWith('chrome-error://')
+      let ownerLocator: string | undefined
+      let title = ''
+      let name = pwFrame.name() || ''
+      if (!isMain) {
+        try {
+          const handle = await pwFrame.frameElement()
+          try {
+            const meta = await handle.evaluate<{ id: string; name: string; title: string; testId: string }>(el => ({
+              id: String(el.getAttribute('id') || ''),
+              name: String(el.getAttribute('name') || ''),
+              title: String(el.getAttribute('title') || ''),
+              testId: String(el.getAttribute('data-testid') || ''),
+            }))
+            name = name || meta.name
+            title = meta.title
+            if (meta.testId) ownerLocator = `testid=${meta.testId}`
+            else if (meta.id) ownerLocator = `#${meta.id}`
+            else if (meta.name) ownerLocator = `name=${meta.name}`
+            else if (meta.title) ownerLocator = `title=${meta.title}`
+          } finally {
+            await handle.dispose()
+          }
+        } catch {
+          // Cross-origin or detached frameElement — alias fallback is fine.
+        }
+      }
+
+      const frameId = this.idOfFrame(pwFrame)
+      entries.push({
+        alias,
+        frameId,
+        pwFrame,
+        info: {
+          alias,
+          frameId,
+          sessionId: 'playwright',
+          isSessionRoot: isMain || isOutOfProcess,
+          parentFrameId: parent ? this.idOfFrame(parent) : undefined,
+          parentAlias,
+          parentSessionId: parent ? 'playwright' : undefined,
+          ownerBackendNodeId: undefined,
+          ownerLocator: isMain ? undefined : ownerLocator ?? alias,
+          locatorChain: isMain ? [] : [ownerLocator ?? alias],
+          ancestors: [],
+          url,
+          name,
+          title,
+          isBlockedOrError,
+          isOutOfProcess,
+        },
+      })
+    }
+
+    this.lastEntries = entries
+    return entries
+  }
+
+  private async resolveFrameEntry(selector?: string): Promise<PwFrameEntry> {
+    const entries = await this.listFrameEntries()
+    if (!selector || selector.trim() === '') {
+      if (this.activeFrameId !== null) {
+        const active = entries.find(e => e.frameId === this.activeFrameId)
+        if (active) return active
+      }
+      return entries[0]
+    }
+    const trimmed = selector.trim()
+    const lower = trimmed.toLowerCase()
+    if (lower === 'main' || lower === 'top') return entries[0]
+    if (lower === 'parent') {
+      const current = entries.find(e => e.frameId === this.activeFrameId)
+      if (current?.info.parentFrameId) {
+        const parent = entries.find(e => e.frameId === current.info.parentFrameId)
+        if (parent) return parent
+      }
+      return entries[0]
+    }
+    const byAlias = entries.find(e => e.alias.toLowerCase() === lower)
+    if (byAlias) return byAlias
+    const byName = entries.find(
+      e => e.info.name.toLowerCase() === lower || `name=${e.info.name.toLowerCase()}` === lower,
+    )
+    if (byName) return byName
+    const byLocator = entries.find(e => e.info.ownerLocator?.toLowerCase() === lower)
+    if (byLocator) return byLocator
+    throw new Error(`No frame matched "${sanitizePageText(trimmed, 80)}". Run "workdesk browser frames" to inspect frames.`)
+  }
+
+  private buildFrameLocator(pwFrame: PwFrame, target: string): PwLocator {
+    if (/^e[1-9]\d*$/.test(target)) {
+      return pwFrame.locator(`[data-wd-ref="${target}"]`).first()
+    }
+    if (target.startsWith('testid=')) {
+      return pwFrame.getByTestId(target.slice(7)).first()
+    }
+    if (target.startsWith('label=')) {
+      return pwFrame.getByLabel(target.slice(6)).first()
+    }
+    if (target.startsWith('text=')) {
+      return pwFrame.getByText(target.slice(5)).first()
+    }
+    if (target.startsWith('role=')) {
+      const rest = target.slice(5).trim()
+      const m = /^([a-zA-Z]+)\s+name=(.+)$/.exec(rest)
+      if (m) {
+        let name = m[2].trim()
+        if ((name.startsWith('"') && name.endsWith('"')) || (name.startsWith("'") && name.endsWith("'"))) {
+          name = name.slice(1, -1)
+        }
+        return pwFrame.getByRole(m[1].toLowerCase(), { name }).first()
+      }
+      return pwFrame.getByRole(rest.toLowerCase()).first()
+    }
+    return pwFrame.locator(target).first()
+  }
+
+  private async hasRefInFrame(pwFrame: PwFrame, ref: string): Promise<boolean> {
+    const count = await pwFrame
+      .evaluate<number, string>(r => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const find = (root: any): boolean => {
+          if (root.querySelector(`[data-wd-ref="${r}"]`)) return true
+          for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot && find(el.shadowRoot)) return true
+          }
+          return false
+        }
+        return find(document) ? 1 : 0
+      }, ref)
+      .catch(() => 0)
+    return count > 0
+  }
+
+  private async resolveLocator(
+    rawTarget: string,
+    explicitFrame?: string,
+  ): Promise<{ entry: PwFrameEntry; locator: PwLocator; cleanTarget: string; stableTarget: string }> {
+    const pierced = splitPiercedTarget(rawTarget)
+    let frameSpec = explicitFrame
+    if (!frameSpec && pierced.frameParts.length > 0) {
+      frameSpec = pierced.frameParts[pierced.frameParts.length - 1]
+    }
+    const target = pierced.target.trim()
+    if (target === '') throw new Error('Target must be a non-empty ref or selector.')
+
+    const entries = await this.listFrameEntries()
+    let entry: PwFrameEntry | undefined
+
+    if (frameSpec !== undefined && frameSpec.trim() !== '') {
+      entry = await this.resolveFrameEntry(frameSpec)
+    } else if (this.activeFrameId !== null) {
+      entry = await this.resolveFrameEntry()
+    } else if (/^e[1-9]\d*$/.test(target)) {
+      const rememberedId = this.lastRefFrame.get(target)
+      if (rememberedId) {
+        const candidate = entries.find(e => e.frameId === rememberedId)
+        if (candidate && (await this.hasRefInFrame(candidate.pwFrame, target))) {
+          entry = candidate
+        }
+      }
+      if (!entry) {
+        for (const e of entries) {
+          if (!e.info.isBlockedOrError && (await this.hasRefInFrame(e.pwFrame, target))) {
+            entry = e
+            break
+          }
+        }
+      }
+      if (!entry) {
+        throw new Error(`Unknown ref "${target}" in frame main. Run "workdesk browser snapshot" to refresh refs.`)
+      }
+    } else {
+      // Unscoped non-ref selector: check main first, then child frames; fail clearly if ambiguous across multiple frames.
+      const mainCount = await this.buildFrameLocator(entries[0].pwFrame, target).count().catch(() => 0)
+      if (mainCount > 0) {
+        entry = entries[0]
+      } else {
+        const matched: PwFrameEntry[] = []
+        for (const child of entries.slice(1)) {
+          if (child.info.isBlockedOrError) continue
+          const c = await this.buildFrameLocator(child.pwFrame, target).count().catch(() => 0)
+          if (c > 0) matched.push(child)
+        }
+        if (matched.length > 1) {
+          const names = matched
+            .map(m => (m.info.ownerLocator ? `${m.alias} (${m.info.ownerLocator})` : m.alias))
+            .join(', ')
+          throw new Error(
+            `Ambiguous target "${sanitizePageText(target, 80)}" matched in multiple frames (${names}). Pass --frame <alias> or "<frame> >> <target>".`,
+          )
+        }
+        entry = matched[0] ?? entries[0]
+      }
+    }
+
+    if (/^e[1-9]\d*$/.test(target)) {
+      if (!(await this.hasRefInFrame(entry.pwFrame, target))) {
+        const refreshHint =
+          entry.alias === 'main'
+            ? 'Run "workdesk browser snapshot" to refresh refs.'
+            : `Run "workdesk browser snapshot --frame ${entry.alias}" to refresh refs.`
+        throw new Error(`Unknown ref "${target}" in frame ${entry.alias}. ${refreshHint}`)
+      }
+    }
+
+    const stableTarget = this.stableLocatorByFrameRef.get(`${entry.frameId}:${target}`) ?? target
+    return { entry, locator: this.buildFrameLocator(entry.pwFrame, target), cleanTarget: target, stableTarget }
+  }
+
+  // Workaround for Chromium/Playwright's scaled cross-origin OOPIF bug:
+  // when an ancestor iframe has CSS transform:scale(...) (contentWidth !== layoutContentW),
+  // map the target's exact bounding rect through each ancestor iframe's rendered scale into top viewport coords.
+  private async scaledIframeCenterInTopViewport(
+    entry: PwFrameEntry,
+    locator: PwLocator,
+  ): Promise<{ x: number; y: number } | null> {
+    if (entry.alias === 'main') return null
+    const chain: PwFrame[] = []
+    let cur: PwFrame | null = entry.pwFrame
+    while (cur && cur !== this.page.mainFrame()) {
+      chain.push(cur)
+      cur = cur.parentFrame()
+    }
+    if (chain.length === 0) return null
+
+    // Check if any ancestor iframe is CSS-scaled before overriding native Playwright click.
+    const ancestorRects: Array<{
+      contentLeft: number
+      contentTop: number
+      contentWidth: number
+      contentHeight: number
+      layoutContentW: number
+      layoutContentH: number
+      parentVw: number
+      parentVh: number
+      isScaled: boolean
+    }> = []
+    let anyScaled = false
+    for (const f of chain) {
+      const handle = await f.frameElement().catch(() => null)
+      if (!handle) return null
+      try {
+        const rect = await handle.evaluate(el => {
+          const r = el.getBoundingClientRect()
+          const win = el.ownerDocument && el.ownerDocument.defaultView ? el.ownerDocument.defaultView : window
+          const cs = win.getComputedStyle(el)
+          const bl = parseFloat(cs.borderLeftWidth) || 0
+          const bt = parseFloat(cs.borderTopWidth) || 0
+          const br = parseFloat(cs.borderRightWidth) || 0
+          const bb = parseFloat(cs.borderBottomWidth) || 0
+          const pl = parseFloat(cs.paddingLeft) || 0
+          const pt = parseFloat(cs.paddingTop) || 0
+          const pr = parseFloat(cs.paddingRight) || 0
+          const pb = parseFloat(cs.paddingBottom) || 0
+          const cw = Math.max(0, el.clientWidth - pl - pr)
+          const ch = Math.max(0, el.clientHeight - pt - pb)
+          const totalLayoutW = el.offsetWidth || cw + bl + br + pl + pr
+          const totalLayoutH = el.offsetHeight || ch + bt + bb + pt + pb
+          const sx = totalLayoutW > 0 ? r.width / totalLayoutW : 1
+          const sy = totalLayoutH > 0 ? r.height / totalLayoutH : 1
+          return {
+            contentLeft: r.left + (bl + pl) * sx,
+            contentTop: r.top + (bt + pt) * sy,
+            contentWidth: cw * sx,
+            contentHeight: ch * sy,
+            layoutContentW: cw,
+            layoutContentH: ch,
+            parentVw: win.innerWidth || 0,
+            parentVh: win.innerHeight || 0,
+            isScaled: Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01,
+          }
+        })
+        if (rect.isScaled) anyScaled = true
+        ancestorRects.push(rect)
+      } finally {
+        await handle.dispose()
+      }
+    }
+    if (!anyScaled) return null
+
+    await locator.scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT_MS }).catch(() => {})
+    const localRect = await locator
+      .evaluate(el => {
+        const r = el.getBoundingClientRect()
+        const win = el.ownerDocument && el.ownerDocument.defaultView ? el.ownerDocument.defaultView : window
+        return {
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          vw: win.innerWidth || 0,
+          vh: win.innerHeight || 0,
+        }
+      })
+      .catch(() => null)
+    if (!localRect) return null
+
+    let { left, top, right, bottom, vw, vh } = localRect
+    for (const ownerRect of ancestorRects) {
+      const refW = vw > 0 ? vw : ownerRect.layoutContentW
+      const refH = vh > 0 ? vh : ownerRect.layoutContentH
+      const scaleX = refW > 0 && ownerRect.contentWidth > 0 ? ownerRect.contentWidth / refW : 1
+      const scaleY = refH > 0 && ownerRect.contentHeight > 0 ? ownerRect.contentHeight / refH : 1
+      left = ownerRect.contentLeft + left * scaleX
+      right = ownerRect.contentLeft + right * scaleX
+      top = ownerRect.contentTop + top * scaleY
+      bottom = ownerRect.contentTop + bottom * scaleY
+      vw = ownerRect.parentVw
+      vh = ownerRect.parentVh
+    }
+    return { x: (left + right) / 2, y: (top + bottom) / 2 }
+  }
+
+  async getUrlAndTitle(): Promise<{ url: string; title: string }> {
+    const title = await this.page.title().catch(() => '')
+    return { url: this.page.url(), title }
+  }
+
+  async getActiveFrame(): Promise<FrameInfo> {
+    const entry = await this.resolveFrameEntry()
+    return entry.info
+  }
+
+  async frames(): Promise<FrameInfo[]> {
+    return (await this.listFrameEntries()).map(e => e.info)
+  }
+
+  async setFrame(target: string): Promise<FrameInfo> {
+    const entry = await this.resolveFrameEntry(target)
+    this.activeFrameId = entry.alias === 'main' ? null : entry.frameId
+    return entry.info
+  }
+
+  async open(rawUrl: string): Promise<BrowserSnapshot> {
+    const allowedRules = loadConfiguredAllowedUrlRules().all
+    const parsed = parseBrowserTargetUrl(rawUrl, allowedRules)
+    if (parsed.isLoopback) {
+      this.browserHandle.originPolicy.addLoopbackOrigin(parsed.origin)
+    }
+    this.activeFrameId = null
+    this.lastUrl = parsed.url
+    await this.page.goto(parsed.url, { waitUntil: 'domcontentloaded', timeout: 20_000 })
+    await this.page
+      .mainFrame()
+      .evaluate(async () => {
+        if (document.fonts && document.fonts.ready) {
+          await Promise.race([document.fonts.ready.catch(() => {}), new Promise<void>(r => setTimeout(r, 3000))])
+        }
+        await new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      .catch(() => {})
+    await this.page.waitForTimeout(120)
+    return await this.snapshot()
+  }
+
+  async snapshot({ rootSelector, frame }: { rootSelector?: string; frame?: string } = {}): Promise<BrowserSnapshot> {
+    const entries = await this.listFrameEntries()
+    let targetEntries: PwFrameEntry[]
+    let activeAlias = 'main'
+    if (frame !== undefined && frame.trim() !== '') {
+      const single = await this.resolveFrameEntry(frame)
+      targetEntries = [single]
+      activeAlias = single.alias
+    } else if (this.activeFrameId !== null) {
+      const active = entries.find(e => e.frameId === this.activeFrameId) ?? entries[0]
+      targetEntries = [active]
+      activeAlias = active.alias
+    } else {
+      targetEntries = entries
+      activeAlias = 'main'
+    }
+
+    const allNodes: SnapshotNode[] = []
+    const frameSummaries: SnapshotFrameSummary[] = []
+    let totalCandidates = 0
+    let pageUrl = this.page.url()
+    let pageTitle = await this.page.title().catch(() => '')
+    const isMultiFrame = targetEntries.length > 1
+    let nextStartRef = 0
+    if (isMultiFrame) {
+      this.lastRefFrame.clear()
+    }
+
+    for (const entry of targetEntries) {
+      if (entry.info.isBlockedOrError) {
+        frameSummaries.push({
+          alias: entry.alias,
+          frameId: entry.frameId,
+          parentAlias: entry.info.parentAlias,
+          ownerLocator: entry.info.ownerLocator,
+          url: entry.info.url,
+          name: entry.info.name,
+          title: entry.info.title,
+          isBlockedOrError: true,
+          isOutOfProcess: entry.info.isOutOfProcess,
+          nodeCount: 0,
+          omittedCount: 0,
+        })
+        continue
+      }
+
+      const remaining = Math.max(20, MAX_SNAPSHOT_NODES - allNodes.length)
+      const data = await entry.pwFrame
+        .evaluate(pwSnapshotInPage, {
+          rootSelector: entry.alias === activeAlias ? rootSelector : undefined,
+          maxNodes: remaining,
+          startRef: isMultiFrame ? nextStartRef : 0,
+        })
+        .catch(() => null)
+
+      if (!data) {
+        frameSummaries.push({
+          alias: entry.alias,
+          frameId: entry.frameId,
+          parentAlias: entry.info.parentAlias,
+          ownerLocator: entry.info.ownerLocator,
+          url: entry.info.url,
+          name: entry.info.name,
+          title: entry.info.title,
+          isBlockedOrError: false,
+          isOutOfProcess: entry.info.isOutOfProcess,
+          nodeCount: 0,
+          omittedCount: 0,
+        })
+        continue
+      }
+
+      if (isMultiFrame) {
+        nextStartRef = data.lastRefNum
+      }
+      if (entry.alias === activeAlias) {
+        pageUrl = data.url || pageUrl
+        pageTitle = data.title || pageTitle
+      }
+      totalCandidates += data.totalCandidates
+      for (const [ref, stable] of Object.entries(data.stableLocators)) {
+        this.stableLocatorByFrameRef.set(`${entry.frameId}:${ref}`, stable)
+      }
+      for (const n of data.nodes) {
+        if (n.ref && isMultiFrame) {
+          this.lastRefFrame.set(n.ref, entry.frameId)
+        }
+        allNodes.push({
+          ...n,
+          frameAlias: entry.alias,
+          frameId: entry.frameId,
+        })
+      }
+      frameSummaries.push({
+        alias: entry.alias,
+        frameId: entry.frameId,
+        parentAlias: entry.info.parentAlias,
+        ownerLocator: entry.info.ownerLocator,
+        url: data.url || entry.info.url,
+        name: entry.info.name,
+        title: entry.info.title,
+        isBlockedOrError: false,
+        isOutOfProcess: entry.info.isOutOfProcess,
+        nodeCount: data.nodes.length,
+        omittedCount: Math.max(0, data.totalCandidates - data.nodes.length),
+        scroll: data.scroll,
+      })
+    }
+
+    const snap: BrowserSnapshot = {
+      url: pageUrl,
+      title: pageTitle,
+      viewport: { ...this.currentViewport },
+      theme: this.currentTheme,
+      nodes: allNodes,
+      totalCandidates,
+      truncated: totalCandidates > allNodes.length,
+      activeFrameAlias: activeAlias,
+      frames: frameSummaries,
+    }
+
+    this.lastSnapshot = snap
+    const scopeKey = frame !== undefined && frame.trim() !== '' ? activeAlias : this.activeFrameId === null ? 'main' : activeAlias
+    this.lastSnapshotByScope.set(scopeKey, snap)
+    return snap
+  }
+
+  lastSnapshotForFrame(frame?: string): BrowserSnapshot | null {
+    if (frame !== undefined && frame.trim() !== '') {
+      const lower = frame.trim().toLowerCase()
+      const hit = this.lastEntries.find(e => e.alias.toLowerCase() === lower)
+      const byAlias = this.lastSnapshotByScope.get(hit ? hit.alias : lower)
+      if (byAlias) return byAlias
+    }
+    if (this.activeFrameId === null) {
+      return this.lastSnapshotByScope.get('main') ?? this.lastSnapshot
+    }
+    const active = this.lastEntries.find(e => e.frameId === this.activeFrameId)
+    return (active ? this.lastSnapshotByScope.get(active.alias) : undefined) ?? this.lastSnapshot
+  }
+
+  async click(
+    rawTarget: string,
+    {
+      double = false,
+      button = 'left',
+      frame,
+      record = true,
+    }: { double?: boolean; button?: 'left' | 'right' | 'middle'; frame?: string; record?: boolean } = {},
+  ): Promise<void> {
+    const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame)
+    const scaledPt = await this.scaledIframeCenterInTopViewport(entry, locator)
+    if (scaledPt !== null) {
+      const count = double ? 2 : 1
+      await this.page.mouse.move(scaledPt.x, scaledPt.y)
+      for (let clickCount = 1; clickCount <= count; clickCount += 1) {
+        await this.page.mouse.down({ button, clickCount })
+        await this.page.mouse.up({ button, clickCount })
+      }
+    } else if (double) {
+      await locator.dblclick({ button, timeout: ACTION_TIMEOUT_MS })
+    } else {
+      await locator.click({ button, timeout: ACTION_TIMEOUT_MS })
+    }
+    if (record) {
+      this.recordAction({
+        action: 'click',
+        target: stableTarget,
+        ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+        ...(double ? { double: true } : {}),
+      })
+    }
+    await this.page.waitForTimeout(120)
+  }
+
+  async hover(rawTarget: string, { frame, record = true }: { frame?: string; record?: boolean } = {}): Promise<void> {
+    const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame)
+    const scaledPt = await this.scaledIframeCenterInTopViewport(entry, locator)
+    if (scaledPt !== null) {
+      await this.page.mouse.move(scaledPt.x, scaledPt.y)
+    } else {
+      await locator.hover({ timeout: ACTION_TIMEOUT_MS })
+    }
+    if (record) {
+      this.recordAction({
+        action: 'hover',
+        target: stableTarget,
+        ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+      })
+    }
+    await this.page.waitForTimeout(60)
+  }
+
+  async fill(
+    rawTarget: string,
+    value: string,
+    { clear = true, frame, record = true }: { clear?: boolean; frame?: string; record?: boolean } = {},
+  ): Promise<void> {
+    const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame)
+    if (clear) {
+      await locator.fill(value, { timeout: ACTION_TIMEOUT_MS })
+    } else {
+      await locator.click({ timeout: ACTION_TIMEOUT_MS })
+      await locator.pressSequentially(value, { timeout: ACTION_TIMEOUT_MS })
+    }
+    if (record) {
+      this.recordAction({
+        action: 'fill',
+        target: stableTarget,
+        value,
+        ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+      })
+    }
+    await this.page.waitForTimeout(80)
+  }
+
+  async select(
+    rawTarget: string,
+    valueOrLabel: string,
+    { frame, record = true }: { frame?: string; record?: boolean } = {},
+  ): Promise<void> {
+    const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame)
+    try {
+      await locator.selectOption({ value: valueOrLabel }, { timeout: 3000 })
+    } catch {
+      await locator.selectOption({ label: valueOrLabel }, { timeout: ACTION_TIMEOUT_MS })
+    }
+    if (record) {
+      this.recordAction({
+        action: 'select',
+        target: stableTarget,
+        value: valueOrLabel,
+        ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+      })
+    }
+    await this.page.waitForTimeout(80)
+  }
+
+  async press(
+    keyName: string,
+    { modifiers = [], frame, record = true }: { modifiers?: string[]; frame?: string; record?: boolean } = {},
+  ): Promise<void> {
+    const entry = await this.resolveFrameEntry(frame)
+    if (entry.alias !== 'main') {
+      await entry.pwFrame.evaluate(() => { window.focus() }).catch(() => {})
+    }
+    const combo = normalizePlaywrightKey(keyName, modifiers)
+    await this.page.keyboard.press(combo)
+    if (record) {
+      this.recordAction({
+        action: 'press',
+        key: keyName,
+        ...(modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
+        ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+      })
+    }
+    await this.page.waitForTimeout(80)
+  }
+
+  async scroll({
+    direction = 'down',
+    amount = 400,
+    target: rawTarget,
+    frame,
+    record = true,
+  }: {
+    direction?: string
+    amount?: number
+    target?: string
+    frame?: string
+    record?: boolean
+  } = {}): Promise<{ x: number; y: number }> {
+    const px = Number.isFinite(amount) && amount > 0 ? Math.min(amount, 20000) : 400
+    const dir = String(direction).toLowerCase()
+    const dx = dir === 'left' ? -px : dir === 'right' ? px : 0
+    const dy = dir === 'up' ? -px : dir === 'down' ? px : 0
+
+    let entry: PwFrameEntry
+    let targetSelector: string | undefined
+    if (rawTarget) {
+      const resolved = await this.resolveLocator(rawTarget, frame)
+      entry = resolved.entry
+      targetSelector = /^e[1-9]\d*$/.test(resolved.cleanTarget)
+        ? `[data-wd-ref="${resolved.cleanTarget}"]`
+        : resolved.cleanTarget
+    } else {
+      entry = await this.resolveFrameEntry(frame)
+    }
+
+    const pos = await entry.pwFrame.evaluate(pwScrollInPage, {
+      dx,
+      dy,
+      targetSelector,
+    })
+    if (record) {
+      this.recordAction({
+        action: 'scroll',
+        direction: dir,
+        amount: px,
+        ...(rawTarget ? { target: rawTarget } : {}),
+        ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+      })
+    }
+    await this.page.waitForTimeout(80)
+    return pos
+  }
+
+  async setViewport(width: number, height: number): Promise<void> {
+    this.currentViewport = { width, height }
+    await this.page.setViewportSize({ width, height })
+    await this.page.waitForTimeout(80)
+  }
+
+  async setTheme(rawTheme: string): Promise<void> {
+    const theme = parseTheme(rawTheme)
+    this.currentTheme = theme
+    await this.page.emulateMedia({ colorScheme: theme })
+    await this.page.waitForTimeout(60)
+  }
+
+  async wait({
+    selector,
+    text,
+    hidden,
+    networkIdle,
+    ms,
+    frame,
+    timeoutMs = ACTION_TIMEOUT_MS,
+  }: {
+    selector?: string
+    text?: string
+    hidden?: string
+    networkIdle?: boolean
+    ms?: number
+    frame?: string
+    timeoutMs?: number
+  } = {}): Promise<void> {
+    if (ms !== undefined) {
+      await this.page.waitForTimeout(Math.min(Math.max(0, ms), 10_000))
+      return
+    }
+    const timeout = Math.min(Math.max(200, timeoutMs), 20_000)
+    if (networkIdle) {
+      await this.page.waitForLoadState('networkidle', { timeout })
+      return
+    }
+    const entry = await this.resolveFrameEntry(frame)
+    if (text !== undefined) {
+      await entry.pwFrame.getByText(text).first().waitFor({ state: 'visible', timeout })
+      return
+    }
+    if (selector !== undefined) {
+      await entry.pwFrame.locator(selector).first().waitFor({ state: 'visible', timeout })
+      return
+    }
+    if (hidden !== undefined) {
+      await entry.pwFrame.locator(hidden).first().waitFor({ state: 'hidden', timeout })
+      return
+    }
+    await this.page.waitForTimeout(100)
+  }
+
+  async style(rawTarget: string, props: string[], { frame }: { frame?: string } = {}): Promise<Record<string, string>> {
+    const cleanProps = props.filter(p => STYLE_PROP_PATTERN.test(p))
+    if (cleanProps.length === 0) {
+      throw new Error('Give one or more valid CSS property names (e.g. color background-color).')
+    }
+    const { locator } = await this.resolveLocator(rawTarget, frame)
+    return await locator.evaluate((el, names) => {
+      const cs = getComputedStyle(el)
+      const out: Record<string, string> = {}
+      for (const p of names) out[p] = String(cs.getPropertyValue(p))
+      return out
+    }, cleanProps)
+  }
+
+  async health({ frame }: { checkContrast?: boolean; frame?: string } = {}): Promise<HealthAuditResult> {
+    const emptyHealth: HealthAuditResult = {
+      overflowX: 0,
+      scrollWidth: 0,
+      innerWidth: this.currentViewport.width,
+      textLength: 0,
+      nonBlank: false,
+      brokenImages: 0,
+      unlabeledControls: 0,
+      duplicateIds: 0,
+      contrastFailures: [],
+    }
+    const entry = frame ? await this.resolveFrameEntry(frame) : (await this.listFrameEntries())[0]
+    if (!entry || entry.info.isBlockedOrError) return emptyHealth
+    const res = await entry.pwFrame.evaluate(pwHealthInPage).catch(() => emptyHealth)
+    return res ?? emptyHealth
+  }
+
+  async screenshot({
+    fullPage = false,
+    target: rawTarget,
+    frame,
+    annotated = false,
+    name,
+    shotsDir,
+    before,
+    expectChange = false,
+  }: ScreenshotOptions = {}): Promise<ScreenshotResult> {
+    const entries = await this.listFrameEntries()
+    if (annotated) {
+      for (const entry of entries) {
+        if (entry.info.isBlockedOrError) continue
+        await entry.pwFrame
+          .evaluate(pwInjectAnnotationsInPage, { prefix: entry.alias === 'main' ? '' : entry.alias })
+          .catch(() => {})
+      }
+    }
+
+    let pngBuffer: Buffer
+    try {
+      if (rawTarget) {
+        const { locator } = await this.resolveLocator(rawTarget, frame)
+        pngBuffer = await locator.screenshot({ type: 'png' })
+      } else if (frame && frame.trim() !== '' && frame.trim().toLowerCase() !== 'main') {
+        const entry = await this.resolveFrameEntry(frame)
+        const handle = await entry.pwFrame.frameElement().catch(() => null)
+        if (handle) {
+          await handle.dispose()
+          const loc = entry.info.ownerLocator
+          if (loc && (loc.startsWith('#') || loc.startsWith('testid='))) {
+            const ownerLoc = loc.startsWith('testid=')
+              ? this.page.mainFrame().getByTestId(loc.slice(7)).first()
+              : this.page.mainFrame().locator(loc).first()
+            pngBuffer = await ownerLoc.screenshot({ type: 'png' })
+          } else {
+            pngBuffer = await this.page.screenshot({ fullPage, type: 'png' })
+          }
+        } else {
+          pngBuffer = await this.page.screenshot({ fullPage, type: 'png' })
+        }
+      } else {
+        pngBuffer = await this.page.screenshot({ fullPage, type: 'png' })
+      }
+    } finally {
+      if (annotated) {
+        for (const entry of entries) {
+          if (entry.info.isBlockedOrError) continue
+          await entry.pwFrame.evaluate(pwRemoveAnnotationsInPage).catch(() => {})
+        }
+      }
+    }
+
+    const filePath = writePrivateScreenshot(pngBuffer, { shotsDir, name })
+    let diff: PngDiffResult | null = null
+    if (before !== undefined && before !== '') {
+      const beforeBuf = readBaselinePng(before)
+      diff = diffPngBuffers(beforeBuf, pngBuffer)
+    }
+    const expectChangeFailed = Boolean(expectChange && diff !== null && diff.changedPixels === 0)
+    return { path: filePath, bytes: pngBuffer.length, diff, expectChangeFailed }
+  }
+
+  exportCheck(): ExportCheckRecipe {
+    const url = this.lastUrl || this.page.url() || 'http://127.0.0.1:3000'
+    let startOrigin: string | undefined
+    try {
+      startOrigin = parseLoopbackUrl(url).origin
+    } catch {
+      startOrigin = undefined
+    }
+    const extraLoopbackOrigins = this.browserHandle.originPolicy
+      .listOrigins()
+      .filter(origin => {
+        if (origin === startOrigin) return false
+        try {
+          parseLoopbackUrl(origin, { originOnly: true })
+          return true
+        } catch {
+          return false
+        }
+      })
+    return {
+      url,
+      viewport: `${this.currentViewport.width}x${this.currentViewport.height}`,
+      theme: this.currentTheme,
+      ...(extraLoopbackOrigins.length > 0 ? { allowOrigins: extraLoopbackOrigins } : {}),
+      steps: [...this.actionJournal],
+    }
+  }
+}
+
+export const launchPlaywrightBrowser = async ({
+  headed = false,
+  allowOrigins = [],
+  extraOrigins = [],
+  viewport = { width: 1280, height: 800 },
+  theme = 'light',
+  cwd = process.cwd(),
+  env = process.env,
+  autoInstall = true,
+}: LaunchPlaywrightOptions = {}): Promise<{
+  browser: PlaywrightBrowserHandle
+  controller: PlaywrightBrowserController
+} | null> => {
+  const loaded = loadPlaywrightModule({ cwd, env, autoInstall })
+  if (!loaded) return null
+
+  const executablePath = findBrowserBinary()
+  if (!executablePath) {
+    throw new Error('No Chrome, Chromium, Brave, or Edge binary found on this machine.')
+  }
+
+  const originPolicy = createOriginPolicy(allowOrigins, normalizeExtraOriginsInput(extraOrigins))
+  const isSafeResolvedPublicHost = createPublicHostDnsChecker()
+  const embeddedFrameOrigins = new Set<string>()
+
+  const events: BrowserEvents = {
+    consoleErrors: [],
+    consoleWarnings: [],
+    pageErrors: [],
+    failedRequests: [],
+    blockedRequests: [],
+    dialogs: [],
+    inflightCount: 0,
+  }
+
+  const markLogCursor = (): LogCursor => ({
+    consoleErrors: events.consoleErrors.length,
+    consoleWarnings: events.consoleWarnings.length,
+    pageErrors: events.pageErrors.length,
+    failedRequests: events.failedRequests.length,
+    blockedRequests: events.blockedRequests.length,
+    dialogs: events.dialogs.length,
+  })
+
+  const logsSince = (cursor: LogCursor): BrowserEventLogs => ({
+    consoleErrors: events.consoleErrors.slice(cursor.consoleErrors),
+    consoleWarnings: events.consoleWarnings.slice(cursor.consoleWarnings),
+    pageErrors: events.pageErrors.slice(cursor.pageErrors),
+    failedRequests: events.failedRequests.slice(cursor.failedRequests),
+    blockedRequests: events.blockedRequests.slice(cursor.blockedRequests),
+    dialogs: events.dialogs.slice(cursor.dialogs),
+  })
+
+  const pwBrowser = await loaded.mod.chromium.launch({
+    executablePath,
+    headless: !headed,
+    args: [
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-default-apps',
+      '--disable-extensions',
+      '--disable-sync',
+      '--no-first-run',
+      '--allow-insecure-localhost',
+      `--host-resolver-rules=${originPolicy.hostResolverRules()}`,
+    ],
+  })
+
+  let context: PwBrowserContext
+  try {
+    context = await pwBrowser.newContext({ viewport, colorScheme: theme })
+  } catch (err) {
+    await pwBrowser.close().catch(() => {})
+    throw err
+  }
+
+  const page = await context.newPage()
+
+  await context.route('**/*', async route => {
+    const req = route.request()
+    const url = req.url()
+    const method = req.method()
+    const pwType = req.resourceType()
+    const cdpType = mapPlaywrightResourceTypeToCdp(pwType)
+
+    if (req.isNavigationRequest()) {
+      const isMain = req.frame() === page.mainFrame()
+      if (isMain) {
+        if (originPolicy.isAllowedNavigation(url)) {
+          await route.continue()
+          return
+        }
+      } else if (originPolicy.isAllowedEmbeddedFrame(url)) {
+        const org = originOfUrl(url)
+        if (org && embeddedFrameOrigins.size < 500) embeddedFrameOrigins.add(org)
+        await route.continue()
+        return
+      }
+      pushBounded(events.blockedRequests, { url: sanitizeUrlForLog(url), type: cdpType })
+      await route.abort('blockedbyclient')
+      return
+    }
+
+    if (originPolicy.isAllowedRequest(url)) {
+      await route.continue()
+      return
+    }
+
+    const reqOrigin = originOfUrl(url)
+    if (reqOrigin && embeddedFrameOrigins.has(reqOrigin)) {
+      await route.continue()
+      return
+    }
+
+    if (originPolicy.isAllowedPassiveAsset(url, cdpType, method)) {
+      const safe = await isSafeResolvedPublicHost(url)
+      if (safe) {
+        await route.continue()
+        return
+      }
+    }
+
+    pushBounded(events.blockedRequests, { url: sanitizeUrlForLog(url), type: cdpType })
+    await route.abort('blockedbyclient')
+  })
+
+  page.on('console', msg => {
+    const type = msg.type()
+    const text = redactSecrets(sanitizePageText(msg.text(), 240))
+    if (type === 'error') pushBounded(events.consoleErrors, text)
+    else if (type === 'warning') pushBounded(events.consoleWarnings, text)
+  })
+  page.on('pageerror', err => {
+    pushBounded(events.pageErrors, redactSecrets(sanitizePageText(err.message || String(err), 240)))
+  })
+  page.on('request', () => {
+    events.inflightCount += 1
+  })
+  page.on('requestfinished', () => {
+    events.inflightCount = Math.max(0, events.inflightCount - 1)
+  })
+  page.on('requestfailed', req => {
+    events.inflightCount = Math.max(0, events.inflightCount - 1)
+    const errText = req.failure()?.errorText ?? 'failed'
+    if (errText === 'net::ERR_BLOCKED_BY_CLIENT') return
+    pushBounded(events.failedRequests, {
+      url: sanitizeUrlForLog(req.url()),
+      method: req.method(),
+      status: 0,
+      error: redactSecrets(sanitizePageText(errText, 120)),
+    })
+  })
+  page.on('response', res => {
+    if (res.status() >= 400) {
+      pushBounded(events.failedRequests, {
+        url: sanitizeUrlForLog(res.url()),
+        method: res.request().method(),
+        status: res.status(),
+        error: `HTTP ${res.status()}`,
+      })
+    }
+  })
+  page.on('dialog', dlg => {
+    pushBounded(events.dialogs, {
+      type: dlg.type(),
+      message: redactSecrets(sanitizePageText(dlg.message(), 180)),
+    })
+    void dlg.dismiss().catch(() => {})
+  })
+
+  let closed = false
+  const handle: PlaywrightBrowserHandle = {
+    engine: 'playwright',
+    chromePid: undefined,
+    originPolicy,
+    events,
+    markLogCursor,
+    logsSince,
+    close: async () => {
+      if (closed) return
+      closed = true
+      await context.close().catch(() => {})
+      await pwBrowser.close().catch(() => {})
+    },
+  }
+
+  const controller = new PlaywrightBrowserController(page, handle, { viewport, theme })
+  return { browser: handle, controller }
+}
