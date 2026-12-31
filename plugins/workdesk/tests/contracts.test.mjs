@@ -174,3 +174,40 @@ test('skills and subagents declare explicit model, effort, and turn limits', () 
     assert.match(agentFm, /^maxTurns:\s*\d+$/m, `${agent} must declare maxTurns`)
   }
 })
+
+test('workdesk:terse output style is opt-in, compact, keeps coding instructions, and is documented', () => {
+  const stylePath = join(PLUGIN_DIR, 'output-styles', 'terse.md')
+  assert.ok(existsSync(stylePath), 'output-styles/terse.md must exist')
+  const content = readFileSync(stylePath, 'utf8')
+  const fm = /^---\n([\s\S]*?)\n---/.exec(content)?.[1] ?? ''
+
+  assert.match(fm, /^name:\s*terse$/m)
+  assert.match(fm, /^description:\s*.+$/m)
+  assert.match(fm, /^keep-coding-instructions:\s*true$/m)
+  assert.doesNotMatch(fm, /^force-for-plugin:\s*true$/m, 'plugin output style must remain opt-in')
+  assert.ok(Buffer.byteLength(content, 'utf8') <= 2200, 'terse.md must stay compact in the system prompt')
+  assert.match(content, /between tool calls/i, 'must suppress inter-tool narration')
+  assert.match(content, /saved Workdesk documents/i, 'must carve out saved Workdesk documents')
+  assert.match(content, /chat replies only/i, 'must scope compression to chat replies')
+
+  const rootReadme = readFileSync(join(REPO_DIR, 'README.md'), 'utf8')
+  const pluginReadme = readFileSync(join(PLUGIN_DIR, 'README.md'), 'utf8')
+  assert.ok(rootReadme.includes('workdesk:terse'), 'README.md must document workdesk:terse')
+  assert.ok(pluginReadme.includes('workdesk:terse'), 'plugins/workdesk/README.md must document workdesk:terse')
+})
+
+test('draft, ticket, and pickup skills avoid redundant chat echoes when the Workdesk app opens', () => {
+  const draftSkill = readSkill('draft')
+  assert.ok(draftSkill.includes('Not opened in the app:'), 'draft skill falls back to inline text when app fails to open')
+  assert.ok(draftSkill.includes('Only echo `## Text` in chat when'), 'draft skill skips unconditional verbatim chat echo')
+  assert.doesNotMatch(draftSkill, /Then show the user the text itself, whole/)
+
+  const ticketSkill = readSkill('ticket')
+  assert.ok(ticketSkill.includes('Not opened in the app:'), 'ticket skill falls back to inline table/description when app fails to open')
+  assert.ok(ticketSkill.includes('Only echo the full field table'), 'ticket skill skips unconditional table + description echo')
+  assert.doesNotMatch(ticketSkill, /Then show the draft in your reply:/)
+
+  const pickupSkill = readSkill('pickup')
+  assert.ok(pickupSkill.includes('1–2 lines'), 'pickup skill uses a 1–2 line read-back when continuing immediately')
+  assert.ok(pickupSkill.includes('skip a bullet-by-bullet summary'), 'pickup skill avoids bullet-by-bullet recap on immediate continue')
+})

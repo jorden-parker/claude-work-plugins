@@ -25,6 +25,7 @@ import {
   parseExtraOriginsEnv,
   parseLoopbackUrl,
   redactSecrets,
+  removeDirWithRetry,
   sanitizePageText,
   sanitizeUrlForLog,
 } from '../scripts/browser-cdp.mjs'
@@ -858,4 +859,34 @@ test('workdesk browser allow CLI persists 0600 allowlist, honors env vars, and r
   assert.match(cleared.stdout, /Cleared 2 saved allowed URLs/)
   const afterClear = await runCli(['browser', 'allow', 'list', '--json'], { env: baseEnv })
   assert.deepEqual(JSON.parse(afterClear.stdout).saved, [])
+})
+
+test('removeDirWithRetry retries transient ENOTEMPTY/EBUSY cleanup races and never throws on exhaustion', async () => {
+  let calls = 0
+  await removeDirWithRetry('/tmp/wd-c-transient', {
+    attempts: 4,
+    delayMs: 1,
+    rm: () => {
+      calls += 1
+      if (calls < 3) {
+        const err = new Error('directory not empty')
+        err.code = calls === 1 ? 'ENOTEMPTY' : 'EBUSY'
+        throw err
+      }
+    },
+  })
+  assert.equal(calls, 3)
+
+  let persistentCalls = 0
+  await removeDirWithRetry('/tmp/wd-c-persistent', {
+    attempts: 3,
+    delayMs: 1,
+    rm: () => {
+      persistentCalls += 1
+      const err = new Error('still busy')
+      err.code = 'ENOTEMPTY'
+      throw err
+    },
+  })
+  assert.equal(persistentCalls, 3)
 })

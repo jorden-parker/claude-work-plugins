@@ -932,6 +932,36 @@ export const shortTmpRoot = (): string => {
   return defaultTmp
 }
 
+export const removeDirWithRetry = async (
+  dir: string,
+  {
+    attempts = 6,
+    delayMs = 60,
+    rm = rmSync,
+  }: {
+    attempts?: number
+    delayMs?: number
+    rm?: (path: string, options: { recursive: boolean; force: boolean }) => void
+  } = {},
+): Promise<void> => {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      rm(dir, { recursive: true, force: true })
+      return
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code
+      if (code !== 'ENOTEMPTY' && code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') {
+        return
+      }
+      if (attempt + 1 < attempts) {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, delayMs * (attempt + 1))
+        })
+      }
+    }
+  }
+}
+
 export const launchCdpBrowser = async ({
   headed = false,
   allowOrigins = [],
@@ -965,22 +995,29 @@ export const launchCdpBrowser = async ({
         // Process may already have exited.
       }
       await new Promise<void>(resolve => {
-        const timer = setTimeout(() => {
+        let done = false
+        let killTimer: ReturnType<typeof setTimeout> | undefined
+        const finish = (): void => {
+          if (done) return
+          done = true
+          clearTimeout(termTimer)
+          if (killTimer !== undefined) clearTimeout(killTimer)
+          resolve()
+        }
+        const termTimer = setTimeout(() => {
           try {
             activeChild.kill('SIGKILL')
           } catch {
             // Ignore exit race.
           }
-          resolve()
-        }, 400)
-        if (typeof timer.unref === 'function') timer.unref()
-        activeChild.once('exit', () => {
-          clearTimeout(timer)
-          resolve()
-        })
+          killTimer = setTimeout(finish, 300)
+          if (typeof killTimer.unref === 'function') killTimer.unref()
+        }, 800)
+        if (typeof termTimer.unref === 'function') termTimer.unref()
+        activeChild.once('exit', finish)
       })
     }
-    rmSync(profileDir, { recursive: true, force: true })
+    await removeDirWithRetry(profileDir)
   }
 
   try {

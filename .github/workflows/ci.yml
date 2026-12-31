@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - name: Run workdesk tests
-        run: node --test plugins/workdesk/tests/*.test.mjs
+        run: node --test --test-reporter=spec plugins/workdesk/tests/*.test.mjs
       - name: Run installer tests
         run: bash tests/install.test.sh
 
