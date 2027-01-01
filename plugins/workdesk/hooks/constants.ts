@@ -303,8 +303,9 @@ export const SAVED_HANDOFF_LINE_PATTERN = /^Saved handoff: .*[/\\]([^/\\]+)\.md$
 export const LINKED_PLAN_HANDOFF_PATTERN =
   /Continue #plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+) by typing \/workdesk:build/
 export const LINKED_PLAN_FALLBACK_PATTERN = /#plan:(\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9-]+)/
-export const HANDOFF_SKILL_PATTERN = /^(?:workdesk:)?handoff$/i
-export const PICKUP_SKILL_PATTERN = /^(?:workdesk:)?pickup$/i
+export const HANDOFF_SKILL_PATTERN = /^\s*\/?(?:workdesk:)?handoff\s*$/i
+export const HANDOFF_TOOL_NAME_PATTERN = /^(?:(?:workdesk[:_-])?handoff|mcp__[a-z0-9_-]+__handoff)$/i
+export const PICKUP_SKILL_PATTERN = /^\s*\/?(?:workdesk:)?pickup\s*$/i
 export const NEW_HANDOFF_ARG_PATTERN = /^--new(?:\s|$)/i
 const SHELL_ENV_PREFIX = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\\s;&|]+)\\s+)*`
 const WORKDESK_CMD_PREFIX = `(?:node\\s+)?["']?(?:\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\\/)?(?:[^;\\s"'|&]+\\/)?(?:workdesk|workdesk\\.mjs)["']?`

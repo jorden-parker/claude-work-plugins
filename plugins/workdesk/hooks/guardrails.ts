@@ -41,6 +41,7 @@ import {
   HANDOFF_SAFE_BASH_SEGMENT_PATTERN,
   HANDOFF_SHORTHAND_SAVE_ARG_PATTERN,
   HANDOFF_SKILL_PATTERN,
+  HANDOFF_TOOL_NAME_PATTERN,
   IN_FLAG_PATTERN,
   KIND_PICKED_WITH_NO_ARGUMENTS,
   LINKED_PLAN_FALLBACK_PATTERN,
@@ -942,6 +943,26 @@ const isReadOnlyGitSegment = (segment: string): boolean => {
   return true
 }
 
+const READ_ONLY_HANDOFF_GIT_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'branch', 'rev-parse', 'show'])
+
+const isHandoffSafeGitSegment = (segment: string): boolean => {
+  const tokens = tokenizeSegmentArgs(segment)
+  let i = 0
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i] ?? '')) {
+    i += 1
+  }
+  if (tokens[i] !== 'git') return false
+  const { subcommand, rest } = gitSubcommandOf(tokens.slice(i + 1))
+  if (!READ_ONLY_HANDOFF_GIT_SUBCOMMANDS.has(subcommand)) return false
+  if (rest.some(arg => arg === '--output' || arg.startsWith('--output='))) {
+    return false
+  }
+  if (subcommand === 'branch') {
+    return isReadOnlyGitBranchArgs(rest)
+  }
+  return true
+}
+
 const isHandoffSafeSegments = (text: string): boolean => {
   const scanned = scanShellCommand(text)
   if (
@@ -954,6 +975,12 @@ const isHandoffSafeSegments = (text: string): boolean => {
   }
 
   return scanned.segments.every((segment, index) => {
+    if (segment.text === 'true' || segment.text === ':') {
+      return true
+    }
+    if (isHandoffSafeGitSegment(segment.text)) {
+      return true
+    }
     if (HANDOFF_SAFE_BASH_SEGMENT_PATTERN.test(segment.text) && isReadOnlyGitSegment(segment.text)) {
       return true
     }
@@ -1758,6 +1785,10 @@ export function isBuildResetSafeTool($: EngineInterface, e: ToolCallInput): bool
 }
 
 export function isHandoffSafeTool($: EngineInterface, e: ToolCallInput): boolean {
+  if (HANDOFF_TOOL_NAME_PATTERN.test(e.tool)) {
+    return true
+  }
+
   if (e.tool === 'Skill') {
     return typeof e.skill === 'string' && HANDOFF_SKILL_PATTERN.test(e.skill)
   }

@@ -2485,8 +2485,17 @@ test('auto-handoff Stage 2 allows 3 grace calls then enforces hard gate and allo
 
   // Handoff-safe tools are allowed while 'required'
   expect((await $.tool.call({ tool: 'Skill', skill: 'workdesk:handoff' } as never)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Skill', skill: '/workdesk:handoff' } as never)).deny).toBeUndefined()
   expect((await $.tool.call({ tool: 'Skill', skill: 'handoff' } as never)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Skill', skill: '/handoff' } as never)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'handoff' } as never)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Handoff' } as never)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'mcp__orca__handoff' } as never)).deny).toBeUndefined()
   expect((await $.tool.call({ tool: 'Bash', command: 'git status' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'git status --short --branch 2>/dev/null || true' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'git -C /repo status --short --branch' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'git --no-pager log --oneline -n 10' })).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'git -C /repo commit -m nope' })).deny).toContain('Context limit reached')
   expect((await $.tool.call({ tool: 'Bash', command: 'git log --oneline -n 10' })).deny).toBeUndefined()
   expect((await $.tool.call({ tool: 'Bash', command: 'workdesk list plan' })).deny).toBeUndefined()
   expect((await $.tool.call({ tool: 'Read', file_path: PLAN_PATH })).deny).toBeUndefined()
