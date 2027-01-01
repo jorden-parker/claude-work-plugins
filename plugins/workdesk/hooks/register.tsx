@@ -163,6 +163,7 @@ import {
   buildResetTickThresholdFor,
   buildResetTickedNote,
   buildThrashAdvisoryNote,
+  buildWorkdeskStatusBridgePayload,
   buildWorkdeskStatusView,
   compactHandoffSkillPrompt,
   compactPlanSkillPrompt,
@@ -195,6 +196,7 @@ import {
   formatDocSlug,
   formatWorkdeskStatusLine,
   hasVerifierCodeInspectionStats,
+  hasWorkdeskActivity,
   isBashRepoMutating,
   isBashVerificationInvalidating,
   isBrowserAllowlistTamperTool,
@@ -236,6 +238,7 @@ import {
   resolveActiveHandoffId,
   resolveEffectiveTokenBudget,
   resolveModelId,
+  resolveStatusBridgePaths,
   rewriteHandoffSaveWithReplaces,
   scopedScoutCall,
   scoutRootsFor,
@@ -675,6 +678,8 @@ type StatusLineRuntime = {
   lastMeasuredUsage?: MeasuredUsageSnapshot
   terminalStatusLineMounted: boolean
   lastPinnedStatusText?: string
+  lastBridgeJson?: string
+  lastBridgePath?: string
   cacheTimer?: { cancel: () => void }
   lastLoopModel: Map<string, string>
   verifierAgentIds: Set<string>
@@ -682,6 +687,65 @@ type StatusLineRuntime = {
   stepWorkerAgentIds: Set<string>
   planReaderAgentIds: Set<string>
   planScoutAgentIds: Set<string>
+}
+
+async function resolveSessionBridgePaths(
+  $: EngineInterface,
+): Promise<{ configDir?: string; bandFlagPath?: string; statusFilePath?: string }> {
+  const [info, claudeConfigDir, home] = await Promise.all([
+    $.session.info().catch(() => undefined),
+    $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined),
+    $.env.get('HOME').catch(() => undefined),
+  ])
+  const fallbackConfigDir =
+    claudeConfigDir !== undefined && claudeConfigDir.trim() !== ''
+      ? claudeConfigDir
+      : home !== undefined && home.trim() !== ''
+        ? `${home.replace(/[\\/]+$/, '')}/.claude`
+        : undefined
+  return resolveStatusBridgePaths(info?.transcriptPath, fallbackConfigDir)
+}
+
+async function isWorkdeskBandHidden($: EngineInterface, bandFlagPath: string | undefined): Promise<boolean> {
+  if (bandFlagPath === undefined) {
+    return false
+  }
+  const content = await $.fs.read(bandFlagPath).catch(() => undefined)
+  return typeof content === 'string' && content.trim().toLowerCase() === 'off'
+}
+
+async function writeWorkdeskStatusBridge(
+  $: EngineInterface,
+  runtime: StatusLineRuntime,
+  statusFilePath: string | undefined,
+  view: WorkdeskStatusView,
+  now: number,
+): Promise<void> {
+  if (statusFilePath === undefined) {
+    return
+  }
+  const payload = buildWorkdeskStatusBridgePayload(view, now)
+  const fingerprint = JSON.stringify({ ...payload, updatedAt: 0 })
+  if (runtime.lastBridgePath === statusFilePath && runtime.lastBridgeJson === fingerprint) {
+    return
+  }
+  try {
+    await $.fs.write(statusFilePath, JSON.stringify(payload))
+    runtime.lastBridgePath = statusFilePath
+    runtime.lastBridgeJson = fingerprint
+  } catch {
+    // Best-effort bridge write for external status lines such as cc-settings
+  }
+}
+
+async function removeWorkdeskStatusBridge($: EngineInterface, runtime: StatusLineRuntime): Promise<void> {
+  const target = runtime.lastBridgePath
+  runtime.lastBridgePath = undefined
+  runtime.lastBridgeJson = undefined
+  if (target === undefined) {
+    return
+  }
+  await $.fs.remove(target).catch(() => undefined)
 }
 
 function cancelStatusCacheTimer(runtime: StatusLineRuntime): void {
@@ -751,36 +815,39 @@ async function collectStatusData(
   measureOverride?: MeasuredUsageSnapshot,
 ): Promise<{
   disabled: boolean
+  bandHidden: boolean
   input: WorkdeskStatusInput
   view: WorkdeskStatusView
   promptCache?: SessionPromptCache
   now: number
 }> {
-  const [activity, checklists, docs, statusEnv, useBedrockRaw, modelEnv, now, usageSnapshot] = await Promise.all([
-    read($, sessionActivity),
-    read($, openChecklists),
-    read($, savedDocuments),
-    $.env.get('WORKDESK_STATUSLINE').catch(() => undefined),
-    $.env.get('CLAUDE_CODE_USE_BEDROCK').catch(() => undefined),
-    readModelEnv($),
-    nowMs($),
-    measureOverride !== undefined
-      ? Promise.resolve(measureOverride)
-      : $.session
-          .usage()
-          .then(
-            usage =>
-              ({
-                context: usage.context,
-                ...(usage.cost !== undefined ? { cost: usage.cost } : {}),
-                ...(usage.promptCache !== undefined ? { promptCache: usage.promptCache } : {}),
-              }) satisfies MeasuredUsageSnapshot,
-          )
-          .catch(() => runtime.lastMeasuredUsage),
-  ])
+  const [activity, checklists, docs, statusEnv, useBedrockRaw, modelEnv, now, usageSnapshot, bridgePaths] =
+    await Promise.all([
+      read($, sessionActivity),
+      read($, openChecklists),
+      read($, savedDocuments),
+      $.env.get('WORKDESK_STATUSLINE').catch(() => undefined),
+      $.env.get('CLAUDE_CODE_USE_BEDROCK').catch(() => undefined),
+      readModelEnv($),
+      nowMs($),
+      measureOverride !== undefined
+        ? Promise.resolve(measureOverride)
+        : $.session
+            .usage()
+            .then(
+              usage =>
+                ({
+                  context: usage.context,
+                  ...(usage.cost !== undefined ? { cost: usage.cost } : {}),
+                  ...(usage.promptCache !== undefined ? { promptCache: usage.promptCache } : {}),
+                }) satisfies MeasuredUsageSnapshot,
+            )
+            .catch(() => runtime.lastMeasuredUsage),
+      resolveSessionBridgePaths($),
+    ])
 
   if (statusEnv === '0' || activity.isNonInteractive === true) {
-    return { disabled: true, input: {}, view: {}, now }
+    return { disabled: true, bandHidden: false, input: {}, view: {}, now }
   }
 
   const activeModel = await resolveCurrentMainModel($, runtime, activity, modelEnv)
@@ -874,10 +941,16 @@ async function collectStatusData(
     ...(usageSnapshot?.cost?.hasUnknownPrice === true ? { costHasUnknownPrice: true } : {}),
   }
 
+  const view = buildWorkdeskStatusView(input)
+  const bandHidden =
+    statusEnv === 'force' ? false : await isWorkdeskBandHidden($, bridgePaths.bandFlagPath)
+  await writeWorkdeskStatusBridge($, runtime, bridgePaths.statusFilePath, view, now)
+
   return {
     disabled: false,
+    bandHidden,
     input,
-    view: buildWorkdeskStatusView(input),
+    view,
     ...(promptCache !== undefined ? { promptCache } : {}),
     now,
   }
@@ -899,6 +972,11 @@ async function syncStatusLine(
     clearPinnedStatus($, runtime)
     return
   }
+  const collected = await collectStatusData($, runtime, options?.measure)
+  if (collected.disabled || collected.bandHidden) {
+    clearPinnedStatus($, runtime)
+    return
+  }
   const hasTerminal = surfaces.includes('terminal')
   const hasNonTerminal = surfaces.some(surface => surface !== 'terminal')
   if (runtime.terminalStatusLineMounted && !hasNonTerminal) {
@@ -908,8 +986,7 @@ async function syncStatusLine(
   if (hasTerminal && !hasNonTerminal && !runtime.terminalStatusLineMounted && options?.allowTerminalFallback !== true) {
     return
   }
-  const collected = await collectStatusData($, runtime, options?.measure)
-  const nextText = collected.disabled ? undefined : formatWorkdeskStatusLine(collected.input)
+  const nextText = formatWorkdeskStatusLine(collected.input)
   if (nextText !== runtime.lastPinnedStatusText) {
     try {
       $.ui.status(nextText)
@@ -3899,22 +3976,23 @@ export const register: Register = on => {
       return beneath
     }
     const collected = await collectStatusData($, statusRuntime)
-    if (collected.disabled) {
+    if (collected.disabled || collected.bandHidden) {
       return beneath
     }
     const { view } = collected
-    if (
+    const hasBeneathContent =
+      beneath.type !== 'engine' || (e.props.text !== null && e.props.text.trim() !== '')
+    if (hasBeneathContent) {
+      if (e.props.maxRows < 2 || !hasWorkdeskActivity(view)) {
+        return beneath
+      }
+    } else if (
       view.mode === undefined &&
       view.doc === undefined &&
       view.model === undefined &&
       view.context === undefined &&
       view.alert === undefined
     ) {
-      return beneath
-    }
-    const hasBeneathContent =
-      beneath.type !== 'engine' || (e.props.text !== null && e.props.text.trim() !== '')
-    if (hasBeneathContent && e.props.maxRows < 2) {
       return beneath
     }
     statusRuntime.terminalStatusLineMounted = true
@@ -3971,9 +4049,10 @@ export const register: Register = on => {
           : docSlug
         : undefined
 
-    const showBar = !isCompact && view.context?.bar !== undefined
+    const showBar = !hasBeneathContent && !isCompact && view.context?.bar !== undefined
     const showSubagent = !isCompact && view.subagent !== undefined
-    const showCost = isWide && view.costText !== undefined && (view.alert === undefined || cols >= 120)
+    const showCost =
+      !hasBeneathContent && isWide && view.costText !== undefined && (view.alert === undefined || cols >= 120)
 
     const brandText = isWide || (isMedium && view.doc === undefined) ? ' Workdesk' : isMedium ? ' WD' : ''
     const leftItems: RenderElement[] = [
@@ -4014,7 +4093,7 @@ export const register: Register = on => {
       </Box>,
     ]
 
-    if (view.model !== undefined) {
+    if (!hasBeneathContent && view.model !== undefined) {
       segments.push(
         <Box flexDirection="row" flexWrap="nowrap">
           <Text
@@ -4030,7 +4109,7 @@ export const register: Register = on => {
       segments.push(<Text color="claude">{`▸ ${view.subagent}`}</Text>)
     }
 
-    if (view.context !== undefined) {
+    if (!hasBeneathContent && view.context !== undefined) {
       const ctxParts: RenderElement[] = []
       if (showBar && view.context.bar !== undefined) {
         if (view.context.bar.filled !== '') {
@@ -4063,7 +4142,7 @@ export const register: Register = on => {
       )
     }
 
-    if (view.cache !== undefined) {
+    if (!hasBeneathContent && view.cache !== undefined) {
       segments.push(
         <Text {...(cacheColor !== undefined ? { color: cacheColor } : { dimColor: true })}>{view.cache.text}</Text>,
       )
@@ -4586,6 +4665,7 @@ export const register: Register = on => {
     statusRuntime.resolvedSessionModel = undefined
     statusRuntime.lastMeasuredUsage = undefined
     clearPinnedStatus($, statusRuntime)
+    await removeWorkdeskStatusBridge($, statusRuntime)
     resetFocusStyleState(true)
     const activity = await read($, sessionActivity)
     const targetCmd =

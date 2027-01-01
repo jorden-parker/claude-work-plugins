@@ -131,20 +131,24 @@ export const modelFamily = (modelId: string | undefined, env?: ModelEnv): ModelF
   if (trimmed === '') {
     return 'unknown'
   }
+  if (LOCAL_MODEL_PATTERN.test(trimmed)) {
+    return 'unknown'
+  }
   const lower = trimmed.toLowerCase().replace(/\[1m\]$/i, '')
   const matchesEnv = (pin: string | undefined): boolean =>
     pin !== undefined && pin.trim() !== '' && pin.trim().toLowerCase().replace(/\[1m\]$/i, '') === lower
+  const matchedFamilies: Array<'opus' | 'sonnet' | 'haiku'> = []
   if (matchesEnv(env?.opus)) {
-    return 'opus'
+    matchedFamilies.push('opus')
   }
   if (matchesEnv(env?.sonnet)) {
-    return 'sonnet'
+    matchedFamilies.push('sonnet')
   }
   if (matchesEnv(env?.haiku)) {
-    return 'haiku'
+    matchedFamilies.push('haiku')
   }
-  if (LOCAL_MODEL_PATTERN.test(trimmed)) {
-    return 'unknown'
+  if (matchedFamilies.length === 1) {
+    return matchedFamilies[0]!
   }
   const normalized = normalizeModelId(trimmed)
   if (/^(?:opus|fable)$|^claude-(?:opus|fable)(?:-|$)|^claude-\d+(?:-\d+)*-opus(?:-|$)/.test(normalized)) {
@@ -3295,6 +3299,66 @@ export const buildWorkdeskStatusView = (params: WorkdeskStatusInput): WorkdeskSt
     ...(cache !== undefined ? { cache } : {}),
     ...(alert !== undefined ? { alert } : {}),
     ...(costText !== undefined ? { costText } : {}),
+  }
+}
+
+export const hasWorkdeskActivity = (view: WorkdeskStatusView): boolean =>
+  view.mode !== undefined || view.doc !== undefined || view.subagent !== undefined || view.alert !== undefined
+
+export type WorkdeskStatusBridgePayload = {
+  updatedAt: number
+  mode?: WorkdeskStatusMode
+  modeTone?: 'build' | 'plan' | 'pickup' | 'warning' | 'error'
+  doc?: WorkdeskStatusView['doc']
+  subagent?: string
+  alert?: WorkdeskStatusView['alert']
+}
+
+export const buildWorkdeskStatusBridgePayload = (
+  view: WorkdeskStatusView,
+  updatedAt: number,
+): WorkdeskStatusBridgePayload => ({
+  updatedAt,
+  ...(view.mode !== undefined ? { mode: view.mode.label, modeTone: view.mode.tone } : {}),
+  ...(view.doc !== undefined ? { doc: view.doc } : {}),
+  ...(view.subagent !== undefined ? { subagent: view.subagent } : {}),
+  ...(view.alert !== undefined ? { alert: view.alert } : {}),
+})
+
+export const resolveStatusBridgePaths = (
+  transcriptPath: string | undefined,
+  fallbackConfigDir: string | undefined,
+): { configDir?: string; bandFlagPath?: string; statusFilePath?: string } => {
+  let configDir: string | undefined
+  let sessionId: string | undefined
+  const rawTranscript = transcriptPath?.trim() ?? ''
+  if (rawTranscript !== '') {
+    const normalized = rawTranscript.replace(/\\/g, '/')
+    const match = /^(.*)\/projects\/[^/]+\/([^/]+)\.jsonl$/i.exec(normalized)
+    if (match !== null) {
+      const derivedDir = match[1]?.trim() ?? ''
+      const rawSession = match[2]?.trim() ?? ''
+      if (derivedDir !== '') {
+        configDir = derivedDir
+      }
+      if (/^[A-Za-z0-9._-]+$/.test(rawSession)) {
+        sessionId = rawSession
+      }
+    }
+  }
+  if (configDir === undefined) {
+    const fallback = fallbackConfigDir?.trim().replace(/[\\/]+$/, '') ?? ''
+    if (fallback !== '') {
+      configDir = fallback
+    }
+  }
+  if (configDir === undefined) {
+    return {}
+  }
+  return {
+    configDir,
+    bandFlagPath: `${configDir}/.workdesk-band`,
+    ...(sessionId !== undefined ? { statusFilePath: `${configDir}/workdesk-status/${sessionId}.json` } : {}),
   }
 }
 

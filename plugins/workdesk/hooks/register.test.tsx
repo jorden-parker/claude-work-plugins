@@ -6,6 +6,7 @@ import {
   buildResetThresholdFor,
   buildResetTickThresholdFor,
   buildThrashAdvisoryNote,
+  buildWorkdeskStatusBridgePayload,
   buildWorkdeskStatusView,
   classifyVerifierOutcome,
   compactHandoffSkillPrompt,
@@ -52,6 +53,7 @@ import {
   normalizeModelId,
   resolveEffectiveTokenBudget,
   resolveModelId,
+  resolveStatusBridgePaths,
   rewriteHandoffSaveWithReplaces,
 } from './guardrails'
 import { isWork } from './picker'
@@ -8899,11 +8901,17 @@ test('terminal StatusLine ui.render draws styled row, preserves custom user stat
   })
   expect(statusUpdates).toEqual([])
 
-  // 3. When user has their own statusLine command (props.text non-empty) and maxRows >= 2, keeps beneath and stacks Workdesk row
+  // 3. When user has their own statusLine command (props.text non-empty) and maxRows >= 2, keeps beneath and stacks slim Workdesk-only row without duplicate model/context/cache/cost
   await ui.redraw({ ...baseProps, text: 'main · 23%' })
   expect(await ui.keepsBeneath()).toBe(true)
   const stackedTexts = (await ui.findAll({ type: 'Text' })).map(node => node.text).join('')
   expect(stackedTexts).toContain('Workdesk')
+  expect(stackedTexts).toContain('BUILD')
+  expect(stackedTexts).toContain('gateway-plan')
+  expect(stackedTexts).not.toContain('Haiku 5.5')
+  expect(stackedTexts).not.toContain('45k/90k')
+  expect(stackedTexts).not.toContain('● 5m')
+  expect(stackedTexts).not.toContain('~$0.08')
 
   // 4. Compact width (< 75 cols) drops meter bar and cost to fit cleanly on 1 line
   await ui.redraw({ ...baseProps, columns: 60 })
@@ -8929,6 +8937,122 @@ test('terminal StatusLine ui.render draws styled row, preserves custom user stat
   await ui.redraw({ ...baseProps, text: 'user-status' })
   expect(await ui.keepsBeneath()).toBe(true)
   expect(await ui.findAll({ type: 'Text' })).toEqual([])
+
+  await ui.unmount()
+})
+
+test('loco local models pinned across all default model env vars are not misclassified as Opus', () => {
+  const qwenEnv = {
+    opus: 'qwen/qwen4-35b-a3b',
+    sonnet: 'qwen/qwen4-35b-a3b',
+    haiku: 'qwen/qwen4-35b-a3b',
+  }
+  expect(modelFamily('qwen/qwen4-35b-a3b', qwenEnv)).toBe('unknown')
+  expect(formatModelDisplay('qwen/qwen4-35b-a3b', qwenEnv)).toEqual({
+    label: 'qwen4-35b-a3b',
+    family: 'unknown',
+    isHaiku45Warning: false,
+  })
+
+  // Even a non-LOCAL_MODEL_PATTERN model pinned across all three slots must not become Opus
+  const customEnv = {
+    opus: 'zai-org/glm-4.7',
+    sonnet: 'zai-org/glm-4.7',
+    haiku: 'zai-org/glm-4.7',
+  }
+  expect(modelFamily('zai-org/glm-4.7', customEnv)).toBe('unknown')
+  expect(formatModelDisplay('zai-org/glm-4.7', customEnv)).toEqual({
+    label: 'glm-4.7',
+    family: 'unknown',
+    isHaiku45Warning: false,
+  })
+})
+
+test('StatusLine hides when idle alongside another statusLine, honors .workdesk-band off, and writes bridge JSON', async ($, on) => {
+  const writtenFiles = new Map<string, string>()
+  let bandFlagContent: string | undefined
+  const transcriptPath = '/tmp/claude-home/projects/-repo/sess-42.jsonl'
+
+  expect(resolveStatusBridgePaths(transcriptPath, '/fallback')).toEqual({
+    configDir: '/tmp/claude-home',
+    bandFlagPath: '/tmp/claude-home/.workdesk-band',
+    statusFilePath: '/tmp/claude-home/workdesk-status/sess-42.json',
+  })
+
+  on('session.info', () => ({ value: { transcriptPath } as never }))
+  on('session.surfaces', () => ({ value: ['terminal'] as never }))
+  on('session.model', () => ({ value: 'qwen/qwen4-35b-a3b' }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: 1_000,
+      context: { tokens: 12_000, window: 131_072, percent: 9 },
+      rateLimits: [],
+    },
+  }))
+  on('clock.now', () => ({ value: 5_000 }))
+  on('env.get', (_, e) => ({
+    value:
+      e.name === 'ANTHROPIC_DEFAULT_OPUS_MODEL' ||
+      e.name === 'ANTHROPIC_DEFAULT_SONNET_MODEL' ||
+      e.name === 'ANTHROPIC_DEFAULT_HAIKU_MODEL'
+        ? 'qwen/qwen4-35b-a3b'
+        : undefined,
+  }))
+  on('fs.read', (_, e) => {
+    if (e.path === '/tmp/claude-home/.workdesk-band' && bandFlagContent !== undefined) {
+      return { value: bandFlagContent } as never
+    }
+    throw new Error('ENOENT')
+  })
+  on('fs.write', (_, e) => {
+    writtenFiles.set(e.path, e.text)
+    return { value: undefined } as never
+  })
+  on('command.run', () => ({ text: 'ok' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  const baseProps = {
+    text: 'qwen4-35b-a3b │ main │ 9%' as string | null,
+    isManaged: false,
+    isWorking: false,
+    maxRows: 5,
+    columns: 120,
+  }
+
+  // 1. Idle with custom statusline present -> hides extra Workdesk row completely
+  const ui = await $.ui.mount({
+    plugin: 'workdesk',
+    component: 'StatusLine',
+    surface: 'terminal',
+    requestId: 'site:statusline',
+    props: baseProps,
+  })
+  expect(await ui.keepsBeneath()).toBe(true)
+  expect(await ui.findAll({ type: 'Text' })).toEqual([])
+
+  // 2. Standalone (no custom statusline) shows real loco model name, NOT Opus
+  await ui.redraw({ ...baseProps, text: null })
+  const standaloneText = (await ui.findAll({ type: 'Text' })).map(node => node.text).join('')
+  expect(standaloneText).toContain('qwen4-35b-a3b')
+  expect(standaloneText).not.toContain('Opus')
+
+  // 3. Active BUILD + .workdesk-band=off -> suppresses terminal row AND writes live bridge JSON
+  bandFlagContent = 'off\n'
+  await $.command.run(typedBuild(PLAN_ID))
+  await $.prompt.submit({
+    ...typedPrompt(`/workdesk:build ${PLAN_ID}`),
+    command: { name: 'workdesk:build', source: 'plugin' } as never,
+  })
+  await ui.redraw({ ...baseProps, text: 'qwen4-35b-a3b │ main │ 9%' })
+  expect(await ui.keepsBeneath()).toBe(true)
+  expect(await ui.findAll({ type: 'Text' })).toEqual([])
+
+  const bridgeRaw = writtenFiles.get('/tmp/claude-home/workdesk-status/sess-42.json')
+  expect(bridgeRaw).toBeDefined()
+  const bridge = JSON.parse(bridgeRaw!) as ReturnType<typeof buildWorkdeskStatusBridgePayload>
+  expect(bridge.mode).toBe('BUILD')
+  expect(bridge.modeTone).toBe('build')
+  expect(bridge.doc?.id).toBe(PLAN_ID)
 
   await ui.unmount()
 })
