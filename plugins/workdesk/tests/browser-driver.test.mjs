@@ -312,7 +312,7 @@ test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt an
   assert.equal(stopCalls, 1)
 
   const driverCall = calls[0]
-  assert.equal(driverCall.modelFamily, 'sonnet')
+  assert.equal(driverCall.modelFamily, 'haiku')
   assert.equal(driverCall.isolation, 'bare')
   assert.deepEqual(driverCall.tools, ['Bash', 'Read'])
   const shotDir = driverCall.extraEnv?.WORKDESK_BROWSER_SHOTS_DIR
@@ -359,7 +359,7 @@ test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt an
   assert.match(outputText, /\[FAIL\] Click submit in preview/)
   assert.match(outputText, /Console errors \(1\):/)
   assert.match(outputText, /Network errors \(1\):/)
-  assert.match(outputText, /Cost: BROWSER_DRIVER \(Sonnet 5\.5 · 1 tools · 0 MCP · turns=1 · \$/)
+  assert.match(outputText, /Cost: BROWSER_DRIVER \(Haiku 5\.5 · 1 tools · 0 MCP · turns=1 · \$/)
 })
 
 test('supports --haiku, --sonnet, and --model override inference and prose fallback when JSON is omitted', async t => {
@@ -367,6 +367,7 @@ test('supports --haiku, --sonnet, and --model override inference and prose fallb
   const { calls, runner } = makeMockRunner([
     { text: 'Checked the page and saw a broken layout on mobile.' },
     { text: '```workdesk-result\n{"summary":"All good","status":"pass","frames":[],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":null,"suggestedNextStep":""}\n```' },
+    { text: '```workdesk-result\n{"summary":"Sonnet pass","status":"pass","frames":[],"checks":[],"consoleErrors":[],"networkErrors":[],"exportCheckSpec":null,"suggestedNextStep":""}\n```' },
   ])
 
   const haikuProse = await runInspect({
@@ -404,6 +405,21 @@ test('supports --haiku, --sonnet, and --model override inference and prose fallb
 
   assert.equal(calls[1].modelFamily, 'opus')
   assert.equal(calls[1].modelOverride, 'claude-opus-5-5')
+
+  await runInspect({
+    url: 'http://localhost:3000',
+    goal: 'Verify page with sonnet upgrade',
+    sonnet: true,
+    cwd: dir,
+    env: { WORKDESK_RUNS_DIR: join(dir, 'runs') },
+    authConfig: makeDummyAuth(dir),
+    claudeRunner: runner,
+    stopBrowser: async () => {},
+    write: () => {},
+    writeTicker: () => {},
+  })
+
+  assert.equal(calls[2].modelFamily, 'sonnet')
 })
 
 test('guaranteed cleanup runs stopBrowser on driver crash, error result, and turn-cap exhaustion', async t => {
@@ -603,7 +619,7 @@ test('Stage 2 CODE_TRACE runs 3-tool Haiku or Opus with bounded <= 8 KB prompt, 
   assert.match(humanOut, /Root Causes \(Opus 5\.5\):/)
   assert.match(humanOut, /src\/auth\.ts:18/)
   assert.match(humanOut, /Replay: workdesk browser verify http:\/\/127\.0\.0\.1:4173\/ --spec /)
-  assert.match(humanOut, /BROWSER_DRIVER \(Sonnet 5\.5.*\) \+ CODE_TRACE \(Opus 5\.5.*\) \| Total: \$/)
+  assert.match(humanOut, /BROWSER_DRIVER \(Haiku 5\.5.*\) \+ CODE_TRACE \(Opus 5\.5.*\) \| Total: \$/)
 })
 
 test('saveSpec refuses overwriting symlinks', async t => {
@@ -1130,7 +1146,7 @@ test('runInspect --full executes BROWSER_SCOUT then fresh per-flow workers over 
   assert.equal(merged.status, 'pass')
 })
 
-test('runInspect runs 3-tool Sonnet CONTEXT_BRIEF by default (matching driver model) and injects approved plan into driver prompt', async t => {
+test('runInspect runs 3-tool Haiku CONTEXT_BRIEF by default (matching driver model) and injects approved plan into driver prompt', async t => {
   const dir = makeTempDir(t)
   const briefText = '- Sync toggle starts ON (`useState(true)`) in `compare-views.tsx:384`.\n- Click shop dropdown in `f1`, verify `f2` mirrors.'
   const driverPayload = JSON.stringify({
@@ -1164,11 +1180,11 @@ test('runInspect runs 3-tool Sonnet CONTEXT_BRIEF by default (matching driver mo
   })
 
   assert.equal(calls.length, 2)
-  assert.equal(calls[0].modelFamily, 'sonnet')
+  assert.equal(calls[0].modelFamily, 'haiku')
   assert.equal(calls[0].effort, 'medium')
   assert.deepEqual(calls[0].tools, ['Read', 'Glob', 'Grep'])
   assert.equal(calls[0].maxTurns, 8)
-  assert.equal(calls[1].modelFamily, 'sonnet')
+  assert.equal(calls[1].modelFamily, 'haiku')
   assert.match(calls[1].prompt, /Approved Test Plan & Repo Context/)
   assert.match(calls[1].prompt, /Sync toggle starts ON/)
   assert.deepEqual(res.stages.map(s => s.name), ['CONTEXT_BRIEF', 'BROWSER_DRIVER'])
@@ -1216,7 +1232,7 @@ test('runInspect interactive test-plan loop revises via [e] and re-prompts befor
   })
   assert.equal(reviseRes.status, 'pass')
   assert.equal(reviseCalls.length, 3)
-  assert.equal(reviseCalls[1].modelFamily, 'sonnet')
+  assert.equal(reviseCalls[1].modelFamily, 'haiku')
   assert.match(reviseCalls[1].prompt, /Do NOT toggle sync off/)
   assert.match(out1, /Revised Test Plan:/)
   // Driver receives the REVISED plan only (broken draft completely replaced!)

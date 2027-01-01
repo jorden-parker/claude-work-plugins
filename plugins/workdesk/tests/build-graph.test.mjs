@@ -247,13 +247,13 @@ None.
         return fakeClaudeResult({ sessionId: 'se-sess-1', responseModel: 'claude-haiku-5-5' })
       }
 
-      // 3. VERIFIER passes
-      assert.equal(opts.modelFamily, 'sonnet')
+      // 3. Routine VERIFIER passes on Haiku
+      assert.equal(opts.modelFamily, 'haiku')
       assert.equal(opts.isolation, 'bare')
       assert.deepEqual(opts.tools, ['Read'])
       return fakeClaudeResult({
-        modelFamily: 'sonnet',
-        responseModel: 'claude-sonnet-5-5',
+        modelFamily: 'haiku',
+        responseModel: 'claude-haiku-5-5',
         text: '```workdesk-result\n{"verdict":"PASS","summary":"All checks and anti-slop audit passed."}\n```',
       })
     },
@@ -425,18 +425,19 @@ None.
         writeFileSync(join(figmaDir, 'reference.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
         return fakeClaudeResult({ isolation: 'clean-oauth' })
       }
-      if (opts.modelFamily === 'haiku') {
+      if (opts.systemPrompt?.includes('You are VERIFIER')) {
+        assert.equal(opts.modelFamily, 'haiku')
         assert.equal(opts.isolation, 'bare')
         assert.equal(opts.mcpConfigPath, undefined)
-        return fakeClaudeResult()
+        return fakeClaudeResult({
+          responseModel: 'claude-haiku-5-5',
+          text: '```workdesk-result\n{"verdict":"PASS","summary":"Matches Figma reference."}\n```',
+        })
       }
-      assert.equal(opts.modelFamily, 'sonnet')
+      assert.equal(opts.modelFamily, 'haiku')
       assert.equal(opts.isolation, 'bare')
       assert.equal(opts.mcpConfigPath, undefined)
-      return fakeClaudeResult({
-        responseModel: 'claude-sonnet-5-5',
-        text: '```workdesk-result\n{"verdict":"PASS","summary":"Matches Figma reference."}\n```',
-      })
+      return fakeClaudeResult()
     },
   })
 
@@ -685,9 +686,9 @@ None.
       return { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 5 }
     },
     claudeRunner: async opts => {
-      if (opts.modelFamily === 'sonnet') {
+      if (opts.systemPrompt?.includes('You are VERIFIER')) {
         return fakeClaudeResult({
-          responseModel: 'claude-sonnet-5-5',
+          responseModel: 'claude-haiku-5-5',
           text: '```workdesk-result\n{"verdict":"PASS","summary":"Verified."}\n```',
         })
       }
@@ -829,19 +830,21 @@ None.
 
   let verifierCalls = 0
   const verifierTools = []
+  const verifierModels = []
   const res = await runBuildGraph({
     plan: plan.path,
     cwd: repoDir,
     env,
     claudeRunner: async opts => {
-      if (opts.modelFamily === 'haiku') {
+      if (!opts.systemPrompt?.includes('You are VERIFIER')) {
         return fakeClaudeResult()
       }
       verifierCalls += 1
       verifierTools.push(opts.tools)
+      verifierModels.push(opts.modelFamily)
       if (verifierCalls === 1) {
         return fakeClaudeResult({
-          responseModel: 'claude-sonnet-5-5',
+          responseModel: 'claude-haiku-5-5',
           text: '```workdesk-result\n{"verdict":"NEEDS_CONTEXT","summary":"Need callers"}\n```',
         })
       }
@@ -852,7 +855,7 @@ None.
         })
       }
       return fakeClaudeResult({
-        responseModel: 'claude-sonnet-5-5',
+        responseModel: 'claude-haiku-5-5',
         text: '```workdesk-result\n{"verdict":"PASS","summary":"Clean pass."}\n```',
       })
     },
@@ -862,6 +865,7 @@ None.
   assert.equal(verifierCalls, 3)
   assert.deepEqual(verifierTools[0], ['Read'])
   assert.deepEqual(verifierTools[1], ['Read', 'Glob', 'Grep'])
+  assert.deepEqual(verifierModels, ['haiku', 'sonnet', 'haiku'])
 
   // Test VERIFY_GATE_3 fingerprint mismatch when tree changes mid-verification!
   const plan2 = savePlan(`# Fingerprint mismatch test
@@ -905,10 +909,10 @@ None.
     cwd: repoDir,
     env,
     claudeRunner: async opts => {
-      if (opts.modelFamily === 'sonnet') {
+      if (opts.systemPrompt?.includes('You are VERIFIER')) {
         writeFileSync(join(repoDir, 'src', 'math.mjs'), 'export const add = (a, b) => a + b + 0\n')
         return fakeClaudeResult({
-          responseModel: 'claude-sonnet-5-5',
+          responseModel: 'claude-haiku-5-5',
           text: '```workdesk-result\n{"verdict":"PASS","summary":"Looks good."}\n```',
         })
       }
@@ -993,12 +997,12 @@ None.
     env,
     resume: true,
     claudeRunner: async opts => {
-      if (opts.modelFamily === 'haiku') {
+      if (!opts.systemPrompt?.includes('You are VERIFIER')) {
         resumedWithSessionId = opts.resumeSessionId
         return fakeClaudeResult({ sessionId: 'fresh-sess-after-resume' })
       }
       return fakeClaudeResult({
-        responseModel: 'claude-sonnet-5-5',
+        responseModel: 'claude-haiku-5-5',
         text: '```workdesk-result\n{"verdict":"PASS","summary":"Clean after resume."}\n```',
       })
     },
@@ -1156,10 +1160,10 @@ None.
         toolName: 'Edit',
         summary: 'Edit src/math.mjs',
       })
-      if (opts.modelFamily === 'sonnet') {
+      if (opts.systemPrompt?.includes('You are VERIFIER')) {
         return fakeClaudeResult({
-          modelFamily: 'sonnet',
-          responseModel: 'claude-sonnet-5-5',
+          modelFamily: 'haiku',
+          responseModel: 'claude-haiku-5-5',
           text: '```workdesk-result\n{"verdict":"PASS","summary":"Verified."}\n```',
         })
       }

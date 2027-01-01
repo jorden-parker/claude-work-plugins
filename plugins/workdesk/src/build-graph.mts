@@ -1,7 +1,7 @@
 // Stage 2 Build Graph (`workdesk run <plan>`).
 // Implements deterministic step execution, adaptive TDD + byte-level test locks,
 // 4-tool Haiku FIGMA_FETCH, 60s-debounced PreToolUse(Bash) hook bridge,
-// single-write OPUS_RESCUE, universal verification fingerprint + bare Sonnet VERIFIER,
+// single-write OPUS_RESCUE, universal verification fingerprint + bare VERIFIER (Haiku routine / Sonnet deep),
 // live Cost HUD, and Ctrl-C steer menu.
 
 import { spawnSync } from 'node:child_process'
@@ -182,7 +182,7 @@ Options:
   --run-id <id>          Resume a specific run checkpoint ID
   --strict-tdd           Force Opus 5.5 for TEST_AUTHOR on every Test: step
   --figma                Force 4-tool Haiku FIGMA_FETCH pre-fetch if Figma MCP is configured
-  --full-verify          Start VERIFIER directly in deep mode (Read, Glob, Grep)
+  --full-verify          Start VERIFIER directly in deep Sonnet mode (Read, Glob, Grep)
   --approve-opus         Prompt before running OPUS_RESCUE (default ON in TTY)
   --no-approve-opus      Allow OPUS_RESCUE without interactive approval prompt
   --max-budget <usd>     Max run USD budget before pausing (default 2.50)
@@ -2414,6 +2414,7 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
           currentNodeName = 'VERIFIER'
           const { state, signal } = ctx
           const isDeep = state.verifierForceDeep
+          const verifierModelFamily: ModelFamily = isDeep ? 'sonnet' : 'haiku'
           const tools = isDeep ? ['Read', 'Glob', 'Grep'] : ['Read']
           const maxTurns = isDeep ? 8 : 3
           const effort = isDeep ? 'medium' : 'low'
@@ -2445,7 +2446,7 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
               isDeep ? 'VERIFIER(deep)' : 'VERIFIER',
               {
                 prompt: p,
-                modelFamily: 'sonnet',
+                modelFamily: verifierModelFamily,
                 isolation: 'bare',
                 tools,
                 allowedTools: tools,

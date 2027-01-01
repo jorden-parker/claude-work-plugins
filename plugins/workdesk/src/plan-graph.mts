@@ -1,7 +1,7 @@
 // Stage 1 Plan Graph (`workdesk plan`):
 // 0-token Context Pack -> Partitioned CODE_SCOUT (1 or 2 ||, fail-closed barrier)
 // -> Warm Opus PLAN_DRAFTER (+ optional Clarify Gate + 0-token Draft Validator + JSON-patch revisions)
-// -> Adversarial Sonnet PLAN_SKEPTIC (Haiku teach-back fallback on <=2-step routine plans)
+// -> Adversarial PLAN_SKEPTIC (Haiku teach-back on routine plans; Sonnet on --strict-plan or Needs judgement)
 // -> Human Plan Approval Gate ($0) -> in-process saveDocument(PLAN_LAYOUT) + docId-linked checkpoint.
 
 import { spawnSync } from 'node:child_process'
@@ -2442,12 +2442,12 @@ export const runPlanGraph = async (options: PlanGraphOptions): Promise<PlanGraph
     const stepsSec = parsed.sections.find(s => s.name === 'Steps')
     const steps = stepsSec ? stepsOf(stepsSec) : []
     const hasNeedsJudgement = steps.some(s => s.lines.some(l => /\bNeeds judgement:/i.test(l)))
-    const teachBackMode = !strictPlan && steps.length <= 2 && !hasNeedsJudgement
+    const teachBackMode = !strictPlan && !hasNeedsJudgement
     const modelFamily: ModelFamily = teachBackMode ? 'haiku' : 'sonnet'
     const nodeLabel = teachBackMode ? 'PLAN_SKEPTIC:teachback' : 'PLAN_SKEPTIC'
 
     log(
-      `▸ [3/4] ${nodeLabel} (${modelFamily === 'haiku' ? 'Haiku 5.5 <=2-step teach-back' : 'Sonnet 5.5 adversarial'}, --bare)...`,
+      `▸ [3/4] ${nodeLabel} (${modelFamily === 'haiku' ? 'Haiku 5.5 teach-back' : 'Sonnet 5.5 adversarial'}, --bare)...`,
     )
     recordActivity({ node: nodeLabel, kind: 'node_start', summary: `Auditing draft (${modelFamily})`, model: modelFamily }, true)
 

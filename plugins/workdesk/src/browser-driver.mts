@@ -135,8 +135,8 @@ Options:
   --max-turns <n>        Driver turn cap in 1..120 (default: 50; per-flow cap under --full)
   --full                 Multi-pass whole-app sweep: scout maps flows, fresh workers test each flow
   --max-flows <n>        Max flows in --full sweep, 1..12 (default: 6; implies --full)
-  --sonnet               Use Sonnet 5.5 for the browser driver (default)
-  --haiku                Use cheaper Haiku 5.5 for the browser driver instead of Sonnet 5.5
+  --haiku                Use Haiku 5.5 for the browser driver (default)
+  --sonnet               Use Sonnet 5.5 for the browser driver instead of Haiku 5.5
   --model <id>           Explicit driver model override
   --trace                Run a separate 3-tool read-only Haiku code trace (Read, Glob, Grep)
   --opus-trace           Run the separate 3-tool read-only code trace on Opus 5.5 (effort: medium)
@@ -1320,7 +1320,7 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
     (options.haiku ? 'haiku' : undefined) ??
     (options.sonnet ? 'sonnet' : undefined) ??
     inferFamilyFromModelOverride(options.modelOverride) ??
-    'sonnet'
+    'haiku'
 
   const authConfig = options.authConfig ?? loadClaudeAuthConfig(cwd, env)
   const runner = options.claudeRunner ?? runClaudeHeadless

@@ -89,7 +89,7 @@ Verified against Claude Code `2.1.358`:
 | **`CODE_SCOUT`** | Partitioned repo recon (`impl+callers` vs `tests+config`); receives `git ls-files` + scripts at `$0` | Haiku 5.5 | low | `Read, Glob, Grep` | **3** | **No** | **8** | Stateless (`1–2 ||`) |
 | **`SHORTCUT_SCOUT`** *(conditional: `--ticket-search` only)* | Read-only Shortcut search/epic triage via `workdesk shortcut *` wrapper (explicit `sc-<id>` / URL / `--ticket` picker hydrate at `$0` with zero LLM call) | Haiku 5.5 | low | `Bash(workdesk shortcut *)` | **1** | **No** | **4** | Stateless (`||` with `CODE_SCOUT`) |
 | **`PLAN_DRAFTER`** | Draft plan from Scout brief + Residue; optional 1-batch Clarify Gate; warm JSON-patch revision (`--fast` uses Haiku 5.5 for tiny 1–2 file tasks) | Opus 5.5 *(Haiku `--fast`)* | medium | `Read, Glob, Grep` | **3** | **No** | **5** | Warm `--resume` (`≤4m15s`) |
-| **`PLAN_SKEPTIC`** | Adversarially try to break draft plan (callers, edge cases, fake checks, step size); Haiku fallback on tiny `<=2`-step routine plans | Sonnet 5.5 *(Haiku on tiny)* | medium | `Read, Glob, Grep` | **3** | **No** | **6** | Stateless (`1` cycle default) |
+| **`PLAN_SKEPTIC`** | Adversarially try to break draft plan (callers, edge cases, fake checks, step size); Haiku default on routine plans, Sonnet on `--strict-plan` / `Needs judgement:` | Haiku 5.5 *(Sonnet strict/judgement)* | medium | `Read, Glob, Grep` | **3** | **No** | **6** | Stateless (`1` cycle default) |
 
 ### Stage 2 — Build Graph (4 Micro-Agents · Figma Scoped Strictly to UI Build/Verify)
 
@@ -98,7 +98,7 @@ Verified against Claude Code `2.1.358`:
 | **`TEST_AUTHOR`** *(only if step has `Test:`)* | Write failing test(s) for Step N in an isolated context before coding | **Adaptive:** Haiku 5.5 routine; Opus 5.5 on risky / `Needs judgement:` / `--strict-tdd` | medium | `Read, Edit, Write` | **3** | **No** | **4** | Warm `--resume` (`<50k` & `≤4m15s`) |
 | **`STEP_EDITOR`** | Implement 1 routine step's prod code *(reads pre-fetched Figma brief/PNG on UI steps)* | Haiku 5.5 | medium | `Read, Edit, Write` | **3** | **No** *(via `$0.002` 4-tool `FIGMA_FETCH`)* | **6** | Warm `--resume` (`<55k` & `≤4m15s`) |
 | **`OPUS_RESCUE`** | Diagnose + fix 1 stuck step OR implement 1 planned `Needs judgement:` step in **1 single cold Opus write** | Opus 5.5 | medium | `Read, Edit, Write` | **3** | **No** | **6** | Stateless (`1` unplanned/build) |
-| **`VERIFIER`** | Independent spec/diff + visual audit in **1 single cold Sonnet write** (reads rendered PNGs + pre-fetched Figma PNG; direct deep on risky/large diffs) | Sonnet 5.5 | low *(med deep)* | `Read` *(+`Glob,Grep` deep)* | **1** *(3 deep)* | **No** *(reads saved Figma PNG)* | **3** *(8 deep)* | Stateless |
+| **`VERIFIER`** | Independent spec/diff + visual audit in **1 single cold write** (Haiku for routine small builds; Sonnet deep on risky/large/UI diffs, `--full-verify`, or widen) | Haiku 5.5 *(Sonnet deep)* | low *(med deep)* | `Read` *(+`Glob,Grep` deep)* | **1** *(3 deep)* | **No** *(reads saved Figma PNG)* | **3** *(8 deep)* | Stateless |
 
 *Why merging `OPUS_DIAGNOSE` + `OPUS_PATCHER` → `OPUS_RESCUE` wins:* Splitting them discarded a warm 20k Opus cache (`$0.14`) only to pay a second cold 20k Opus write (`$0.16` = `$0.30` total), and left no implementer for `Needs judgement:` steps. A single 3-tool, 0-`Bash`, `maxTurns: 6` `OPUS_RESCUE` costs **`~$0.16`** (1 cold write), handles both stuck steps and `Needs judgement:`, and structurally cannot loop because `maxTurns: 6` + 0 `Bash` caps every turn.
 
