@@ -88,7 +88,7 @@ const createSandbox = (t, prefix = 'workdesk-bg-') => {
 
   const prevCwd = process.cwd()
   const prevEnv = {
-    WORKDESK_DIR: process.env.WORKDESK_DIR,
+    CLAUDE_WORKDESK_DIR: process.env.CLAUDE_WORKDESK_DIR,
     WORKDESK_RUNS_DIR: process.env.WORKDESK_RUNS_DIR,
     CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
     WORKDESK_HAIKU_WORKER: process.env.WORKDESK_HAIKU_WORKER,
@@ -96,7 +96,7 @@ const createSandbox = (t, prefix = 'workdesk-bg-') => {
   }
 
   process.chdir(repoDir)
-  process.env.WORKDESK_DIR = workdeskDir
+  process.env.CLAUDE_WORKDESK_DIR = workdeskDir
   process.env.WORKDESK_RUNS_DIR = runsDir
   process.env.CLAUDE_CONFIG_DIR = claudeDir
   invalidateDocumentCache()

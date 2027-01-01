@@ -31,7 +31,7 @@ const BROWSER_CORE_MODULES = new Set([
   'browser-session',
 ])
 
-const APP_TRIGGER_MODULES = new Set(['server', 'api', 'run-ledger'])
+const shQuote = value => `'${String(value).replace(/'/g, "'\\''")}'`
 
 const extractRelativeImports = (source, prefix) => {
   const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -106,6 +106,8 @@ export const selectPreCommitPlan = (stagedFiles, env = process.env) => {
   const { reverseSrcDeps, testsByModule, testsByHelper, allTestFiles } = buildDependencyMaps()
   const nonBrowserTests = allTestFiles.filter(f => f !== BROWSER_TEST)
 
+  const lintTargets = new Set()
+  const typecheckTargets = new Set()
   const plan = {
     runLint: false,
     runTypecheck: false,
@@ -118,6 +120,12 @@ export const selectPreCommitPlan = (stagedFiles, env = process.env) => {
   }
 
   if (env.WORKDESK_PRECOMMIT_FULL === '1') {
+    lintTargets.add('app')
+    lintTargets.add('hooks')
+    lintTargets.add('src')
+    typecheckTargets.add('app')
+    typecheckTargets.add('hooks')
+    typecheckTargets.add('scripts')
     plan.runLint = true
     plan.runTypecheck = true
     plan.runApp = true
@@ -128,7 +136,12 @@ export const selectPreCommitPlan = (stagedFiles, env = process.env) => {
       if (file.startsWith('plugins/workdesk/src/')) plan.buildScripts = true
       if (file.startsWith('plugins/workdesk/app/')) plan.buildWeb = true
     }
-    return { ...plan, scriptTests: [...plan.scriptTests].sort() }
+    return {
+      ...plan,
+      lintTargets: [...lintTargets].sort(),
+      typecheckTargets: [...typecheckTargets].sort(),
+      scriptTests: [...plan.scriptTests].sort(),
+    }
   }
 
   let browserCoreTouched = false
@@ -138,8 +151,8 @@ export const selectPreCommitPlan = (stagedFiles, env = process.env) => {
     if (!file) continue
 
     if (file.startsWith('plugins/workdesk/src/')) {
-      plan.runLint = true
-      plan.runTypecheck = true
+      lintTargets.add('src')
+      typecheckTargets.add('scripts')
       plan.buildScripts = true
       if (file.endsWith('.mts')) {
         const mod = basename(file, '.mts')
@@ -147,16 +160,12 @@ export const selectPreCommitPlan = (stagedFiles, env = process.env) => {
           browserCoreTouched = true
           plan.scriptTests.add(BROWSER_TEST)
         }
-        if (APP_TRIGGER_MODULES.has(mod)) {
-          plan.runApp = true
-        }
         if (CORE_CLI_MODULES.has(mod)) {
           for (const t of nonBrowserTests) plan.scriptTests.add(t)
         } else {
           const affected = reverseClosure(mod, reverseSrcDeps)
           for (const affectedMod of affected) {
             if (BROWSER_CORE_MODULES.has(affectedMod)) browserCoreTouched = true
-            if (APP_TRIGGER_MODULES.has(affectedMod)) plan.runApp = true
             const tests = testsByModule.get(affectedMod)
             if (tests) {
               for (const t of tests) {
@@ -171,8 +180,8 @@ export const selectPreCommitPlan = (stagedFiles, env = process.env) => {
     }
 
     if (file.startsWith('plugins/workdesk/app/')) {
-      plan.runLint = true
-      plan.runTypecheck = true
+      lintTargets.add('app')
+      typecheckTargets.add('app')
       plan.buildWeb = true
       plan.runApp = true
       continue
@@ -184,8 +193,8 @@ export const selectPreCommitPlan = (stagedFiles, env = process.env) => {
     }
 
     if (file.startsWith('plugins/workdesk/hooks/')) {
-      plan.runLint = true
-      plan.runTypecheck = true
+      lintTargets.add('hooks')
+      typecheckTargets.add('hooks')
       plan.runHooks = true
       continue
     }
@@ -232,7 +241,61 @@ export const selectPreCommitPlan = (stagedFiles, env = process.env) => {
     }
   }
 
-  return { ...plan, scriptTests: [...plan.scriptTests].sort() }
+  plan.runLint = lintTargets.size > 0
+  plan.runTypecheck = typecheckTargets.size > 0
+
+  return {
+    ...plan,
+    lintTargets: [...lintTargets].sort(),
+    typecheckTargets: [...typecheckTargets].sort(),
+    scriptTests: [...plan.scriptTests].sort(),
+  }
+}
+
+export const formatShellPlan = plan => {
+  const lintSet = new Set(plan.lintTargets ?? [])
+  const tscSet = new Set(plan.typecheckTargets ?? [])
+  // build:scripts already runs tsc -p tsconfig.scripts.json; build:web already runs tsc --noEmit in app/.
+  const tscScripts = tscSet.has('scripts') && !plan.buildScripts
+  const tscApp = tscSet.has('app') && !plan.buildWeb
+  const tscHooks = tscSet.has('hooks')
+
+  const parts = []
+  if (lintSet.size > 0) parts.push(`lint(${[...lintSet].sort().join(',')})`)
+  const standaloneTsc = [
+    ...(tscScripts ? ['scripts'] : []),
+    ...(tscHooks ? ['hooks'] : []),
+    ...(tscApp ? ['app'] : []),
+  ]
+  if (standaloneTsc.length > 0) parts.push(`typecheck(${standaloneTsc.join(',')})`)
+  if (plan.buildScripts) parts.push('build:scripts')
+  if (plan.buildWeb) parts.push('build:web')
+  if (plan.runApp) parts.push('test:app')
+  if (plan.runHooks) parts.push('test:hooks')
+  if (plan.runInstall) parts.push('test:install')
+  const names = plan.scriptTests.map(f => f.split('/').pop())
+  if (names.length > 0) {
+    parts.push(`scripts(${names.length}): ${names.slice(0, 5).join(', ')}${names.length > 5 ? ', ...' : ''}`)
+  }
+  const summary = parts.join(' · ') || 'no code/test checks needed'
+
+  const vars = {
+    lint_src: lintSet.has('src') ? '1' : '0',
+    lint_hooks: lintSet.has('hooks') ? '1' : '0',
+    lint_app: lintSet.has('app') ? '1' : '0',
+    tsc_scripts: tscScripts ? '1' : '0',
+    tsc_hooks: tscHooks ? '1' : '0',
+    tsc_app: tscApp ? '1' : '0',
+    build_scripts: plan.buildScripts ? '1' : '0',
+    build_web: plan.buildWeb ? '1' : '0',
+    run_app: plan.runApp ? '1' : '0',
+    run_hooks: plan.runHooks ? '1' : '0',
+    run_install: plan.runInstall ? '1' : '0',
+    script_tests: plan.scriptTests.join('\n'),
+    summary,
+  }
+
+  return `${Object.entries(vars).map(([k, v]) => `${k}=${shQuote(v)}`).join('\n')}\n`
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -242,5 +305,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     .map(line => line.trim())
     .filter(Boolean)
   const plan = selectPreCommitPlan(files)
-  process.stdout.write(`${JSON.stringify(plan)}\n`)
+  if (process.argv.includes('--shell')) {
+    process.stdout.write(formatShellPlan(plan))
+  } else {
+    process.stdout.write(`${JSON.stringify(plan)}\n`)
+  }
 }
