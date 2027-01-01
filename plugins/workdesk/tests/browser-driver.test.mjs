@@ -138,7 +138,7 @@ const captureConsoleStreams = async fn => {
 test('exported tool constants enforce 1-tool browser driver (no Read, allow, or __broker) and 3-tool code trace', () => {
   assert.deepEqual(BROWSER_DRIVER_TOOLS, ['Bash'])
   assert.equal(BROWSER_DRIVER_TOOLS.includes('Read'), false)
-  assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.length, 29)
+  assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.length, 35)
   assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t === 'Read' || /\ballow\b|__broker|\*/.test(t) && t === 'Bash(workdesk browser *)'), false)
   assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t.includes('allow')), false)
   assert.equal(BROWSER_DRIVER_ALLOWED_TOOLS.some(t => t.includes('__broker')), false)
@@ -146,6 +146,12 @@ test('exported tool constants enforce 1-tool browser driver (no Read, allow, or 
   assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser start)'))
   assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser snapshot)'))
   assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser snapshot *)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser drag *)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser focus *)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser blur)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser blur *)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser mouse *)'))
+  assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser upload *)'))
   assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser stop)'))
   assert.ok(BROWSER_DRIVER_ALLOWED_TOOLS.includes('Bash(workdesk browser stop *)'))
   assert.equal(BROWSER_SWEEP_ALLOWED_TOOLS.some(t => t.includes('stop')), false)
@@ -317,6 +323,7 @@ test('Stage 1 configures bare 1-tool Haiku driver with general-purpose prompt an
   assert.deepEqual(driverCall.tools, ['Bash', 'Read'])
   const shotDir = driverCall.extraEnv?.WORKDESK_BROWSER_SHOTS_DIR
   assert.ok(shotDir && shotDir.includes('workdesk-browser-shots-'))
+  assert.equal(driverCall.extraEnv?.WORKDESK_BROWSER_UPLOAD_ROOT, dir)
   assert.equal(existsSync(shotDir), false)
   assert.deepEqual(driverCall.allowedTools, [
     ...BROWSER_DRIVER_ALLOWED_TOOLS,

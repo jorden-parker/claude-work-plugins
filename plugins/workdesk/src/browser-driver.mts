@@ -58,6 +58,12 @@ export const BROWSER_SWEEP_ALLOWED_TOOLS = [
   'Bash(workdesk browser select *)',
   'Bash(workdesk browser press *)',
   'Bash(workdesk browser hover *)',
+  'Bash(workdesk browser drag *)',
+  'Bash(workdesk browser focus *)',
+  'Bash(workdesk browser blur)',
+  'Bash(workdesk browser blur *)',
+  'Bash(workdesk browser mouse *)',
+  'Bash(workdesk browser upload *)',
   'Bash(workdesk browser scroll *)',
   'Bash(workdesk browser viewport *)',
   'Bash(workdesk browser theme *)',
@@ -420,7 +426,7 @@ const BROWSER_DRIVER_SYSTEM_PROMPT = [
   '1. Start a Playwright-backed browser session with `workdesk browser start` using the exact start command provided in the user prompt (includes `--headed` when visible, omits `--headed` when headless, plus `--allow-origin`, `--viewport`, `--theme`).',
   '2. Open the target URL with `workdesk browser open <url>`.',
   '3. Inspect the DOM/accessibility tree with `workdesk browser snapshot`, and run `workdesk browser frames` when inspecting interactive apps.',
-  '   If the page contains iframes, interact with them naturally using `--frame <fN>` (for click, fill, select, press, hover, scroll, wait, style, snapshot).',
+  '   If the page contains iframes, interact with them naturally using `--frame <fN>` across all actions: `click` (`--double`, `--button right|middle`, `--modifier alt|ctrl|meta|shift`), `hover`, `drag` (`<src> <dst>` or `<src> --dx <px> --dy <px>`), `focus`, `blur`, `mouse` (`move`/`click`/`down`/`up`/`wheel`), `fill`, `select`, `press`, `scroll`, `upload`, `wait`, `style` (`--pseudo ::before|::after`), and `snapshot`.',
   '   Refs are frame-scoped (`refsByFrame`), so snapshotting `f2` never clears `f1` refs — only re-snapshot frames whose state may have changed.',
   '   You can also run `workdesk browser screenshot --annotated` (which draws `[e1]`, `[e2]` tags on screen and returns a PNG path) and call `Read` on that returned PNG path whenever you want to visually inspect the layout, open dropdowns, or side-by-side frames.',
   '4. Strictly follow the Repo Context Brief / approved Test Plan step-by-step in order. NEVER click random unrelated controls or wander off the user goal.',
@@ -501,7 +507,7 @@ const BROWSER_FLOW_SYSTEM_PROMPT = [
   '',
   'WORKFLOW:',
   '1. The browser session is already open from the previous step. Start by inspecting current state (`workdesk browser frames` and `workdesk browser snapshot`, or `--frame f1` and `--frame f2` in parallel). Only call `workdesk browser start` if `workdesk browser status` reports no active session. Only call `workdesk browser open <url>` if this flow needs to reset to the entry URL.',
-  '2. Thoroughly exercise EVERY interaction in your assigned flow (dropdowns, selects, buttons, inputs, modals, toggles, navigation, scrolling). On dual-iframe pages, compare both frames in parallel after each interaction. Do NOT stop on the landing/picker screen — complete selections and Continue/Submit steps to test downstream screens, and test default sync behavior BEFORE clicking any toggle whose `aria-pressed` is missing.',
+  '2. Thoroughly exercise EVERY interaction in your assigned flow using natural browser controls (`click` incl. `--double`/`--button right|middle`/`--modifier`, `hover`, `drag` incl. `--dx`/`--dy` for sliders/splitters, `focus`/`blur`, `mouse move|click|down|up|wheel`, `fill`, `select`, `press`, `scroll`, `upload`, `style`, `screenshot --annotated` + `Read`). On dual-iframe pages, compare both frames in parallel after each interaction (using `--frame f1` / `--frame f2`). Do NOT stop on the landing/picker screen — complete selections and Continue/Submit steps to test downstream screens, and test default sync behavior BEFORE clicking any toggle whose `aria-pressed` is missing.',
   '3. Run `workdesk browser logs --all` before finishing, and run `workdesk browser export-check` if you reproduce issues.',
   '4. NEVER run `workdesk browser stop` — the outer runner closes Chromium after all flows finish.',
   '',
@@ -1458,7 +1464,10 @@ export const runInspect = async (options: RunInspectOptions): Promise<RunInspect
   const browserRuntimeTools = [...BROWSER_DRIVER_TOOLS, 'Read']
   const browserDriverAllowed = [...BROWSER_DRIVER_ALLOWED_TOOLS, scopedShotReadRule]
   const browserSweepAllowed = [...BROWSER_SWEEP_ALLOWED_TOOLS, scopedShotReadRule]
-  const browserExtraEnv: Record<string, string> = { WORKDESK_BROWSER_SHOTS_DIR: shotsDir }
+  const browserExtraEnv: Record<string, string> = {
+    WORKDESK_BROWSER_SHOTS_DIR: shotsDir,
+    WORKDESK_BROWSER_UPLOAD_ROOT: cwd,
+  }
 
   try {
     let findings: BrowserDriverFindings

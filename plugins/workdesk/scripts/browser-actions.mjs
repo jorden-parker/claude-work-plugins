@@ -1,6 +1,6 @@
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { extname, isAbsolute, join, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { assertCleanUrlString, blockedHostReason, isLoopbackHostname, launchCdpBrowser, loadConfiguredAllowedUrlRules, normalizeExtraOriginsInput, parseAllowedExtraOrigin, parseBrowserTargetUrl, parseLoopbackUrl, sanitizePageText, sanitizeUrlForLog, shortTmpRoot, } from './browser-cdp.mjs';
 import { diffPngBuffers } from './browser-png.mjs';
 export { shortTmpRoot };
@@ -36,6 +36,128 @@ const KEY_CODES = {
     End: { key: 'End', code: 'End', keyCode: 35 },
     PageUp: { key: 'PageUp', code: 'PageUp', keyCode: 33 },
     PageDown: { key: 'PageDown', code: 'PageDown', keyCode: 34 },
+};
+export const parseMouseButton = (raw) => {
+    if (raw === undefined || raw === null || raw === '')
+        return 'left';
+    const lower = String(raw).trim().toLowerCase();
+    if (lower === 'left' || lower === 'right' || lower === 'middle')
+        return lower;
+    throw new Error(`Invalid mouse button "${String(raw)}". Use left, right, or middle.`);
+};
+const ALLOWED_PSEUDO_ELEMENTS = new Set([
+    '::before',
+    '::after',
+    '::first-line',
+    '::first-letter',
+    '::placeholder',
+    '::marker',
+    '::selection',
+    '::backdrop',
+]);
+export const parsePseudoElement = (raw) => {
+    if (raw === undefined || raw === null || raw === '')
+        return undefined;
+    const trimmed = String(raw).trim().toLowerCase();
+    const normalized = trimmed.startsWith('::') ? trimmed : trimmed.startsWith(':') ? `:${trimmed}` : `::${trimmed}`;
+    if (!ALLOWED_PSEUDO_ELEMENTS.has(normalized)) {
+        throw new Error(`Invalid pseudo-element "${String(raw)}". Supported: ${Array.from(ALLOWED_PSEUDO_ELEMENTS).join(', ')}.`);
+    }
+    return normalized;
+};
+const MAX_UPLOAD_FILES = 10;
+const MAX_UPLOAD_FILE_BYTES = 20 * 1024 * 1024;
+const SENSITIVE_UPLOAD_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.git']);
+const SENSITIVE_UPLOAD_BASENAMES = new Set([
+    '.env',
+    '.npmrc',
+    '.netrc',
+    '.pypirc',
+    '.htpasswd',
+    'id_rsa',
+    'id_ed25519',
+    'id_ecdsa',
+    'id_dsa',
+    'passwd',
+    'shadow',
+]);
+const isSensitiveUploadPath = (realPath) => {
+    const parts = realPath.split(sep).filter(Boolean);
+    for (const part of parts) {
+        const lower = part.toLowerCase();
+        if (SENSITIVE_UPLOAD_SEGMENTS.has(lower))
+            return true;
+    }
+    const base = basename(realPath).toLowerCase();
+    if (SENSITIVE_UPLOAD_BASENAMES.has(base))
+        return true;
+    if (base.startsWith('.env.'))
+        return true;
+    if (base.startsWith('id_rsa.') || base.startsWith('id_ed25519.') || base.startsWith('id_ecdsa.'))
+        return true;
+    if (base.endsWith('.pem') || base.endsWith('.key') || base.endsWith('.p12') || base.endsWith('.pfx'))
+        return true;
+    return false;
+};
+const isInsideRoot = (candidate, root) => {
+    const rel = relative(root, candidate);
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+};
+export const validateUploadFiles = (rawFiles, { cwd = process.cwd(), env = process.env } = {}) => {
+    if (rawFiles.length === 0) {
+        throw new Error('upload requires at least one file path.');
+    }
+    if (rawFiles.length > MAX_UPLOAD_FILES) {
+        throw new Error(`upload supports at most ${MAX_UPLOAD_FILES} files at once.`);
+    }
+    const uploadRootRaw = (env.WORKDESK_BROWSER_UPLOAD_ROOT ?? '').trim();
+    const shotsDirRaw = (env.WORKDESK_BROWSER_SHOTS_DIR ?? '').trim();
+    const allowedRoots = [];
+    if (uploadRootRaw !== '') {
+        try {
+            allowedRoots.push(realpathSync(uploadRootRaw));
+        }
+        catch {
+            throw new Error(`Configured upload root does not exist: ${uploadRootRaw}`);
+        }
+        if (shotsDirRaw !== '') {
+            try {
+                allowedRoots.push(realpathSync(shotsDirRaw));
+            }
+            catch {
+                // Ignore if shots dir has not been created yet.
+            }
+        }
+    }
+    const resolved = [];
+    for (const raw of rawFiles) {
+        const trimmed = String(raw ?? '').trim();
+        if (trimmed === '')
+            throw new Error('Upload file path must be non-empty.');
+        const abs = isAbsolute(trimmed) ? resolve(trimmed) : resolve(cwd, trimmed);
+        let realPath;
+        try {
+            realPath = realpathSync(abs);
+        }
+        catch {
+            throw new Error(`Upload file not found: ${trimmed}`);
+        }
+        const stats = lstatSync(realPath, { throwIfNoEntry: false });
+        if (stats === undefined || !stats.isFile()) {
+            throw new Error(`Upload path must be a regular file: ${trimmed}`);
+        }
+        if (stats.size > MAX_UPLOAD_FILE_BYTES) {
+            throw new Error(`Upload file exceeds 20 MB limit: ${trimmed}`);
+        }
+        if (isSensitiveUploadPath(realPath)) {
+            throw new Error(`Refusing to upload sensitive file: ${trimmed}`);
+        }
+        if (allowedRoots.length > 0 && !allowedRoots.some(root => isInsideRoot(realPath, root))) {
+            throw new Error(`Refusing to upload file outside allowed workspace: ${trimmed}`);
+        }
+        resolved.push(realPath);
+    }
+    return resolved;
 };
 export const parseViewport = (raw) => {
     const match = VIEWPORT_PATTERN.exec(String(raw ?? '').trim());
@@ -446,15 +568,30 @@ const HELPER_HAS_TEXT = `function(needle) {
   const text = (document.body?.innerText || '').toLowerCase();
   return text.includes(String(needle).toLowerCase());
 }`;
-const HELPER_COMPUTED_STYLE = `function(props) {
+const HELPER_COMPUTED_STYLE = `function(props, pseudo) {
   const el = this;
   if (!el || el.nodeType !== 1) return {};
-  const style = getComputedStyle(el);
+  const style = getComputedStyle(el, pseudo || null);
   const out = {};
   for (const prop of props) {
     out[prop] = style.getPropertyValue(prop);
   }
   return out;
+}`;
+const HELPER_BLUR_ELEMENT = `function() {
+  const el = this;
+  if (el && typeof el.blur === 'function') el.blur();
+}`;
+const HELPER_BLUR_ACTIVE = `function() {
+  const active = document.activeElement;
+  if (active && typeof active.blur === 'function') active.blur();
+}`;
+const HELPER_IS_FILE_INPUT = `function() {
+  const el = this;
+  return Boolean(el && el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'file');
+}`;
+const HELPER_VIEWPORT_SIZE = `function() {
+  return { vw: window.innerWidth || 0, vh: window.innerHeight || 0 };
 }`;
 const HELPER_SCROLL = `function(dx, dy) {
   const target = this;
@@ -1032,6 +1169,7 @@ export class BrowserController {
     activeFrameId;
     startUrl;
     actionJournal;
+    lastMousePos;
     constructor(browser, { viewport = { width: 1280, height: 800 }, theme = 'light' } = {}) {
         this.browser = browser;
         this.cdp = browser.cdp;
@@ -1047,6 +1185,7 @@ export class BrowserController {
         this.activeFrameId = null;
         this.startUrl = null;
         this.actionJournal = [];
+        this.lastMousePos = { x: 0, y: 0 };
     }
     async init() {
         await this.setViewport(this.currentViewport.width, this.currentViewport.height);
@@ -2151,16 +2290,51 @@ export class BrowserController {
         const y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
         return { x, y, model };
     }
-    async click(rawTarget, { double = false, button = 'left', frame, record = true, } = {}) {
+    async mapPointInFrameToTopViewport(frame, localX, localY) {
+        if (frame.alias === 'main' || frame.ancestors.length === 0) {
+            return { x: localX, y: localY, scaleX: 1, scaleY: 1 };
+        }
+        await this.scrollAncestorsIntoView(frame);
+        const size = (await this.callOnFrameDocument(frame, HELPER_VIEWPORT_SIZE, []).catch(() => null)) ?? {
+            vw: 0,
+            vh: 0,
+        };
+        let x = localX;
+        let y = localY;
+        let vw = size.vw;
+        let vh = size.vh;
+        let totalScaleX = 1;
+        let totalScaleY = 1;
+        for (let i = frame.ancestors.length - 1; i >= 0; i -= 1) {
+            const ownerRect = await this.getIframeOwnerContentRect(frame.ancestors[i]);
+            if (!ownerRect)
+                continue;
+            const refW = vw > 0 ? vw : ownerRect.layoutContentW;
+            const refH = vh > 0 ? vh : ownerRect.layoutContentH;
+            const sx = refW > 0 && ownerRect.contentWidth > 0 ? ownerRect.contentWidth / refW : 1;
+            const sy = refH > 0 && ownerRect.contentHeight > 0 ? ownerRect.contentHeight / refH : 1;
+            x = ownerRect.contentLeft + x * sx;
+            y = ownerRect.contentTop + y * sy;
+            totalScaleX *= sx;
+            totalScaleY *= sy;
+            vw = ownerRect.parentVw;
+            vh = ownerRect.parentVh;
+        }
+        return { x, y, scaleX: totalScaleX, scaleY: totalScaleY };
+    }
+    async click(rawTarget, { double = false, button = 'left', modifiers = [], frame, record = true, } = {}) {
+        const cleanButton = parseMouseButton(button);
+        const modMask = parseModifiers(modifiers);
         const target = await this.resolveTarget(rawTarget, { frame });
         try {
             const { x, y } = await this.boxInTopViewport(target);
+            this.lastMousePos = { x, y };
             const count = double ? 2 : 1;
-            const buttons = button === 'right' ? 2 : button === 'middle' ? 4 : 1;
+            const buttons = cleanButton === 'right' ? 2 : cleanButton === 'middle' ? 4 : 1;
             for (let clickCount = 1; clickCount <= count; clickCount += 1) {
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, pointerType: 'mouse' }, this.sid);
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount, pointerType: 'mouse' }, this.sid);
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount, pointerType: 'mouse' }, this.sid);
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: cleanButton, buttons, clickCount, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: cleanButton, buttons: 0, clickCount, modifiers: modMask, pointerType: 'mouse' }, this.sid);
             }
             if (record) {
                 const innerRaw = splitPiercedTarget(rawTarget).target;
@@ -2169,6 +2343,8 @@ export class BrowserController {
                     target: target.stableLocator ?? innerRaw,
                     ...(target.frameLocator ? { frame: target.frameLocator } : {}),
                     ...(double ? { double: true } : {}),
+                    ...(cleanButton !== 'left' ? { button: cleanButton } : {}),
+                    ...(modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
                 });
             }
         }
@@ -2181,6 +2357,7 @@ export class BrowserController {
         const target = await this.resolveTarget(rawTarget, { frame });
         try {
             const { x, y } = await this.boxInTopViewport(target);
+            this.lastMousePos = { x, y };
             await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, pointerType: 'mouse' }, this.sid);
             if (record) {
                 const innerRaw = splitPiercedTarget(rawTarget).target;
@@ -2195,6 +2372,210 @@ export class BrowserController {
             await this.releaseObject(target.objectId, target.sessionId);
         }
         await this.stabilize(60);
+    }
+    async drag(rawSource, { target: rawTarget, targetFrame, dx, dy, steps = 10, frame, record = true, } = {}) {
+        const hasTarget = rawTarget !== undefined && rawTarget.trim() !== '';
+        const hasOffset = dx !== undefined || dy !== undefined;
+        if (!hasTarget && !hasOffset) {
+            throw new Error('drag requires either a <target> element or --dx/--dy pixel offset.');
+        }
+        const stepCount = Math.min(60, Math.max(1, Math.trunc(Number.isFinite(steps) ? steps : 10)));
+        const source = await this.resolveTarget(rawSource, { frame });
+        let dest = null;
+        try {
+            const start = await this.boxInTopViewport(source);
+            let endX;
+            let endY;
+            if (hasTarget) {
+                dest = await this.resolveTarget(rawTarget, { frame: targetFrame ?? frame });
+                const endBox = await this.boxInTopViewport(dest);
+                endX = endBox.x;
+                endY = endBox.y;
+            }
+            else {
+                const scale = await this.mapPointInFrameToTopViewport(source.frame, 0, 0);
+                endX = start.x + (dx ?? 0) * scale.scaleX;
+                endY = start.y + (dy ?? 0) * scale.scaleY;
+            }
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: start.x, y: start.y, pointerType: 'mouse' }, this.sid);
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: start.x, y: start.y, button: 'left', buttons: 1, clickCount: 1, pointerType: 'mouse' }, this.sid);
+            for (let i = 1; i <= stepCount; i += 1) {
+                const ratio = i / stepCount;
+                const mx = start.x + (endX - start.x) * ratio;
+                const my = start.y + (endY - start.y) * ratio;
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, button: 'left', buttons: 1, pointerType: 'mouse' }, this.sid);
+                await delay(12);
+            }
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse' }, this.sid);
+            this.lastMousePos = { x: endX, y: endY };
+            if (record) {
+                const innerSrc = splitPiercedTarget(rawSource).target;
+                this.recordAction({
+                    action: 'drag',
+                    source: source.stableLocator ?? innerSrc,
+                    ...(hasTarget ? { target: dest?.stableLocator ?? splitPiercedTarget(rawTarget).target } : {}),
+                    ...(dest?.frameLocator && dest.frameLocator !== source.frameLocator ? { targetFrame: dest.frameLocator } : {}),
+                    ...(!hasTarget ? { dx: dx ?? 0, dy: dy ?? 0 } : {}),
+                    ...(stepCount !== 10 ? { steps: stepCount } : {}),
+                    ...(source.frameLocator ? { frame: source.frameLocator } : {}),
+                });
+            }
+        }
+        finally {
+            await this.releaseObject(source.objectId, source.sessionId);
+            if (dest !== null)
+                await this.releaseObject(dest.objectId, dest.sessionId);
+        }
+        await this.stabilize(120);
+    }
+    async focus(rawTarget, { frame, record = true } = {}) {
+        const target = await this.resolveTarget(rawTarget, { frame });
+        try {
+            await this.scrollAncestorsIntoView(target.frame);
+            await this.cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backendNodeId }, target.sessionId).catch(() => { });
+            await this.cdp.send('DOM.focus', { backendNodeId: target.backendNodeId }, target.sessionId);
+            if (record) {
+                const innerRaw = splitPiercedTarget(rawTarget).target;
+                this.recordAction({
+                    action: 'focus',
+                    target: target.stableLocator ?? innerRaw,
+                    ...(target.frameLocator ? { frame: target.frameLocator } : {}),
+                });
+            }
+        }
+        finally {
+            await this.releaseObject(target.objectId, target.sessionId);
+        }
+        await this.stabilize(60);
+    }
+    async blur(rawTarget, { frame, record = true } = {}) {
+        if (rawTarget !== undefined && rawTarget.trim() !== '') {
+            const target = await this.resolveTarget(rawTarget, { frame });
+            try {
+                await this.callOnObject(target.objectId, HELPER_BLUR_ELEMENT, [], target.sessionId);
+                if (record) {
+                    const innerRaw = splitPiercedTarget(rawTarget).target;
+                    this.recordAction({
+                        action: 'blur',
+                        target: target.stableLocator ?? innerRaw,
+                        ...(target.frameLocator ? { frame: target.frameLocator } : {}),
+                    });
+                }
+            }
+            finally {
+                await this.releaseObject(target.objectId, target.sessionId);
+            }
+        }
+        else {
+            const targetFrame = frame !== undefined && frame.trim() !== '' ? await this.resolveFrame(frame) : await this.getActiveFrame();
+            await this.callOnFrameDocument(targetFrame, HELPER_BLUR_ACTIVE, []);
+            if (record) {
+                const recordedFrame = targetFrame.locatorChain.length > 0 ? targetFrame.locatorChain.join(' >> ') : undefined;
+                this.recordAction({
+                    action: 'blur',
+                    ...(recordedFrame ? { frame: recordedFrame } : {}),
+                });
+            }
+        }
+        await this.stabilize(60);
+    }
+    async mouse({ kind, x, y, dx, dy, button = 'left', double = false, modifiers = [], frame, record = true, }) {
+        const cleanButton = parseMouseButton(button);
+        const modMask = parseModifiers(modifiers);
+        const buttons = cleanButton === 'right' ? 2 : cleanButton === 'middle' ? 4 : 1;
+        let targetFrame = null;
+        if (frame !== undefined && frame.trim() !== '') {
+            targetFrame = await this.resolveFrame(frame);
+        }
+        else if (this.activeFrameId !== null) {
+            targetFrame = await this.getActiveFrame();
+        }
+        const resolveCoords = async () => {
+            if (x !== undefined && y !== undefined) {
+                if (targetFrame !== null && targetFrame.alias !== 'main') {
+                    const mapped = await this.mapPointInFrameToTopViewport(targetFrame, x, y);
+                    return { x: mapped.x, y: mapped.y };
+                }
+                return { x, y };
+            }
+            if (kind === 'wheel' && targetFrame !== null && targetFrame.alias !== 'main') {
+                const size = (await this.callOnFrameDocument(targetFrame, HELPER_VIEWPORT_SIZE, []).catch(() => null)) ?? {
+                    vw: 200,
+                    vh: 200,
+                };
+                const mapped = await this.mapPointInFrameToTopViewport(targetFrame, size.vw / 2, size.vh / 2);
+                return { x: mapped.x, y: mapped.y };
+            }
+            return this.lastMousePos;
+        };
+        const pt = await resolveCoords();
+        if (kind === 'move') {
+            if (x === undefined || y === undefined)
+                throw new Error('mouse move requires <x> <y>.');
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+            this.lastMousePos = pt;
+        }
+        else if (kind === 'click') {
+            if (x === undefined || y === undefined)
+                throw new Error('mouse click requires <x> <y>.');
+            const count = double ? 2 : 1;
+            for (let clickCount = 1; clickCount <= count; clickCount += 1) {
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: cleanButton, buttons, clickCount, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: cleanButton, buttons: 0, clickCount, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+            }
+            this.lastMousePos = pt;
+        }
+        else if (kind === 'down') {
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: cleanButton, buttons, clickCount: 1, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+            this.lastMousePos = pt;
+        }
+        else if (kind === 'up') {
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: cleanButton, buttons: 0, clickCount: 1, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+            this.lastMousePos = pt;
+        }
+        else if (kind === 'wheel') {
+            const deltaX = dx ?? 0;
+            const deltaY = dy ?? 0;
+            await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: pt.x, y: pt.y, deltaX, deltaY, modifiers: modMask, pointerType: 'mouse' }, this.sid);
+            this.lastMousePos = pt;
+        }
+        else {
+            throw new Error(`Unknown mouse action "${String(kind)}". Use move, click, down, up, or wheel.`);
+        }
+        if (record) {
+            const recordedFrame = targetFrame && targetFrame.locatorChain.length > 0 ? targetFrame.locatorChain.join(' >> ') : undefined;
+            this.recordAction({
+                action: 'mouse',
+                kind,
+                ...(x !== undefined ? { x } : {}),
+                ...(y !== undefined ? { y } : {}),
+                ...(dx !== undefined ? { dx } : {}),
+                ...(dy !== undefined ? { dy } : {}),
+                ...(cleanButton !== 'left' ? { button: cleanButton } : {}),
+                ...(double ? { double: true } : {}),
+                ...(modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
+                ...(recordedFrame ? { frame: recordedFrame } : {}),
+            });
+        }
+        await this.stabilize(80);
+    }
+    async upload(rawTarget, rawFiles, { frame, cwd, env } = {}) {
+        const files = validateUploadFiles(rawFiles, { cwd, env });
+        const target = await this.resolveTarget(rawTarget, { frame });
+        try {
+            const isFileInput = await this.callOnObject(target.objectId, HELPER_IS_FILE_INPUT, [], target.sessionId);
+            if (!isFileInput) {
+                throw new Error('upload target must be an <input type="file"> element.');
+            }
+            await this.cdp.send('DOM.setFileInputFiles', { backendNodeId: target.backendNodeId, files }, target.sessionId);
+        }
+        finally {
+            await this.releaseObject(target.objectId, target.sessionId);
+        }
+        await this.stabilize(80);
+        return files;
     }
     async fill(rawTarget, value, { clear = true, frame, record = true } = {}) {
         const target = await this.resolveTarget(rawTarget, { frame });
@@ -2409,13 +2790,14 @@ export class BrowserController {
         if (networkIdle)
             throw new Error('Timed out waiting for network idle.');
     }
-    async style(rawTarget, props, { frame } = {}) {
+    async style(rawTarget, props, { frame, pseudo } = {}) {
         const cleanProps = props.filter(p => STYLE_PROP_PATTERN.test(p));
         if (cleanProps.length === 0)
             throw new Error('Give one or more valid CSS property names (e.g. color background-color).');
+        const cleanPseudo = parsePseudoElement(pseudo);
         const target = await this.resolveTarget(rawTarget, { frame });
         try {
-            return await this.callOnObject(target.objectId, HELPER_COMPUTED_STYLE, [cleanProps], target.sessionId);
+            return await this.callOnObject(target.objectId, HELPER_COMPUTED_STYLE, [cleanProps, cleanPseudo ?? null], target.sessionId);
         }
         finally {
             await this.releaseObject(target.objectId, target.sessionId);
@@ -2734,13 +3116,57 @@ export const runVerify = async (spec, { chromeBin, extraOrigins, shotsDir } = {}
             }
             else if (action === 'click') {
                 const target = step.target ?? '';
-                await controller.click(target, { double: Boolean(step.double), frame: step.frame, record: false });
+                await controller.click(target, {
+                    double: Boolean(step.double),
+                    button: step.button,
+                    modifiers: step.modifiers,
+                    frame: step.frame,
+                    record: false,
+                });
                 stepLines.push(`  ok click ${target}${frameTag}`);
             }
             else if (action === 'hover') {
                 const target = step.target ?? '';
                 await controller.hover(target, { frame: step.frame, record: false });
                 stepLines.push(`  ok hover ${target}${frameTag}`);
+            }
+            else if (action === 'drag') {
+                const source = step.source ?? '';
+                await controller.drag(source, {
+                    target: step.target,
+                    targetFrame: step.targetFrame,
+                    dx: step.dx,
+                    dy: step.dy,
+                    steps: step.steps,
+                    frame: step.frame,
+                    record: false,
+                });
+                stepLines.push(`  ok drag ${source}${step.target ? ` -> ${step.target}` : ` (${step.dx ?? 0},${step.dy ?? 0})`}${frameTag}`);
+            }
+            else if (action === 'focus') {
+                const target = step.target ?? '';
+                await controller.focus(target, { frame: step.frame, record: false });
+                stepLines.push(`  ok focus ${target}${frameTag}`);
+            }
+            else if (action === 'blur') {
+                await controller.blur(step.target, { frame: step.frame, record: false });
+                stepLines.push(`  ok blur${step.target ? ` ${step.target}` : ''}${frameTag}`);
+            }
+            else if (action === 'mouse') {
+                const kind = String(step.kind ?? '');
+                await controller.mouse({
+                    kind,
+                    x: step.x,
+                    y: step.y,
+                    dx: step.dx,
+                    dy: step.dy,
+                    button: step.button,
+                    double: Boolean(step.double),
+                    modifiers: step.modifiers,
+                    frame: step.frame,
+                    record: false,
+                });
+                stepLines.push(`  ok mouse ${kind}${frameTag}`);
             }
             else if (action === 'fill') {
                 const target = step.target ?? '';

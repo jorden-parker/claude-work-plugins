@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSyn
 import { createConnection, createServer } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BrowserController, formatActionDelta, formatFrames, formatSnapshot, parseTheme, parseViewport, shortTmpRoot, } from './browser-actions.mjs';
+import { BrowserController, formatActionDelta, formatFrames, formatSnapshot, parseMouseButton, parseTheme, parseViewport, shortTmpRoot, } from './browser-actions.mjs';
 import { launchCdpBrowser, loadConfiguredAllowedUrlRules, parseAllowedExtraOrigin, parseLoopbackUrl, removeDirWithRetry, sanitizePageText, sanitizeUrlForLog, } from './browser-cdp.mjs';
 import { launchPlaywrightBrowser, } from './browser-playwright.mjs';
 const SESSION_PREFIX = 'wd-b-';
@@ -229,6 +229,7 @@ const handleBrokerCommand = async ({ controller, browser, engine, request, shutd
     if (cmd === 'style') {
         const values = await controller.style(asString(params.target) ?? '', asStringArray(params.props), {
             frame: asString(params.frame),
+            pseudo: asString(params.pseudo),
         });
         const lines = Object.entries(values).map(([k, v]) => `${k}: ${sanitizePageText(v, 160)}`);
         return { ok: true, output: lines.join('\n') };
@@ -268,13 +269,71 @@ const handleBrokerCommand = async ({ controller, browser, engine, request, shutd
     let label = cmd;
     if (cmd === 'click') {
         const target = asString(params.target) ?? '';
-        await controller.click(target, { double: Boolean(params.double), frame });
-        label = `${params.double ? 'dblclick' : 'click'} ${target}${frameSuffix}`;
+        const button = parseMouseButton(params.button);
+        const modifiers = asStringArray(params.modifiers);
+        await controller.click(target, { double: Boolean(params.double), button, modifiers, frame });
+        const btnTag = button !== 'left' ? ` (${button})` : '';
+        const modTag = modifiers.length > 0 ? ` [${modifiers.join('+')}]` : '';
+        label = `${params.double ? 'dblclick' : 'click'}${btnTag}${modTag} ${target}${frameSuffix}`;
     }
     else if (cmd === 'hover') {
         const target = asString(params.target) ?? '';
         await controller.hover(target, { frame });
         label = `hover ${target}${frameSuffix}`;
+    }
+    else if (cmd === 'drag') {
+        const source = asString(params.source) ?? '';
+        const target = asString(params.target);
+        const targetFrame = asString(params.targetFrame);
+        const dx = asNumber(params.dx);
+        const dy = asNumber(params.dy);
+        const steps = asNumber(params.steps);
+        await controller.drag(source, { target, targetFrame, dx, dy, steps, frame });
+        const destLabel = target ? ` -> ${target}${targetFrame ? ` [frame ${targetFrame}]` : ''}` : ` (${dx ?? 0},${dy ?? 0})`;
+        label = `drag ${source}${destLabel}${frameSuffix}`;
+    }
+    else if (cmd === 'focus') {
+        const target = asString(params.target) ?? '';
+        await controller.focus(target, { frame });
+        label = `focus ${target}${frameSuffix}`;
+    }
+    else if (cmd === 'blur') {
+        const target = asString(params.target);
+        await controller.blur(target, { frame });
+        label = `blur${target ? ` ${target}` : ''}${frameSuffix}`;
+    }
+    else if (cmd === 'mouse') {
+        const kind = (asString(params.kind) ?? '');
+        const x = asNumber(params.x);
+        const y = asNumber(params.y);
+        const dx = asNumber(params.dx);
+        const dy = asNumber(params.dy);
+        const button = parseMouseButton(params.button);
+        const modifiers = asStringArray(params.modifiers);
+        await controller.mouse({
+            kind,
+            x,
+            y,
+            dx,
+            dy,
+            button,
+            double: Boolean(params.double),
+            modifiers,
+            frame,
+        });
+        const coords = kind === 'wheel'
+            ? ` (${dx ?? 0},${dy ?? 0})`
+            : x !== undefined && y !== undefined
+                ? ` (${x},${y})`
+                : '';
+        const btnTag = button !== 'left' ? ` ${button}` : '';
+        label = `mouse ${kind}${btnTag}${coords}${frameSuffix}`;
+    }
+    else if (cmd === 'upload') {
+        const target = asString(params.target) ?? '';
+        const files = asStringArray(params.files);
+        const uploaded = await controller.upload(target, files, { frame });
+        label = `upload ${target} (${uploaded.length} file${uploaded.length === 1 ? '' : 's'})${frameSuffix}`;
     }
     else if (cmd === 'fill') {
         const target = asString(params.target) ?? '';

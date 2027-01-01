@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { parseTheme, parseViewport, runVerify, } from './browser-actions.mjs';
+import { parseMouseButton, parsePseudoElement, parseTheme, parseViewport, runVerify, validateUploadFiles, } from './browser-actions.mjs';
 import { addAllowedUrls, clearAllowedUrls, removeAllowedUrls, } from './browser-allow.mjs';
 import { loadConfiguredAllowedUrlRules, parseAllowedExtraOrigin, parseBrowserTargetUrl, } from './browser-cdp.mjs';
 import { findInstalledPlaywrightPackage, installPlaywrightCore, playwrightInstallDir, } from './browser-playwright.mjs';
@@ -44,16 +44,25 @@ Interactive session (Playwright engine over installed Chrome, with automatic CDP
   frames
   frame [main|top|parent|fN|<selector>]
   snapshot [--root <target>] [--frame <frame>]
-  click <target> [--double] [--frame <frame>]
+  click <target> [--double] [--button <left|right|middle>] [--modifier <alt|ctrl|meta|shift>] [--frame <frame>]
   fill <target> <text> [--no-clear] [--frame <frame>]
   select <target> <value> [--frame <frame>]
   press <key> [--modifier <alt|ctrl|meta|shift>] [--frame <frame>]
   hover <target> [--frame <frame>]
+  drag <source> <target> [--steps <n>] [--frame <frame>] [--target-frame <frame>]
+  drag <source> --dx <px> --dy <px> [--steps <n>] [--frame <frame>]
+  focus <target> [--frame <frame>]
+  blur [target] [--frame <frame>]
+  mouse move <x> <y> [--modifier <...>] [--frame <frame>]
+  mouse click <x> <y> [--button <left|right|middle>] [--double] [--modifier <...>] [--frame <frame>]
+  mouse down|up [--button <left|right|middle>] [--x <n> --y <n>] [--modifier <...>] [--frame <frame>]
+  mouse wheel <dx> <dy> [--x <n> --y <n>] [--modifier <...>] [--frame <frame>]
+  upload <target> <file...> [--frame <frame>]
   scroll <up|down|left|right> [amount] [--target <target>] [--frame <frame>]
   viewport <WxH>
   theme <light|dark>
   wait [--text <s> | --selector <s> | --hidden <s> | --network-idle | --ms <n>] [--frame <frame>]
-  style <target> <css-prop...> [--frame <frame>]
+  style <target> <css-prop...> [--pseudo <::before|::after|...>] [--frame <frame>]
   logs [--all]
   screenshot [--full-page] [--annotated] [--ref <target>] [--frame <frame>] [--name <slug>] [--before <file.png>] [--expect-change]
   export-check
@@ -504,11 +513,26 @@ export const browserCommand = async (...args) => {
         const { values, positionals } = parseOrExit(rest, {
             session: { type: 'string' },
             double: { type: 'boolean' },
+            button: { type: 'string' },
+            modifier: { type: 'string', multiple: true },
             frame: { type: 'string' },
         });
         if (positionals.length !== 1)
             exitWith(2, 'click requires a target ref or selector.');
-        await runInteractive('click', { target: positionals[0], double: Boolean(values.double), frame: values.frame }, values.session);
+        let button = 'left';
+        try {
+            button = parseMouseButton(values.button);
+        }
+        catch (error) {
+            return exitWith(2, errorMessage(error));
+        }
+        await runInteractive('click', {
+            target: positionals[0],
+            double: Boolean(values.double),
+            button,
+            modifiers: values.modifier ?? [],
+            frame: values.frame,
+        }, values.session);
         return;
     }
     if (sub === 'hover') {
@@ -516,6 +540,131 @@ export const browserCommand = async (...args) => {
         if (positionals.length !== 1)
             exitWith(2, 'hover requires a target ref or selector.');
         await runInteractive('hover', { target: positionals[0], frame: values.frame }, values.session);
+        return;
+    }
+    if (sub === 'drag') {
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            frame: { type: 'string' },
+            'target-frame': { type: 'string' },
+            dx: { type: 'string' },
+            dy: { type: 'string' },
+            steps: { type: 'string' },
+        });
+        if (positionals.length < 1 || positionals.length > 2) {
+            exitWith(2, 'drag requires <source> <target> or <source> --dx <px> --dy <px>.');
+        }
+        const dx = values.dx !== undefined ? Number(values.dx) : undefined;
+        const dy = values.dy !== undefined ? Number(values.dy) : undefined;
+        if (dx !== undefined && !Number.isFinite(dx))
+            exitWith(2, '--dx must be a finite number.');
+        if (dy !== undefined && !Number.isFinite(dy))
+            exitWith(2, '--dy must be a finite number.');
+        const steps = values.steps !== undefined ? Number(values.steps) : undefined;
+        if (steps !== undefined && (!Number.isFinite(steps) || steps < 1 || steps > 60)) {
+            exitWith(2, '--steps must be between 1 and 60.');
+        }
+        const target = positionals[1];
+        if (target === undefined && dx === undefined && dy === undefined) {
+            exitWith(2, 'drag requires either a <target> element or --dx/--dy pixel offset.');
+        }
+        await runInteractive('drag', {
+            source: positionals[0],
+            target,
+            targetFrame: values['target-frame'],
+            dx,
+            dy,
+            steps,
+            frame: values.frame,
+        }, values.session);
+        return;
+    }
+    if (sub === 'focus') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, frame: { type: 'string' } });
+        if (positionals.length !== 1)
+            exitWith(2, 'focus requires a target ref or selector.');
+        await runInteractive('focus', { target: positionals[0], frame: values.frame }, values.session);
+        return;
+    }
+    if (sub === 'blur') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, frame: { type: 'string' } });
+        if (positionals.length > 1)
+            exitWith(2, 'blur takes at most one target ref or selector.');
+        await runInteractive('blur', { target: positionals[0], frame: values.frame }, values.session);
+        return;
+    }
+    if (sub === 'mouse') {
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            button: { type: 'string' },
+            double: { type: 'boolean' },
+            modifier: { type: 'string', multiple: true },
+            x: { type: 'string' },
+            y: { type: 'string' },
+            frame: { type: 'string' },
+        });
+        const kind = (positionals[0] ?? '').toLowerCase();
+        if (!['move', 'click', 'down', 'up', 'wheel'].includes(kind)) {
+            exitWith(2, 'mouse requires a sub-action: move, click, down, up, or wheel.');
+        }
+        let button = 'left';
+        try {
+            button = parseMouseButton(values.button);
+        }
+        catch (error) {
+            return exitWith(2, errorMessage(error));
+        }
+        let x = values.x !== undefined ? Number(values.x) : undefined;
+        let y = values.y !== undefined ? Number(values.y) : undefined;
+        let dx;
+        let dy;
+        if (kind === 'move' || kind === 'click') {
+            if (positionals.length !== 3)
+                exitWith(2, `mouse ${kind} requires <x> <y>.`);
+            x = Number(positionals[1]);
+            y = Number(positionals[2]);
+            if (!Number.isFinite(x) || !Number.isFinite(y))
+                exitWith(2, `mouse ${kind} coordinates must be numbers.`);
+        }
+        else if (kind === 'wheel') {
+            if (positionals.length !== 3)
+                exitWith(2, 'mouse wheel requires <dx> <dy>.');
+            dx = Number(positionals[1]);
+            dy = Number(positionals[2]);
+            if (!Number.isFinite(dx) || !Number.isFinite(dy))
+                exitWith(2, 'mouse wheel deltas must be numbers.');
+        }
+        else if (positionals.length > 1) {
+            exitWith(2, `mouse ${kind} takes no positional coordinates (use --x and --y if needed).`);
+        }
+        if ((x !== undefined && !Number.isFinite(x)) || (y !== undefined && !Number.isFinite(y))) {
+            exitWith(2, '--x and --y must be finite numbers.');
+        }
+        await runInteractive('mouse', {
+            kind,
+            x,
+            y,
+            dx,
+            dy,
+            button,
+            double: Boolean(values.double),
+            modifiers: values.modifier ?? [],
+            frame: values.frame,
+        }, values.session);
+        return;
+    }
+    if (sub === 'upload') {
+        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, frame: { type: 'string' } });
+        if (positionals.length < 2)
+            exitWith(2, 'upload requires <target> and at least one <file>.');
+        let resolvedFiles = [];
+        try {
+            resolvedFiles = validateUploadFiles(positionals.slice(1));
+        }
+        catch (error) {
+            return exitWith(2, errorMessage(error));
+        }
+        await runInteractive('upload', { target: positionals[0], files: resolvedFiles, frame: values.frame }, values.session);
         return;
     }
     if (sub === 'fill') {
@@ -618,10 +767,21 @@ export const browserCommand = async (...args) => {
         return;
     }
     if (sub === 'style') {
-        const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, frame: { type: 'string' } });
+        const { values, positionals } = parseOrExit(rest, {
+            session: { type: 'string' },
+            pseudo: { type: 'string' },
+            frame: { type: 'string' },
+        });
         if (positionals.length < 2)
             exitWith(2, 'style requires <target> and at least one CSS property.');
-        await runInteractive('style', { target: positionals[0], props: positionals.slice(1), frame: values.frame }, values.session);
+        let pseudo;
+        try {
+            pseudo = parsePseudoElement(values.pseudo);
+        }
+        catch (error) {
+            exitWith(2, errorMessage(error));
+        }
+        await runInteractive('style', { target: positionals[0], props: positionals.slice(1), pseudo, frame: values.frame }, values.session);
         return;
     }
     if (sub === 'logs') {

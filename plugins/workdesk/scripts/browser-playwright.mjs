@@ -8,7 +8,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { STYLE_PROP_PATTERN, parseTheme, readBaselinePng, splitPiercedTarget, writePrivateScreenshot, } from './browser-actions.mjs';
+import { STYLE_PROP_PATTERN, parseMouseButton, parsePseudoElement, parseTheme, readBaselinePng, splitPiercedTarget, validateUploadFiles, writePrivateScreenshot, } from './browser-actions.mjs';
 import { createOriginPolicy, createPublicHostDnsChecker, findBrowserBinary, loadConfiguredAllowedUrlRules, normalizeExtraOriginsInput, parseBrowserTargetUrl, parseLoopbackUrl, redactSecrets, sanitizePageText, sanitizeUrlForLog, } from './browser-cdp.mjs';
 import { diffPngBuffers } from './browser-png.mjs';
 const MAX_EVENT_LOG_ITEMS = 200;
@@ -141,7 +141,7 @@ const originOfUrl = (rawUrl) => {
         return null;
     }
 };
-const normalizePlaywrightKey = (keyName, modifiers) => {
+const normalizePlaywrightModifiers = (modifiers) => {
     const modMap = {
         alt: 'Alt',
         ctrl: 'Control',
@@ -151,9 +151,19 @@ const normalizePlaywrightKey = (keyName, modifiers) => {
         command: 'Meta',
         shift: 'Shift',
     };
-    const mods = modifiers
-        .map(m => modMap[String(m).toLowerCase()])
-        .filter((m) => Boolean(m));
+    const seen = new Set();
+    const out = [];
+    for (const raw of modifiers ?? []) {
+        const mapped = modMap[String(raw).toLowerCase()];
+        if (mapped && !seen.has(mapped)) {
+            seen.add(mapped);
+            out.push(mapped);
+        }
+    }
+    return out;
+};
+const normalizePlaywrightKey = (keyName, modifiers) => {
+    const mods = normalizePlaywrightModifiers(modifiers);
     const trimmed = keyName.trim();
     const keyAlias = {
         esc: 'Escape',
@@ -568,6 +578,7 @@ export class PlaywrightBrowserController {
     lastRefFrame = new Map();
     stableLocatorByFrameRef = new Map();
     actionJournal = [];
+    lastMousePos = { x: 0, y: 0 };
     constructor(page, browserHandle, { viewport = { width: 1280, height: 800 }, theme = 'light' } = {}) {
         this.page = page;
         this.browserHandle = browserHandle;
@@ -913,6 +924,97 @@ export class PlaywrightBrowserController {
         }
         return { x: (left + right) / 2, y: (top + bottom) / 2 };
     }
+    async mapPointInFrameToTopViewport(entry, localX, localY) {
+        if (entry.alias === 'main') {
+            return { x: localX, y: localY, scaleX: 1, scaleY: 1 };
+        }
+        const chain = [];
+        let cur = entry.pwFrame;
+        while (cur !== null && cur.parentFrame() !== null) {
+            chain.push(cur);
+            cur = cur.parentFrame();
+        }
+        const frameViewport = await entry.pwFrame
+            .evaluate(() => ({ vw: window.innerWidth || 0, vh: window.innerHeight || 0 }))
+            .catch(() => ({ vw: 0, vh: 0 }));
+        let x = localX;
+        let y = localY;
+        let vw = frameViewport.vw;
+        let vh = frameViewport.vh;
+        let totalScaleX = 1;
+        let totalScaleY = 1;
+        for (const f of chain) {
+            const handle = await f.frameElement().catch(() => null);
+            if (!handle)
+                continue;
+            try {
+                const ownerRect = await handle.evaluate(el => {
+                    const r = el.getBoundingClientRect();
+                    const win = el.ownerDocument && el.ownerDocument.defaultView ? el.ownerDocument.defaultView : window;
+                    const cs = win.getComputedStyle(el);
+                    const bl = parseFloat(cs.borderLeftWidth) || 0;
+                    const bt = parseFloat(cs.borderTopWidth) || 0;
+                    const br = parseFloat(cs.borderRightWidth) || 0;
+                    const bb = parseFloat(cs.borderBottomWidth) || 0;
+                    const pl = parseFloat(cs.paddingLeft) || 0;
+                    const pt = parseFloat(cs.paddingTop) || 0;
+                    const pr = parseFloat(cs.paddingRight) || 0;
+                    const pb = parseFloat(cs.paddingBottom) || 0;
+                    const cw = Math.max(0, el.clientWidth - pl - pr);
+                    const ch = Math.max(0, el.clientHeight - pt - pb);
+                    const totalLayoutW = el.offsetWidth || cw + bl + br + pl + pr;
+                    const totalLayoutH = el.offsetHeight || ch + bt + bb + pt + pb;
+                    const sx = totalLayoutW > 0 ? r.width / totalLayoutW : 1;
+                    const sy = totalLayoutH > 0 ? r.height / totalLayoutH : 1;
+                    return {
+                        contentLeft: r.left + (bl + pl) * sx,
+                        contentTop: r.top + (bt + pt) * sy,
+                        contentWidth: cw * sx,
+                        contentHeight: ch * sy,
+                        layoutContentW: cw,
+                        layoutContentH: ch,
+                        parentVw: win.innerWidth || 0,
+                        parentVh: win.innerHeight || 0,
+                    };
+                });
+                const refW = vw > 0 ? vw : ownerRect.layoutContentW;
+                const refH = vh > 0 ? vh : ownerRect.layoutContentH;
+                const scaleX = refW > 0 && ownerRect.contentWidth > 0 ? ownerRect.contentWidth / refW : 1;
+                const scaleY = refH > 0 && ownerRect.contentHeight > 0 ? ownerRect.contentHeight / refH : 1;
+                x = ownerRect.contentLeft + x * scaleX;
+                y = ownerRect.contentTop + y * scaleY;
+                totalScaleX *= scaleX;
+                totalScaleY *= scaleY;
+                vw = ownerRect.parentVw;
+                vh = ownerRect.parentVh;
+            }
+            finally {
+                await handle.dispose();
+            }
+        }
+        return { x, y, scaleX: totalScaleX, scaleY: totalScaleY };
+    }
+    async elementCenterInTopViewport(entry, locator) {
+        await locator.scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT_MS }).catch(() => { });
+        const localCenter = await locator.evaluate(el => {
+            const r = el.getBoundingClientRect();
+            return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        });
+        return await this.mapPointInFrameToTopViewport(entry, localCenter.x, localCenter.y);
+    }
+    async withModifiers(modifiers, fn) {
+        for (const mod of modifiers) {
+            await this.page.keyboard.down(mod);
+        }
+        try {
+            return await fn();
+        }
+        finally {
+            for (let i = modifiers.length - 1; i >= 0; i -= 1) {
+                await this.page.keyboard.up(modifiers[i]).catch(() => { });
+            }
+        }
+    }
     async getUrlAndTitle() {
         const title = await this.page.title().catch(() => '');
         return { url: this.page.url(), title };
@@ -1085,22 +1187,35 @@ export class PlaywrightBrowserController {
         const active = this.lastEntries.find(e => e.frameId === this.activeFrameId);
         return (active ? this.lastSnapshotByScope.get(active.alias) : undefined) ?? this.lastSnapshot;
     }
-    async click(rawTarget, { double = false, button = 'left', frame, record = true, } = {}) {
+    async click(rawTarget, { double = false, button = 'left', modifiers = [], frame, record = true, } = {}) {
+        const cleanButton = parseMouseButton(button);
+        const pwModifiers = normalizePlaywrightModifiers(modifiers);
         const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame);
         const scaledPt = await this.scaledIframeCenterInTopViewport(entry, locator);
         if (scaledPt !== null) {
+            this.lastMousePos = scaledPt;
             const count = double ? 2 : 1;
-            await this.page.mouse.move(scaledPt.x, scaledPt.y);
-            for (let clickCount = 1; clickCount <= count; clickCount += 1) {
-                await this.page.mouse.down({ button, clickCount });
-                await this.page.mouse.up({ button, clickCount });
-            }
+            await this.withModifiers(pwModifiers, async () => {
+                await this.page.mouse.move(scaledPt.x, scaledPt.y);
+                for (let clickCount = 1; clickCount <= count; clickCount += 1) {
+                    await this.page.mouse.down({ button: cleanButton, clickCount });
+                    await this.page.mouse.up({ button: cleanButton, clickCount });
+                }
+            });
         }
         else if (double) {
-            await locator.dblclick({ button, timeout: ACTION_TIMEOUT_MS });
+            await locator.dblclick({
+                button: cleanButton,
+                ...(pwModifiers.length > 0 ? { modifiers: pwModifiers } : {}),
+                timeout: ACTION_TIMEOUT_MS,
+            });
         }
         else {
-            await locator.click({ button, timeout: ACTION_TIMEOUT_MS });
+            await locator.click({
+                button: cleanButton,
+                ...(pwModifiers.length > 0 ? { modifiers: pwModifiers } : {}),
+                timeout: ACTION_TIMEOUT_MS,
+            });
         }
         if (record) {
             this.recordAction({
@@ -1108,6 +1223,8 @@ export class PlaywrightBrowserController {
                 target: stableTarget,
                 ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
                 ...(double ? { double: true } : {}),
+                ...(cleanButton !== 'left' ? { button: cleanButton } : {}),
+                ...(modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
             });
         }
         await this.page.waitForTimeout(120);
@@ -1116,6 +1233,7 @@ export class PlaywrightBrowserController {
         const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame);
         const scaledPt = await this.scaledIframeCenterInTopViewport(entry, locator);
         if (scaledPt !== null) {
+            this.lastMousePos = scaledPt;
             await this.page.mouse.move(scaledPt.x, scaledPt.y);
         }
         else {
@@ -1129,6 +1247,188 @@ export class PlaywrightBrowserController {
             });
         }
         await this.page.waitForTimeout(60);
+    }
+    async drag(rawSource, { target: rawTarget, targetFrame, dx, dy, steps = 10, frame, record = true, } = {}) {
+        const hasTarget = rawTarget !== undefined && rawTarget.trim() !== '';
+        const hasOffset = dx !== undefined || dy !== undefined;
+        if (!hasTarget && !hasOffset) {
+            throw new Error('drag requires either a <target> element or --dx/--dy pixel offset.');
+        }
+        const stepCount = Math.min(60, Math.max(1, Math.trunc(Number.isFinite(steps) ? steps : 10)));
+        const src = await this.resolveLocator(rawSource, frame);
+        const start = await this.elementCenterInTopViewport(src.entry, src.locator);
+        let endX;
+        let endY;
+        let dstStable;
+        let dstFrameLabel;
+        if (hasTarget) {
+            const dst = await this.resolveLocator(rawTarget, targetFrame ?? frame);
+            const end = await this.elementCenterInTopViewport(dst.entry, dst.locator);
+            endX = end.x;
+            endY = end.y;
+            dstStable = dst.stableTarget;
+            dstFrameLabel = dst.entry.alias !== 'main' ? (dst.entry.info.ownerLocator ?? dst.entry.alias) : undefined;
+        }
+        else {
+            endX = start.x + (dx ?? 0) * start.scaleX;
+            endY = start.y + (dy ?? 0) * start.scaleY;
+        }
+        await this.page.mouse.move(start.x, start.y);
+        await this.page.mouse.down({ button: 'left', clickCount: 1 });
+        await this.page.mouse.move(endX, endY, { steps: stepCount });
+        await this.page.mouse.up({ button: 'left', clickCount: 1 });
+        this.lastMousePos = { x: endX, y: endY };
+        if (record) {
+            const srcFrameLabel = src.entry.alias !== 'main' ? (src.entry.info.ownerLocator ?? src.entry.alias) : undefined;
+            this.recordAction({
+                action: 'drag',
+                source: src.stableTarget,
+                ...(hasTarget ? { target: dstStable } : {}),
+                ...(dstFrameLabel && dstFrameLabel !== srcFrameLabel ? { targetFrame: dstFrameLabel } : {}),
+                ...(!hasTarget ? { dx: dx ?? 0, dy: dy ?? 0 } : {}),
+                ...(stepCount !== 10 ? { steps: stepCount } : {}),
+                ...(srcFrameLabel ? { frame: srcFrameLabel } : {}),
+            });
+        }
+        await this.page.waitForTimeout(120);
+    }
+    async focus(rawTarget, { frame, record = true } = {}) {
+        const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame);
+        await locator.focus({ timeout: ACTION_TIMEOUT_MS });
+        if (record) {
+            this.recordAction({
+                action: 'focus',
+                target: stableTarget,
+                ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+            });
+        }
+        await this.page.waitForTimeout(60);
+    }
+    async blur(rawTarget, { frame, record = true } = {}) {
+        if (rawTarget !== undefined && rawTarget.trim() !== '') {
+            const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame);
+            await locator.evaluate(el => {
+                if (el && typeof el.blur === 'function')
+                    el.blur();
+            });
+            if (record) {
+                this.recordAction({
+                    action: 'blur',
+                    target: stableTarget,
+                    ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+                });
+            }
+        }
+        else {
+            const entry = await this.resolveFrameEntry(frame);
+            await entry.pwFrame.evaluate(() => {
+                const active = document.activeElement;
+                if (active && typeof active.blur === 'function')
+                    active.blur();
+            });
+            if (record) {
+                this.recordAction({
+                    action: 'blur',
+                    ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+                });
+            }
+        }
+        await this.page.waitForTimeout(60);
+    }
+    async mouse({ kind, x, y, dx, dy, button = 'left', double = false, modifiers = [], frame, record = true, }) {
+        const cleanButton = parseMouseButton(button);
+        const pwModifiers = normalizePlaywrightModifiers(modifiers);
+        const hasExplicitFrame = frame !== undefined && frame.trim() !== '';
+        const entry = hasExplicitFrame || this.activeFrameId !== null ? await this.resolveFrameEntry(frame) : null;
+        const resolveCoords = async () => {
+            if (x !== undefined && y !== undefined) {
+                if (entry !== null && entry.alias !== 'main') {
+                    const mapped = await this.mapPointInFrameToTopViewport(entry, x, y);
+                    return { x: mapped.x, y: mapped.y };
+                }
+                return { x, y };
+            }
+            if (kind === 'wheel' && entry !== null && entry.alias !== 'main') {
+                const size = await entry.pwFrame
+                    .evaluate(() => ({ vw: window.innerWidth || 200, vh: window.innerHeight || 200 }))
+                    .catch(() => ({ vw: 200, vh: 200 }));
+                const mapped = await this.mapPointInFrameToTopViewport(entry, size.vw / 2, size.vh / 2);
+                return { x: mapped.x, y: mapped.y };
+            }
+            return this.lastMousePos;
+        };
+        const pt = await resolveCoords();
+        if (kind === 'move') {
+            if (x === undefined || y === undefined)
+                throw new Error('mouse move requires <x> <y>.');
+            await this.withModifiers(pwModifiers, async () => {
+                await this.page.mouse.move(pt.x, pt.y);
+            });
+            this.lastMousePos = pt;
+        }
+        else if (kind === 'click') {
+            if (x === undefined || y === undefined)
+                throw new Error('mouse click requires <x> <y>.');
+            const count = double ? 2 : 1;
+            await this.withModifiers(pwModifiers, async () => {
+                await this.page.mouse.move(pt.x, pt.y);
+                for (let clickCount = 1; clickCount <= count; clickCount += 1) {
+                    await this.page.mouse.down({ button: cleanButton, clickCount });
+                    await this.page.mouse.up({ button: cleanButton, clickCount });
+                }
+            });
+            this.lastMousePos = pt;
+        }
+        else if (kind === 'down') {
+            await this.withModifiers(pwModifiers, async () => {
+                await this.page.mouse.move(pt.x, pt.y);
+                await this.page.mouse.down({ button: cleanButton, clickCount: 1 });
+            });
+            this.lastMousePos = pt;
+        }
+        else if (kind === 'up') {
+            await this.withModifiers(pwModifiers, async () => {
+                await this.page.mouse.up({ button: cleanButton, clickCount: 1 });
+            });
+            this.lastMousePos = pt;
+        }
+        else if (kind === 'wheel') {
+            await this.withModifiers(pwModifiers, async () => {
+                await this.page.mouse.move(pt.x, pt.y);
+                await this.page.mouse.wheel(dx ?? 0, dy ?? 0);
+            });
+            this.lastMousePos = pt;
+        }
+        else {
+            throw new Error(`Unknown mouse action "${String(kind)}". Use move, click, down, up, or wheel.`);
+        }
+        if (record) {
+            const frameLabel = entry && entry.alias !== 'main' ? (entry.info.ownerLocator ?? entry.alias) : undefined;
+            this.recordAction({
+                action: 'mouse',
+                kind,
+                ...(x !== undefined ? { x } : {}),
+                ...(y !== undefined ? { y } : {}),
+                ...(dx !== undefined ? { dx } : {}),
+                ...(dy !== undefined ? { dy } : {}),
+                ...(cleanButton !== 'left' ? { button: cleanButton } : {}),
+                ...(double ? { double: true } : {}),
+                ...(modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
+                ...(frameLabel ? { frame: frameLabel } : {}),
+            });
+        }
+        await this.page.waitForTimeout(80);
+    }
+    async upload(rawTarget, rawFiles, { frame, cwd, env } = {}) {
+        const files = validateUploadFiles(rawFiles, { cwd, env });
+        const { locator } = await this.resolveLocator(rawTarget, frame);
+        const isFileInput = await locator.evaluate(el => Boolean(el && el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'file'));
+        if (!isFileInput) {
+            throw new Error('upload target must be an <input type="file"> element.');
+        }
+        await locator.setInputFiles(files, { timeout: ACTION_TIMEOUT_MS });
+        await this.page.waitForTimeout(80);
+        return files;
     }
     async fill(rawTarget, value, { clear = true, frame, record = true } = {}) {
         const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame);
@@ -1254,19 +1554,20 @@ export class PlaywrightBrowserController {
         }
         await this.page.waitForTimeout(100);
     }
-    async style(rawTarget, props, { frame } = {}) {
+    async style(rawTarget, props, { frame, pseudo } = {}) {
         const cleanProps = props.filter(p => STYLE_PROP_PATTERN.test(p));
         if (cleanProps.length === 0) {
             throw new Error('Give one or more valid CSS property names (e.g. color background-color).');
         }
+        const cleanPseudo = parsePseudoElement(pseudo);
         const { locator } = await this.resolveLocator(rawTarget, frame);
-        return await locator.evaluate((el, names) => {
-            const cs = getComputedStyle(el);
+        return await locator.evaluate((el, arg) => {
+            const cs = getComputedStyle(el, arg.pseudo || null);
             const out = {};
-            for (const p of names)
+            for (const p of arg.names)
                 out[p] = String(cs.getPropertyValue(p));
             return out;
-        }, cleanProps);
+        }, { names: cleanProps, pseudo: cleanPseudo ?? null });
     }
     async health({ frame } = {}) {
         const emptyHealth = {

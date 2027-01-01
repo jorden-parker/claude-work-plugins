@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,10 +12,13 @@ import { deflateSync } from 'node:zlib'
 import {
   createPrivateShotsDir,
   formatActionDelta,
+  parseMouseButton,
+  parsePseudoElement,
   parseTheme,
   parseViewport,
   splitFrameChain,
   splitPiercedTarget,
+  validateUploadFiles,
   writePrivateScreenshot,
 } from '../scripts/browser-actions.mjs'
 import {
@@ -1941,3 +1944,214 @@ test('clicking pointerdown-driven dropdown inside CSS transform:scale(0.45) cros
   assert.ok(shotPath && existsSync(shotPath), shot.stdout)
   t.after(() => rmSync(dirname(shotPath), { recursive: true, force: true }))
 })
+
+test('parseMouseButton, parsePseudoElement, and validateUploadFiles enforce strict validation and workspace/secret safety', t => {
+  assert.equal(parseMouseButton(undefined), 'left')
+  assert.equal(parseMouseButton('RIGHT'), 'right')
+  assert.equal(parseMouseButton('middle'), 'middle')
+  assert.throws(() => parseMouseButton('back'), /Invalid mouse button/)
+
+  assert.equal(parsePseudoElement(undefined), undefined)
+  assert.equal(parsePseudoElement(':before'), '::before')
+  assert.equal(parsePseudoElement('::after'), '::after')
+  assert.equal(parsePseudoElement('placeholder'), '::placeholder')
+  assert.throws(() => parsePseudoElement('::evil'), /Invalid pseudo-element/)
+
+  const dir = mkdtempSync(join(tmpdir(), 'wd-upload-test-'))
+  const outside = mkdtempSync(join(tmpdir(), 'wd-upload-outside-'))
+  const shots = mkdtempSync(join(tmpdir(), 'wd-upload-shots-'))
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+    rmSync(shots, { recursive: true, force: true })
+  })
+
+  const fixture = join(dir, 'sample.txt')
+  const shotFile = join(shots, 'capture.png')
+  const outsideFile = join(outside, 'other.txt')
+  const envFile = join(dir, '.env.local')
+  const keyFile = join(dir, 'server.pem')
+  const sshDir = join(dir, '.ssh')
+  mkdirSync(sshDir)
+  const sshFile = join(sshDir, 'config')
+  writeFileSync(fixture, 'hello')
+  writeFileSync(shotFile, 'png')
+  writeFileSync(outsideFile, 'nope')
+  writeFileSync(envFile, 'SECRET=1')
+  writeFileSync(keyFile, 'KEY')
+  writeFileSync(sshFile, 'Host *')
+
+  const scopedEnv = { WORKDESK_BROWSER_UPLOAD_ROOT: dir, WORKDESK_BROWSER_SHOTS_DIR: shots }
+  assert.deepEqual(validateUploadFiles(['sample.txt'], { cwd: dir, env: scopedEnv }), [realpathSync(fixture)])
+  assert.deepEqual(validateUploadFiles([shotFile], { cwd: dir, env: scopedEnv }), [realpathSync(shotFile)])
+  assert.throws(() => validateUploadFiles([outsideFile], { cwd: dir, env: scopedEnv }), /outside allowed workspace/)
+  assert.throws(() => validateUploadFiles([envFile], { cwd: dir, env: scopedEnv }), /sensitive file/)
+  assert.throws(() => validateUploadFiles([keyFile], { cwd: dir, env: scopedEnv }), /sensitive file/)
+  assert.throws(() => validateUploadFiles([sshFile], { cwd: dir, env: scopedEnv }), /sensitive file/)
+  assert.throws(() => validateUploadFiles([join(dir, 'missing.txt')], { cwd: dir, env: scopedEnv }), /not found/)
+})
+
+for (const engine of ['playwright', 'cdp']) {
+  test(`interactive ${engine} engine supports right/modifier click, drag, focus/blur, mouse, upload, and pseudo style inside scaled iframe`, { skip: !CHROME_BIN }, async t => {
+    const tmpDir = mkdtempSync(join(tmpdir(), `wd-interact-${engine}-`))
+    t.after(() => rmSync(tmpDir, { recursive: true, force: true }))
+    const sampleUpload = join(tmpDir, 'avatar.txt')
+    writeFileSync(sampleUpload, 'fixture-body')
+
+    const childSrv = createServer((req, res) => {
+      if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><style>
+        body { margin: 0; padding: 20px; font-family: sans-serif; }
+        #badge::before { content: "NEW"; color: rgb(255, 0, 0); }
+        #box-a, #box-b { display: inline-block; width: 100px; height: 60px; margin: 10px; background: #ddd; }
+        #slider-thumb { width: 40px; height: 40px; background: #333; margin-top: 10px; }
+        #pad { width: 200px; height: 80px; background: #eee; margin-top: 10px; }
+      </style></head><body>
+        <button id="ctx-btn" data-testid="ctx-btn">Context Target</button>
+        <input id="focus-in" data-testid="focus-in" type="text" aria-label="Focus Input" />
+        <input id="file-in" data-testid="file-in" type="file" aria-label="Upload File" />
+        <div id="badge" data-testid="badge">Badge</div>
+        <button id="box-a" data-testid="box-a">Source</button>
+        <button id="box-b" data-testid="box-b">Dest</button>
+        <button id="slider-thumb" data-testid="slider-thumb">Thumb</button>
+        <div id="pad" data-testid="pad">Pad</div>
+        <div id="log" role="status">idle</div>
+        <script>
+          const log = document.getElementById('log');
+          const setLog = msg => { log.textContent = msg; };
+          const ctxBtn = document.getElementById('ctx-btn');
+          ctxBtn.addEventListener('contextmenu', e => { e.preventDefault(); setLog('right-clicked'); });
+          ctxBtn.addEventListener('click', e => {
+            if (e.shiftKey) setLog('shift-clicked');
+          });
+          const focusIn = document.getElementById('focus-in');
+          focusIn.addEventListener('focus', () => setLog('focused'));
+          focusIn.addEventListener('blur', () => setLog('blurred'));
+          document.getElementById('file-in').addEventListener('change', e => {
+            const names = Array.from(e.target.files || []).map(f => f.name).join(',');
+            setLog('uploaded:' + names);
+          });
+          let dragging = false;
+          let dragStartX = 0;
+          document.getElementById('box-a').addEventListener('mousedown', () => { dragging = true; });
+          document.getElementById('box-b').addEventListener('mouseup', () => {
+            if (dragging) { dragging = false; setLog('dragged-to-b'); }
+          });
+          document.getElementById('slider-thumb').addEventListener('mousedown', e => { dragStartX = e.clientX; });
+          window.addEventListener('mouseup', e => {
+            if (dragStartX > 0) {
+              const delta = Math.round(e.clientX - dragStartX);
+              dragStartX = 0;
+              if (delta >= 60) setLog('slider-moved:' + delta);
+            }
+          });
+          window.addEventListener('wheel', e => {
+            if (e.deltaY > 0) setLog('wheeled:' + Math.round(e.deltaY));
+          });
+          let padDown = false;
+          const pad = document.getElementById('pad');
+          pad.addEventListener('mousedown', () => { padDown = true; setLog('mouse-down'); });
+          pad.addEventListener('mouseup', () => { if (padDown) { padDown = false; setLog('mouse-up'); } });
+        </script>
+      </body></html>`)
+    })
+    await new Promise(resolve => childSrv.listen(0, '127.0.0.1', resolve))
+    t.after(() => childSrv.close())
+    const childUrl = `http://localhost:${childSrv.address().port}/`
+
+    const parentSrv = createServer((req, res) => {
+      if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><body style="margin:0;padding:16px">
+        <div style="width:500px;height:400px;overflow:hidden">
+          <iframe id="pane" src="${childUrl}" style="width:1000px;height:800px;border:0;transform:scale(0.5);transform-origin:0 0"></iframe>
+        </div>
+      </body></html>`)
+    })
+    await new Promise(resolve => parentSrv.listen(0, '127.0.0.1', resolve))
+    t.after(() => parentSrv.close())
+    const parentUrl = `http://127.0.0.1:${parentSrv.address().port}/`
+
+    const started = await runCli(['browser', 'start', '--engine', engine, '--viewport', '1280x800'])
+    assert.equal(started.status, 0, started.stdout + started.stderr)
+    const sessionId = /^Browser session started: (wd-b-[A-Za-z0-9]{6})/m.exec(started.stdout)?.[1]
+    assert.ok(sessionId, started.stdout)
+    t.after(async () => { await runCli(['browser', 'stop', '--session', sessionId]) })
+
+    const opened = await runCli(['browser', 'open', parentUrl, '--session', sessionId])
+    assert.equal(opened.status, 0, opened.stdout + opened.stderr)
+
+    // Right-click inside scaled iframe
+    const rclick = await runCli(['browser', 'click', 'testid=ctx-btn', '--button', 'right', '--frame', 'f1', '--session', sessionId])
+    assert.equal(rclick.status, 0, rclick.stdout + rclick.stderr)
+    assert.match(rclick.stdout, /right-clicked/)
+
+    // Shift-click inside scaled iframe
+    const sclick = await runCli(['browser', 'click', 'testid=ctx-btn', '--modifier', 'shift', '--frame', 'f1', '--session', sessionId])
+    assert.equal(sclick.status, 0, sclick.stdout + sclick.stderr)
+    assert.match(sclick.stdout, /shift-clicked/)
+
+    // Focus & blur inside scaled iframe
+    const foc = await runCli(['browser', 'focus', 'testid=focus-in', '--frame', 'f1', '--session', sessionId])
+    assert.equal(foc.status, 0, foc.stdout + foc.stderr)
+    assert.match(foc.stdout, /focused/)
+
+    const blr = await runCli(['browser', 'blur', '--frame', 'f1', '--session', sessionId])
+    assert.equal(blr.status, 0, blr.stdout + blr.stderr)
+    assert.match(blr.stdout, /blurred/)
+
+    // Drag element-to-element inside scaled iframe
+    const dragEl = await runCli(['browser', 'drag', 'testid=box-a', 'testid=box-b', '--frame', 'f1', '--session', sessionId])
+    assert.equal(dragEl.status, 0, dragEl.stdout + dragEl.stderr)
+    assert.match(dragEl.stdout, /dragged-to-b/)
+
+    // Drag by offset (--dx/--dy) inside scaled iframe
+    const dragOff = await runCli(['browser', 'drag', 'testid=slider-thumb', '--dx', '120', '--dy', '0', '--frame', 'f1', '--session', sessionId])
+    assert.equal(dragOff.status, 0, dragOff.stdout + dragOff.stderr)
+    assert.match(dragOff.stdout, /slider-moved:/)
+
+    // Mouse wheel inside scaled iframe
+    const whl = await runCli(['browser', 'mouse', 'wheel', '0', '180', '--frame', 'f1', '--session', sessionId])
+    assert.equal(whl.status, 0, whl.stdout + whl.stderr)
+    assert.match(whl.stdout, /wheeled:180/)
+
+    // Mouse down & up at frame-relative coordinates inside scaled iframe (over #pad)
+    const md = await runCli(['browser', 'mouse', 'down', '--x', '60', '--y', '210', '--frame', 'f1', '--session', sessionId])
+    assert.equal(md.status, 0, md.stdout + md.stderr)
+    assert.match(md.stdout, /mouse-down/)
+
+    const mu = await runCli(['browser', 'mouse', 'up', '--frame', 'f1', '--session', sessionId])
+    assert.equal(mu.status, 0, mu.stdout + mu.stderr)
+    assert.match(mu.stdout, /mouse-up/)
+
+    // Upload file inside scaled iframe
+    const up = await runCli(
+      ['browser', 'upload', 'testid=file-in', sampleUpload, '--frame', 'f1', '--session', sessionId],
+      { env: { WORKDESK_BROWSER_UPLOAD_ROOT: tmpDir } },
+    )
+    assert.equal(up.status, 0, up.stdout + up.stderr)
+    assert.match(up.stdout, /uploaded:avatar\.txt/)
+
+    // Style --pseudo ::before inside scaled iframe
+    const st = await runCli(['browser', 'style', 'testid=badge', 'content', 'color', '--pseudo', '::before', '--frame', 'f1', '--session', sessionId])
+    assert.equal(st.status, 0, st.stdout + st.stderr)
+    assert.match(st.stdout, /content: "NEW"/)
+    assert.match(st.stdout, /color: rgb\(255, 0, 0\)/)
+
+    // Export check and replay with verify --spec
+    const exp = await runCli(['browser', 'export-check', '--session', sessionId])
+    assert.equal(exp.status, 0, exp.stdout + exp.stderr)
+    const recipe = JSON.parse(exp.stdout)
+    assert.ok(recipe.steps.some(s => s.action === 'click' && s.button === 'right'))
+    assert.ok(recipe.steps.some(s => s.action === 'drag' && s.target))
+    assert.ok(recipe.steps.some(s => s.action === 'drag' && s.dx === 120))
+    assert.ok(recipe.steps.some(s => s.action === 'focus'))
+    assert.ok(recipe.steps.some(s => s.action === 'blur'))
+    assert.ok(recipe.steps.some(s => s.action === 'mouse' && s.kind === 'wheel'))
+
+    const verifyRes = await runCli(['browser', 'verify', '--spec', '-'], { input: exp.stdout })
+    assert.equal(verifyRes.status, 0, verifyRes.stdout + verifyRes.stderr)
+    assert.match(verifyRes.stdout, /Browser verification: PASS/)
+  })
+}
