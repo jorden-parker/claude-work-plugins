@@ -185,6 +185,7 @@ const pwSnapshotInPage = ({ rootSelector, maxNodes, startRef = 0, }) => {
     ]);
     const SEMANTIC_ROLES = new Set([
         'heading', 'status', 'alert', 'dialog', 'alertdialog', 'navigation', 'main', 'region',
+        'tooltip', 'menu', 'menubar', 'tablist', 'tabpanel', 'progressbar',
     ]);
     const INTERACTIVE_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY']);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -334,6 +335,29 @@ const pwSnapshotInPage = ({ rootSelector, maxNodes, startRef = 0, }) => {
         return undefined;
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hasPointerClickableHint = (el) => {
+        const tag = String(el.tagName || '');
+        if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN' || tag === 'SECTION' || tag === 'ARTICLE' || tag === 'FORM' || tag === 'UL' || tag === 'OL' || tag === 'TABLE') {
+            return false;
+        }
+        const cs = getComputedStyle(el);
+        if (cs.cursor !== 'pointer')
+            return false;
+        // Skip if an ancestor already carries cursor:pointer or was already tagged as interactive.
+        const parent = el.parentElement;
+        if (parent) {
+            if (parent.closest && parent.closest('[data-wd-ref]'))
+                return false;
+            if (getComputedStyle(parent).cursor === 'pointer')
+                return false;
+        }
+        const r = el.getBoundingClientRect();
+        if (r.width > 800 && r.height > 400)
+            return false;
+        const text = String(el.innerText || el.textContent || '').trim();
+        return text.length > 0 || Boolean(el.getAttribute('aria-label') || el.getAttribute('title') || el.querySelector('svg, img'));
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const walk = (container) => {
         if (!container)
             return;
@@ -344,11 +368,19 @@ const pwSnapshotInPage = ({ rootSelector, maxNodes, startRef = 0, }) => {
             }
             if (isVisible(el)) {
                 const role = inferRole(el);
+                const tabindexAttr = el.getAttribute('tabindex');
+                const hasFocusableTabindex = tabindexAttr !== null && tabindexAttr !== '' && Number(tabindexAttr) >= 0;
+                const hasAriaTrigger = el.hasAttribute('aria-haspopup') ||
+                    el.hasAttribute('aria-controls') ||
+                    el.hasAttribute('aria-expanded') ||
+                    el.getAttribute('draggable') === 'true';
                 const isInteractive = INTERACTIVE_ROLES.has(role) ||
                     INTERACTIVE_TAGS.has(el.tagName) ||
-                    (el.tagName === 'A' && el.hasAttribute('href')) ||
+                    (el.tagName === 'A' && (el.hasAttribute('href') || hasPointerClickableHint(el))) ||
                     Boolean(el.isContentEditable) ||
-                    (el.hasAttribute('tabindex') && Number(el.getAttribute('tabindex')) >= 0 && typeof el.onclick === 'function');
+                    hasFocusableTabindex ||
+                    hasAriaTrigger ||
+                    hasPointerClickableHint(el);
                 const isSemantic = SEMANTIC_ROLES.has(role);
                 if (isInteractive || isSemantic) {
                     totalCandidates += 1;
@@ -565,6 +597,8 @@ const pwRemoveAnnotationsInPage = () => {
 export class PlaywrightBrowserController {
     engine = 'playwright';
     page;
+    context;
+    pages;
     browserHandle;
     currentViewport;
     currentTheme;
@@ -579,11 +613,24 @@ export class PlaywrightBrowserController {
     stableLocatorByFrameRef = new Map();
     actionJournal = [];
     lastMousePos = { x: 0, y: 0 };
-    constructor(page, browserHandle, { viewport = { width: 1280, height: 800 }, theme = 'light' } = {}) {
+    constructor(page, context, pages, browserHandle, { viewport = { width: 1280, height: 800 }, theme = 'light' } = {}) {
         this.page = page;
+        this.context = context;
+        this.pages = pages;
         this.browserHandle = browserHandle;
         this.currentViewport = viewport;
         this.currentTheme = theme;
+    }
+    syncActivePage() {
+        for (let i = this.pages.length - 1; i >= 0; i -= 1) {
+            if (this.pages[i].isClosed())
+                this.pages.splice(i, 1);
+        }
+        if (this.page.isClosed() && this.pages.length > 0) {
+            this.page = this.pages[this.pages.length - 1];
+            this.activeFrameId = null;
+        }
+        return this.page;
     }
     idOfFrame(pwFrame) {
         let id = this.frameIds.get(pwFrame);
@@ -1430,6 +1477,181 @@ export class PlaywrightBrowserController {
         await this.page.waitForTimeout(80);
         return files;
     }
+    async check(rawTarget, wantChecked, { frame, record = true } = {}) {
+        const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame);
+        const scaledPt = await this.scaledIframeCenterInTopViewport(entry, locator);
+        const current = await locator.evaluate(el => {
+            if (!el || el.nodeType !== 1)
+                return null;
+            if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio'))
+                return Boolean(el.checked);
+            const ac = el.getAttribute('aria-checked');
+            if (ac === 'true')
+                return true;
+            if (ac === 'false')
+                return false;
+            const ap = el.getAttribute('aria-pressed');
+            if (ap === 'true')
+                return true;
+            if (ap === 'false')
+                return false;
+            return null;
+        });
+        if (current !== wantChecked) {
+            if (scaledPt !== null) {
+                await this.page.mouse.move(scaledPt.x, scaledPt.y);
+                await this.page.mouse.down({ button: 'left', clickCount: 1 });
+                await this.page.mouse.up({ button: 'left', clickCount: 1 });
+            }
+            else {
+                try {
+                    if (wantChecked)
+                        await locator.check({ timeout: ACTION_TIMEOUT_MS });
+                    else
+                        await locator.uncheck({ timeout: ACTION_TIMEOUT_MS });
+                }
+                catch {
+                    await locator.click({ timeout: ACTION_TIMEOUT_MS });
+                }
+            }
+        }
+        if (record) {
+            this.recordAction({
+                action: wantChecked ? 'check' : 'uncheck',
+                target: stableTarget,
+                ...(entry.alias !== 'main' ? { frame: entry.info.ownerLocator ?? entry.alias } : {}),
+            });
+        }
+        await this.page.waitForTimeout(80);
+    }
+    async text(rawTarget, { frame } = {}) {
+        this.syncActivePage();
+        if (rawTarget !== undefined && rawTarget.trim() !== '') {
+            const { locator } = await this.resolveLocator(rawTarget, frame);
+            const raw = await locator.evaluate(el => String(el.innerText || el.textContent || '').trim());
+            return sanitizePageText(raw, 4000);
+        }
+        const entry = await this.resolveFrameEntry(frame);
+        const raw = await entry.pwFrame.evaluate(() => String((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '').trim());
+        return sanitizePageText(raw, 4000);
+    }
+    async back({ record = true } = {}) {
+        this.syncActivePage();
+        const res = await this.page.goBack({ waitUntil: 'domcontentloaded', timeout: ACTION_TIMEOUT_MS });
+        if (res === null) {
+            throw new Error('No previous page in browser history.');
+        }
+        this.activeFrameId = null;
+        await this.page.waitForTimeout(150);
+        if (record)
+            this.recordAction({ action: 'back' });
+        return await this.snapshot();
+    }
+    async forward({ record = true } = {}) {
+        this.syncActivePage();
+        const res = await this.page.goForward({ waitUntil: 'domcontentloaded', timeout: ACTION_TIMEOUT_MS });
+        if (res === null) {
+            throw new Error('No forward page in browser history.');
+        }
+        this.activeFrameId = null;
+        await this.page.waitForTimeout(150);
+        if (record)
+            this.recordAction({ action: 'forward' });
+        return await this.snapshot();
+    }
+    async reload({ record = true } = {}) {
+        this.syncActivePage();
+        await this.page.reload({ waitUntil: 'domcontentloaded', timeout: ACTION_TIMEOUT_MS });
+        this.activeFrameId = null;
+        await this.page.waitForTimeout(150);
+        if (record)
+            this.recordAction({ action: 'reload' });
+        return await this.snapshot();
+    }
+    setNextDialog(accept, promptText, { record = true } = {}) {
+        this.browserHandle.events.nextDialog = { accept, ...(promptText !== undefined ? { promptText } : {}) };
+        if (record) {
+            this.recordAction({
+                action: 'dialog',
+                accept,
+                ...(promptText !== undefined ? { promptText } : {}),
+            });
+        }
+    }
+    async tabs() {
+        this.syncActivePage();
+        const out = [];
+        for (let i = 0; i < this.pages.length; i += 1) {
+            const p = this.pages[i];
+            if (p.isClosed())
+                continue;
+            const title = await p.title().catch(() => '');
+            out.push({
+                alias: `t${i + 1}`,
+                index: i + 1,
+                active: p === this.page,
+                url: p.url(),
+                title,
+            });
+        }
+        return out;
+    }
+    async tab(action, rawUrl) {
+        this.syncActivePage();
+        const trimmed = action.trim().toLowerCase();
+        if (trimmed === 'new') {
+            const newPage = await this.context.newPage();
+            if (!this.pages.includes(newPage))
+                this.pages.push(newPage);
+            this.page = newPage;
+            this.activeFrameId = null;
+            await newPage.bringToFront().catch(() => { });
+            if (rawUrl !== undefined && rawUrl.trim() !== '') {
+                const snap = await this.open(rawUrl);
+                return { message: `Opened tab [t${this.pages.indexOf(newPage) + 1}]`, snapshot: snap };
+            }
+            const snap = await this.snapshot();
+            return { message: `Opened tab [t${this.pages.indexOf(newPage) + 1}]`, snapshot: snap };
+        }
+        if (trimmed === 'close') {
+            if (this.pages.length <= 1) {
+                throw new Error('Cannot close the last remaining browser tab. Use "workdesk browser stop" to end the session.');
+            }
+            let targetIdx = this.pages.indexOf(this.page);
+            if (rawUrl !== undefined && rawUrl.trim() !== '') {
+                const m = /^t?(\d+)$/i.exec(rawUrl.trim());
+                if (!m)
+                    throw new Error(`Invalid tab target "${rawUrl}". Use t1, t2, etc.`);
+                targetIdx = Number(m[1]) - 1;
+            }
+            if (targetIdx < 0 || targetIdx >= this.pages.length) {
+                throw new Error(`Tab t${targetIdx + 1} does not exist.`);
+            }
+            const closing = this.pages[targetIdx];
+            this.pages.splice(targetIdx, 1);
+            await closing.close().catch(() => { });
+            if (closing === this.page) {
+                this.page = this.pages[Math.max(0, targetIdx - 1)];
+                this.activeFrameId = null;
+                await this.page.bringToFront().catch(() => { });
+            }
+            const snap = await this.snapshot();
+            return { message: `Closed tab t${targetIdx + 1}; active tab is [t${this.pages.indexOf(this.page) + 1}]`, snapshot: snap };
+        }
+        const m = /^t?(\d+)$/i.exec(trimmed);
+        if (!m) {
+            throw new Error(`Invalid tab command "${action}". Use t1..tN, new [url], or close [tN].`);
+        }
+        const idx = Number(m[1]) - 1;
+        if (idx < 0 || idx >= this.pages.length || this.pages[idx].isClosed()) {
+            throw new Error(`Tab t${idx + 1} does not exist. Run "workdesk browser tabs" to list open tabs.`);
+        }
+        this.page = this.pages[idx];
+        this.activeFrameId = null;
+        await this.page.bringToFront().catch(() => { });
+        const snap = await this.snapshot();
+        return { message: `Switched to tab [t${idx + 1}]`, snapshot: snap };
+    }
     async fill(rawTarget, value, { clear = true, frame, record = true } = {}) {
         const { entry, locator, stableTarget } = await this.resolveLocator(rawTarget, frame);
         if (clear) {
@@ -1485,8 +1707,25 @@ export class PlaywrightBrowserController {
         await this.page.waitForTimeout(80);
     }
     async scroll({ direction = 'down', amount = 400, target: rawTarget, frame, record = true, } = {}) {
-        const px = Number.isFinite(amount) && amount > 0 ? Math.min(amount, 20000) : 400;
         const dir = String(direction).toLowerCase();
+        if (dir === 'into-view') {
+            if (!rawTarget)
+                throw new Error('scroll into-view requires a target ref or selector.');
+            const resolved = await this.resolveLocator(rawTarget, frame);
+            await resolved.locator.scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT_MS });
+            if (record) {
+                this.recordAction({
+                    action: 'scroll',
+                    direction: 'into-view',
+                    amount: 1,
+                    target: resolved.stableTarget,
+                    ...(resolved.entry.alias !== 'main' ? { frame: resolved.entry.info.ownerLocator ?? resolved.entry.alias } : {}),
+                });
+            }
+            await this.page.waitForTimeout(60);
+            return { x: 0, y: 0 };
+        }
+        const px = Number.isFinite(amount) && amount > 0 ? Math.min(amount, 20000) : 400;
         const dx = dir === 'left' ? -px : dir === 'right' ? px : 0;
         const dy = dir === 'up' ? -px : dir === 'down' ? px : 0;
         let entry;
@@ -1735,7 +1974,74 @@ export const launchPlaywrightBrowser = async ({ headed = false, allowOrigins = [
         await pwBrowser.close().catch(() => { });
         throw err;
     }
+    const pages = [];
+    const attachPageListeners = (targetPage) => {
+        if (!pages.includes(targetPage))
+            pages.push(targetPage);
+        targetPage.on('close', () => {
+            const idx = pages.indexOf(targetPage);
+            if (idx !== -1)
+                pages.splice(idx, 1);
+        });
+        targetPage.on('console', msg => {
+            const type = msg.type();
+            const text = redactSecrets(sanitizePageText(msg.text(), 240));
+            if (type === 'error')
+                pushBounded(events.consoleErrors, text);
+            else if (type === 'warning')
+                pushBounded(events.consoleWarnings, text);
+        });
+        targetPage.on('pageerror', err => {
+            pushBounded(events.pageErrors, redactSecrets(sanitizePageText(err.message || String(err), 240)));
+        });
+        targetPage.on('request', () => {
+            events.inflightCount += 1;
+        });
+        targetPage.on('requestfinished', () => {
+            events.inflightCount = Math.max(0, events.inflightCount - 1);
+        });
+        targetPage.on('requestfailed', req => {
+            events.inflightCount = Math.max(0, events.inflightCount - 1);
+            const errText = req.failure()?.errorText ?? 'failed';
+            if (errText === 'net::ERR_BLOCKED_BY_CLIENT')
+                return;
+            pushBounded(events.failedRequests, {
+                url: sanitizeUrlForLog(req.url()),
+                method: req.method(),
+                status: 0,
+                error: redactSecrets(sanitizePageText(errText, 120)),
+            });
+        });
+        targetPage.on('response', res => {
+            if (res.status() >= 400) {
+                pushBounded(events.failedRequests, {
+                    url: sanitizeUrlForLog(res.url()),
+                    method: res.request().method(),
+                    status: res.status(),
+                    error: `HTTP ${res.status()}`,
+                });
+            }
+        });
+        targetPage.on('dialog', dlg => {
+            pushBounded(events.dialogs, {
+                type: dlg.type(),
+                message: redactSecrets(sanitizePageText(dlg.message(), 180)),
+            });
+            const policy = events.nextDialog ?? null;
+            events.nextDialog = null;
+            if (policy?.accept) {
+                void dlg.accept(policy.promptText).catch(() => { });
+            }
+            else {
+                void dlg.dismiss().catch(() => { });
+            }
+        });
+    };
+    context.on('page', newPage => {
+        attachPageListeners(newPage);
+    });
     const page = await context.newPage();
+    attachPageListeners(page);
     await context.route('**/*', async (route) => {
         const req = route.request();
         const url = req.url();
@@ -1743,7 +2049,15 @@ export const launchPlaywrightBrowser = async ({ headed = false, allowOrigins = [
         const pwType = req.resourceType();
         const cdpType = mapPlaywrightResourceTypeToCdp(pwType);
         if (req.isNavigationRequest()) {
-            const isMain = req.frame() === page.mainFrame();
+            let reqFrame = null;
+            try {
+                reqFrame = req.frame();
+            }
+            catch {
+                // Playwright throws on req.frame() for initial popup/new-tab navigations before frame creation.
+                reqFrame = null;
+            }
+            const isMain = reqFrame === null || reqFrame.parentFrame() === null;
             if (isMain) {
                 if (originPolicy.isAllowedNavigation(url)) {
                     await route.continue();
@@ -1780,52 +2094,6 @@ export const launchPlaywrightBrowser = async ({ headed = false, allowOrigins = [
         pushBounded(events.blockedRequests, { url: sanitizeUrlForLog(url), type: cdpType });
         await route.abort('blockedbyclient');
     });
-    page.on('console', msg => {
-        const type = msg.type();
-        const text = redactSecrets(sanitizePageText(msg.text(), 240));
-        if (type === 'error')
-            pushBounded(events.consoleErrors, text);
-        else if (type === 'warning')
-            pushBounded(events.consoleWarnings, text);
-    });
-    page.on('pageerror', err => {
-        pushBounded(events.pageErrors, redactSecrets(sanitizePageText(err.message || String(err), 240)));
-    });
-    page.on('request', () => {
-        events.inflightCount += 1;
-    });
-    page.on('requestfinished', () => {
-        events.inflightCount = Math.max(0, events.inflightCount - 1);
-    });
-    page.on('requestfailed', req => {
-        events.inflightCount = Math.max(0, events.inflightCount - 1);
-        const errText = req.failure()?.errorText ?? 'failed';
-        if (errText === 'net::ERR_BLOCKED_BY_CLIENT')
-            return;
-        pushBounded(events.failedRequests, {
-            url: sanitizeUrlForLog(req.url()),
-            method: req.method(),
-            status: 0,
-            error: redactSecrets(sanitizePageText(errText, 120)),
-        });
-    });
-    page.on('response', res => {
-        if (res.status() >= 400) {
-            pushBounded(events.failedRequests, {
-                url: sanitizeUrlForLog(res.url()),
-                method: res.request().method(),
-                status: res.status(),
-                error: `HTTP ${res.status()}`,
-            });
-        }
-    });
-    page.on('dialog', dlg => {
-        pushBounded(events.dialogs, {
-            type: dlg.type(),
-            message: redactSecrets(sanitizePageText(dlg.message(), 180)),
-        });
-        void dlg.dismiss().catch(() => { });
-    });
     let closed = false;
     const handle = {
         engine: 'playwright',
@@ -1842,6 +2110,6 @@ export const launchPlaywrightBrowser = async ({ headed = false, allowOrigins = [
             await pwBrowser.close().catch(() => { });
         },
     };
-    const controller = new PlaywrightBrowserController(page, handle, { viewport, theme });
+    const controller = new PlaywrightBrowserController(page, context, pages, handle, { viewport, theme });
     return { browser: handle, controller };
 };

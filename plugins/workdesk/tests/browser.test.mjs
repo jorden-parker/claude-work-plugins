@@ -2155,3 +2155,138 @@ for (const engine of ['playwright', 'cdp']) {
     assert.match(verifyRes.stdout, /Browser verification: PASS/)
   })
 }
+
+test('playwright session supports natural browsing: clickable divs, tooltips, text, check/uncheck, back/forward/reload, tabs, scroll into-view, and dialogs', { skip: !CHROME_BIN }, async t => {
+  const srv = createServer((req, res) => {
+    if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    if (req.url === '/page2') {
+      res.end(`<!doctype html><html><head><title>Second Page</title></head><body>
+        <h1>Second Page</h1>
+        <p id="copy">Welcome to page two.</p>
+      </body></html>`)
+      return
+    }
+    res.end(`<!doctype html><html><head><title>Home Page</title><style>
+      body { margin: 0; padding: 16px; font-family: sans-serif; }
+      .card { cursor: pointer; display: inline-block; padding: 8px 12px; border: 1px solid #888; }
+      #tip { display: none; }
+      #tip.show { display: block; }
+      #spacer { height: 1400px; }
+    </style></head><body>
+      <a id="go-p2" href="/page2">Go Page 2</a>
+      <a id="open-tab" href="/page2" target="_blank">Open Tab</a>
+      <div id="react-card" class="card" data-testid="react-card">Clickable Card</div>
+      <button id="hover-me" data-testid="hover-me">Hover Me</button>
+      <div id="tip" role="tooltip">Helpful tooltip text</div>
+      <label><input id="agree" data-testid="agree" type="checkbox" /> Agree Terms</label>
+      <button id="ask-btn" data-testid="ask-btn">Ask Prompt</button>
+      <div id="status" role="status">ready</div>
+      <div id="spacer"></div>
+      <button id="bottom-btn" data-testid="bottom-btn">Bottom Target</button>
+      <script>
+        const st = document.getElementById('status');
+        document.body.addEventListener('click', e => {
+          if (e.target && e.target.id === 'react-card') st.textContent = 'card-clicked';
+        });
+        document.getElementById('hover-me').addEventListener('mouseenter', () => {
+          document.getElementById('tip').classList.add('show');
+        });
+        document.getElementById('agree').addEventListener('change', e => {
+          st.textContent = 'agree:' + e.target.checked;
+        });
+        document.getElementById('ask-btn').addEventListener('click', () => {
+          const val = window.prompt('Enter name:');
+          st.textContent = 'prompt:' + String(val);
+        });
+      </script>
+    </body></html>`)
+  })
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => srv.close())
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`
+
+  const started = await runCli(['browser', 'start', '--viewport', '1280x800'])
+  assert.equal(started.status, 0, started.stdout + started.stderr)
+  const sessionId = /^Browser session started: (wd-b-[A-Za-z0-9]{6})/m.exec(started.stdout)?.[1]
+  assert.ok(sessionId, started.stdout)
+  t.after(async () => { await runCli(['browser', 'stop', '--session', sessionId]) })
+
+  const opened = await runCli(['browser', 'open', `${baseUrl}/`, '--session', sessionId])
+  assert.equal(opened.status, 0, opened.stdout + opened.stderr)
+  // Clickable div with cursor:pointer (delegated React-style listener, no role/onclick) gets an [eN] ref!
+  const cardRef = /\[(e\d+)\].*Clickable Card/.exec(opened.stdout)?.[1]
+  assert.ok(cardRef, `expected Clickable Card to have a ref in snapshot:\n${opened.stdout}`)
+
+  const cardClick = await runCli(['browser', 'click', cardRef, '--session', sessionId])
+  assert.equal(cardClick.status, 0, cardClick.stdout + cardClick.stderr)
+  assert.match(cardClick.stdout, /card-clicked/)
+
+  // Hover reveals role="tooltip" in action delta, and `text` reads it
+  const hov = await runCli(['browser', 'hover', 'testid=hover-me', '--session', sessionId])
+  assert.equal(hov.status, 0, hov.stdout + hov.stderr)
+  assert.match(hov.stdout, /tooltip.*Helpful tooltip text/)
+  const tipText = await runCli(['browser', 'text', '#tip', '--session', sessionId])
+  assert.equal(tipText.status, 0, tipText.stdout + tipText.stderr)
+  assert.match(tipText.stdout, /Helpful tooltip text/)
+
+  // Idempotent check & uncheck
+  const chk1 = await runCli(['browser', 'check', 'testid=agree', '--session', sessionId])
+  assert.equal(chk1.status, 0, chk1.stdout + chk1.stderr)
+  assert.match(chk1.stdout, /agree:true/)
+  const chk2 = await runCli(['browser', 'check', 'testid=agree', '--session', sessionId])
+  assert.equal(chk2.status, 0, chk2.stdout + chk2.stderr)
+  const unchk = await runCli(['browser', 'uncheck', 'testid=agree', '--session', sessionId])
+  assert.equal(unchk.status, 0, unchk.stdout + unchk.stderr)
+  assert.match(unchk.stdout, /agree:false/)
+
+  // Dialog accept with prompt text
+  const armDlg = await runCli(['browser', 'dialog', 'accept', 'Ada', '--session', sessionId])
+  assert.equal(armDlg.status, 0, armDlg.stdout + armDlg.stderr)
+  const askClick = await runCli(['browser', 'click', 'testid=ask-btn', '--session', sessionId])
+  assert.equal(askClick.status, 0, askClick.stdout + askClick.stderr)
+  assert.match(askClick.stdout, /prompt:Ada/)
+
+  // Scroll into-view
+  const siv = await runCli(['browser', 'scroll', 'into-view', 'testid=bottom-btn', '--session', sessionId])
+  assert.equal(siv.status, 0, siv.stdout + siv.stderr)
+
+  // Navigate to page 2, test `text`, `back`, `forward`, `reload`
+  const nav = await runCli(['browser', 'click', '#go-p2', '--session', sessionId])
+  assert.equal(nav.status, 0, nav.stdout + nav.stderr)
+  const p2Text = await runCli(['browser', 'text', '--session', sessionId])
+  assert.equal(p2Text.status, 0, p2Text.stdout + p2Text.stderr)
+  assert.match(p2Text.stdout, /Welcome to page two/)
+
+  const backRes = await runCli(['browser', 'back', '--session', sessionId])
+  assert.equal(backRes.status, 0, backRes.stdout + backRes.stderr)
+  assert.match(backRes.stdout, /Clickable Card/)
+
+  const fwdRes = await runCli(['browser', 'forward', '--session', sessionId])
+  assert.equal(fwdRes.status, 0, fwdRes.stdout + fwdRes.stderr)
+  assert.match(fwdRes.stdout, /Second Page/)
+
+  const relRes = await runCli(['browser', 'reload', '--session', sessionId])
+  assert.equal(relRes.status, 0, relRes.stdout + relRes.stderr)
+  assert.match(relRes.stdout, /Second Page/)
+
+  // Multi-tab: back to home, open target=_blank popup tab, list tabs, switch, close
+  await runCli(['browser', 'back', '--session', sessionId])
+  const newTabClick = await runCli(['browser', 'click', '#open-tab', '--session', sessionId])
+  assert.equal(newTabClick.status, 0, newTabClick.stdout + newTabClick.stderr)
+
+  const tabsRes = await runCli(['browser', 'tabs', '--session', sessionId])
+  assert.equal(tabsRes.status, 0, tabsRes.stdout + tabsRes.stderr)
+  assert.match(tabsRes.stdout, /Tabs \(2\):/)
+  assert.match(tabsRes.stdout, /\[t1\] \(active\)/)
+  assert.match(tabsRes.stdout, /\[t2\]/)
+
+  const swTab = await runCli(['browser', 'tab', 't2', '--session', sessionId])
+  assert.equal(swTab.status, 0, swTab.stdout + swTab.stderr)
+  assert.match(swTab.stdout, /Switched to tab \[t2\]/)
+  assert.match(swTab.stdout, /Second Page/)
+
+  const clTab = await runCli(['browser', 'tab', 'close', '--session', sessionId])
+  assert.equal(clTab.status, 0, clTab.stdout + clTab.stderr)
+  assert.match(clTab.stdout, /Closed tab t2; active tab is \[t1\]/)
+})

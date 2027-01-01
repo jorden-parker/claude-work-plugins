@@ -953,7 +953,13 @@ export const attachSecurityAndLogging = ({ cdp, originPolicy, events, allowedTar
             type: sanitizePageText(asString(params.type) ?? 'alert', 20),
             message: sanitizePageText(asString(params.message) ?? '', 160),
         });
-        cdp.send('Page.handleJavaScriptDialog', { accept: false }, sid).catch(() => { });
+        const policy = events.nextDialog ?? null;
+        events.nextDialog = null;
+        const accept = policy?.accept === true;
+        const promptText = accept && policy?.promptText !== undefined ? policy.promptText : undefined;
+        cdp
+            .send('Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) }, sid)
+            .catch(() => { });
     });
     cdp.on('Page.fileChooserOpened', () => {
         pushBounded(events.dialogs, { type: 'fileChooser', message: 'File chooser blocked.' });

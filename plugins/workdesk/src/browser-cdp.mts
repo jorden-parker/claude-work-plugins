@@ -148,6 +148,11 @@ export interface DialogEvent {
   message: string
 }
 
+export interface DialogResponsePolicy {
+  accept: boolean
+  promptText?: string
+}
+
 export interface BrowserEventLogs {
   consoleErrors: string[]
   consoleWarnings: string[]
@@ -159,6 +164,7 @@ export interface BrowserEventLogs {
 
 export interface BrowserEvents extends BrowserEventLogs {
   inflightCount: number
+  nextDialog?: DialogResponsePolicy | null
 }
 
 export interface LogCursor {
@@ -1171,7 +1177,17 @@ export const attachSecurityAndLogging = ({
       type: sanitizePageText(asString(params.type) ?? 'alert', 20),
       message: sanitizePageText(asString(params.message) ?? '', 160),
     })
-    cdp.send('Page.handleJavaScriptDialog', { accept: false }, sid).catch(() => {})
+    const policy = events.nextDialog ?? null
+    events.nextDialog = null
+    const accept = policy?.accept === true
+    const promptText = accept && policy?.promptText !== undefined ? policy.promptText : undefined
+    cdp
+      .send(
+        'Page.handleJavaScriptDialog',
+        { accept, ...(promptText !== undefined ? { promptText } : {}) },
+        sid,
+      )
+      .catch(() => {})
   })
 
   cdp.on('Page.fileChooserOpened', () => {

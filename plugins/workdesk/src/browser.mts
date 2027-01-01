@@ -65,12 +65,20 @@ Interactive session (Playwright engine over installed Chrome, with automatic CDP
   setup-playwright                Install playwright-core once into ~/.local/share/workdesk/playwright (no browser download)
   start [--headed|--headless] [--engine <playwright|cdp>] [--allow-origin <url>] [--idle-seconds <n>] [--viewport <WxH>] [--theme <light|dark>]
   open <url>
+  back
+  forward
+  reload
+  tabs
+  tab <tN|new|close> [url|tN]
   frames
   frame [main|top|parent|fN|<selector>]
   snapshot [--root <target>] [--frame <frame>]
+  text [target] [--frame <frame>]
   click <target> [--double] [--button <left|right|middle>] [--modifier <alt|ctrl|meta|shift>] [--frame <frame>]
   fill <target> <text> [--no-clear] [--frame <frame>]
   select <target> <value> [--frame <frame>]
+  check <target> [--frame <frame>]
+  uncheck <target> [--frame <frame>]
   press <key> [--modifier <alt|ctrl|meta|shift>] [--frame <frame>]
   hover <target> [--frame <frame>]
   drag <source> <target> [--steps <n>] [--frame <frame>] [--target-frame <frame>]
@@ -82,7 +90,9 @@ Interactive session (Playwright engine over installed Chrome, with automatic CDP
   mouse down|up [--button <left|right|middle>] [--x <n> --y <n>] [--modifier <...>] [--frame <frame>]
   mouse wheel <dx> <dy> [--x <n> --y <n>] [--modifier <...>] [--frame <frame>]
   upload <target> <file...> [--frame <frame>]
+  dialog <accept|dismiss> [prompt-text]
   scroll <up|down|left|right> [amount] [--target <target>] [--frame <frame>]
+  scroll into-view <target> [--frame <frame>]
   viewport <WxH>
   theme <light|dark>
   wait [--text <s> | --selector <s> | --hidden <s> | --network-idle | --ms <n>] [--frame <frame>]
@@ -533,6 +543,66 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
     return
   }
 
+  if (sub === 'back' || sub === 'forward' || sub === 'reload') {
+    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
+    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
+    await runInteractive(sub, {}, values.session)
+    return
+  }
+
+  if (sub === 'tabs') {
+    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
+    if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
+    await runInteractive('tabs', {}, values.session)
+    return
+  }
+
+  if (sub === 'tab') {
+    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
+    if (positionals.length < 1 || positionals.length > 2) {
+      exitWith(2, 'tab requires <tN|new|close> [url|tN].')
+    }
+    const action = positionals[0].toLowerCase()
+    const arg = positionals[1]
+    if (action === 'new' && arg !== undefined) {
+      try {
+        parseBrowserTargetUrl(arg, loadConfiguredAllowedUrlRules().all)
+      } catch (error) {
+        exitWith(2, errorMessage(error))
+      }
+    }
+    await runInteractive('tab', { action, url: arg }, values.session)
+    return
+  }
+
+  if (sub === 'text') {
+    const { values, positionals } = parseOrExit(rest, {
+      session: { type: 'string' },
+      frame: { type: 'string' },
+    })
+    if (positionals.length > 1) exitWith(2, 'text takes at most one target ref or selector.')
+    await runInteractive('text', { target: positionals[0], frame: values.frame }, values.session)
+    return
+  }
+
+  if (sub === 'dialog') {
+    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
+    const mode = (positionals[0] ?? '').toLowerCase()
+    if (mode !== 'accept' && mode !== 'dismiss') {
+      exitWith(2, 'dialog requires accept or dismiss (and optional prompt text for accept).')
+    }
+    const promptText = positionals.length > 1 ? positionals.slice(1).join(' ') : undefined
+    await runInteractive('dialog', { accept: mode === 'accept', promptText }, values.session)
+    return
+  }
+
+  if (sub === 'check' || sub === 'uncheck') {
+    const { values, positionals } = parseOrExit(rest, { session: { type: 'string' }, frame: { type: 'string' } })
+    if (positionals.length !== 1) exitWith(2, `${sub} requires a target ref or selector.`)
+    await runInteractive(sub, { target: positionals[0], frame: values.frame }, values.session)
+    return
+  }
+
   if (sub === 'frames') {
     const { values, positionals } = parseOrExit(rest, { session: { type: 'string' } })
     if (positionals.length > 0) exitWith(2, BROWSER_USAGE)
@@ -762,10 +832,18 @@ export const browserCommand = async (...args: string[]): Promise<void> => {
       target: { type: 'string' },
       frame: { type: 'string' },
     })
-    if (positionals.length < 1 || positionals.length > 2) exitWith(2, 'scroll requires <up|down|left|right> [amount].')
+    if (positionals.length < 1 || positionals.length > 2) {
+      exitWith(2, 'scroll requires <up|down|left|right> [amount] or into-view <target>.')
+    }
     const direction = positionals[0].toLowerCase()
+    if (direction === 'into-view') {
+      const target = positionals[1] ?? values.target
+      if (!target) exitWith(2, 'scroll into-view requires a target ref or selector.')
+      await runInteractive('scroll', { direction, target, frame: values.frame }, values.session)
+      return
+    }
     if (!['up', 'down', 'left', 'right'].includes(direction)) {
-      exitWith(2, 'scroll direction must be up, down, left or right.')
+      exitWith(2, 'scroll direction must be up, down, left, right, or into-view.')
     }
     const amount = positionals[1] !== undefined ? Number(positionals[1]) : 400
     if (!Number.isFinite(amount) || amount <= 0) exitWith(2, 'scroll amount must be a positive number.')
