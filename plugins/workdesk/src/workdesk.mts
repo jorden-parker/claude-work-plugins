@@ -335,6 +335,7 @@ With no command, open is run. All subcommands also work directly at the top leve
 
 AI workflows (workdesk ai <command>):
 ${formatGuideRows(NAMESPACE_GROUPS.ai.visibleOrder, NAMESPACE_GROUPS.ai.commands)}
+  Local LM Studio flags (any ai graph command): --local / --lm-studio, --lm-studio-model <id>, --lm-studio-url <url>
 
 Documents (workdesk doc <command>):
 ${formatGuideRows(NAMESPACE_GROUPS.doc.visibleOrder, NAMESPACE_GROUPS.doc.commands)}
@@ -2792,13 +2793,117 @@ const COMMANDS: Record<string, (...args: string[]) => void | Promise<void>> = {
   '--help': printUsage,
   '-h': printUsage,
 }
+const AI_GRAPH_COMMANDS = new Set(['run', 'plan', 'start', 'ask', 'prompt', 'inspect', 'probe', 'graph-probe'])
+
+interface ParsedLocalModelFlags {
+  enabled: boolean
+  model?: string
+  url?: string
+  remaining: string[]
+}
+
+const extractLocalModelFlags = (rawArgs: string[]): ParsedLocalModelFlags => {
+  let enabled = false
+  let model: string | undefined
+  let url: string | undefined
+  const remaining: string[] = []
+
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const arg = rawArgs[i]
+    if (arg === '--') {
+      remaining.push(...rawArgs.slice(i))
+      break
+    }
+    if (arg === '--local' || arg === '--lm-studio') {
+      enabled = true
+      continue
+    }
+    if (arg === '--lm-studio-model' || arg === '--local-model') {
+      const value = rawArgs[i + 1]
+      if (!value || value.startsWith('-')) {
+        exitWith(2, `${arg} requires a model ID.\n`)
+      }
+      enabled = true
+      model = value
+      i += 1
+      continue
+    }
+    if (arg.startsWith('--lm-studio-model=')) {
+      const value = arg.slice('--lm-studio-model='.length).trim()
+      if (!value) exitWith(2, '--lm-studio-model requires a model ID.\n')
+      enabled = true
+      model = value
+      continue
+    }
+    if (arg.startsWith('--local-model=')) {
+      const value = arg.slice('--local-model='.length).trim()
+      if (!value) exitWith(2, '--local-model requires a model ID.\n')
+      enabled = true
+      model = value
+      continue
+    }
+    if (arg === '--lm-studio-url') {
+      const value = rawArgs[i + 1]
+      if (!value || value.startsWith('-')) {
+        exitWith(2, '--lm-studio-url requires a URL (e.g. http://localhost:1234).\n')
+      }
+      enabled = true
+      url = value
+      i += 1
+      continue
+    }
+    if (arg.startsWith('--lm-studio-url=')) {
+      const value = arg.slice('--lm-studio-url='.length).trim()
+      if (!value) exitWith(2, '--lm-studio-url requires a URL (e.g. http://localhost:1234).\n')
+      enabled = true
+      url = value
+      continue
+    }
+    remaining.push(arg)
+  }
+
+  return { enabled, model, url, remaining }
+}
+
+const configureLocalLmStudioIfNeeded = async (
+  cmd: string,
+  parsedFlags: ParsedLocalModelFlags,
+): Promise<void> => {
+  if (!AI_GRAPH_COMMANDS.has(cmd)) return
+  const wantsHelp = parsedFlags.remaining.includes('--help') || parsedFlags.remaining.includes('-h')
+  if (wantsHelp) return
+
+  const { discoverLmStudioModel, isLmStudioEnabled } = await import('./claude-driver.mjs')
+  const active = parsedFlags.enabled || isLmStudioEnabled(process.env)
+  if (!active) return
+
+  const baseUrl = parsedFlags.url ?? process.env.WORKDESK_LM_STUDIO_URL
+  const model = parsedFlags.model ?? process.env.WORKDESK_LM_STUDIO_MODEL
+  const token = process.env.WORKDESK_LM_STUDIO_TOKEN
+
+  try {
+    const discovered = await discoverLmStudioModel({ baseUrl, model, token })
+    process.env.WORKDESK_LM_STUDIO = '1'
+    process.env.WORKDESK_LM_STUDIO_URL = discovered.baseUrl
+    process.env.WORKDESK_LM_STUDIO_MODEL = discovered.model
+  } catch (error) {
+    exitWith(1, `${error instanceof Error ? error.message : String(error)}\n`)
+  }
+}
+
 const [rawCommandName = 'open', ...rawCommandArguments] = process.argv.slice(2)
 let commandName = rawCommandName
 let commandArguments = rawCommandArguments
+let parsedLocalFlags: ParsedLocalModelFlags = { enabled: false, remaining: [] }
 
 if (Object.hasOwn(NAMESPACE_GROUPS, rawCommandName)) {
   const ns = rawCommandName as NamespaceName
-  const [sub, ...rest] = rawCommandArguments
+  let nsArgs = rawCommandArguments
+  if (ns === 'ai') {
+    parsedLocalFlags = extractLocalModelFlags(rawCommandArguments)
+    nsArgs = parsedLocalFlags.remaining
+  }
+  const [sub, ...rest] = nsArgs
   if (!sub || sub === 'help' || sub === '--help' || sub === '-h') {
     process.stdout.write(formatNamespaceUsage(ns))
     process.exit(0)
@@ -2809,6 +2914,10 @@ if (Object.hasOwn(NAMESPACE_GROUPS, rawCommandName)) {
   }
   commandName = target
   commandArguments = rest
+  parsedLocalFlags = { ...parsedLocalFlags, remaining: rest }
+} else if (AI_GRAPH_COMMANDS.has(commandName)) {
+  parsedLocalFlags = extractLocalModelFlags(commandArguments)
+  commandArguments = parsedLocalFlags.remaining
 }
 
 if (!Object.hasOwn(COMMANDS, commandName)) {
@@ -2830,4 +2939,5 @@ const removed = cwdExists ? undefined : leaveRemovedFolder((await import('./docu
 if (removed !== undefined) {
   stopWithoutProject(commandName, commandArguments, removed)
 }
+await configureLocalLmStudioIfNeeded(commandName, parsedLocalFlags)
 await COMMANDS[commandName](...commandArguments)

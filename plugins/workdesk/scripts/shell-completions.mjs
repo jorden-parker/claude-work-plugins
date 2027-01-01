@@ -268,7 +268,14 @@ const PARK_OPTIONS_GUIDE = [
     { name: 'project', type: 'string', purpose: 'park under a specific project name' },
     { name: 'no-project', type: 'boolean', purpose: 'park without attaching a project' },
 ];
+const LOCAL_LM_STUDIO_OPTIONS_GUIDE = [
+    { name: 'local', type: 'boolean', purpose: 'run against a local LM Studio model (auto-detects loaded model)' },
+    { name: 'lm-studio', type: 'boolean', purpose: 'run against a local LM Studio model' },
+    { name: 'lm-studio-model', type: 'string', purpose: 'explicit LM Studio model ID' },
+    { name: 'lm-studio-url', type: 'string', purpose: 'LM Studio server URL (default http://localhost:1234)' },
+];
 const RUN_OPTIONS_GUIDE = [
+    ...LOCAL_LM_STUDIO_OPTIONS_GUIDE,
     { name: 'resume', type: 'boolean', purpose: 'resume the latest paused/running checkpoint' },
     { name: 'run-id', type: 'string', purpose: 'resume a specific run checkpoint ID' },
     { name: 'strict-tdd', type: 'boolean', purpose: 'force Opus 5.5 for TEST_AUTHOR on Test: steps' },
@@ -296,6 +303,7 @@ const SHORTCUT_OPTIONS_GUIDE = [
     { name: 'help', type: 'boolean', purpose: 'print shortcut usage' },
 ];
 const PLAN_OPTIONS_GUIDE = [
+    ...LOCAL_LM_STUDIO_OPTIONS_GUIDE,
     { name: 'in', type: 'string', purpose: 'repository checkout path', takesFile: true },
     { name: 'ticket', type: 'string', purpose: 'hydrate a Shortcut story/epic at $0 (omit id to pick)' },
     { name: 'ticket-search', type: 'string', purpose: 'run conditional Haiku SHORTCUT_SCOUT to search Shortcut' },
@@ -311,6 +319,7 @@ const PLAN_OPTIONS_GUIDE = [
     { name: 'help', type: 'boolean', purpose: 'print plan usage' },
 ];
 const START_OPTIONS_GUIDE = [
+    ...LOCAL_LM_STUDIO_OPTIONS_GUIDE,
     { name: 'ticket', type: 'string', purpose: 'hydrate a Shortcut story/epic at $0 (omit id to pick)' },
     { name: 'no-exec', type: 'boolean', purpose: 'print the confirmed command without launching it' },
     { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
@@ -318,6 +327,7 @@ const START_OPTIONS_GUIDE = [
     { name: 'help', type: 'boolean', purpose: 'print start usage' },
 ];
 const ASK_OPTIONS_GUIDE = [
+    ...LOCAL_LM_STUDIO_OPTIONS_GUIDE,
     { name: 'opus', type: 'boolean', purpose: 'use Opus 5.5 instead of Haiku 5.5' },
     { name: 'sonnet', type: 'boolean', purpose: 'use Sonnet 5.5 instead of Haiku 5.5' },
     { name: 'model', type: 'string', purpose: 'override the exact model ID' },
@@ -327,6 +337,7 @@ const ASK_OPTIONS_GUIDE = [
     { name: 'help', type: 'boolean', purpose: 'print ask usage' },
 ];
 const PROMPT_OPTIONS_GUIDE = [
+    ...LOCAL_LM_STUDIO_OPTIONS_GUIDE,
     { name: 'opus', type: 'boolean', purpose: 'use Opus 5.5 instead of Haiku 5.5' },
     { name: 'sonnet', type: 'boolean', purpose: 'use Sonnet 5.5 instead of Haiku 5.5' },
     { name: 'model', type: 'string', purpose: 'override the exact model ID' },
@@ -340,6 +351,7 @@ const PROMPT_OPTIONS_GUIDE = [
     { name: 'help', type: 'boolean', purpose: 'print prompt usage' },
 ];
 const INSPECT_OPTIONS_GUIDE = [
+    ...LOCAL_LM_STUDIO_OPTIONS_GUIDE,
     { name: 'headed', type: 'boolean', purpose: 'open a visible Chromium window (default)' },
     { name: 'headless', type: 'boolean', purpose: 'run Chromium headless without a visible window' },
     { name: 'allow-origin', type: 'string', purpose: 'extra allowed origin (repeatable)' },
@@ -360,6 +372,7 @@ const INSPECT_OPTIONS_GUIDE = [
     { name: 'help', type: 'boolean', purpose: 'print inspect usage' },
 ];
 const PROBE_OPTIONS_GUIDE = [
+    ...LOCAL_LM_STUDIO_OPTIONS_GUIDE,
     { name: 'skip-figma', type: 'boolean', purpose: 'skip the Figma MCP isolation check' },
     { name: 'json', type: 'boolean', purpose: 'print machine-readable JSON output' },
 ];

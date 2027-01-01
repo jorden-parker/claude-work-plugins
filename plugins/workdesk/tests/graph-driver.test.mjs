@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   buildClaudeArgs,
+  discoverLmStudioModel,
   extractFencedWorkdeskResult,
+  isLmStudioEnabled,
   loadClaudeAuthConfig,
+  normalizeLmStudioBaseUrl,
   parseStreamJsonEvents,
   runClaudeHeadless,
   runPreToolUseBashHooks,
@@ -780,4 +785,184 @@ test('runClaudeHeadless kills entire POSIX child process group (including grandc
     }
   }
   assert.equal(alive, false, `expected grandchild PID ${grandchildPid} to be killed with process group`)
+})
+
+test('normalizeLmStudioBaseUrl and isLmStudioEnabled handle defaults, suffixes, and invalid URLs', () => {
+  assert.equal(normalizeLmStudioBaseUrl(), 'http://localhost:1234')
+  assert.equal(normalizeLmStudioBaseUrl('http://127.0.0.1:1234/'), 'http://127.0.0.1:1234')
+  assert.equal(normalizeLmStudioBaseUrl('http://127.0.0.1:1234/v1'), 'http://127.0.0.1:1234')
+  assert.equal(normalizeLmStudioBaseUrl('http://127.0.0.1:1234/api/v0/'), 'http://127.0.0.1:1234')
+  assert.throws(() => normalizeLmStudioBaseUrl('ftp://localhost:1234'), /protocol must be http: or https:/)
+  assert.throws(() => normalizeLmStudioBaseUrl('not-a-url'), /Invalid LM Studio URL/)
+
+  assert.equal(isLmStudioEnabled({}), false)
+  assert.equal(isLmStudioEnabled({ WORKDESK_LM_STUDIO: '1' }), true)
+  assert.equal(isLmStudioEnabled({ WORKDESK_LOCAL: 'true' }), true)
+  assert.equal(isLmStudioEnabled({ WORKDESK_LM_STUDIO_MODEL: 'qwen/qwen4-35b-a3b' }), true)
+  assert.equal(isLmStudioEnabled({ WORKDESK_LM_STUDIO_URL: 'http://127.0.0.1:1234' }), true)
+})
+
+test('discoverLmStudioModel auto-discovers loaded LLMs via /api/v0/models, falls back to /v1/models, and fails cleanly', async t => {
+  let mode = 'v0_loaded'
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (req.url === '/api/v0/models') {
+      if (mode === 'v0_loaded') {
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: 'text-embedding-nomic', type: 'embeddings', state: 'loaded' },
+              { id: 'qwen/unloaded-model', type: 'llm', state: 'not-loaded' },
+              { id: 'qwen/qwen4-35b-a3b', type: 'llm', state: 'loaded' },
+            ],
+          }),
+        )
+        return
+      }
+      if (mode === 'v0_none_loaded') {
+        res.end(JSON.stringify({ data: [{ id: 'qwen/qwen4-35b-a3b', type: 'llm', state: 'not-loaded' }] }))
+        return
+      }
+      res.statusCode = 404
+      res.end('{}')
+      return
+    }
+    if (req.url === '/v1/models') {
+      res.end(
+        JSON.stringify({
+          data: [
+            { id: 'nomic-embed-text-v1.5' },
+            { id: 'local/llama-3.3-70b' },
+          ],
+        }),
+      )
+      return
+    }
+    res.statusCode = 404
+    res.end('{}')
+  })
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const { port } = server.address()
+  const baseUrl = `http://127.0.0.1:${port}`
+
+  const res1 = await discoverLmStudioModel({ baseUrl })
+  assert.equal(res1.model, 'qwen/qwen4-35b-a3b')
+  assert.deepEqual(res1.loadedModels, ['qwen/qwen4-35b-a3b'])
+
+  const resExplicit = await discoverLmStudioModel({ baseUrl, model: 'custom/my-model' })
+  assert.equal(resExplicit.model, 'custom/my-model')
+
+  mode = 'v0_none_loaded'
+  await assert.rejects(() => discoverLmStudioModel({ baseUrl }), /no LLM is loaded/)
+
+  mode = 'v1_fallback'
+  const resV1 = await discoverLmStudioModel({ baseUrl })
+  assert.equal(resV1.model, 'local/llama-3.3-70b')
+
+  await assert.rejects(() => discoverLmStudioModel({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 500 }), /not reachable/)
+})
+
+test('loadClaudeAuthConfig isolates LM Studio env/settings and runClaudeHeadless prices local runs at $0', async t => {
+  const dir = makeTempDir(t, 'workdesk-lmstudio-auth-')
+  const configDir = join(dir, '.claude')
+  mkdirSync(configDir, { recursive: true })
+  writeFileSync(
+    join(configDir, 'settings.json'),
+    JSON.stringify({
+      apiKeyHelper: '/usr/local/bin/corp-key-helper',
+      awsAuthRefresh: '/usr/local/bin/aws-refresh',
+      env: {
+        CLAUDE_CODE_USE_BEDROCK: '1',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'global.anthropic.claude-haiku-5-5',
+      },
+      hooks: {
+        SessionStart: [{ matcher: '*', hooks: [{ type: 'command', command: 'echo corp-hook' }] }],
+      },
+    }),
+  )
+
+  const authConfig = loadClaudeAuthConfig(dir, {
+    PATH: process.env.PATH,
+    CLAUDE_CONFIG_DIR: configDir,
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    ANTHROPIC_API_KEY: 'sk-ant-should-be-stripped',
+    HTTPS_PROXY: 'https://corp.proxy.invalid',
+    WORKDESK_LM_STUDIO: '1',
+    WORKDESK_LM_STUDIO_URL: 'http://127.0.0.1:1234/v1',
+    WORKDESK_LM_STUDIO_MODEL: 'qwen/qwen4-35b-a3b',
+  })
+
+  assert.equal(authConfig.isLocal, true)
+  assert.equal(authConfig.localProvider, 'lmstudio')
+  assert.equal(authConfig.localBaseUrl, 'http://127.0.0.1:1234')
+  assert.equal(authConfig.usesBedrock, false)
+  assert.equal(authConfig.hasApiKeyHelper, false)
+  assert.equal(authConfig.sessionStartHooks.length, 0)
+  assert.equal(authConfig.modelByFamily.haiku, 'qwen/qwen4-35b-a3b')
+  assert.equal(authConfig.modelByFamily.sonnet, 'qwen/qwen4-35b-a3b')
+  assert.equal(authConfig.modelByFamily.opus, 'qwen/qwen4-35b-a3b')
+  assert.equal(authConfig.mergedEnv.ANTHROPIC_BASE_URL, 'http://127.0.0.1:1234')
+  assert.equal(authConfig.mergedEnv.ANTHROPIC_AUTH_TOKEN, 'lmstudio')
+  assert.equal(authConfig.mergedEnv.CLAUDE_CODE_USE_BEDROCK, undefined)
+  assert.equal(authConfig.mergedEnv.ANTHROPIC_API_KEY, undefined)
+  assert.equal(authConfig.mergedEnv.HTTPS_PROXY, undefined)
+  assert.equal(authConfig.settingsPayload.apiKeyHelper, '')
+  assert.deepEqual(authConfig.settingsPayload.availableModels, ['qwen/qwen4-35b-a3b'])
+
+  const built = buildClaudeArgs(
+    {
+      prompt: 'hi',
+      cwd: dir,
+      authConfig,
+      modelFamily: 'haiku',
+      modelOverride: 'opus',
+    },
+    {},
+  )
+  assert.equal(built.requestedModel, 'qwen/qwen4-35b-a3b')
+
+  const mockBin = join(dir, 'mock-claude')
+  writeFileSync(
+    mockBin,
+    `#!/usr/bin/env node
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-local', model: 'qwen/qwen4-35b-a3b', tools: [] }))
+console.log(JSON.stringify({ type: 'assistant', requestId: 'r1', message: { id: 'm1', model: 'qwen/qwen4-35b-a3b', content: [{ type: 'text', text: 'OK' }], usage: { input_tokens: 50000, output_tokens: 1000 } } }))
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'OK' }))
+`,
+    { mode: 0o755 },
+  )
+
+  const res = await runClaudeHeadless({
+    prompt: 'hi',
+    cwd: dir,
+    authConfig,
+    modelFamily: 'opus',
+    claudeBinary: mockBin,
+    pricer: input => priceUsage(input),
+  })
+  assert.equal(res.isError, false)
+  assert.equal(res.totalUsd, 0)
+  assert.equal(res.turns[0]?.turnUsd, 0)
+  assert.equal(res.turns[0]?.pricedBy, 'unpriced')
+})
+
+test('workdesk CLI accepts --local/--lm-studio flags on ai commands and fails fast if unreachable', () => {
+  const workdeskBin = join(PLUGIN_DIR, 'bin', 'workdesk')
+  const helpOut = execFileSync(workdeskBin, ['ai', 'probe', '--local', '--help'], { encoding: 'utf8' })
+  assert.match(helpOut, /workdesk graph-probe/)
+
+  assert.throws(
+    () =>
+      execFileSync(workdeskBin, ['ai', 'ask', '--local', '--lm-studio-url', 'http://127.0.0.1:1', 'hello'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    err => {
+      assert.equal(err.status, 1)
+      assert.match(String(err.stderr), /LM Studio is not reachable/)
+      return true
+    },
+  )
 })

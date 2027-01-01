@@ -174,6 +174,9 @@ export interface GraphProbeReport {
   config: {
     settingsFilesCount: number
     usesBedrock: boolean
+    isLocal: boolean
+    localProvider: string | null
+    localBaseUrl: string | null
     hasProxyBaseUrl: boolean
     hasApiKeyHelper: boolean
     hasAwsAuthRefresh: boolean
@@ -254,7 +257,9 @@ export const runGraphProbe = async (options: {
   log('Workdesk Agent Graph — Rep 0 Live Probe (read-only, secret-free)')
   log('─'.repeat(66))
   log(
-    `Config: bedrock=${authConfig.usesBedrock ? 'yes' : 'no'} · proxy=${authConfig.hasProxyBaseUrl ? 'yes' : 'no'} · apiKeyHelper=${authConfig.hasApiKeyHelper ? 'yes' : 'no'} · awsAuthRefresh=${authConfig.hasAwsAuthRefresh ? 'yes' : 'no'}`,
+    authConfig.isLocal
+      ? `Config: local=${authConfig.localProvider ?? 'lmstudio'} (${authConfig.localBaseUrl ?? 'http://localhost:1234'}) · cost=$0`
+      : `Config: bedrock=${authConfig.usesBedrock ? 'yes' : 'no'} · proxy=${authConfig.hasProxyBaseUrl ? 'yes' : 'no'} · apiKeyHelper=${authConfig.hasApiKeyHelper ? 'yes' : 'no'} · awsAuthRefresh=${authConfig.hasAwsAuthRefresh ? 'yes' : 'no'}`,
   )
   log(
     `Models: haiku=${authConfig.modelByFamily.haiku} · sonnet=${authConfig.modelByFamily.sonnet} · opus=${authConfig.modelByFamily.opus}`,
@@ -534,6 +539,9 @@ export const runGraphProbe = async (options: {
     config: {
       settingsFilesCount: authConfig.settingsPaths.length,
       usesBedrock: authConfig.usesBedrock,
+      isLocal: authConfig.isLocal,
+      localProvider: authConfig.localProvider,
+      localBaseUrl: authConfig.localBaseUrl,
       hasProxyBaseUrl: authConfig.hasProxyBaseUrl,
       hasApiKeyHelper: authConfig.hasApiKeyHelper,
       hasAwsAuthRefresh: authConfig.hasAwsAuthRefresh,

@@ -11,6 +11,19 @@ export type ModelFamily = 'opus' | 'sonnet' | 'haiku'
 
 export type IsolationMode = 'bare' | 'safe-mode' | 'clean-oauth'
 
+export type LocalProvider = 'lmstudio'
+
+export const DEFAULT_LM_STUDIO_URL = 'http://localhost:1234'
+export const DEFAULT_LM_STUDIO_TOKEN = 'lmstudio'
+export const DEFAULT_LM_STUDIO_TIMEOUT_MS = 600_000
+
+export interface LmStudioDiscoveryResult {
+  baseUrl: string
+  model: string
+  loadedModels: string[]
+  availableModels: string[]
+}
+
 export interface TokenUsage {
   input: number
   cacheWrite5m: number
@@ -65,6 +78,9 @@ export interface ClaudeAuthConfig {
   hasAwsCredentialExport: boolean
   hasProxyBaseUrl: boolean
   usesBedrock: boolean
+  isLocal: boolean
+  localProvider: LocalProvider | null
+  localBaseUrl: string | null
   settingsPayload: Record<string, unknown>
   sessionStartHooks: HookCommandEntry[]
   preToolUseBashHooks: HookCommandEntry[]
@@ -199,6 +215,146 @@ const AUTH_SETTINGS_KEYS = [
 
 const BARE_NATIVE_TOOLS = new Set(['Bash', 'Read', 'Edit'])
 
+const LOCAL_STRIP_ENV_KEYS = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_BEDROCK_BASE_URL',
+  'AWS_BEARER_TOKEN_BEDROCK',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+] as const
+
+const isTruthyEnv = (value: string | undefined): boolean => {
+  const norm = (value ?? '').trim().toLowerCase()
+  return norm === '1' || norm === 'true' || norm === 'yes'
+}
+
+export const isLmStudioEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  isTruthyEnv(env.WORKDESK_LM_STUDIO) ||
+  isTruthyEnv(env.WORKDESK_LOCAL) ||
+  (env.WORKDESK_LM_STUDIO_MODEL ?? '').trim() !== '' ||
+  (env.WORKDESK_LM_STUDIO_URL ?? '').trim() !== ''
+
+export const normalizeLmStudioBaseUrl = (raw?: string): string => {
+  const trimmed = (raw ?? '').trim() || DEFAULT_LM_STUDIO_URL
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error(`Invalid LM Studio URL "${trimmed}". Expected an http:// or https:// URL (e.g. ${DEFAULT_LM_STUDIO_URL}).`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Invalid LM Studio URL "${trimmed}": protocol must be http: or https:.`)
+  }
+  const strippedPath = parsed.pathname.replace(/\/+$/, '').replace(/(?:\/api\/v0|\/v1)$/i, '')
+  return `${parsed.origin}${strippedPath}`
+}
+
+const isEmbeddingModelEntry = (entry: Record<string, unknown>): boolean => {
+  const typeVal = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : ''
+  if (typeVal === 'embeddings' || typeVal === 'embedding') return true
+  const id = typeof entry.id === 'string' ? entry.id.trim().toLowerCase() : ''
+  return /(?:^|[/._-])embed(?:ding)?s?(?:$|[/._-])/.test(id)
+}
+
+export const discoverLmStudioModel = async (
+  options: {
+    baseUrl?: string
+    model?: string
+    token?: string
+    timeoutMs?: number
+    fetchImpl?: typeof fetch
+  } = {},
+): Promise<LmStudioDiscoveryResult> => {
+  const baseUrl = normalizeLmStudioBaseUrl(options.baseUrl)
+  const explicitModel = (options.model ?? '').trim()
+  const token = (options.token ?? '').trim()
+  const timeoutMs = options.timeoutMs ?? 3_000
+  const fetchFn = options.fetchImpl ?? fetch
+  const headers: Record<string, string> = token !== '' ? { Authorization: `Bearer ${token}` } : {}
+
+  const fetchJson = async (url: string): Promise<{ ok: boolean; status: number; body: unknown }> => {
+    const res = await fetchFn(url, {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    let body: unknown = null
+    try {
+      body = await res.json()
+    } catch {
+      body = null
+    }
+    return { ok: res.ok, status: res.status, body }
+  }
+
+  let loadedModels: string[] = []
+  let availableModels: string[] = []
+  let reachable = false
+  let sawStateField = false
+
+  try {
+    const v0 = await fetchJson(`${baseUrl}/api/v0/models`)
+    if (v0.ok && isRecord(v0.body) && Array.isArray(v0.body.data)) {
+      reachable = true
+      for (const item of v0.body.data) {
+        if (!isRecord(item) || typeof item.id !== 'string' || item.id.trim() === '') continue
+        if (isEmbeddingModelEntry(item)) continue
+        const id = item.id.trim()
+        availableModels.push(id)
+        if (typeof item.state === 'string') {
+          sawStateField = true
+          if (item.state.trim().toLowerCase() === 'loaded') {
+            loadedModels.push(id)
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall back to /v1/models below.
+  }
+
+  if (!reachable) {
+    try {
+      const v1 = await fetchJson(`${baseUrl}/v1/models`)
+      if (v1.ok && isRecord(v1.body) && Array.isArray(v1.body.data)) {
+        reachable = true
+        for (const item of v1.body.data) {
+          if (!isRecord(item) || typeof item.id !== 'string' || item.id.trim() === '') continue
+          if (isEmbeddingModelEntry(item)) continue
+          availableModels.push(item.id.trim())
+        }
+      }
+    } catch {
+      // Handled below as unreachable.
+    }
+  }
+
+  if (!reachable) {
+    throw new Error(
+      `LM Studio is not reachable at ${baseUrl}. Start the LM Studio server (\`lms server start\`) and load a model (\`lms load <model>\`), or pass --lm-studio-url <url>.`,
+    )
+  }
+
+  if (explicitModel !== '') {
+    return { baseUrl, model: explicitModel, loadedModels, availableModels }
+  }
+
+  const picked = loadedModels[0] ?? (!sawStateField ? availableModels[0] : undefined)
+  if (!picked) {
+    throw new Error(
+      `LM Studio is running at ${baseUrl}, but no LLM is loaded. Load a model in LM Studio (or run \`lms load <model>\`), or pass --lm-studio-model <id>.`,
+    )
+  }
+
+  return { baseUrl, model: picked, loadedModels, availableModels }
+}
+
 const readJsonFile = (filePath: string): Record<string, unknown> | null => {
   if (!existsSync(filePath)) return null
   try {
@@ -260,6 +416,73 @@ export const loadClaudeAuthConfig = (
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): ClaudeAuthConfig => {
   const claudeConfigDir = (baseEnv.CLAUDE_CONFIG_DIR ?? '').trim() || join(homedir(), '.claude')
+
+  if (isLmStudioEnabled(baseEnv)) {
+    const baseUrl = normalizeLmStudioBaseUrl(baseEnv.WORKDESK_LM_STUDIO_URL)
+    const token = (baseEnv.WORKDESK_LM_STUDIO_TOKEN ?? '').trim() || DEFAULT_LM_STUDIO_TOKEN
+    const localModel =
+      (baseEnv.WORKDESK_LM_STUDIO_MODEL ?? '').trim() ||
+      (baseEnv.ANTHROPIC_DEFAULT_SONNET_MODEL ?? '').trim() ||
+      'local-model'
+    const apiTimeoutMs = (baseEnv.API_TIMEOUT_MS ?? '').trim() || '3000000'
+
+    const localSettingsEnv: Record<string, string> = {
+      ANTHROPIC_BASE_URL: baseUrl,
+      ANTHROPIC_AUTH_TOKEN: token,
+      ANTHROPIC_DEFAULT_OPUS_MODEL: localModel,
+      ANTHROPIC_DEFAULT_SONNET_MODEL: localModel,
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: localModel,
+      ANTHROPIC_DEFAULT_FABLE_MODEL: localModel,
+      CLAUDE_CODE_SUBAGENT_MODEL: localModel,
+      CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      API_TIMEOUT_MS: apiTimeoutMs,
+    }
+
+    const mergedEnv: Record<string, string> = {}
+    for (const [k, v] of Object.entries(baseEnv)) {
+      if (typeof v === 'string') mergedEnv[k] = v
+    }
+    for (const key of LOCAL_STRIP_ENV_KEYS) {
+      delete mergedEnv[key]
+    }
+    Object.assign(mergedEnv, localSettingsEnv)
+
+    const modelByFamily: Record<ModelFamily, string> = {
+      opus: localModel,
+      sonnet: localModel,
+      haiku: localModel,
+    }
+
+    const settingsPayload: Record<string, unknown> = {
+      model: localModel,
+      availableModels: [localModel],
+      apiKeyHelper: '',
+      env: localSettingsEnv,
+      hooks: {},
+      enabledPlugins: {},
+      extraKnownMarketplaces: {},
+    }
+
+    return {
+      claudeConfigDir,
+      settingsPaths: [],
+      mergedEnv,
+      modelByFamily,
+      hasApiKeyHelper: false,
+      hasAwsAuthRefresh: false,
+      hasAwsCredentialExport: false,
+      hasProxyBaseUrl: false,
+      usesBedrock: false,
+      isLocal: true,
+      localProvider: 'lmstudio',
+      localBaseUrl: baseUrl,
+      settingsPayload,
+      sessionStartHooks: [],
+      preToolUseBashHooks: [],
+    }
+  }
+
   // Only load user-scoped settings; never read <cwd>/.claude/settings*.json from untrusted repos.
   const candidateFiles = [
     join(claudeConfigDir, 'settings.json'),
@@ -328,6 +551,9 @@ export const loadClaudeAuthConfig = (
         (mergedEnv.HTTP_PROXY ?? '').trim(),
     ),
     usesBedrock: mergedEnv.CLAUDE_CODE_USE_BEDROCK === '1' || mergedEnv.CLAUDE_CODE_USE_BEDROCK === 'true',
+    isLocal: false,
+    localProvider: null,
+    localBaseUrl: null,
     settingsPayload,
     sessionStartHooks,
     preToolUseBashHooks,
@@ -1022,7 +1248,11 @@ export const buildClaudeArgs = (
   tempFiles: { settingsFile?: string; systemPromptFile?: string },
 ): { args: string[]; requestedModel: string; isolation: IsolationMode } => {
   const isolation: IsolationMode = options.isolation ?? 'bare'
-  const requestedModel = options.modelOverride?.trim() || options.authConfig.modelByFamily[options.modelFamily]
+  const rawOverride = options.modelOverride?.trim()
+  const requestedModel =
+    options.authConfig.isLocal && (rawOverride === 'opus' || rawOverride === 'sonnet' || rawOverride === 'haiku')
+      ? options.authConfig.modelByFamily[rawOverride]
+      : rawOverride || options.authConfig.modelByFamily[options.modelFamily]
   const args: string[] = ['-p', '--output-format', 'stream-json', '--verbose']
 
   // `--bare` sets CLAUDE_CODE_SIMPLE=1 (stripping tools outside Bash/Read/Edit) AND disables Keychain OAuth.
@@ -1204,9 +1434,16 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
     }
 
     const claudeBin = options.claudeBinary ?? 'claude'
+    const effectivePricer: UsagePricer | undefined = options.authConfig.isLocal
+      ? input => ({
+          usd: 0,
+          promptTokens: input.input + input.cacheRead + input.cacheWrite5m + input.cacheWrite1h,
+          pricedBy: 'unpriced',
+        })
+      : options.pricer
     const parser = createStreamJsonParser({
       fallbackFamily: options.modelFamily,
-      pricer: options.pricer,
+      pricer: effectivePricer,
       priorRunUsd: options.priorRunUsd,
       onEvent: options.onEvent,
     })
@@ -1252,7 +1489,11 @@ export const runClaudeHeadless = async (options: ClaudeRunOptions): Promise<Clau
         killTimer.unref()
       }
 
-      const timeoutMs = options.timeoutMs ?? 120_000
+      const rawLocalTimeout = Number(options.authConfig.mergedEnv.WORKDESK_LM_STUDIO_TIMEOUT_MS)
+      const localTimeoutFloor =
+        Number.isFinite(rawLocalTimeout) && rawLocalTimeout > 0 ? rawLocalTimeout : DEFAULT_LM_STUDIO_TIMEOUT_MS
+      const baseTimeoutMs = options.timeoutMs ?? 120_000
+      const timeoutMs = options.authConfig.isLocal ? Math.max(baseTimeoutMs, localTimeoutFloor) : baseTimeoutMs
       const timer = setTimeout(() => {
         timedOut = true
         terminate()

@@ -403,6 +403,7 @@ const validateHaikuModelId = (
 }
 
 const checkPreflightHaikuGate = (authConfig: ClaudeAuthConfig): void => {
+  if (authConfig.isLocal) return
   const explicitHaiku = (authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim()
   if (explicitHaiku !== '') {
     const check = validateHaikuModelId(explicitHaiku)
@@ -1683,12 +1684,14 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
             throw new Error('Security error: FIGMA_FETCH modified repository working tree unexpectedly.')
           }
 
-          const requireProxy55 =
-            !(authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() &&
-            authConfig.mergedEnv.WORKDESK_HAIKU_WORKER !== '1'
-          const haikuCheck = validateHaikuModelId(res.responseModel, requireProxy55)
-          if (!haikuCheck.valid) {
-            return { type: 'fail', error: haikuCheck.reason ?? 'Invalid Haiku response model', state, ...turnTelemetryDelta(res) }
+          if (!authConfig.isLocal) {
+            const requireProxy55 =
+              !(authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() &&
+              authConfig.mergedEnv.WORKDESK_HAIKU_WORKER !== '1'
+            const haikuCheck = validateHaikuModelId(res.responseModel, requireProxy55)
+            if (!haikuCheck.valid) {
+              return { type: 'fail', error: haikuCheck.reason ?? 'Invalid Haiku response model', state, ...turnTelemetryDelta(res) }
+            }
           }
           if (res.responseModel) state.haikuModelVerified = true
 
@@ -1794,12 +1797,14 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
           guardPlanFileBytes(state.planPath, planBeforeBytes)
 
           if (modelFamily === 'haiku') {
-            const requireProxy55 =
-              !(authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() &&
-              authConfig.mergedEnv.WORKDESK_HAIKU_WORKER !== '1'
-            const check = validateHaikuModelId(res.responseModel, requireProxy55)
-            if (!check.valid) {
-              return { type: 'fail', error: check.reason ?? 'Invalid Haiku model', state, ...turnTelemetryDelta(res) }
+            if (!authConfig.isLocal) {
+              const requireProxy55 =
+                !(authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() &&
+                authConfig.mergedEnv.WORKDESK_HAIKU_WORKER !== '1'
+              const check = validateHaikuModelId(res.responseModel, requireProxy55)
+              if (!check.valid) {
+                return { type: 'fail', error: check.reason ?? 'Invalid Haiku model', state, ...turnTelemetryDelta(res) }
+              }
             }
             if (res.responseModel) state.haikuModelVerified = true
           }
@@ -1973,12 +1978,14 @@ export const runBuildGraph = async (options: BuildGraphOptions): Promise<BuildGr
             signal,
           )
 
-          const requireProxy55 =
-            !(authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() &&
-            authConfig.mergedEnv.WORKDESK_HAIKU_WORKER !== '1'
-          const checkHaiku = validateHaikuModelId(res.responseModel, requireProxy55)
-          if (!checkHaiku.valid) {
-            return { type: 'fail', error: checkHaiku.reason ?? 'Invalid Haiku model', state, ...turnTelemetryDelta(res) }
+          if (!authConfig.isLocal) {
+            const requireProxy55 =
+              !(authConfig.mergedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? '').trim() &&
+              authConfig.mergedEnv.WORKDESK_HAIKU_WORKER !== '1'
+            const checkHaiku = validateHaikuModelId(res.responseModel, requireProxy55)
+            if (!checkHaiku.valid) {
+              return { type: 'fail', error: checkHaiku.reason ?? 'Invalid Haiku model', state, ...turnTelemetryDelta(res) }
+            }
           }
           if (res.responseModel) state.haikuModelVerified = true
 
