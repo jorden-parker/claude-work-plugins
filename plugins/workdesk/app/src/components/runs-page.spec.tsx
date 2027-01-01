@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SWRConfig } from 'swr'
 
@@ -456,4 +456,262 @@ test('failed inspect run renders Run blocked / failed without Paused for input o
   const pre = container.querySelector('pre')
   expect(pre).not.toBeNull()
   expect(pre?.textContent).toBe('384 const [isSyncEnabled] = useState(true)\n385 const containerRef = useRef(null)')
+})
+
+test('activity timeline supports collapsing and expanding individual logs and all logs at once', async () => {
+  const multiLineRun: RunSummary = {
+    ...ACTIVE_RUN,
+    events: [
+      {
+        seq: 1,
+        ts: '2026-12-31T15:25:05Z',
+        node: 'CODE_TRACE',
+        kind: 'check',
+        tool: 'Read',
+        summary: 'line 1: alpha\nline 2: beta\nline 3: gamma',
+        turn: 1,
+      },
+      {
+        seq: 2,
+        ts: '2026-12-31T15:26:12Z',
+        node: 'STEP_EDITOR',
+        kind: 'text',
+        summary: 'First paragraph\n\nSecond paragraph detail',
+        turn: 2,
+      },
+    ],
+  }
+
+  render(<RunsPage initialRuns={[multiLineRun]} now={NOW} />)
+
+  const monitor = screen.getByRole('region', { name: 'Selected run monitor' })
+  const expandAll = within(monitor).getByRole('button', { name: 'Expand all' })
+  const collapseAll = within(monitor).getByRole('button', { name: 'Collapse all' })
+  const timeline = within(monitor).getByRole('list', { name: 'Live tool and activity timeline' })
+  const items = within(timeline).getAllByRole('listitem')
+
+  // Expanded by default
+  expect(expandAll).toBeDisabled()
+  expect(collapseAll).toBeEnabled()
+  const firstToggle = within(items[0]).getByRole('button')
+  const secondToggle = within(items[1]).getByRole('button')
+  expect(firstToggle).toHaveAttribute('aria-expanded', 'true')
+  expect(secondToggle).toHaveAttribute('aria-expanded', 'true')
+  expect(within(items[0]).getByText('Second paragraph detail')).toBeInTheDocument()
+  expect(items[1].querySelector('pre')).not.toBeNull()
+
+  // Collapse a single multi-line log and verify preview + line count
+  await userEvent.click(secondToggle)
+  expect(secondToggle).toHaveAttribute('aria-expanded', 'false')
+  expect(items[1].querySelector('pre')).toBeNull()
+  expect(within(items[1]).getByText('line 1: alpha')).toBeInTheDocument()
+  expect(within(items[1]).getByText('3 lines')).toBeInTheDocument()
+  expect(expandAll).toBeEnabled()
+  expect(collapseAll).toBeEnabled()
+
+  // Collapse all logs
+  await userEvent.click(collapseAll)
+  expect(firstToggle).toHaveAttribute('aria-expanded', 'false')
+  expect(secondToggle).toHaveAttribute('aria-expanded', 'false')
+  expect(within(items[0]).queryByText('Second paragraph detail')).toBeNull()
+  expect(expandAll).toBeEnabled()
+  expect(collapseAll).toBeDisabled()
+
+  // Expand all logs
+  await userEvent.click(expandAll)
+  expect(firstToggle).toHaveAttribute('aria-expanded', 'true')
+  expect(secondToggle).toHaveAttribute('aria-expanded', 'true')
+  expect(within(items[0]).getByText('Second paragraph detail')).toBeInTheDocument()
+  expect(items[1].querySelector('pre')).not.toBeNull()
+  expect(expandAll).toBeDisabled()
+  expect(collapseAll).toBeEnabled()
+})
+
+test('live activity timeline stays up to date automatically without reload and preserves collapse state', async () => {
+  vi.useFakeTimers()
+  try {
+    let currentRun: RunSummary = {
+      ...ACTIVE_RUN,
+      events: [
+        {
+          seq: 1,
+          ts: '2026-12-31T15:25:05Z',
+          node: 'SELECT_STEP',
+          kind: 'node_start',
+          summary: 'Step 1 started',
+        },
+        {
+          seq: 2,
+          ts: '2026-12-31T15:26:12Z',
+          node: 'STEP_EDITOR',
+          kind: 'check',
+          tool: 'Read',
+          summary: 'first output line\nsecond output line',
+          turn: 1,
+        },
+      ],
+    }
+
+    const fetchMock = vi.fn(async (address: string) => {
+      if (address === '/api/runs') {
+        return new Response(JSON.stringify({ runs: [currentRun] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (address === `/api/runs/${currentRun.runId}`) {
+        return new Response(JSON.stringify(currentRun), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (address === '/api/index') {
+        return new Response(JSON.stringify(SAMPLE_INDEX), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <RunsPage />
+      </SWRConfig>,
+    )
+
+    // Flush initial fetches
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+
+    const monitor = screen.getByRole('region', { name: 'Selected run monitor' })
+    const timeline = within(monitor).getByRole('list', { name: 'Live tool and activity timeline' })
+    expect(within(timeline).getAllByRole('listitem')).toHaveLength(2)
+
+    // Collapse all, then expand seq 1 only
+    await act(async () => {
+      within(monitor).getByRole('button', { name: 'Collapse all' }).click()
+    })
+    const seq1Item = within(timeline).getAllByRole('listitem')[1]
+    await act(async () => {
+      within(seq1Item).getByRole('button').click()
+    })
+    expect(within(seq1Item).getByRole('button')).toHaveAttribute('aria-expanded', 'true')
+
+    // Stream a 3rd event while 1s elapsed timer is also ticking
+    currentRun = {
+      ...currentRun,
+      updatedAt: '2026-12-31T15:29:55Z',
+      events: [
+        ...(currentRun.events ?? []),
+        {
+          seq: 3,
+          ts: '2026-12-31T15:29:55Z',
+          node: 'VERIFIER',
+          kind: 'check',
+          tool: 'Bash',
+          summary: 'New live event streamed\nwith detail line',
+          turn: 2,
+        },
+      ],
+    }
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_200)
+    })
+
+    // New event appeared automatically without reloading, and respects Collapse all while seq 1 stayed expanded
+    const updatedItems = within(timeline).getAllByRole('listitem')
+    expect(updatedItems).toHaveLength(3)
+    expect(within(updatedItems[0]).getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+    expect(within(updatedItems[0]).getByText('New live event streamed')).toBeInTheDocument()
+    expect(updatedItems[0].querySelector('pre')).toBeNull()
+    expect(within(updatedItems[2]).getByRole('button')).toHaveAttribute('aria-expanded', 'true')
+    expect(within(updatedItems[2]).getByText('Step 1 started')).toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('paused run automatically picks up resumed status and new logs without reload', async () => {
+  vi.useFakeTimers()
+  try {
+    let currentRun: RunSummary = {
+      ...PAUSED_RUN,
+      events: [
+        {
+          seq: 1,
+          ts: '2026-12-31T15:19:00Z',
+          node: 'OPUS_RESCUE',
+          kind: 'pause',
+          summary: 'Waiting for approval',
+        },
+      ],
+    }
+
+    const fetchMock = vi.fn(async (address: string) => {
+      if (address === '/api/runs') {
+        return new Response(JSON.stringify({ runs: [currentRun] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (address === `/api/runs/${currentRun.runId}`) {
+        return new Response(JSON.stringify(currentRun), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (address === '/api/index') {
+        return new Response(JSON.stringify(SAMPLE_INDEX), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <RunsPage />
+      </SWRConfig>,
+    )
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+
+    const monitor = screen.getByRole('region', { name: 'Selected run monitor' })
+    expect(within(monitor).getByText('Paused for input')).toBeInTheDocument()
+
+    // Resume the run externally
+    currentRun = {
+      ...currentRun,
+      status: 'running',
+      pauseReason: null,
+      updatedAt: '2026-12-31T15:21:00Z',
+      events: [
+        ...(currentRun.events ?? []),
+        {
+          seq: 2,
+          ts: '2026-12-31T15:21:00Z',
+          node: 'OPUS_RESCUE',
+          kind: 'text',
+          summary: 'Resumed and applying fix',
+        },
+      ],
+    }
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_200)
+    })
+
+    expect(within(monitor).queryByText('Paused for input')).toBeNull()
+    expect(within(monitor).getByText('Resumed and applying fix')).toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })

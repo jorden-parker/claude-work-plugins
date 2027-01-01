@@ -401,6 +401,30 @@ export const useBuildLessons = (project?: string) => {
   )
 }
 
+const isRunActive = (run?: Pick<RunSummary, 'status'>): boolean =>
+  run?.status.toLowerCase() === 'running'
+
+const isRunPaused = (run?: Pick<RunSummary, 'status'>): boolean =>
+  run?.status.toLowerCase() === 'paused'
+
+const runsRefreshInterval = (runs?: RunSummary[]): number => {
+  if (runs === undefined || runs.some(isRunActive)) return 1_000
+  if (runs.some(isRunPaused)) return 2_000
+  return 3_000
+}
+
+const runRefreshInterval = (run?: RunSummary): number => {
+  if (run === undefined || isRunActive(run)) return 1_000
+  if (isRunPaused(run)) return 2_000
+  return 4_000
+}
+
+const docRunRefreshInterval = (latest?: RunSummary): number => {
+  if (latest === undefined || isRunActive(latest)) return 1_500
+  if (isRunPaused(latest)) return 3_000
+  return 5_000
+}
+
 const fetchRuns = async (address: string): Promise<RunSummary[] | undefined> => {
   try {
     const data = await fetchJson<Partial<RunsResponse>>(address)
@@ -415,7 +439,10 @@ export const useRuns = (enabled = true) =>
   useSWR<RunSummary[] | undefined>(enabled ? '/api/runs' : null, fetchRuns, {
     shouldRetryOnError: false,
     revalidateOnFocus: true,
-    refreshInterval: runs => (runs?.some(run => run.status === 'running') ? 1_200 : 10_000),
+    revalidateOnReconnect: true,
+    dedupingInterval: 400,
+    focusThrottleInterval: 500,
+    refreshInterval: runsRefreshInterval,
     keepPreviousData: false,
   })
 
@@ -436,7 +463,10 @@ export const useRun = (runId?: string) =>
     {
       shouldRetryOnError: false,
       revalidateOnFocus: true,
-      refreshInterval: run => (run?.status === 'running' ? 1_000 : 0),
+      revalidateOnReconnect: true,
+      dedupingInterval: 0,
+      focusThrottleInterval: 500,
+      refreshInterval: runRefreshInterval,
       keepPreviousData: false,
     },
   )
@@ -460,7 +490,10 @@ export const useDocRun = (docId?: string) =>
     {
       shouldRetryOnError: false,
       revalidateOnFocus: true,
-      refreshInterval: latest => (latest?.status === 'running' ? 2_000 : 0),
+      revalidateOnReconnect: true,
+      dedupingInterval: 400,
+      focusThrottleInterval: 500,
+      refreshInterval: docRunRefreshInterval,
       keepPreviousData: false,
     },
   )

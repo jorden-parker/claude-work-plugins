@@ -1,9 +1,18 @@
 'use client'
 
-import { ArrowUpRightIcon, PauseCircleIcon, SquareIcon, TerminalIcon } from 'lucide-react'
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  PauseCircleIcon,
+  SquareIcon,
+  TerminalIcon,
+} from 'lucide-react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { ActivityMarkdown } from '@/components/activity-markdown'
 import { CopyButton } from '@/components/copy-button'
@@ -20,6 +29,7 @@ import { usePageTitle } from '@/lib/page-title'
 import { InlineTitle } from '@/lib/inline-title'
 import {
   eventBadgeOf,
+  eventSummaryPreview,
   formatBudgetUsd,
   formatElapsedForRun,
   formatRelativeTime,
@@ -28,6 +38,7 @@ import {
   formatTimestamp,
   graphPresentationOf,
   normalizePauseReason,
+  pickFresherRun,
   resumeCommandForRun,
   sortRunsNewestFirst,
   statusPresentationOf,
@@ -151,10 +162,11 @@ const RunsWorkspace = ({
       : filteredRuns[0]?.runId
 
   const listCandidate = filteredRuns.find(run => run.runId === effectiveSelectedId)
-  const selectedRun =
+  const detailCandidate =
     selectedRunDetail !== undefined && selectedRunDetail.runId === effectiveSelectedId
       ? selectedRunDetail
-      : listCandidate
+      : undefined
+  const selectedRun = pickFresherRun(detailCandidate, listCandidate)
 
   const hasActiveRun = counts.active > 0
 
@@ -333,6 +345,12 @@ const RunsWorkspace = ({
   )
 }
 
+type TimelineCollapseState = {
+  runId: string
+  defaultCollapsed: boolean
+  toggledKeys: ReadonlySet<string>
+}
+
 const SelectedRunPanel = ({
   run,
   linkedDoc,
@@ -349,6 +367,11 @@ const SelectedRunPanel = ({
   onStopRun?: (runId: string) => Promise<void>
 }) => {
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
+  const [collapseState, setCollapseState] = useState<TimelineCollapseState>(() => ({
+    runId: run.runId,
+    defaultCollapsed: false,
+    toggledKeys: new Set<string>(),
+  }))
   const isStopping = stoppingRunId === run.runId
   const statusInfo = statusPresentationOf(run.status)
   const graphInfo = graphPresentationOf(run.graphName)
@@ -361,6 +384,42 @@ const SelectedRunPanel = ({
     const raw = run.events ?? []
     return newestFirst ? [...raw].toReversed() : raw
   }, [run.events, newestFirst])
+  const activeCollapse =
+    collapseState.runId === run.runId
+      ? collapseState
+      : { runId: run.runId, defaultCollapsed: false, toggledKeys: new Set<string>() }
+  const isEventCollapsed = (eventKey: string): boolean =>
+    activeCollapse.toggledKeys.has(eventKey)
+      ? !activeCollapse.defaultCollapsed
+      : activeCollapse.defaultCollapsed
+  const toggleEvent = (eventKey: string) => {
+    setCollapseState(prev => {
+      const base =
+        prev.runId === run.runId
+          ? prev
+          : { runId: run.runId, defaultCollapsed: false, toggledKeys: new Set<string>() }
+      const nextKeys = new Set(base.toggledKeys)
+      if (nextKeys.has(eventKey)) {
+        nextKeys.delete(eventKey)
+      } else {
+        nextKeys.add(eventKey)
+      }
+      return { ...base, toggledKeys: nextKeys }
+    })
+  }
+  const setAllCollapsed = (collapsed: boolean) => {
+    setCollapseState({
+      runId: run.runId,
+      defaultCollapsed: collapsed,
+      toggledKeys: new Set<string>(),
+    })
+  }
+  const collapsedCount = orderedEvents.reduce(
+    (count, event) => count + (isEventCollapsed(`${event.seq}-${event.ts}`) ? 1 : 0),
+    0,
+  )
+  const allCollapsed = eventCount > 0 && collapsedCount === eventCount
+  const allExpanded = eventCount > 0 && collapsedCount === 0
   const displayTitle = run.title && run.title.trim() !== '' ? run.title : run.runId
   const budgetPct =
     run.maxRunUsd !== null && run.maxRunUsd > 0
@@ -605,33 +664,69 @@ const SelectedRunPanel = ({
             <span className="font-mono text-xs text-muted-foreground tabular-nums">({eventCount})</span>
           </div>
           {eventCount === 0 ? null : (
-            <div role="group" aria-label="Timeline order" className="inline-flex rounded-md border border-border bg-muted p-0.5">
-              <button
-                type="button"
-                aria-pressed={newestFirst}
-                onClick={() => onToggleOrder(true)}
-                className={cn(
-                  'rounded-sm px-2 py-0.5 font-mono text-[0.6875rem] transition-colors',
-                  newestFirst
-                    ? 'bg-card font-medium text-foreground shadow-(--surface-shadow)'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Timeline log visibility"
+                className="inline-flex rounded-md border border-border bg-muted p-0.5"
               >
-                Newest first
-              </button>
-              <button
-                type="button"
-                aria-pressed={!newestFirst}
-                onClick={() => onToggleOrder(false)}
-                className={cn(
-                  'rounded-sm px-2 py-0.5 font-mono text-[0.6875rem] transition-colors',
-                  !newestFirst
-                    ? 'bg-card font-medium text-foreground shadow-(--surface-shadow)'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                Chronological
-              </button>
+                <button
+                  type="button"
+                  disabled={allExpanded}
+                  onClick={() => setAllCollapsed(false)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-sm px-2 py-0.5 font-mono text-[0.6875rem] transition-colors',
+                    allExpanded
+                      ? 'cursor-default text-muted-foreground/50'
+                      : 'text-muted-foreground hover:bg-card hover:text-foreground',
+                  )}
+                >
+                  <ChevronsUpDownIcon aria-hidden="true" className="size-3" />
+                  Expand all
+                </button>
+                <button
+                  type="button"
+                  disabled={allCollapsed}
+                  onClick={() => setAllCollapsed(true)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-sm px-2 py-0.5 font-mono text-[0.6875rem] transition-colors',
+                    allCollapsed
+                      ? 'cursor-default text-muted-foreground/50'
+                      : 'text-muted-foreground hover:bg-card hover:text-foreground',
+                  )}
+                >
+                  <ChevronsDownUpIcon aria-hidden="true" className="size-3" />
+                  Collapse all
+                </button>
+              </div>
+              <div role="group" aria-label="Timeline order" className="inline-flex rounded-md border border-border bg-muted p-0.5">
+                <button
+                  type="button"
+                  aria-pressed={newestFirst}
+                  onClick={() => onToggleOrder(true)}
+                  className={cn(
+                    'rounded-sm px-2 py-0.5 font-mono text-[0.6875rem] transition-colors',
+                    newestFirst
+                      ? 'bg-card font-medium text-foreground shadow-(--surface-shadow)'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Newest first
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!newestFirst}
+                  onClick={() => onToggleOrder(false)}
+                  className={cn(
+                    'rounded-sm px-2 py-0.5 font-mono text-[0.6875rem] transition-colors',
+                    !newestFirst
+                      ? 'bg-card font-medium text-foreground shadow-(--surface-shadow)'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Chronological
+                </button>
+              </div>
             </div>
           )}
         </CardHeader>
@@ -648,39 +743,77 @@ const SelectedRunPanel = ({
             >
               {orderedEvents.map(event => {
                 const badge = eventBadgeOf(event)
+                const eventKey = `${event.seq}-${event.ts}`
+                const isCollapsed = isEventCollapsed(eventKey)
+                const bodyId = `timeline-event-${event.seq}`
+                const { preview, lineCount } = eventSummaryPreview(event.summary)
                 return (
-                  <li
-                    key={`${event.seq}-${event.ts}`}
-                    className="grid min-w-0 grid-cols-1 gap-2 px-4 py-3.5 text-sm"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
+                  <li key={eventKey} className="min-w-0 text-sm">
+                    <button
+                      type="button"
+                      aria-expanded={!isCollapsed}
+                      aria-controls={isCollapsed ? undefined : bodyId}
+                      onClick={() => toggleEvent(eventKey)}
+                      className={cn(
+                        'group flex w-full min-w-0 items-center justify-between gap-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+                        isCollapsed
+                          ? 'px-4 py-2 hover:bg-muted/40'
+                          : 'px-4 pt-3 pb-1.5 hover:bg-muted/30',
+                      )}
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                        {isCollapsed ? (
+                          <ChevronRightIcon
+                            aria-hidden="true"
+                            className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground"
+                          />
+                        ) : (
+                          <ChevronDownIcon
+                            aria-hidden="true"
+                            className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground"
+                          />
+                        )}
+                        <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
                           {formatTimeOfDay(event.ts)}
                         </span>
                         <Badge
                           variant="outline"
-                          className={cn('h-5 w-fit px-1.5 font-mono text-[0.625rem]', badge.className)}
+                          className={cn('h-5 w-fit shrink-0 px-1.5 font-mono text-[0.625rem]', badge.className)}
                         >
                           {badge.label}
                         </Badge>
-                        <span className="font-mono text-[0.6875rem] text-muted-foreground">
+                        <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">
                           {event.node}
                         </span>
-                      </div>
+                        {isCollapsed && preview !== '' ? (
+                          <span
+                            className={cn(
+                              'min-w-0 flex-1 truncate text-xs text-muted-foreground',
+                              event.kind === 'check' && 'font-mono',
+                            )}
+                          >
+                            {preview}
+                          </span>
+                        ) : null}
+                      </span>
                       <span className="flex shrink-0 items-center gap-2 font-mono text-[0.6875rem] text-muted-foreground tabular-nums">
+                        {isCollapsed && lineCount > 1 ? <span>{lineCount} lines</span> : null}
                         {event.turn !== undefined ? <span>t{event.turn}</span> : null}
                         {event.usd !== undefined ? (
                           <span className="text-foreground">{formatRunUsd(event.usd)}</span>
                         ) : null}
                       </span>
-                    </div>
-                    {event.kind === 'check' ? (
-                      <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs leading-relaxed text-foreground">
-                        {event.summary}
-                      </pre>
-                    ) : (
-                      <ActivityMarkdown text={event.summary} className="text-sm" />
+                    </button>
+                    {isCollapsed ? null : (
+                      <div id={bodyId} className="min-w-0 px-4 pb-3.5 sm:pl-9">
+                        {event.kind === 'check' ? (
+                          <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs leading-relaxed text-foreground">
+                            {event.summary}
+                          </pre>
+                        ) : (
+                          <ActivityMarkdown text={event.summary} className="text-sm" />
+                        )}
+                      </div>
                     )}
                   </li>
                 )
@@ -697,9 +830,10 @@ const LiveRunsPage = ({ initialRunId }: { initialRunId?: string }) => {
   const searchParams = useSearchParams()
   const urlRunId = initialRunId ?? searchParams?.get('id') ?? undefined
   const { data: fetchedRuns, isLoading, mutate: mutateRuns } = useRuns(true)
-  const { data: index } = useIndex()
+  const { data: index, mutate: mutateIndex } = useIndex()
   const [selection, setSelection] = useState<{ urlId?: string; runId?: string }>({})
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const refreshedDocIdRef = useRef<string | undefined>(undefined)
 
   usePageTitle('Agent Runs · Workdesk')
 
@@ -712,6 +846,22 @@ const LiveRunsPage = ({ initialRunId }: { initialRunId?: string }) => {
   )
   const { data: selectedRunDetail, mutate: mutateSelectedRun } = useRun(effectiveSelectedId)
 
+  const selectedRunDocId =
+    selectedRunDetail !== undefined && selectedRunDetail.runId === effectiveSelectedId
+      ? selectedRunDetail.docId
+      : sortedRuns.find(run => run.runId === effectiveSelectedId)?.docId
+  const hasLinkedDocInIndex =
+    selectedRunDocId !== null &&
+    selectedRunDocId !== undefined &&
+    (index?.documents.some(doc => doc.id === selectedRunDocId) ?? false)
+
+  useEffect(() => {
+    if (!selectedRunDocId || index === undefined || hasLinkedDocInIndex) return
+    if (refreshedDocIdRef.current === selectedRunDocId) return
+    refreshedDocIdRef.current = selectedRunDocId
+    void mutateIndex()
+  }, [selectedRunDocId, index, hasLinkedDocInIndex, mutateIndex])
+
   const handleStopRun = async (runId: string): Promise<void> => {
     try {
       await fetch(`/api/runs/${encodeURIComponent(runId)}/stop`, { method: 'POST' })
@@ -722,8 +872,8 @@ const LiveRunsPage = ({ initialRunId }: { initialRunId?: string }) => {
 
   const hasActiveRun = runs.some(run => statusPresentationOf(run.status).isRunning)
   useEffect(() => {
-    if (!hasActiveRun) return
-    const interval = setInterval(() => setNowMs(Date.now()), 1_000)
+    const intervalMs = hasActiveRun ? 1_000 : 15_000
+    const interval = setInterval(() => setNowMs(Date.now()), intervalMs)
     return () => clearInterval(interval)
   }, [hasActiveRun])
 

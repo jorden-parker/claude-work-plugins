@@ -271,3 +271,33 @@ export const sortRunsNewestFirst = (runs: RunSummary[]): RunSummary[] =>
     if (startDiff !== 0) return startDiff
     return a.runId.localeCompare(b.runId)
   })
+
+const runFreshnessScore = (run: RunSummary): [number, number, number, number] => [
+  Date.parse(run.updatedAt) || 0,
+  run.events?.length ?? 0,
+  run.supersteps,
+  run.telemetry?.totalTurns ?? 0,
+]
+
+export const pickFresherRun = (
+  detail: RunSummary | undefined,
+  fallback: RunSummary | undefined,
+): RunSummary | undefined => {
+  if (detail === undefined) return fallback
+  if (fallback === undefined) return detail
+  const detailScore = runFreshnessScore(detail)
+  const fallbackScore = runFreshnessScore(fallback)
+  for (let i = 0; i < detailScore.length; i += 1) {
+    if (detailScore[i] !== fallbackScore[i]) {
+      return fallbackScore[i] > detailScore[i] ? fallback : detail
+    }
+  }
+  return detail
+}
+
+export const eventSummaryPreview = (summary: string): { preview: string; lineCount: number } => {
+  const lines = summary.split('\n')
+  const firstNonEmpty = lines.find(line => line.trim() !== '')?.trim() ?? ''
+  const preview = firstNonEmpty.replace(/^#{1,6}\s+/, '').replace(/\s+/g, ' ').trim()
+  return { preview, lineCount: lines.length }
+}
