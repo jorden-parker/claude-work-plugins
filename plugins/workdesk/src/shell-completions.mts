@@ -328,6 +328,7 @@ const LOCAL_LM_STUDIO_OPTIONS_GUIDE: readonly CompletionOption[] = [
   { name: 'lm-studio', type: 'boolean', purpose: 'run against a local LM Studio model' },
   { name: 'lm-studio-model', type: 'string', purpose: 'explicit LM Studio model ID' },
   { name: 'lm-studio-url', type: 'string', purpose: 'LM Studio server URL (default http://localhost:1234)' },
+  { name: 'local-harness', type: 'string', purpose: 'local harness: direct (default, lean) or claude', values: ['direct', 'claude'] },
 ]
 
 const RUN_OPTIONS_GUIDE: readonly CompletionOption[] = [

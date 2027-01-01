@@ -1,10 +1,11 @@
 // Portable headless Claude Code (`claude -p`) driver.
 // Intentionally imports ONLY Node built-ins (zero Workdesk imports) so the
 // graph runner core can be extracted into a standalone package later.
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve as resolvePath } from 'node:path';
 export const DEFAULT_LM_STUDIO_URL = 'http://localhost:1234';
 export const DEFAULT_LM_STUDIO_TOKEN = 'lmstudio';
 export const DEFAULT_LM_STUDIO_TIMEOUT_MS = 600_000;
@@ -271,6 +272,7 @@ export const loadClaudeAuthConfig = (_cwd, baseEnv = process.env) => {
             isLocal: true,
             localProvider: 'lmstudio',
             localBaseUrl: baseUrl,
+            localHarness: (baseEnv.WORKDESK_LM_STUDIO_HARNESS ?? '').trim().toLowerCase() === 'claude' ? 'claude' : 'direct',
             settingsPayload,
             sessionStartHooks: [],
             preToolUseBashHooks: [],
@@ -339,6 +341,7 @@ export const loadClaudeAuthConfig = (_cwd, baseEnv = process.env) => {
         isLocal: false,
         localProvider: null,
         localBaseUrl: null,
+        localHarness: null,
         settingsPayload,
         sessionStartHooks,
         preToolUseBashHooks,
@@ -1029,7 +1032,845 @@ export const installAgentInterruptGuard = (options = {}) => {
         },
     };
 };
+const LM_STUDIO_SESSION_CACHE = new Map();
+const LM_STUDIO_TOOL_OUTPUT_CAP = 24_000;
+const LM_STUDIO_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_MIME_BY_EXT = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+};
+const LM_STUDIO_SKIP_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'coverage', '.turbo']);
+const DIRECT_ALL_TOOLS = ['Read', 'Edit', 'Write', 'Bash', 'Glob', 'Grep'];
+const DIRECT_TOOL_SCHEMAS = {
+    Read: {
+        type: 'function',
+        function: {
+            name: 'Read',
+            description: 'Read a file with line numbers.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    file_path: { type: 'string', description: 'Path relative to cwd or absolute' },
+                    offset: { type: 'integer', description: '1-based start line' },
+                    limit: { type: 'integer', description: 'Max lines (default 200)' },
+                },
+                required: ['file_path'],
+            },
+        },
+    },
+    Edit: {
+        type: 'function',
+        function: {
+            name: 'Edit',
+            description: 'Replace exact text in a file.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    file_path: { type: 'string' },
+                    old_string: { type: 'string' },
+                    new_string: { type: 'string' },
+                    replace_all: { type: 'boolean' },
+                },
+                required: ['file_path', 'old_string', 'new_string'],
+            },
+        },
+    },
+    Write: {
+        type: 'function',
+        function: {
+            name: 'Write',
+            description: 'Create or overwrite a file.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    file_path: { type: 'string' },
+                    content: { type: 'string' },
+                },
+                required: ['file_path', 'content'],
+            },
+        },
+    },
+    Glob: {
+        type: 'function',
+        function: {
+            name: 'Glob',
+            description: 'Find files matching a glob pattern.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    pattern: { type: 'string', description: 'e.g. **/*.ts' },
+                    path: { type: 'string', description: 'Optional directory relative to cwd' },
+                },
+                required: ['pattern'],
+            },
+        },
+    },
+    Grep: {
+        type: 'function',
+        function: {
+            name: 'Grep',
+            description: 'Search file contents with regex.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    pattern: { type: 'string' },
+                    path: { type: 'string' },
+                    glob: { type: 'string' },
+                },
+                required: ['pattern'],
+            },
+        },
+    },
+    Bash: {
+        type: 'function',
+        function: {
+            name: 'Bash',
+            description: 'Run a shell command in cwd.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    command: { type: 'string' },
+                    timeout_ms: { type: 'integer' },
+                },
+                required: ['command'],
+            },
+        },
+    },
+};
+const matchesBashPattern = (command, pattern) => {
+    const cmd = command.trim();
+    const pat = pattern.trim();
+    if (pat === '*' || pat === '')
+        return true;
+    if (pat.endsWith(' *')) {
+        const prefix = pat.slice(0, -2);
+        return cmd === prefix || cmd.startsWith(`${prefix} `);
+    }
+    if (pat.endsWith('*')) {
+        return cmd.startsWith(pat.slice(0, -1));
+    }
+    return cmd === pat;
+};
+const parseToolPolicy = (tools, allowedTools, disallowedTools) => {
+    const requested = tools === undefined ? [...DIRECT_ALL_TOOLS] : tools;
+    const disallowedExact = new Set();
+    const bashDenyPatterns = [];
+    for (const item of disallowedTools ?? []) {
+        const bashMatch = /^Bash\(([\s\S]+)\)$/.exec(item.trim());
+        if (bashMatch)
+            bashDenyPatterns.push(bashMatch[1]);
+        else
+            disallowedExact.add(item.trim());
+    }
+    let bashAllowAll = true;
+    const bashAllowPatterns = [];
+    let allowedNames = null;
+    if (allowedTools && allowedTools.length > 0) {
+        allowedNames = new Set();
+        bashAllowAll = false;
+        for (const item of allowedTools) {
+            const trimmed = item.trim();
+            const bashMatch = /^Bash\(([\s\S]+)\)$/.exec(trimmed);
+            if (bashMatch) {
+                allowedNames.add('Bash');
+                bashAllowPatterns.push(bashMatch[1]);
+            }
+            else {
+                allowedNames.add(trimmed);
+                if (trimmed === 'Bash')
+                    bashAllowAll = true;
+            }
+        }
+    }
+    const activeTools = [];
+    for (const name of requested) {
+        if (!DIRECT_ALL_TOOLS.includes(name))
+            continue;
+        if (disallowedExact.has(name))
+            continue;
+        if (allowedNames !== null && !allowedNames.has(name))
+            continue;
+        if (!activeTools.includes(name)) {
+            activeTools.push(name);
+        }
+    }
+    return { activeTools, bashAllowAll, bashAllowPatterns, bashDenyPatterns };
+};
+const globToRegExp = (pattern) => {
+    let out = '^';
+    for (let i = 0; i < pattern.length; i += 1) {
+        const ch = pattern[i];
+        if (ch === '*' && pattern[i + 1] === '*') {
+            if (pattern[i + 2] === '/') {
+                out += '(?:.*/)?';
+                i += 2;
+            }
+            else {
+                out += '.*';
+                i += 1;
+            }
+        }
+        else if (ch === '*') {
+            out += '[^/]*';
+        }
+        else if (ch === '?') {
+            out += '[^/]';
+        }
+        else if (/[.+^${}()|[\]\\]/.test(ch)) {
+            out += `\\${ch}`;
+        }
+        else {
+            out += ch;
+        }
+    }
+    out += '$';
+    return new RegExp(out);
+};
+const walkFilesForGlob = (rootDir, maxFiles = 5000) => {
+    const results = [];
+    const stack = [rootDir];
+    while (stack.length > 0 && results.length < maxFiles) {
+        const dir = stack.pop();
+        let entries;
+        try {
+            entries = readdirSync(dir, { withFileTypes: true });
+        }
+        catch {
+            continue;
+        }
+        for (const entry of entries) {
+            const full = join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (!LM_STUDIO_SKIP_DIRS.has(entry.name))
+                    stack.push(full);
+            }
+            else if (entry.isFile()) {
+                results.push(full);
+                if (results.length >= maxFiles)
+                    break;
+            }
+        }
+    }
+    return results;
+};
+const runDirectBash = async (command, cwd, env, timeoutMs, signal) => new Promise(resolve => {
+    const useProcessGroup = process.platform !== 'win32';
+    const child = spawn('/bin/sh', ['-c', command], {
+        cwd,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: useProcessGroup,
+    });
+    const killTree = (sig) => {
+        if (child.pid !== undefined && useProcessGroup) {
+            try {
+                process.kill(-child.pid, sig);
+                return;
+            }
+            catch {
+                // Process group already exited.
+            }
+        }
+        try {
+            child.kill(sig);
+        }
+        catch {
+            // Child already exited.
+        }
+    };
+    activeClaudeKillers.add(killTree);
+    let killTimer;
+    let timedOut = false;
+    let aborted = false;
+    const terminate = () => {
+        if (child.killed || child.exitCode !== null)
+            return;
+        killTree('SIGTERM');
+        killTimer = setTimeout(() => killTree('SIGKILL'), 1000);
+        killTimer.unref();
+    };
+    const timer = setTimeout(() => {
+        timedOut = true;
+        terminate();
+    }, timeoutMs);
+    const onAbort = () => {
+        aborted = true;
+        terminate();
+    };
+    if (signal) {
+        if (signal.aborted)
+            onAbort();
+        else
+            signal.addEventListener('abort', onAbort, { once: true });
+    }
+    let output = '';
+    const append = (chunk) => {
+        if (output.length < LM_STUDIO_TOOL_OUTPUT_CAP + 1024) {
+            output += chunk;
+        }
+    };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', append);
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', append);
+    const cleanup = () => {
+        clearTimeout(timer);
+        if (killTimer)
+            clearTimeout(killTimer);
+        activeClaudeKillers.delete(killTree);
+        signal?.removeEventListener('abort', onAbort);
+    };
+    child.on('error', err => {
+        cleanup();
+        resolve({ content: `Bash error: ${err.message}`, isError: true });
+    });
+    child.on('close', code => {
+        cleanup();
+        const trimmed = truncateWithEllipsis(output.trim(), LM_STUDIO_TOOL_OUTPUT_CAP);
+        if (aborted) {
+            resolve({ content: `Command aborted.\n${trimmed}`.trim(), isError: true });
+            return;
+        }
+        if (timedOut) {
+            resolve({ content: `Command timed out after ${timeoutMs}ms.\n${trimmed}`.trim(), isError: true });
+            return;
+        }
+        const exitLabel = code === 0 ? '' : `Exit code ${code ?? 1}\n`;
+        resolve({
+            content: `${exitLabel}${trimmed || (code === 0 ? '(no output)' : '')}`.trim(),
+            isError: code !== 0,
+        });
+    });
+});
+const executeDirectTool = async (name, args, ctx) => {
+    if (!ctx.policy.activeTools.includes(name)) {
+        return { content: `Tool "${name}" is not enabled for this node.`, isError: true };
+    }
+    try {
+        if (name === 'Read') {
+            const rawPath = typeof args.file_path === 'string' ? args.file_path.trim() : '';
+            if (!rawPath)
+                return { content: 'Missing required parameter: file_path', isError: true };
+            const fullPath = resolvePath(ctx.cwd, rawPath);
+            if (!existsSync(fullPath))
+                return { content: `File not found: ${rawPath}`, isError: true };
+            const extMatch = /\.[A-Za-z0-9]+$/.exec(fullPath.toLowerCase());
+            const imageMime = extMatch ? IMAGE_MIME_BY_EXT[extMatch[0]] : undefined;
+            if (imageMime) {
+                const buf = readFileSync(fullPath);
+                if (buf.length > LM_STUDIO_MAX_IMAGE_BYTES) {
+                    return {
+                        content: `Image ${rawPath} is too large (${(buf.length / (1024 * 1024)).toFixed(1)} MB; limit 5 MB).`,
+                        isError: true,
+                    };
+                }
+                const kb = (buf.length / 1024).toFixed(1);
+                return {
+                    content: `Image loaded from ${rawPath} (${imageMime}, ${kb} KB). Attached below for visual inspection.`,
+                    isError: false,
+                    imageDataUrl: `data:${imageMime};base64,${buf.toString('base64')}`,
+                    imagePath: rawPath,
+                };
+            }
+            const raw = readFileSync(fullPath, 'utf8');
+            const lines = raw.split(/\r?\n/);
+            const start = Math.max(1, typeof args.offset === 'number' && Number.isFinite(args.offset) ? Math.floor(args.offset) : 1);
+            const limit = Math.max(1, Math.min(500, typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 200));
+            const slice = lines.slice(start - 1, start - 1 + limit);
+            const formatted = slice.map((line, i) => `${start + i}\t${line}`).join('\n');
+            const suffix = start - 1 + limit < lines.length ? `\n... (${lines.length - (start - 1 + limit)} more lines)` : '';
+            return { content: truncateWithEllipsis(`${formatted}${suffix}`, LM_STUDIO_TOOL_OUTPUT_CAP), isError: false };
+        }
+        if (name === 'Edit') {
+            const rawPath = typeof args.file_path === 'string' ? args.file_path.trim() : '';
+            const oldStr = typeof args.old_string === 'string' ? args.old_string : '';
+            const newStr = typeof args.new_string === 'string' ? args.new_string : '';
+            const replaceAll = args.replace_all === true;
+            if (!rawPath || !oldStr)
+                return { content: 'Missing required parameters: file_path and old_string', isError: true };
+            const fullPath = resolvePath(ctx.cwd, rawPath);
+            if (!existsSync(fullPath))
+                return { content: `File not found: ${rawPath}`, isError: true };
+            const before = readFileSync(fullPath, 'utf8');
+            const firstIdx = before.indexOf(oldStr);
+            if (firstIdx === -1)
+                return { content: `old_string not found in ${rawPath}`, isError: true };
+            if (!replaceAll && before.indexOf(oldStr, firstIdx + 1) !== -1) {
+                return { content: `old_string appears multiple times in ${rawPath}; pass replace_all: true or provide more context.`, isError: true };
+            }
+            const after = replaceAll ? before.split(oldStr).join(newStr) : `${before.slice(0, firstIdx)}${newStr}${before.slice(firstIdx + oldStr.length)}`;
+            writeFileSync(fullPath, after, 'utf8');
+            return { content: `Updated ${rawPath}`, isError: false };
+        }
+        if (name === 'Write') {
+            const rawPath = typeof args.file_path === 'string' ? args.file_path.trim() : '';
+            const content = typeof args.content === 'string' ? args.content : '';
+            if (!rawPath)
+                return { content: 'Missing required parameter: file_path', isError: true };
+            const fullPath = resolvePath(ctx.cwd, rawPath);
+            mkdirSync(dirname(fullPath), { recursive: true });
+            writeFileSync(fullPath, content, 'utf8');
+            return { content: `Wrote ${rawPath} (${content.length} bytes)`, isError: false };
+        }
+        if (name === 'Glob') {
+            const pattern = typeof args.pattern === 'string' ? args.pattern.trim() : '';
+            if (!pattern)
+                return { content: 'Missing required parameter: pattern', isError: true };
+            const baseDir = typeof args.path === 'string' && args.path.trim() !== '' ? resolvePath(ctx.cwd, args.path.trim()) : ctx.cwd;
+            if (!existsSync(baseDir))
+                return { content: `Directory not found: ${args.path}`, isError: true };
+            const rx = globToRegExp(pattern.replace(/^\.\//, ''));
+            const matches = walkFilesForGlob(baseDir)
+                .map(f => relative(baseDir, f).replace(/\\/g, '/'))
+                .filter(rel => rx.test(rel))
+                .sort()
+                .slice(0, 200);
+            return { content: matches.length > 0 ? matches.join('\n') : '(no matches)', isError: false };
+        }
+        if (name === 'Grep') {
+            const pattern = typeof args.pattern === 'string' ? args.pattern : '';
+            if (!pattern)
+                return { content: 'Missing required parameter: pattern', isError: true };
+            const target = typeof args.path === 'string' && args.path.trim() !== '' ? resolvePath(ctx.cwd, args.path.trim()) : ctx.cwd;
+            const rgArgs = ['--no-heading', '--line-number', '--color=never', '--max-count=50'];
+            if (typeof args.glob === 'string' && args.glob.trim() !== '') {
+                rgArgs.push('--glob', args.glob.trim());
+            }
+            rgArgs.push(pattern, target);
+            try {
+                const out = execFileSync('rg', rgArgs, {
+                    cwd: ctx.cwd,
+                    encoding: 'utf8',
+                    timeout: 10_000,
+                    maxBuffer: 1024 * 1024,
+                });
+                return { content: truncateWithEllipsis(out.trim() || '(no matches)', LM_STUDIO_TOOL_OUTPUT_CAP), isError: false };
+            }
+            catch (err) {
+                const e = err;
+                if (e.status === 1)
+                    return { content: '(no matches)', isError: false };
+                if (e.code === 'ENOENT') {
+                    const rx = new RegExp(pattern);
+                    const hits = [];
+                    for (const file of walkFilesForGlob(target, 1500)) {
+                        let text;
+                        try {
+                            text = readFileSync(file, 'utf8');
+                        }
+                        catch {
+                            continue;
+                        }
+                        const lines = text.split(/\r?\n/);
+                        for (let i = 0; i < lines.length; i += 1) {
+                            if (rx.test(lines[i])) {
+                                hits.push(`${relative(ctx.cwd, file)}:${i + 1}:${lines[i]}`);
+                                if (hits.length >= 200)
+                                    break;
+                            }
+                        }
+                        if (hits.length >= 200)
+                            break;
+                    }
+                    return { content: truncateWithEllipsis(hits.join('\n') || '(no matches)', LM_STUDIO_TOOL_OUTPUT_CAP), isError: false };
+                }
+                return { content: `Grep error: ${(e.stderr || e.message || '').trim()}`, isError: true };
+            }
+        }
+        if (name === 'Bash') {
+            const command = typeof args.command === 'string' ? args.command.trim() : '';
+            if (!command)
+                return { content: 'Missing required parameter: command', isError: true };
+            if (ctx.policy.bashDenyPatterns.some(pat => matchesBashPattern(command, pat))) {
+                return { content: `Command blocked by disallowedTools policy: ${command}`, isError: true };
+            }
+            if (!ctx.policy.bashAllowAll && !ctx.policy.bashAllowPatterns.some(pat => matchesBashPattern(command, pat))) {
+                return { content: `Command blocked by allowedTools policy: ${command}`, isError: true };
+            }
+            const reqTimeout = typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms)
+                ? Math.max(1000, Math.min(300_000, Math.floor(args.timeout_ms)))
+                : 60_000;
+            return await runDirectBash(command, ctx.cwd, ctx.env, reqTimeout, ctx.signal);
+        }
+        return { content: `Unknown tool: ${name}`, isError: true };
+    }
+    catch (err) {
+        return { content: `${name} error: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+    }
+};
+const sessionFilePathOf = (sessionId) => {
+    const safeId = sessionId.replace(/[^A-Za-z0-9._-]/g, '_');
+    const dir = join(tmpdir(), 'workdesk-lmstudio-sessions');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return join(dir, `${safeId}.json`);
+};
+const loadLmStudioSession = (sessionId) => {
+    const cached = LM_STUDIO_SESSION_CACHE.get(sessionId);
+    if (cached)
+        return cached.map(m => ({ ...m }));
+    const filePath = sessionFilePathOf(sessionId);
+    if (!existsSync(filePath))
+        return null;
+    try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+        return Array.isArray(parsed) ? parsed : null;
+    }
+    catch {
+        return null;
+    }
+};
+const saveLmStudioSession = (sessionId, messages) => {
+    LM_STUDIO_SESSION_CACHE.set(sessionId, messages.map(m => ({ ...m })));
+    try {
+        writeFileSync(sessionFilePathOf(sessionId), JSON.stringify(messages), { mode: 0o600 });
+    }
+    catch {
+        // Best-effort cross-process session cache.
+    }
+};
+export const runLmStudioDirect = async (options) => {
+    const startedAt = Date.now();
+    const isolation = options.isolation ?? 'bare';
+    const rawOverride = options.modelOverride?.trim();
+    const requestedModel = rawOverride === 'opus' || rawOverride === 'sonnet' || rawOverride === 'haiku' || !rawOverride
+        ? options.authConfig.modelByFamily[options.modelFamily]
+        : rawOverride;
+    const baseUrl = normalizeLmStudioBaseUrl(options.authConfig.localBaseUrl ?? options.authConfig.mergedEnv.ANTHROPIC_BASE_URL);
+    const token = (options.authConfig.mergedEnv.ANTHROPIC_AUTH_TOKEN ?? '').trim() || DEFAULT_LM_STUDIO_TOKEN;
+    const policy = parseToolPolicy(options.tools, options.allowedTools, options.disallowedTools);
+    const toolSchemas = policy.activeTools.map(name => DIRECT_TOOL_SCHEMAS[name]);
+    const sessionId = options.resumeSessionId?.trim() || `lmstudio-${randomUUID()}`;
+    const emit = (event) => {
+        if (!options.onEvent)
+            return;
+        try {
+            options.onEvent(event);
+        }
+        catch {
+            // Never let telemetry handlers crash a run.
+        }
+    };
+    emit({ type: 'init', model: requestedModel, tools: [...policy.activeTools], mcpCount: 0 });
+    const messages = (options.resumeSessionId ? loadLmStudioSession(options.resumeSessionId) : null) ?? [];
+    if (messages.length === 0) {
+        const sys = options.systemPrompt?.trim() ||
+            (policy.activeTools.length > 0
+                ? 'You are a concise coding assistant. Use the provided tools to inspect and edit files in the workspace, then give your final answer.'
+                : 'You are a concise assistant.');
+        messages.push({ role: 'system', content: sys });
+    }
+    messages.push({ role: 'user', content: options.prompt });
+    const maxTurns = options.maxTurns !== undefined && options.maxTurns > 0 ? options.maxTurns : 25;
+    const rawLocalTimeout = Number(options.authConfig.mergedEnv.WORKDESK_LM_STUDIO_TIMEOUT_MS);
+    const localTimeoutFloor = Number.isFinite(rawLocalTimeout) && rawLocalTimeout > 0 ? rawLocalTimeout : DEFAULT_LM_STUDIO_TIMEOUT_MS;
+    const totalTimeoutMs = Math.max(options.timeoutMs ?? 120_000, localTimeoutFloor);
+    const deadline = startedAt + totalTimeoutMs;
+    const rawMaxOut = Number(options.authConfig.mergedEnv.WORKDESK_LM_STUDIO_MAX_TOKENS ??
+        options.authConfig.mergedEnv.CLAUDE_CODE_MAX_OUTPUT_TOKENS);
+    const maxTokens = Number.isFinite(rawMaxOut) && rawMaxOut > 0 ? Math.floor(rawMaxOut) : 8192;
+    const childEnv = {
+        ...options.authConfig.mergedEnv,
+        ...options.extraEnv,
+        WORKDESK_GRAPH_RUNNER: '1',
+    };
+    const turns = [];
+    let totalUsage = emptyUsage();
+    let responseModel = requestedModel;
+    let finalText = '';
+    let isError = false;
+    let errorText = '';
+    let timedOut = false;
+    let aborted = false;
+    let subtype = 'success';
+    let includeReasoningEffort = options.effort !== undefined;
+    for (let turnIdx = 1; turnIdx <= maxTurns; turnIdx += 1) {
+        if (options.signal?.aborted) {
+            aborted = true;
+            isError = true;
+            subtype = 'aborted';
+            break;
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+            timedOut = true;
+            isError = true;
+            subtype = 'timeout';
+            break;
+        }
+        const buildBody = (withReasoning) => {
+            const body = {
+                model: requestedModel,
+                messages,
+                max_tokens: maxTokens,
+                temperature: 0.2,
+            };
+            if (toolSchemas.length > 0) {
+                body.tools = toolSchemas;
+                body.tool_choice = 'auto';
+            }
+            if (withReasoning && options.effort) {
+                body.reasoning_effort = options.effort;
+            }
+            return body;
+        };
+        const callOnce = async (withReasoning) => {
+            const timeoutSignal = AbortSignal.timeout(remainingMs);
+            const fetchSignal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+            const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    ...(token ? { authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify(buildBody(withReasoning)),
+                signal: fetchSignal,
+            });
+            return { ok: res.ok, status: res.status, text: await res.text() };
+        };
+        const stripImagesFromMessages = (list) => list.map(m => {
+            if (!Array.isArray(m.content))
+                return m;
+            const textParts = m.content
+                .map(p => (p.type === 'text' ? p.text : '[Image omitted: active local model does not support vision]'))
+                .join('\n');
+            return { ...m, content: textParts };
+        });
+        const hasImageParts = () => messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url'));
+        let resp;
+        try {
+            resp = await callOnce(includeReasoningEffort);
+            if (!resp.ok && resp.status === 400 && includeReasoningEffort && /reasoning_effort/i.test(resp.text)) {
+                includeReasoningEffort = false;
+                resp = await callOnce(false);
+            }
+            if (!resp.ok &&
+                resp.status === 400 &&
+                hasImageParts() &&
+                /(?:image|vision|multimodal|content.*string)/i.test(resp.text)) {
+                const stripped = stripImagesFromMessages(messages);
+                messages.length = 0;
+                messages.push(...stripped);
+                resp = await callOnce(includeReasoningEffort);
+            }
+        }
+        catch (err) {
+            if (options.signal?.aborted) {
+                aborted = true;
+                isError = true;
+                subtype = 'aborted';
+            }
+            else if (err instanceof Error && err.name === 'TimeoutError') {
+                timedOut = true;
+                isError = true;
+                subtype = 'timeout';
+            }
+            else {
+                isError = true;
+                subtype = 'error';
+                errorText = err instanceof Error ? err.message : String(err);
+            }
+            break;
+        }
+        if (!resp.ok) {
+            isError = true;
+            subtype = 'error';
+            errorText = `LM Studio HTTP ${resp.status}: ${truncateWithEllipsis(resp.text.trim(), 500)}`;
+            break;
+        }
+        let parsed;
+        try {
+            parsed = JSON.parse(resp.text);
+        }
+        catch {
+            isError = true;
+            subtype = 'error';
+            errorText = 'LM Studio returned invalid JSON.';
+            break;
+        }
+        if (!isRecord(parsed) || !Array.isArray(parsed.choices) || !isRecord(parsed.choices[0])) {
+            isError = true;
+            subtype = 'error';
+            errorText = 'LM Studio response missing choices[0].';
+            break;
+        }
+        if (typeof parsed.model === 'string' && parsed.model.trim() !== '') {
+            responseModel = parsed.model.trim();
+        }
+        const choice = parsed.choices[0];
+        const msg = isRecord(choice.message) ? choice.message : {};
+        const contentText = typeof msg.content === 'string' ? msg.content : '';
+        const rawToolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls.filter(isRecord) : [];
+        const usageObj = isRecord(parsed.usage) ? parsed.usage : {};
+        const promptDetails = isRecord(usageObj.prompt_tokens_details) ? usageObj.prompt_tokens_details : null;
+        const promptTotal = safeNum(usageObj.prompt_tokens);
+        const cachedTokens = safeNum(promptDetails?.cached_tokens);
+        const turnUsage = {
+            input: Math.max(0, promptTotal - cachedTokens),
+            cacheWrite5m: 0,
+            cacheWrite1h: 0,
+            cacheRead: cachedTokens,
+            output: safeNum(usageObj.completion_tokens),
+            webSearchRequests: 0,
+        };
+        totalUsage = addUsage(totalUsage, turnUsage);
+        const toolNamesUsed = [];
+        const normalizedToolCalls = [];
+        for (let i = 0; i < rawToolCalls.length; i += 1) {
+            const tc = rawToolCalls[i];
+            const fn = isRecord(tc.function) ? tc.function : null;
+            const name = fn && typeof fn.name === 'string' ? fn.name.trim() : '';
+            if (!name)
+                continue;
+            const id = typeof tc.id === 'string' && tc.id.trim() !== '' ? tc.id.trim() : `call_${turnIdx}_${i}`;
+            const rawArgs = typeof fn?.arguments === 'string' ? fn.arguments : JSON.stringify(fn?.arguments ?? {});
+            toolNamesUsed.push(name);
+            normalizedToolCalls.push({ id, type: 'function', function: { name, arguments: rawArgs } });
+        }
+        const turn = {
+            turnIndex: turnIdx,
+            requestKey: `lmstudio-turn-${turnIdx}`,
+            model: responseModel,
+            tools: [...new Set(toolNamesUsed)],
+            usage: turnUsage,
+            promptTokens: promptTotal,
+            turnUsd: 0,
+            runUsd: options.priorRunUsd ?? 0,
+            isWarm: cachedTokens > 0,
+            pricedBy: 'unpriced',
+        };
+        turns.push(turn);
+        options.onTurn?.(turn);
+        emit({
+            type: 'turn_usage',
+            turnIndex: turnIdx,
+            model: responseModel,
+            promptTokens: promptTotal,
+            turnUsd: 0,
+            runUsd: options.priorRunUsd ?? 0,
+            cacheHitRate: promptTotal > 0 ? cachedTokens / promptTotal : null,
+        });
+        if (contentText.trim() !== '') {
+            finalText = contentText.trim();
+            emit({
+                type: 'text',
+                turnIndex: turnIdx,
+                preview: sanitizeAndRedactMultiline(contentText, 16000),
+            });
+        }
+        messages.push({
+            role: 'assistant',
+            content: contentText || null,
+            ...(normalizedToolCalls.length > 0 ? { tool_calls: normalizedToolCalls } : {}),
+        });
+        if (normalizedToolCalls.length === 0) {
+            subtype = 'success';
+            break;
+        }
+        if (turnIdx === maxTurns) {
+            subtype = 'error_max_turns';
+            break;
+        }
+        const pendingImages = [];
+        for (const tc of normalizedToolCalls) {
+            if (options.signal?.aborted) {
+                aborted = true;
+                isError = true;
+                subtype = 'aborted';
+                break;
+            }
+            let parsedArgs = {};
+            let parseErr = null;
+            try {
+                const rawParsed = tc.function.arguments.trim() ? JSON.parse(tc.function.arguments) : {};
+                if (isRecord(rawParsed))
+                    parsedArgs = rawParsed;
+                else
+                    parseErr = 'Tool arguments must be a JSON object.';
+            }
+            catch (err) {
+                parseErr = `Invalid JSON arguments: ${err instanceof Error ? err.message : String(err)}`;
+            }
+            emit({
+                type: 'tool_use',
+                turnIndex: turnIdx,
+                toolName: tc.function.name,
+                summary: summarizeToolUse(tc.function.name, parsedArgs),
+            });
+            const result = parseErr !== null
+                ? { content: parseErr, isError: true }
+                : await executeDirectTool(tc.function.name, parsedArgs, {
+                    cwd: options.cwd,
+                    env: childEnv,
+                    policy,
+                    signal: options.signal,
+                });
+            emit({
+                type: 'tool_result',
+                turnIndex: turnIdx,
+                toolName: tc.function.name,
+                isError: result.isError,
+                summary: sanitizeAndRedactMultiline(result.content, 16000) || (result.isError ? 'Tool error' : 'Done'),
+            });
+            messages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: result.content,
+            });
+            if (result.imageDataUrl) {
+                pendingImages.push({ path: result.imagePath ?? 'image', url: result.imageDataUrl });
+            }
+        }
+        if (pendingImages.length > 0 && !aborted) {
+            const parts = [
+                {
+                    type: 'text',
+                    text: `Attached image(s) from Read: ${pendingImages.map(img => img.path).join(', ')}`,
+                },
+                ...pendingImages.map(img => ({
+                    type: 'image_url',
+                    image_url: { url: img.url },
+                })),
+            ];
+            messages.push({ role: 'user', content: parts });
+        }
+        if (aborted)
+            break;
+    }
+    if (options.persistSession !== false && !isError && !aborted && !timedOut) {
+        saveLmStudioSession(sessionId, messages);
+    }
+    return {
+        exitCode: isError || aborted || timedOut ? 1 : 0,
+        timedOut,
+        aborted,
+        sessionId,
+        requestedModel,
+        responseModel,
+        isolation,
+        text: finalText,
+        subtype,
+        isError,
+        isTurnCapExhausted: subtype === 'error_max_turns',
+        errorText,
+        initTools: [...policy.activeTools],
+        initMcpServers: [],
+        turns,
+        usage: totalUsage,
+        totalUsd: 0,
+        reportedCostUsd: 0,
+        durationMs: Date.now() - startedAt,
+    };
+};
 export const runClaudeHeadless = async (options) => {
+    if (options.authConfig.isLocal &&
+        options.authConfig.localHarness === 'direct' &&
+        !options.claudeBinary &&
+        !options.mcpConfigPath) {
+        return runLmStudioDirect(options);
+    }
     const startedAt = Date.now();
     const tempDir = mkdtempSync(join(tmpdir(), 'workdesk-claude-node-'));
     mkdirSync(tempDir, { recursive: true, mode: 0o700 });

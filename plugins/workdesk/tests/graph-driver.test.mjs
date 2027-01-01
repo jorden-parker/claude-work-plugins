@@ -15,6 +15,7 @@ import {
   normalizeLmStudioBaseUrl,
   parseStreamJsonEvents,
   runClaudeHeadless,
+  runLmStudioDirect,
   runPreToolUseBashHooks,
   runSessionStartHooks,
   summarizeToolUse,
@@ -965,4 +966,245 @@ test('workdesk CLI accepts --local/--lm-studio flags on ai commands and fails fa
       return true
     },
   )
+})
+
+test('runLmStudioDirect executes lean OpenAI tool loop, enforces Bash allowlist, supports --resume, and retries without reasoning_effort', async t => {
+  const dir = makeTempDir(t, 'workdesk-lmstudio-direct-')
+  writeFileSync(join(dir, 'hello.txt'), 'hello world\n', 'utf8')
+
+  let callCount = 0
+  let sawReasoningRejected = false
+  const receivedBodies = []
+
+  const server = createServer((req, res) => {
+    let raw = ''
+    req.on('data', chunk => {
+      raw += chunk
+    })
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json')
+      if (req.url !== '/v1/chat/completions') {
+        res.statusCode = 404
+        res.end('{}')
+        return
+      }
+      const body = JSON.parse(raw)
+      receivedBodies.push(body)
+
+      if (body.reasoning_effort && !sawReasoningRejected) {
+        sawReasoningRejected = true
+        res.statusCode = 400
+        res.end(JSON.stringify({ error: { message: 'Unknown parameter: reasoning_effort' } }))
+        return
+      }
+
+      callCount += 1
+      if (callCount === 1) {
+        res.end(
+          JSON.stringify({
+            model: 'qwen/qwen4-35b-a3b',
+            usage: { prompt_tokens: 120, completion_tokens: 30 },
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    { id: 'tc1', type: 'function', function: { name: 'Read', arguments: JSON.stringify({ file_path: 'hello.txt' }) } },
+                    { id: 'tc2', type: 'function', function: { name: 'Edit', arguments: JSON.stringify({ file_path: 'hello.txt', old_string: 'world', new_string: 'lmstudio' }) } },
+                    { id: 'tc3', type: 'function', function: { name: 'Bash', arguments: JSON.stringify({ command: 'echo ok-allowed' }) } },
+                    { id: 'tc4', type: 'function', function: { name: 'Bash', arguments: JSON.stringify({ command: 'rm -rf /tmp/nope' }) } },
+                  ],
+                },
+              },
+            ],
+          }),
+        )
+        return
+      }
+
+      if (callCount === 2) {
+        res.end(
+          JSON.stringify({
+            model: 'qwen/qwen4-35b-a3b',
+            usage: {
+              prompt_tokens: 240,
+              completion_tokens: 15,
+              prompt_tokens_details: { cached_tokens: 120 },
+            },
+            choices: [{ message: { role: 'assistant', content: 'Edited hello.txt cleanly.' } }],
+          }),
+        )
+        return
+      }
+
+      res.end(
+        JSON.stringify({
+          model: 'qwen/qwen4-35b-a3b',
+          usage: {
+            prompt_tokens: 280,
+            completion_tokens: 10,
+            prompt_tokens_details: { cached_tokens: 240 },
+          },
+          choices: [{ message: { role: 'assistant', content: 'Resumed OK' } }],
+        }),
+      )
+    })
+  })
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const { port } = server.address()
+
+  const authConfig = loadClaudeAuthConfig(dir, {
+    PATH: process.env.PATH,
+    WORKDESK_LM_STUDIO: '1',
+    WORKDESK_LM_STUDIO_URL: `http://127.0.0.1:${port}`,
+    WORKDESK_LM_STUDIO_MODEL: 'qwen/qwen4-35b-a3b',
+  })
+  assert.equal(authConfig.localHarness, 'direct')
+
+  const events = []
+  const res1 = await runClaudeHeadless({
+    prompt: 'Update hello.txt',
+    cwd: dir,
+    authConfig,
+    modelFamily: 'haiku',
+    tools: ['Read', 'Edit', 'Bash', 'Glob'],
+    allowedTools: ['Read', 'Edit', 'Bash(echo *)'],
+    effort: 'low',
+    onEvent: e => events.push(e),
+  })
+
+  assert.equal(res1.isError, false)
+  assert.equal(res1.text, 'Edited hello.txt cleanly.')
+  assert.equal(res1.totalUsd, 0)
+  assert.equal(res1.turns.length, 2)
+  assert.equal(res1.turns[1].isWarm, true)
+  assert.equal(readFileSync(join(dir, 'hello.txt'), 'utf8'), 'hello lmstudio\n')
+  assert.equal(sawReasoningRejected, true)
+  assert.ok(events.some(e => e.type === 'init' && e.tools.includes('Read') && !e.tools.includes('Glob')))
+  assert.ok(events.some(e => e.type === 'tool_result' && e.toolName === 'Bash' && e.isError === false && e.summary.includes('ok-allowed')))
+  assert.ok(events.some(e => e.type === 'tool_result' && e.toolName === 'Bash' && e.isError === true && e.summary.includes('blocked by allowedTools')))
+
+  // Resume the same session directly
+  const res2 = await runLmStudioDirect({
+    prompt: 'Follow up',
+    cwd: dir,
+    authConfig,
+    modelFamily: 'haiku',
+    tools: [],
+    resumeSessionId: res1.sessionId,
+  })
+  assert.equal(res2.isError, false)
+  assert.equal(res2.text, 'Resumed OK')
+  assert.equal(res2.turns[0].isWarm, true)
+  const lastMsgs = receivedBodies[receivedBodies.length - 1].messages
+  assert.ok(lastMsgs.some(m => m.role === 'assistant' && m.content === 'Edited hello.txt cleanly.'))
+})
+
+test('runLmStudioDirect attaches PNG images from Read as image_url and falls back cleanly on text-only models', async t => {
+  const dir = makeTempDir(t, 'workdesk-lmstudio-vision-')
+  // Minimal 1x1 PNG header bytes
+  const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  writeFileSync(join(dir, 'shot.png'), tinyPng)
+
+  let rejectVision = false
+  let turn = 0
+  let sawImageUrl = false
+  let sawVisionFallback = false
+
+  const server = createServer((req, res) => {
+    let raw = ''
+    req.on('data', chunk => {
+      raw += chunk
+    })
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json')
+      const body = JSON.parse(raw)
+      const hasImg = body.messages.some(
+        m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url' && p.image_url?.url?.startsWith('data:image/png;base64,')),
+      )
+      if (hasImg) {
+        sawImageUrl = true
+        if (rejectVision) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ error: { message: 'This model does not support vision / image input' } }))
+          return
+        }
+      }
+      if (
+        rejectVision &&
+        body.messages.some(m => typeof m.content === 'string' && m.content.includes('does not support vision'))
+      ) {
+        sawVisionFallback = true
+      }
+
+      turn += 1
+      if (turn === 1) {
+        res.end(
+          JSON.stringify({
+            model: 'qwen-vl',
+            usage: { prompt_tokens: 80, completion_tokens: 20 },
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    { id: 'v1', type: 'function', function: { name: 'Read', arguments: JSON.stringify({ file_path: 'shot.png' }) } },
+                  ],
+                },
+              },
+            ],
+          }),
+        )
+        return
+      }
+
+      res.end(
+        JSON.stringify({
+          model: 'qwen-vl',
+          usage: { prompt_tokens: 150, completion_tokens: 15 },
+          choices: [{ message: { role: 'assistant', content: rejectVision ? 'Fallback OK' : 'Saw screenshot OK' } }],
+        }),
+      )
+    })
+  })
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const { port } = server.address()
+
+  const authConfig = loadClaudeAuthConfig(dir, {
+    PATH: process.env.PATH,
+    WORKDESK_LM_STUDIO: '1',
+    WORKDESK_LM_STUDIO_URL: `http://127.0.0.1:${port}`,
+    WORKDESK_LM_STUDIO_MODEL: 'qwen-vl',
+  })
+
+  const vlmRes = await runLmStudioDirect({
+    prompt: 'Inspect shot.png',
+    cwd: dir,
+    authConfig,
+    modelFamily: 'sonnet',
+    tools: ['Read'],
+  })
+  assert.equal(vlmRes.isError, false)
+  assert.equal(vlmRes.text, 'Saw screenshot OK')
+  assert.equal(sawImageUrl, true)
+
+  // Now simulate a text-only model rejecting image_url
+  rejectVision = true
+  turn = 0
+  const textOnlyRes = await runLmStudioDirect({
+    prompt: 'Inspect shot.png',
+    cwd: dir,
+    authConfig,
+    modelFamily: 'sonnet',
+    tools: ['Read'],
+  })
+  assert.equal(textOnlyRes.isError, false)
+  assert.equal(textOnlyRes.text, 'Fallback OK')
+  assert.equal(sawVisionFallback, true)
 })

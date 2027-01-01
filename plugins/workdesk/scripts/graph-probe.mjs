@@ -129,7 +129,7 @@ export const runGraphProbe = async (options) => {
     log('Workdesk Agent Graph — Rep 0 Live Probe (read-only, secret-free)');
     log('─'.repeat(66));
     log(authConfig.isLocal
-        ? `Config: local=${authConfig.localProvider ?? 'lmstudio'} (${authConfig.localBaseUrl ?? 'http://localhost:1234'}) · cost=$0`
+        ? `Config: local=${authConfig.localProvider ?? 'lmstudio'} (${authConfig.localBaseUrl ?? 'http://localhost:1234'}) · harness=${authConfig.localHarness ?? 'direct'} · cost=$0`
         : `Config: bedrock=${authConfig.usesBedrock ? 'yes' : 'no'} · proxy=${authConfig.hasProxyBaseUrl ? 'yes' : 'no'} · apiKeyHelper=${authConfig.hasApiKeyHelper ? 'yes' : 'no'} · awsAuthRefresh=${authConfig.hasAwsAuthRefresh ? 'yes' : 'no'}`);
     log(`Models: haiku=${authConfig.modelByFamily.haiku} · sonnet=${authConfig.modelByFamily.sonnet} · opus=${authConfig.modelByFamily.opus}`);
     log(`Hooks:  SessionStart=${authConfig.sessionStartHooks.length} · PreToolUse(Bash)=${authConfig.preToolUseBashHooks.length} (non-Workdesk)`);
@@ -354,6 +354,7 @@ export const runGraphProbe = async (options) => {
                 isLocal: authConfig.isLocal,
                 localProvider: authConfig.localProvider,
                 localBaseUrl: authConfig.localBaseUrl,
+                localHarness: authConfig.localHarness,
                 hasProxyBaseUrl: authConfig.hasProxyBaseUrl,
                 hasApiKeyHelper: authConfig.hasApiKeyHelper,
                 hasAwsAuthRefresh: authConfig.hasAwsAuthRefresh,

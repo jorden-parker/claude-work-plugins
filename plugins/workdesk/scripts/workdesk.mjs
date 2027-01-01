@@ -301,7 +301,7 @@ With no command, open is run. All subcommands also work directly at the top leve
 
 AI workflows (workdesk ai <command>):
 ${formatGuideRows(NAMESPACE_GROUPS.ai.visibleOrder, NAMESPACE_GROUPS.ai.commands)}
-  Local LM Studio flags (any ai graph command): --local / --lm-studio, --lm-studio-model <id>, --lm-studio-url <url>
+  Local LM Studio flags (any ai graph command): --local / --lm-studio, --lm-studio-model <id>, --lm-studio-url <url>, --local-harness direct|claude
 
 Documents (workdesk doc <command>):
 ${formatGuideRows(NAMESPACE_GROUPS.doc.visibleOrder, NAMESPACE_GROUPS.doc.commands)}
@@ -2212,7 +2212,14 @@ const extractLocalModelFlags = (rawArgs) => {
     let enabled = false;
     let model;
     let url;
+    let harness;
     const remaining = [];
+    const parseHarness = (raw) => {
+        const norm = raw.trim().toLowerCase();
+        if (norm === 'direct' || norm === 'claude')
+            return norm;
+        exitWith(2, `--local-harness must be "direct" or "claude" (got "${raw}").\n`);
+    };
     for (let i = 0; i < rawArgs.length; i += 1) {
         const arg = rawArgs[i];
         if (arg === '--') {
@@ -2267,9 +2274,27 @@ const extractLocalModelFlags = (rawArgs) => {
             url = value;
             continue;
         }
+        if (arg === '--local-harness') {
+            const value = rawArgs[i + 1];
+            if (!value || value.startsWith('-')) {
+                exitWith(2, '--local-harness requires "direct" or "claude".\n');
+            }
+            enabled = true;
+            harness = parseHarness(value);
+            i += 1;
+            continue;
+        }
+        if (arg.startsWith('--local-harness=')) {
+            const value = arg.slice('--local-harness='.length).trim();
+            if (!value)
+                exitWith(2, '--local-harness requires "direct" or "claude".\n');
+            enabled = true;
+            harness = parseHarness(value);
+            continue;
+        }
         remaining.push(arg);
     }
-    return { enabled, model, url, remaining };
+    return { enabled, model, url, harness, remaining };
 };
 const configureLocalLmStudioIfNeeded = async (cmd, parsedFlags) => {
     if (!AI_GRAPH_COMMANDS.has(cmd))
@@ -2289,6 +2314,9 @@ const configureLocalLmStudioIfNeeded = async (cmd, parsedFlags) => {
         process.env.WORKDESK_LM_STUDIO = '1';
         process.env.WORKDESK_LM_STUDIO_URL = discovered.baseUrl;
         process.env.WORKDESK_LM_STUDIO_MODEL = discovered.model;
+        if (parsedFlags.harness) {
+            process.env.WORKDESK_LM_STUDIO_HARNESS = parsedFlags.harness;
+        }
     }
     catch (error) {
         exitWith(1, `${error instanceof Error ? error.message : String(error)}\n`);
